@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::backend::Backend;
 
 /// Error for methods that need a window.
-pub(crate) const NO_UI: &str = "no window in this session: open GridCraft with AI agents on (ArtCraft Launcher › Settings › AI agents) and run `gridcraft-cli mcp` without --headless";
+pub(crate) const NO_UI: &str = "no window in this session: let AI agents use the open GridCraft window (File › Options › Agents; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents) and run `gridcraft-cli mcp` without --headless";
 
 /// Headless backend: a [`Session`] with one blank workbook to start with.
 pub struct Headless {

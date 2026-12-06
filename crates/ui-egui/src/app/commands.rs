@@ -530,10 +530,12 @@ impl SheetApp {
 }
 
 impl SheetApp {
-    /// `options.agents`: the agent settings of File › Options, the agents link's status and the
-    /// launcher's switch. `{controlPort?, readRoot?, writeRoot?, whenAppClosed?}` changes and saves
-    /// those settings first. Agents can't change them: their requests run confined to the agent
-    /// folders, and widening those is the person's choice.
+    /// `options.agents`: the agent settings of File › Options, the agents link's status and who
+    /// decides (`connectAgents` without the suite's `AI-MCP` flag, the launcher's switch with it).
+    /// `{connectAgents?, allowAgentControl?, controlPort?, readRoot?, writeRoot?, whenAppClosed?}`
+    /// changes and saves those settings first. Agents can't change them: their requests run
+    /// confined to the agent folders, and letting agents in or widening those is the person's
+    /// choice.
     fn agents_option(&mut self, p: &Json) -> Result<Json, String> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -542,7 +544,7 @@ impl SheetApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            const KEYS: [&str; 4] = ["controlPort", "readRoot", "writeRoot", "whenAppClosed"];
+            const KEYS: [&str; 6] = ["connectAgents", "allowAgentControl", "controlPort", "readRoot", "writeRoot", "whenAppClosed"];
             let Some(agents) = self.agents.as_mut() else {
                 return Err("agents can't use this window: it has no settings folder, or it is a nightly".into());
             };
@@ -553,14 +555,30 @@ impl SheetApp {
                 if gridcraft_engine::file_access::current().is_some() {
                     return Err("agents can't change the agent settings: the person sets them in File › Options".into());
                 }
-                let mut next = serde_json::to_value(agents.settings()).map_err(|e| e.to_string())?;
-                if let (Some(next), Some(given)) = (next.as_object_mut(), p.as_object()) {
-                    next.extend(given.clone());
+                let mut given = p.as_object().cloned().unwrap_or_default();
+                let connect = match given.remove("connectAgents") {
+                    Some(v) => Some(v.as_bool().ok_or("bad agent setting: connectAgents must be true or false")?),
+                    None => None,
+                };
+                if !given.is_empty() {
+                    let mut next = serde_json::to_value(agents.settings()).map_err(|e| e.to_string())?;
+                    if let Some(next) = next.as_object_mut() {
+                        next.extend(given);
+                    }
+                    let next = serde_json::from_value(next).map_err(|e| format!("bad agent setting: {e}"))?;
+                    agents.set(next)?;
                 }
-                let next = serde_json::from_value(next).map_err(|e| format!("bad agent setting: {e}"))?;
-                agents.set(next)?;
+                if let Some(on) = connect {
+                    agents.set_connect_agents(on)?;
+                }
             }
-            Ok(json!({"settings": agents.settings(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
+            Ok(json!({
+                "settings": agents.settings(),
+                "connectAgents": agents.connect_agents(),
+                "status": agents.status(),
+                "allowed": agents.allowed(),
+                "mcpFlag": agents.mcp_flag(),
+            }))
         }
     }
 }

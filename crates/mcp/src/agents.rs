@@ -1,12 +1,12 @@
-//! Agents in the open window: GridCraft's side of the ArtCraft Launcher's switch.
+//! Agents in the open window: GridCraft's side of the agent link.
 //!
-//! While the launcher's *Settings › AI agents* switch names GridCraft (behind the suite's `AI-MCP`
-//! flag), the desktop app serves its control channel on loopback and publishes where in its
-//! settings folder (`craft_automation::agents::AgentLink`). Plain `gridcraft-cli mcp` reads that
+//! While the person lets agents use the open window (File › Options › Agents › Let AI agents use
+//! this window; with the suite's `AI-MCP` flag, the ArtCraft Launcher's *Settings › AI agents*
+//! switch instead), the desktop app serves its control channel on loopback and publishes where in
+//! its settings folder (`craft_automation::agents::AgentLink`). Plain `gridcraft-cli mcp` reads that
 //! file on every tool call ([`LiveBackend`], over the shared `craft_control::agents::Live`), so an
 //! MCP client's configuration holds no port and no token, and the app may start, quit or move to
-//! another port while the client stays connected. Adding GridCraft to MCP clients is the
-//! launcher's job (one entry for every Craft app); GridCraft writes no client configuration.
+//! another port while the client stays connected. GridCraft writes no MCP client configuration.
 //!
 //! What is GridCraft's here: its launcher id, its agent settings file ([`SETTINGS_FILE`]), its
 //! window client ([`Window`], which authenticates the app before it proves it holds the token)
@@ -33,9 +33,14 @@ pub const APP_NAME: &str = "GridCraft";
 /// The desktop app's file name beside the CLI (without `.exe`).
 pub const APP_EXE: &str = "gridcraft";
 /// The agent settings in the settings folder: `{"controlPort", "readRoot", "writeRoot",
-/// "whenAppClosed", "allowAgentControl"}` (`craft_control::agents::AgentSettings`). The app writes it
-/// when they change, so `gridcraft-cli mcp` reads the current choice on every tool call.
+/// "whenAppClosed", "allowAgentControl"}` (`craft_control::agents::AgentSettings`) and
+/// [`CONNECT_AGENTS`]. The app writes it when they change, so `gridcraft-cli mcp` reads the current
+/// choice on every tool call.
 pub const SETTINGS_FILE: &str = "agents.json";
+/// The key of the person's own consent in [`SETTINGS_FILE`], saved as PhotoCraft saves it: without
+/// the suite's `AI-MCP` flag, agents may use the open window (File › Options › Agents › Let AI
+/// agents use this window). Off when missing.
+pub const CONNECT_AGENTS: &str = "connectAgents";
 /// The method the `agent_folders` tool calls: the folders this session's file commands may use.
 pub const FOLDERS_METHOD: &str = "agent.folders";
 
@@ -66,12 +71,7 @@ pub fn settings_dir() -> Option<PathBuf> {
 /// The agent settings saved in `dir`; the defaults when nothing is saved or the file can't be
 /// read, so neither the app nor the CLI fails over them. One bad value resets only itself.
 pub fn read_settings(dir: &Path) -> AgentSettings {
-    let Ok(file) = std::fs::File::open(dir.join(SETTINGS_FILE)) else { return AgentSettings::default() };
-    let mut text = String::new();
-    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
-        return AgentSettings::default();
-    }
-    let Ok(Value::Object(saved)) = serde_json::from_str::<Value>(&text) else { return AgentSettings::default() };
+    let Some(saved) = read_saved(dir) else { return AgentSettings::default() };
     let mut settings = AgentSettings::default();
     for (key, value) in saved {
         let mut one = serde_json::to_value(&settings).unwrap_or_default();
@@ -87,11 +87,40 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
     settings
 }
 
-/// Saves `settings` in `dir` (created when missing), replacing the file in one step so a
-/// `gridcraft-cli mcp` reading it at the same time sees the old or the new settings, never half.
-pub fn write_settings(dir: &Path, settings: &AgentSettings) -> std::io::Result<()> {
+/// The person's own consent saved in `dir` ([`CONNECT_AGENTS`]), read as PhotoCraft reads it: a
+/// saved value wins; without one, a saved usable Control Port (1-65535) counts as on (settings from
+/// before the key); otherwise off.
+pub fn read_connect_agents(dir: &Path) -> bool {
+    let Some(saved) = read_saved(dir) else { return false };
+    match saved.get(CONNECT_AGENTS) {
+        Some(value) => value.as_bool().unwrap_or(false),
+        None => saved.get("controlPort").and_then(Value::as_u64).is_some_and(|port| (1..=65535).contains(&port)),
+    }
+}
+
+/// The object saved in [`SETTINGS_FILE`], if it can be read.
+fn read_saved(dir: &Path) -> Option<serde_json::Map<String, Value>> {
+    let file = std::fs::File::open(dir.join(SETTINGS_FILE)).ok()?;
+    let mut text = String::new();
+    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
+        return None;
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(saved)) => Some(saved),
+        _ => None,
+    }
+}
+
+/// Saves `settings` and the person's own consent (`connect_agents`, [`CONNECT_AGENTS`]) in `dir`
+/// (created when missing), replacing the file in one step so a `gridcraft-cli mcp` reading it at
+/// the same time sees the old or the new settings, never half.
+pub fn write_settings(dir: &Path, settings: &AgentSettings, connect_agents: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let text = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    let mut saved = serde_json::to_value(settings).map_err(std::io::Error::other)?;
+    if let Some(saved) = saved.as_object_mut() {
+        saved.insert(CONNECT_AGENTS.into(), Value::Bool(connect_agents));
+    }
+    let text = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
     let partial = dir.join(format!("{SETTINGS_FILE}.{}.tmp", std::process::id()));
     std::fs::write(&partial, text)?;
     std::fs::rename(&partial, dir.join(SETTINGS_FILE)).inspect_err(|_| {
@@ -99,11 +128,20 @@ pub fn write_settings(dir: &Path, settings: &AgentSettings) -> std::io::Result<(
     })
 }
 
-/// Whether the person lets agents use GridCraft now: with the suite's `AI-MCP` flag, the
-/// launcher's switch. GridCraft had no agent consent of its own before the switch, so without the
-/// flag agents get a headless session, as `mcp` always gave them.
-pub fn allowed_now() -> bool {
-    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), false)
+/// Whether the person lets agents use GridCraft now ([`shared::agents_allowed`]): with the suite's
+/// `AI-MCP` flag the launcher's switch, without it the saved `connect_agents` ([`CONNECT_AGENTS`]).
+pub fn allowed_now(connect_agents: bool) -> bool {
+    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), connect_agents)
+}
+
+/// Where the person lets agents use GridCraft's window, for messages: the launcher's switch with
+/// the suite's `AI-MCP` flag, otherwise File › Options › Agents.
+pub fn how_to_let_agents_in() -> &'static str {
+    if shared::mcp_flag() {
+        "AI agents are on in ArtCraft Launcher › Settings › AI agents"
+    } else {
+        "File › Options › Agents › Let AI agents use this window is on in GridCraft"
+    }
 }
 
 /// The automation roots for `folders`: what a session with these folders may open and save. A
@@ -279,8 +317,9 @@ pub struct LiveConfig {
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
-    /// Whether agents may use the app now ([`allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    /// Whether agents may use the app now, given the saved `connect_agents` ([`allowed_now`]);
+    /// tests replace it.
+    pub allowed: fn(bool) -> bool,
     /// The default agent folder for an empty folder setting; tests replace it.
     pub default_folder: Option<PathBuf>,
     /// Prepares each new headless session.
@@ -314,7 +353,7 @@ pub struct LiveBackend {
 impl LiveBackend {
     pub fn new(cfg: LiveConfig) -> Self {
         let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder, prepare } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
+        let consent = move |dir: &Path| Consent::new(allowed(read_connect_agents(dir)), read_settings(dir));
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
             let mut window = Window::new(w.port, w.token.clone());
             window.connect()?;
@@ -362,6 +401,6 @@ impl Backend for LiveBackend {
     }
 
     fn describe(&self) -> String {
-        "the open GridCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window".into()
+        format!("the open GridCraft window while {}, otherwise a session without a window", how_to_let_agents_in())
     }
 }

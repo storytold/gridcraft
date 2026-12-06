@@ -61,31 +61,62 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     dim(ui, lang.tr("Calculation settings are saved with the workbook."));
 }
 
-/// The Agents section: the shared Agents page over the saved agent settings, with the suite's
-/// `AI-MCP` flag (the ArtCraft Launcher's switch decides; the page has no switch of its own).
-/// A change runs `options.agents`, which saves it where `gridcraft-cli mcp` reads it.
+/// The Agents section. Without the suite's `AI-MCP` flag: GridCraft's own consent first (Let AI
+/// agents use this window, off by default) with where the link stands, then the shared Agents page
+/// (Allow Agent Control and Control Port). With the flag the ArtCraft Launcher's switch decides and
+/// the shared page shows the folders and the closed-app choice instead. A change runs
+/// `options.agents`, which saves it where `gridcraft-cli mcp` reads it.
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     use craft_automation::agents::AgentSettings;
-    use craft_automation::ui::agents::AgentsPage;
+    use craft_automation::ui::agents::{AgentsPage, AgentsWords};
     use craft_ui::patterns::preferences::SettingsDraft;
     const PAGE: &str = "integrations";
-    let Some(agents) = app.agents.as_ref().filter(|a| a.mcp_flag()) else { return };
-    let (settings, status) = (agents.settings().clone(), agents.status().clone());
+    let Some(agents) = app.agents.as_ref() else { return };
+    let (settings, status, mcp_flag, connect) = (agents.settings().clone(), agents.status().clone(), agents.mcp_flag(), agents.connect_agents());
     ui.add_space(18.0);
     section(ui, lang, "Agents");
+    if !mcp_flag {
+        let mut on = connect;
+        if ui.checkbox(&mut on, lang.tr("Let AI agents use this window")).changed() {
+            app.run_or_alert("options.agents", json!({"connectAgents": on}));
+        }
+        dim(ui, lang.tr("AI apps on this computer connect through `gridcraft-cli mcp` and open and save files only in the agent folders."));
+        if connect {
+            let words = craft_ui::runtime::env::Env::of(ui).words::<AgentsWords>();
+            let line = if status.launch_flags {
+                words.managed.as_str().to_owned()
+            } else if let Some(problem) = &status.problem {
+                words.problem(problem, "GridCraft")
+            } else if let Some(port) = status.port {
+                words.listening.fill(&[("port", &port.to_string())])
+            } else {
+                String::new()
+            };
+            if !line.is_empty() {
+                dim(ui, &line);
+            }
+        }
+        ui.add_space(6.0);
+    }
     let mut draft = SettingsDraft::default();
     if draft.replace(&json!({ PAGE: &settings })).is_err() {
         return;
     }
-    let out = AgentsPage::new(PAGE, &mut draft, &status).mcp_flag(true).show(ui);
+    let out = AgentsPage::new(PAGE, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
     if !out.changed {
         return;
     }
     let Some(next) = draft.get::<AgentSettings>(PAGE).filter(|next| *next != settings) else { return };
     app.run_or_alert(
         "options.agents",
-        json!({"controlPort": next.control_port, "readRoot": next.read_root, "writeRoot": next.write_root, "whenAppClosed": next.when_app_closed}),
+        json!({
+            "allowAgentControl": next.allow_agent_control,
+            "controlPort": next.control_port,
+            "readRoot": next.read_root,
+            "writeRoot": next.write_root,
+            "whenAppClosed": next.when_app_closed,
+        }),
     );
 }
 

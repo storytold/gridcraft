@@ -1,4 +1,6 @@
-//! Agents in the open window: the ArtCraft Launcher's switch lets agents into this window.
+//! Agents in the open window: the person lets agents into this window with File › Options ›
+//! Agents › Let AI agents use this window; with the suite's `AI-MCP` flag, the ArtCraft Launcher's
+//! switch decides instead.
 //!
 //! The switch, the control server, its token and the connection file `gridcraft-cli mcp` finds
 //! the window by are the framework's (`craft_automation::agents::AgentSwitch` and `AgentLink`).
@@ -27,14 +29,17 @@ pub fn folders_answer(roots: &AutomationRoots) -> serde_json::Value {
     craft_control::agents::folders_answer(&folders)
 }
 
-/// Saves the agent settings where `gridcraft-cli mcp` reads them; `Err` says why it couldn't.
-pub type SaveFn = Box<dyn Fn(&AgentSettings) -> Result<(), String>>;
+/// Saves the agent settings and the person's own consent (`connect_agents`) where
+/// `gridcraft-cli mcp` reads them; `Err` says why it couldn't.
+pub type SaveFn = Box<dyn Fn(&AgentSettings, bool) -> Result<(), String>>;
 
 /// The agents link of the open window.
 pub struct Agents {
     link: AgentLink,
     switch: AgentSwitch,
     settings: AgentSettings,
+    /// Without the suite's `AI-MCP` flag, the person lets agents use this window (off by default).
+    connect_agents: bool,
     save: SaveFn,
     channel: Option<ControlChannel>,
     /// What agent requests may open and save: nothing until the link runs.
@@ -45,12 +50,14 @@ pub struct Agents {
 impl Agents {
     /// The link for the window, keeping its token and connection file in `settings_dir`, naming
     /// `app` (the version string) in the connection file, following `switch` with the saved
-    /// `settings`; `save` stores the settings when the Agents page changes them.
-    pub fn new(settings_dir: Option<PathBuf>, app: String, switch: AgentSwitch, settings: AgentSettings, save: SaveFn) -> Self {
+    /// `settings` and the person's saved consent `connect_agents`; `save` stores them when the
+    /// Agents page changes them.
+    pub fn new(settings_dir: Option<PathBuf>, app: String, switch: AgentSwitch, settings: AgentSettings, connect_agents: bool, save: SaveFn) -> Self {
         Self {
             link: AgentLink::new(settings_dir, app),
             switch,
             settings,
+            connect_agents,
             save,
             channel: None,
             roots: AutomationRoots::none(),
@@ -109,16 +116,28 @@ impl Agents {
         self.switch.mcp_flag()
     }
 
-    /// Whether the launcher's switch lets agents use GridCraft now.
+    /// The person's own consent: without the suite's `AI-MCP` flag, agents may use this window.
+    pub fn connect_agents(&self) -> bool {
+        self.connect_agents
+    }
+
+    /// Whether agents may use GridCraft now (`craft_control::agents::agents_allowed`): with the
+    /// suite's `AI-MCP` flag the launcher's switch, without it [`Self::connect_agents`].
     pub fn allowed(&self) -> bool {
-        // GridCraft had no agent consent of its own before the switch.
-        self.switch.allows(false)
+        self.switch.allows(self.connect_agents)
     }
 
     /// Saves `settings` and applies them on the next [`Self::sync`].
     pub fn set(&mut self, settings: AgentSettings) -> Result<(), String> {
-        (self.save)(&settings)?;
+        (self.save)(&settings, self.connect_agents)?;
         self.settings = settings;
+        Ok(())
+    }
+
+    /// Saves the person's own consent and applies it on the next [`Self::sync`].
+    pub fn set_connect_agents(&mut self, on: bool) -> Result<(), String> {
+        (self.save)(&self.settings, on)?;
+        self.connect_agents = on;
         Ok(())
     }
 

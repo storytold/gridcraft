@@ -1278,7 +1278,8 @@ mod agents_support {
             "GridCraft test".into(),
             AgentSwitch::fixed(true, launcher),
             settings,
-            Box::new(|_| Ok(())),
+            false,
+            Box::new(|_, _| Ok(())),
         )
         .with_default_folder(None)
     }
@@ -1328,6 +1329,71 @@ mod agents {
         assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(port));
         app.agents = None;
         assert!(read_connection(&dir).unwrap().is_none(), "closing the link removes its connection file");
+    }
+
+    /// Without the suite's AI-MCP flag, File › Options › Agents › Let AI agents use this window
+    /// (`options.agents` `connectAgents`) starts the same agent link the launcher's switch does,
+    /// published where `gridcraft-cli mcp` finds it, and turning it off stops it.
+    #[test]
+    fn without_the_flag_the_persons_consent_runs_the_agents_link() {
+        let dir = temp("consent");
+        let mut app = test_app();
+        let settings = craft_control::agents::AgentSettings::default();
+        let switch = craft_control::agents::AgentSwitch::fixed(false, true);
+        app.agents = Some(
+            crate::agents::Agents::new(Some(dir.clone()), "GridCraft test".into(), switch, settings, false, Box::new(|_, _| Ok(())))
+                .with_default_folder(None),
+        );
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        assert!(read_connection(&dir).unwrap().is_none(), "not let in: the launcher's list means nothing without the flag");
+
+        app.run("options.agents", serde_json::json!({"connectAgents": true})).unwrap();
+        poll_agents(&mut app, &ctx);
+        let port = app.agents.as_ref().unwrap().status().port.expect("let in: agents can connect");
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(port));
+
+        app.run("options.agents", serde_json::json!({"connectAgents": false})).unwrap();
+        poll_agents(&mut app, &ctx);
+        assert!(read_connection(&dir).unwrap().is_none(), "off again: the connection file goes");
+    }
+
+    /// An agent can't grant or keep its own permission: over the agent link, `options.agents`
+    /// changing the person's consent, Allow Agent Control or the Control Port is refused, and
+    /// nothing is saved or changed.
+    #[test]
+    fn agents_cant_change_their_own_consent() {
+        let dir = temp("own-consent");
+        let mut app = test_app();
+        let saves = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = saves.clone();
+        let switch = craft_control::agents::AgentSwitch::fixed(false, false);
+        let settings = craft_control::agents::AgentSettings::default();
+        let save: crate::agents::SaveFn = Box::new(move |_, _| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        app.agents = Some(
+            crate::agents::Agents::new(Some(dir.clone()), "GridCraft test".into(), switch, settings.clone(), true, save).with_default_folder(None),
+        );
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![
+                ("engine.execute", json!({"command": "options.agents", "params": {"connectAgents": false}})),
+                ("engine.execute", json!({"command": "options.agents", "params": {"connectAgents": true, "allowAgentControl": true}})),
+                ("engine.execute", json!({"command": "options.agents", "params": {"controlPort": 4242}})),
+            ],
+        );
+        for reply in &replies {
+            assert!(reply.as_ref().is_err_and(|e| e.contains("can't change")), "{reply:?}");
+        }
+        let agents = app.agents.as_ref().unwrap();
+        assert!(agents.connect_agents() && *agents.settings() == settings, "the person's choice stays as it was");
+        assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was saved");
     }
 
     #[test]
@@ -1493,10 +1559,16 @@ mod launch_control {
         folders.write = Some(folder.clone());
         let mut app = test_app();
         // The switch is off: `--control` doesn't depend on it.
-        let agents =
-            crate::agents::Agents::new(None, "GridCraft test".into(), AgentSwitch::fixed(true, false), Default::default(), Box::new(|_| Ok(())))
-                .with_default_folder(None)
-                .launched_with_control(server, requests, Some(folders));
+        let agents = crate::agents::Agents::new(
+            None,
+            "GridCraft test".into(),
+            AgentSwitch::fixed(true, false),
+            Default::default(),
+            false,
+            Box::new(|_, _| Ok(())),
+        )
+        .with_default_folder(None)
+        .launched_with_control(server, requests, Some(folders));
         assert!(agents.status().launch_flags);
         app.agents = Some(agents);
         let ctx = egui::Context::default();

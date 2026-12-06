@@ -52,9 +52,9 @@ const USAGE: &str = "usage:
   gridcraft-cli functions [--json] [--search X] [--category C]
   gridcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--in FILE | --sample NAME]
                     [--automation-read-root DIR] [--automation-write-root DIR]
-                     the open GridCraft window while AI agents may use it (ArtCraft Launcher ›
-                     Settings › AI agents), otherwise a session without a window; --headless,
-                     --in and --sample always use one
+                     the open GridCraft window while AI agents may use it (File › Options ›
+                     Agents › Let AI agents use this window), otherwise a session without a
+                     window; --headless, --in and --sample always use one
   gridcraft-cli send <port> <method> [json]
   gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
                      whether this system confines programs (no program: a confined self-test)
@@ -564,7 +564,7 @@ fn functions(args: &[String]) -> Result<(), String> {
 }
 
 /// The stderr line `mcp --connect` prints: the flag works for one more release.
-const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and will be removed in a later release; plain `gridcraft-cli mcp` finds the open GridCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
+const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and will be removed in a later release; plain `gridcraft-cli mcp` finds the open GridCraft window while File › Options › Agents › Let AI agents use this window is on";
 
 /// Validate MCP arguments without opening files, connecting or starting a server.
 fn mcp_args(args: &[String]) -> Result<Args, String> {
