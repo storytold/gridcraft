@@ -236,6 +236,18 @@ pub(super) fn update(s: &mut Session, p: &Json, f: impl FnOnce(&mut PivotTable, 
     })
 }
 
+/// PivotTable Analyze › Show › Field List: shows or hides the PivotTable Fields pane, `on` or a
+/// toggle, and lists the fields of the PivotTable at the active cell (or `pivot`) when there is one.
+pub(super) fn field_list(s: &mut Session, p: &Json) -> Result<Json> {
+    let on = bool_param(p, "on").unwrap_or(s.field_list_hidden);
+    s.field_list_hidden = !on;
+    let mut out = fields(s, p).unwrap_or_else(|_| json!({}));
+    if let Some(m) = out.as_object_mut() {
+        m.insert("on".into(), json!(on));
+    }
+    Ok(out)
+}
+
 pub(super) fn fields(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, pi) = find_pivot(s, p)?;
     let d = s.doc()?;

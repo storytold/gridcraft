@@ -1065,6 +1065,7 @@ struct Saved {
     windows: (Vec<crate::WindowState>, Option<u64>, u64, u64),
     draw: (String, String, f32),
     comments_pane: bool,
+    field_list_hidden: bool,
     show_all_notes: bool,
 }
 
@@ -1093,6 +1094,7 @@ impl Saved {
             windows: (s.windows.clone(), s.active_window, s.next_window, s.activation),
             draw: (s.draw_tool.clone(), s.draw_color.clone(), s.draw_width),
             comments_pane: s.comments_pane,
+            field_list_hidden: s.field_list_hidden,
             show_all_notes: s.show_all_notes,
         };
         s.journal_paused = s.journal_paused.saturating_add(1);
@@ -1127,6 +1129,7 @@ impl Saved {
         (s.windows, s.active_window, s.next_window, s.activation) = self.windows;
         (s.draw_tool, s.draw_color, s.draw_width) = self.draw;
         s.comments_pane = self.comments_pane;
+        s.field_list_hidden = self.field_list_hidden;
         s.show_all_notes = self.show_all_notes;
     }
 }
