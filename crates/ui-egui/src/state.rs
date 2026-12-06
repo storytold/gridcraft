@@ -35,6 +35,9 @@ pub(crate) struct AfterSave {
     pub close: bool,
     /// Then go on quitting.
     pub quit: bool,
+    /// Turn AutoSave on once the workbook has an .xlsx file (the AutoSave switch asked where to
+    /// save it).
+    pub autosave: bool,
 }
 
 /// A save that waits for the answer to what it would lose: all the question is about, so

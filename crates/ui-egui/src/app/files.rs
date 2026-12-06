@@ -1,4 +1,5 @@
-use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
+use super::{AfterSave, Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
+use crate::grid::AutosaveBatch;
 
 impl SheetApp {
     pub fn open_path(&mut self, path: &str) {
@@ -111,9 +112,10 @@ impl SheetApp {
     /// AutoSave: save workbooks that have an .xlsx file in batches of changes rather than after
     /// each one. A batch is saved once [`AUTOSAVE_EDITS`] changes have piled up since the last
     /// save, or [`AUTOSAVE_DELAY_MS`] after its first change, whichever comes first, so a burst of
-    /// edits is saved soon and a single edit is not left unsaved for long. This decision lives in
-    /// `logic` so a hidden or logic-only frame still saves; the batch is forgotten once saved, so
-    /// a forced hidden UI pass does not save the same change twice.
+    /// edits is saved soon and a single edit is not left unsaved for long. Every open workbook is
+    /// saved at its own deadline, also one that isn't in front. This decision lives in `logic` so
+    /// a hidden or logic-only frame still saves; the batch is forgotten once saved, so a forced
+    /// hidden UI pass does not save the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
         // A workbook saved since an agent changed it is the person's again.
         #[cfg(not(target_arch = "wasm32"))]
@@ -121,38 +123,85 @@ impl SheetApp {
             let session = &self.session;
             self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
         }
-        let active = self.session.active().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx)).map(|d| (d.uid, d.revision));
-        let Some((uid, revision)) = active.filter(|_| self.ui.autosave) else {
-            self.end_autosave_hold();
-            self.grid.autosave_batch = None;
-            return;
-        };
-        let now = crate::monotonic_ms();
-        // A batch starts at the first unsaved change seen: that change is already in `revision`.
-        let batch = match self.grid.autosave_batch {
-            Some(b) if b.doc == uid => b,
-            _ => crate::grid::AutosaveBatch { doc: uid, base_revision: revision.saturating_sub(1), since: now },
-        };
-        self.grid.autosave_batch = Some(batch);
-        let changes = revision.saturating_sub(batch.base_revision);
-        let waited = now - batch.since;
-        let due = changes >= AUTOSAVE_EDITS || waited >= AUTOSAVE_DELAY_MS;
-        // A cell or text box still being edited is saved with the next batch, once it is committed.
-        if due && self.editor.is_none() && self.text_box_editor.is_none() {
-            self.grid.last_autosave = now;
-            // AutoSave never drops something on its own: it waits for a Save, which asks.
-            if self.hold_autosave_for_losses() {
-                return;
-            }
-            self.grid.autosave_batch = None;
-            if let Err(e) = self.autosave_save() {
-                self.autosave_failed(&e);
-            }
+        let pending: Vec<(u64, u64)> = if self.ui.autosave {
+            self.session.documents().iter().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx)).map(|d| (d.uid, d.revision)).collect()
         } else {
-            // Keep checking even when no input arrives while the window is hidden.
-            let left = (AUTOSAVE_DELAY_MS - waited).max(AUTOSAVE_RECHECK_MS);
-            ctx.request_repaint_after(std::time::Duration::from_millis(left as u64));
+            Vec::new()
+        };
+        // A batch goes once its workbook is saved or closed, or while AutoSave is off.
+        self.autosave_batches.retain(|uid, _| pending.iter().any(|(u, _)| u == uid));
+        if !self.session.active().is_some_and(|d| pending.iter().any(|(u, _)| *u == d.uid)) {
+            self.end_autosave_hold();
         }
+        let now = crate::monotonic_ms();
+        let mut recheck: Option<f64> = None;
+        for (uid, revision) in pending {
+            // A batch starts at the first unsaved change seen: that change is already in `revision`.
+            let batch = *self.autosave_batches.entry(uid).or_insert(AutosaveBatch { base_revision: revision.saturating_sub(1), since: now });
+            let waited = now - batch.since;
+            let due = revision.saturating_sub(batch.base_revision) >= AUTOSAVE_EDITS || waited >= AUTOSAVE_DELAY_MS;
+            // A failed save turns AutoSave off: the other workbooks are not tried.
+            let wait = if !due {
+                Some(AUTOSAVE_DELAY_MS - waited)
+            } else if self.ui.autosave && self.autosave_in_window(uid) {
+                Some(AUTOSAVE_RECHECK_MS)
+            } else {
+                None
+            };
+            if let Some(w) = wait {
+                recheck = Some(recheck.map_or(w, |r| r.min(w)));
+            }
+        }
+        // Keep checking even when no input arrives while the window is hidden.
+        if let Some(left) = recheck {
+            ctx.request_repaint_after(std::time::Duration::from_millis(left.max(AUTOSAVE_RECHECK_MS) as u64));
+        }
+    }
+
+    /// Saves workbook `uid`'s due batch in its window, so a draft, notice or message is that
+    /// window's, then goes back to the window that was current, without bringing either forward.
+    /// Returns whether the batch still waits for a cell or text box being edited there.
+    fn autosave_in_window(&mut self, uid: u64) -> bool {
+        if self.session.active().is_some_and(|d| d.uid == uid) {
+            return self.autosave_active_batch();
+        }
+        let (Some(back), Some(window)) = (self.session.active_window(), self.session.doc_window(uid)) else { return true };
+        self.show_window(window);
+        let waiting = self.autosave_active_batch();
+        self.show_window(back);
+        waiting
+    }
+
+    /// Saves the active workbook's due batch. Returns whether it still waits for a cell or text
+    /// box being edited, which is saved with the next batch once it is committed.
+    fn autosave_active_batch(&mut self) -> bool {
+        if self.editor.is_some() || self.text_box_editor.is_some() {
+            return true;
+        }
+        // AutoSave never drops something on its own: it waits for a Save, which asks. Nor does it
+        // write an agent's change outside the agent's folders: that waits for the person's Save.
+        if self.hold_autosave_for_losses() || self.agent_change_waits_for_save() {
+            return false;
+        }
+        if let Some(uid) = self.session.active().map(|d| d.uid) {
+            self.autosave_batches.remove(&uid);
+        }
+        if let Err(e) = self.autosave_save() {
+            self.autosave_failed(&e);
+        }
+        false
+    }
+
+    /// Whether the active workbook has a change an agent made and its file is outside that
+    /// agent's folders, where AutoSave doesn't write it (see [`Self::autosave_save`]).
+    fn agent_change_waits_for_save(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(d) = self.session.active()
+            && let (Some(roots), Some(path)) = (self.agent_changed.get(&d.uid), d.path.as_deref())
+        {
+            return roots.check(path, gridcraft_engine::file_access::Access::Write).is_err();
+        }
+        false
     }
 
     /// Whether AutoSave holds the active workbook because saving it would drop something whose loss
@@ -204,7 +253,8 @@ impl SheetApp {
     ///
     /// AutoSave saves only a workbook that already has an .xlsx file. Turning it on for one that
     /// has none (a new workbook, or a CSV or other format) first asks where to save it as .xlsx;
-    /// AutoSave turns on only once that save succeeded, and stays off when it is cancelled, so the
+    /// AutoSave turns on only once that save succeeded (also when the save first asks what it
+    /// would lose, and the answer saves it), and stays off when it is cancelled, so the
     /// switch never shows on for a workbook it cannot save. The switch shows
     /// [`Self::autosave_active`], so with the preference on, a workbook without a file shows it
     /// off, and clicking it asks where to save that workbook instead of turning AutoSave off.
@@ -219,8 +269,12 @@ impl SheetApp {
                 self.message = Some(("AutoSave".into(), "AutoSave needs a workbook saved to a file on this computer.".into()));
                 return;
             }
+            self.after_save = Some(AfterSave { autosave: true, ..AfterSave::default() });
             self.open_dialog("saveAs", json!({}));
-            if !self.active_has_xlsx_file() {
+            // A save held to ask what it would lose took the request along: its answer turns
+            // AutoSave on (`save_then`).
+            let asked = self.after_save.take().is_none();
+            if asked || !self.active_has_xlsx_file() {
                 return;
             }
         }
@@ -261,11 +315,15 @@ impl SheetApp {
             return false;
         }
         // Something a save would drop is asked about, as AutoSave's batches wait for it.
-        if !self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) }).is_empty() {
+        if !self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) }).is_empty()
+            || self.agent_change_waits_for_save()
+        {
             return false;
         }
         let saved = self.autosave_save();
-        self.grid.autosave_batch = None;
+        if let Some(uid) = self.session.active().map(|d| d.uid) {
+            self.autosave_batches.remove(&uid);
+        }
         if let Err(e) = saved {
             self.autosave_failed(&e);
             return false;
@@ -275,14 +333,13 @@ impl SheetApp {
 
     /// A batch starts at the first unsaved change, even one made before the next logic tick, so
     /// a burst of changes counts in full (see [`Self::autosave`]). Called after each command with
-    /// the active workbook as it was before it.
+    /// the active workbook as it was before it. A change to a clean workbook always starts a new
+    /// batch: one left from before a Save (in the same burst of commands) counted changes that
+    /// are saved now.
     pub(super) fn note_autosave_change(&mut self, before: Option<(u64, u64, bool)>) {
         let Some((uid, revision, false)) = before else { return };
-        if self.grid.autosave_batch.is_some_and(|b| b.doc == uid) {
-            return;
-        }
         if self.session.active().is_some_and(|d| d.uid == uid && d.is_dirty()) {
-            self.grid.autosave_batch = Some(crate::grid::AutosaveBatch { doc: uid, base_revision: revision, since: crate::monotonic_ms() });
+            self.autosave_batches.insert(uid, AutosaveBatch { base_revision: revision, since: crate::monotonic_ms() });
         }
     }
 
@@ -294,7 +351,7 @@ impl SheetApp {
     }
 
     /// Whether the active workbook has an .xlsx file AutoSave can write to.
-    fn active_has_xlsx_file(&self) -> bool {
+    pub(super) fn active_has_xlsx_file(&self) -> bool {
         self.session.active().is_some_and(|d| d.path.as_deref().is_some_and(is_xlsx))
     }
 }

@@ -1261,6 +1261,13 @@ mod agents_support {
     use super::*;
     use craft_control::agents::{AgentSettings, AgentSwitch, read_connection};
 
+    /// AutoSave's batch waits for more changes or its delay: let the delay pass, so the next
+    /// `logic` saves (or holds) the active workbook's changes.
+    pub(super) fn make_autosave_batch_due(app: &mut SheetApp) {
+        let doc = app.session.active().unwrap().uid;
+        app.autosave_batches.insert(doc, crate::grid::AutosaveBatch { base_revision: 0, since: f64::MIN });
+    }
+
     pub(super) fn temp(label: &str) -> std::path::PathBuf {
         #[allow(clippy::disallowed_methods)] // native-only fixture
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -1398,15 +1405,15 @@ mod agent_autosave {
         let replies =
             agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}}))]);
         assert!(replies[0].is_ok(), "{:?}", replies[0]);
-        // AutoSave's two seconds have passed.
-        app.grid.last_autosave = f64::MIN;
+        // AutoSave's delay has passed.
+        make_autosave_batch_due(&mut app);
         app.logic(&ctx);
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote an agent's change outside the agent folders");
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
         assert!(app.session.active().unwrap().is_dirty());
         // The person's own Save still writes it, and the workbook is theirs again.
         app.run("file.save", json!({})).unwrap();
         assert_ne!(std::fs::read(&outside).unwrap(), saved);
-        app.grid.last_autosave = f64::MIN;
         app.logic(&ctx);
         assert!(app.agent_changed.is_empty());
     }
@@ -1461,9 +1468,10 @@ mod agent_writes {
                 app.synthetic.clear();
                 app.synthetic_pending = false;
             }
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             app.logic(&ctx);
             assert_eq!(std::fs::read(&outside).unwrap(), saved, "pending={pending}: AutoSave wrote the agent's input outside its folders");
+            assert!(app.ui.autosave, "pending={pending}: the agent's change waits, AutoSave stays on");
             assert!(app.session.active().unwrap().is_dirty(), "pending={pending}");
         }
     }
@@ -1561,7 +1569,7 @@ mod agent_input_frames {
         assert!(replies.iter().all(Result::is_ok), "{replies:?}");
         let mut applied = false;
         for _ in 0..40 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
             assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's typed input outside its folders");
             applied |= app.run("cell.get", json!({"cell": "C3"})).is_ok_and(|c| c["input"] == json!("typed by the agent"));
@@ -1573,11 +1581,12 @@ mod agent_input_frames {
         assert!(app.agent_input.is_none(), "the queue emptied and the frames are the person's again");
         // After the queue emptied, AutoSave still keeps the agent's change inside its folders.
         for _ in 0..3 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
         }
         assert_eq!(std::fs::read(&outside).unwrap(), saved);
         assert!(app.session.active().unwrap().is_dirty());
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
     }
 
     /// The agent types into a cell and stops before Enter; the person commits the draft later.
@@ -1615,11 +1624,12 @@ mod agent_input_frames {
         // The person commits the draft (Enter in their own frame).
         assert!(app.commit_edit(1, 0, false, false));
         for _ in 0..3 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
         }
         assert!(app.run("cell.get", json!({"cell": "D4"})).is_ok_and(|c| c["input"] == json!("left open")));
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's draft outside its folders");
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
     }
 
     /// A draft an agent opens directly (`ui.edit.begin` with text, no queued keys) and the person
@@ -1652,11 +1662,12 @@ mod agent_input_frames {
         assert!(app.editor.is_some() && app.agent_input.is_none(), "a direct draft, no queued input");
         assert!(app.commit_edit(1, 0, false, false));
         for _ in 0..3 {
-            app.grid.last_autosave = f64::MIN;
+            make_autosave_batch_due(&mut app);
             frame(&mut app, &ctx);
         }
         assert!(app.run("cell.get", json!({"cell": "D5"})).is_ok_and(|c| c["input"] == json!("opened directly")));
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's direct draft outside its folders");
+        assert!(app.ui.autosave, "the agent's change waits for the person's Save: AutoSave stays on");
     }
 
     /// The person's own draft is saved by AutoSave as before, also when an agent request that
@@ -1713,11 +1724,5 @@ mod agent_input_frames {
         make_autosave_batch_due(&mut app);
         frame(&mut app, &ctx);
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
-    }
-
-    /// AutoSave's batch waits for more changes or its delay: let the delay pass.
-    fn make_autosave_batch_due(app: &mut SheetApp) {
-        let doc = app.session.active().unwrap().uid;
-        app.grid.autosave_batch = Some(crate::grid::AutosaveBatch { doc, base_revision: 0, since: f64::MIN });
     }
 }

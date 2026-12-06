@@ -86,7 +86,7 @@ impl SheetApp {
                     return false;
                 }
                 let request = SaveRequest::Command { id: "file.save".into(), params: json!({}) };
-                self.save_then(request, AfterSave { close: true, quit: quitting }, ctx);
+                self.save_then(request, AfterSave { close: true, quit: quitting, ..AfterSave::default() }, ctx);
             }
         }
         true
@@ -113,9 +113,12 @@ impl SheetApp {
                 }
             }
         }
-        if let Some(after) = self.after_save.take()
-            && after.close
-        {
+        let Some(after) = self.after_save.take() else { return };
+        // A save as JSON, a failed one or one that asks again leaves AutoSave off.
+        if after.autosave && self.active_has_xlsx_file() {
+            self.ui.autosave = true;
+        }
+        if after.close {
             self.close_if_saved(after.quit, ctx);
         }
     }

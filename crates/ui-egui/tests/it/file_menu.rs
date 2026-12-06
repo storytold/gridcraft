@@ -551,7 +551,7 @@ fn closing_with_autosave_reports_a_failed_save() {
 /// saves (or holds) the changes waiting.
 fn make_autosave_due(h: &mut egui_kittest::Harness<'_, SheetApp>) {
     let Some(doc) = h.state().session.active().filter(|d| d.is_dirty()).map(|d| d.uid) else { return };
-    h.state_mut().grid.autosave_batch = Some(gridcraft_ui_egui::grid::AutosaveBatch { doc, base_revision: 0, since: f64::MIN });
+    h.state_mut().autosave_batches.insert(doc, gridcraft_ui_egui::grid::AutosaveBatch { base_revision: 0, since: f64::MIN });
 }
 
 /// Book1 has a cell being typed when File › New runs (the macOS menu runs the command directly).

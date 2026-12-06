@@ -89,6 +89,7 @@ impl SheetApp {
             cut_text: None,
             accepted_losses: Default::default(),
             held_losses: Default::default(),
+            autosave_batches: Default::default(),
             after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
@@ -557,18 +558,23 @@ mod lifecycle_tests {
         app.ui.autosave = true;
         app.session.active_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
         // The change has waited out the AutoSave delay.
-        let d = app.session.active().unwrap();
-        app.grid.autosave_batch =
-            Some(crate::grid::AutosaveBatch { doc: d.uid, base_revision: d.revision - 1, since: monotonic_ms() - files::AUTOSAVE_DELAY_MS - 1.0 });
+        make_autosave_due(&mut app);
 
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         assert!(path.exists(), "a hidden logic-only tick saves a dirty workbook with a file");
         assert!(!app.session.active().unwrap().is_dirty(), "the save clears the dirty state");
-        let saved_at = app.grid.last_autosave;
+        std::fs::remove_file(&path).unwrap();
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
-        assert_eq!(app.grid.last_autosave, saved_at, "the same change is not saved a second time");
+        assert!(!path.exists(), "the same change is not saved a second time");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Lets the active workbook's AutoSave batch wait out the delay, so the next tick saves it.
+    fn make_autosave_due(app: &mut SheetApp) {
+        let d = app.session.active().unwrap();
+        let batch = crate::grid::AutosaveBatch { base_revision: d.revision - 1, since: monotonic_ms() - files::AUTOSAVE_DELAY_MS - 1.0 };
+        app.autosave_batches.insert(d.uid, batch);
     }
 
     /// A test app whose workbook has an .xlsx file in a fresh folder, with AutoSave on.
@@ -593,7 +599,7 @@ mod lifecycle_tests {
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         assert!(!path.exists(), "a single fresh change is not saved yet");
         assert!(app.session.active().unwrap().is_dirty());
-        assert!(app.grid.autosave_batch.is_some(), "the change waits in a batch");
+        assert!(app.autosave_batches.contains_key(&app.session.active().unwrap().uid), "the change waits in a batch");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -624,9 +630,7 @@ mod lifecycle_tests {
         app.run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
         let waiting = app.autosave_status();
         assert_ne!(waiting, clean, "unsaved changes read differently from a saved file");
-        let d = app.session.active().unwrap();
-        app.grid.autosave_batch =
-            Some(crate::grid::AutosaveBatch { doc: d.uid, base_revision: d.revision - 1, since: monotonic_ms() - files::AUTOSAVE_DELAY_MS - 1.0 });
+        make_autosave_due(&mut app);
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         assert_eq!(app.autosave_status(), clean, "once AutoSave has saved, it reads as saved again");
 
@@ -681,6 +685,106 @@ mod lifecycle_tests {
         assert!(fresh.autosave_active(), "and then AutoSave is on for it");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// Turning AutoSave on for a workbook without a file goes on through the question its Save As
+    /// asks about what the .xlsx file can't keep: Save Anyway saves it and turns AutoSave on;
+    /// cancelling, or saving as a GridCraft workbook (.json) instead, leaves it off.
+    fn turning_autosave_on_goes_on_through_the_save_loss_question() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-autosave-loss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let asking = |name: &str| {
+            let mut app = app();
+            app.run("pageLayout.pageSetup", serde_json::json!({"excluded": true})).unwrap();
+            let to = dir.join(name).to_string_lossy().into_owned();
+            app.services.pick_save = Some(Box::new(move |_| Some(to.clone())));
+            app.toggle_autosave();
+            assert!(!app.ui.autosave, "nothing is saved yet: the save asks first");
+            assert!(app.after_save.is_none(), "the question took the request along");
+            let pending = app.dialog.as_ref().and_then(|d| d.pending_save()).unwrap();
+            (app, pending)
+        };
+
+        let (mut anyway, pending) = asking("anyway");
+        assert!(anyway.answer_save_loss(SaveLossAnswer::Anyway, pending, &egui::Context::default()));
+        assert!(dir.join("anyway.xlsx").exists(), "Save Anyway saves the workbook as .xlsx");
+        assert!(anyway.ui.autosave, "and AutoSave turns on once it has that file");
+
+        let (mut cancelled, pending) = asking("cancelled");
+        assert!(cancelled.answer_save_loss(SaveLossAnswer::Cancel, pending, &egui::Context::default()));
+        assert!(!cancelled.ui.autosave, "a cancelled question leaves AutoSave off");
+
+        let (mut json, pending) = asking("json");
+        assert!(json.answer_save_loss(SaveLossAnswer::Json, pending, &egui::Context::default()));
+        assert!(dir.join("json.json").exists(), "the workbook is saved as .json");
+        assert!(!json.ui.autosave, "AutoSave stays off: it saves only to an .xlsx file");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// A Save in the middle of a burst of changes ends their batch: a single change after it starts
+    /// a new one and waits, rather than being counted with the changes already saved.
+    fn a_manual_save_starts_a_new_autosave_batch() {
+        let ctx = egui::Context::default();
+        let (mut app, path) = autosaving_app("manual");
+        for row in 1..files::AUTOSAVE_EDITS {
+            app.run("cell.set", serde_json::json!({"cell": format!("A{row}"), "input": "1"})).unwrap();
+        }
+        app.run("file.save", serde_json::json!({})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "B1", "input": "after"})).unwrap();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "one change after the Save waits for its own batch");
+        assert!(app.session.active().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    /// A second window on a workbook keeps its AutoSave batch: changes made in either window count
+    /// toward the same batch.
+    fn autosave_counts_changes_in_every_window_of_a_workbook() {
+        let ctx = egui::Context::default();
+        let (mut app, path) = autosaving_app("windows");
+        let half = files::AUTOSAVE_EDITS / 2;
+        for row in 1..=files::AUTOSAVE_EDITS {
+            if row == half + 1 {
+                app.run("view.newWindow", serde_json::json!({})).unwrap();
+                let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+            }
+            app.run("cell.set", serde_json::json!({"cell": format!("A{row}"), "input": "1"})).unwrap();
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        }
+        assert!(path.exists(), "the changes made in both windows make one batch, saved in full");
+        assert!(!app.session.active().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    /// A workbook left for another one is still saved once its batch is due, and the workbook in
+    /// front stays in front.
+    fn autosave_saves_a_workbook_that_is_not_in_front() {
+        let ctx = egui::Context::default();
+        let (mut app, path) = autosaving_app("behind");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+        let first = app.session.active().unwrap().uid;
+        app.run("file.new", serde_json::json!({})).unwrap();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let (front, window) = (app.session.active().unwrap().uid, app.session.active_window());
+        assert_ne!(front, first, "a new workbook is in front");
+        assert!(!path.exists(), "the first workbook's single change still waits");
+
+        let revision = app.session.documents().iter().find(|d| d.uid == first).unwrap().revision;
+        let batch = crate::grid::AutosaveBatch { base_revision: revision - 1, since: monotonic_ms() - files::AUTOSAVE_DELAY_MS - 1.0 };
+        app.autosave_batches.insert(first, batch);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(path.exists(), "the workbook behind is saved at its deadline");
+        assert!(app.session.documents().iter().any(|d| d.uid == first && !d.is_dirty()));
+        assert_eq!(app.session.active().map(|d| d.uid), Some(front), "the workbook in front stays in front");
+        assert_eq!(app.session.active_window(), window);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
