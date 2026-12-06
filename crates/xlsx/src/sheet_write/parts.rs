@@ -420,16 +420,26 @@ pub(super) fn comments_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>) 
     for (cell, c) in &sheet.comments {
         let a = author_of(cell, c);
         let aid = authors.iter().position(|x| *x == a).unwrap_or(0);
-        let mut text = c.text.clone();
-        // Threaded replies are kept as text lines.
-        for (who, reply) in &c.replies {
-            let _ = write!(text, "\n{who}: {reply}");
-        }
         let link = match ids.get(cell).and_then(|v| v.first()) {
             Some(id) => format!(" shapeId=\"0\" xr:uid=\"{id}\""),
             None => String::new(),
         };
-        let _ = write!(s, "<comment ref=\"{}\" authorId=\"{aid}\"{link}><text><r>{}</r></text></comment>", cell.a1(), crate::xml::t_el(&text));
+        let _ = write!(s, "<comment ref=\"{}\" authorId=\"{aid}\"{link}>", cell.a1());
+        if let Some(preserved) = &c.preserved_note_text
+            && !c.threaded
+            && c.replies.is_empty()
+            && preserved.author == c.author
+            && preserved.text == c.text
+        {
+            s.push_str(&preserved.xml);
+        } else {
+            let mut text = c.text.clone();
+            for (who, reply) in &c.replies {
+                let _ = write!(text, "\n{who}: {reply}");
+            }
+            let _ = write!(s, "<text><r>{}</r></text>", crate::xml::t_el(&text));
+        }
+        s.push_str("</comment>");
     }
     s.push_str("</commentList></comments>");
     s
