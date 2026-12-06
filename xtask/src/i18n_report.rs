@@ -193,7 +193,9 @@ fn message_catalog_chain<'a>(code: &str, catalogs: &'a [(String, I18n, craft_i18
 }
 
 fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str, include_messages: bool, diagnostics: &BTreeSet<String>) -> bool {
-    external_translation_exists_with_chain(i18n, language, key, include_messages, diagnostics, &[])
+    let code = i18n.code(language).to_owned();
+    let message_chain = [(code.as_str(), i18n, language)];
+    external_translation_exists_with_chain(i18n, language, key, include_messages, diagnostics, &message_chain)
 }
 
 #[cfg(test)]
@@ -225,24 +227,6 @@ fn external_translation_exists_with_chain(
                 | "grouped shapes are not supported and were skipped"
                 | "an embedded object (diagram, OLE…) was skipped"
         );
-    if key == "missing `area` (rows|columns|values|filters)" {
-        return message_chain
-            .iter()
-            .find_map(|(_, catalog, locale)| {
-                if let Some(translation) = catalog.get(*locale, "", key) {
-                    Some(translation != key)
-                } else {
-                    catalog.message_exact(*locale, key).map(|translation| translation != key)
-                }
-            })
-            .unwrap_or_else(|| {
-                if let Some(translation) = i18n.get(language, "", key) {
-                    translation != key
-                } else {
-                    i18n.message_exact(language, key).is_some_and(|translation| translation != key)
-                }
-            });
-    }
     if uses_message_lookup && diagnostics.contains(key) {
         return diagnostic_translation_exists(message_chain, key, diagnostics);
     }
@@ -255,6 +239,7 @@ fn external_translation_exists_with_chain(
 fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key: &str, templates: &BTreeSet<String>) -> bool {
     let dynamic_template = templates.contains(key) && key.contains('{') && !equation_message_keys().contains(key);
     let equation_template = equation_template_keys().contains(key);
+    let message = if equation_template { fill_template_with_sample(key) } else { key.to_owned() };
     for (code, i18n, language) in chain {
         if !dynamic_template && let Some(exact) = i18n.get(*language, "", key) {
             return exact != key;
@@ -263,11 +248,11 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
             return exact != key;
         }
         let template_match = Cell::new(false);
-        let translated = i18n.message_with(*language, key, &|_, _, value| {
+        let translated = i18n.message_with(*language, &message, &|_, _, value| {
             template_match.set(true);
             chain.iter().find_map(|(_, catalog, locale)| catalog.get(*locale, "", value).map(str::to_owned)).or_else(|| Some(value.to_owned()))
         });
-        if translated != key {
+        if translated != message {
             return true;
         }
         if template_match.get() || (!equation_template && known_template_matches(i18n, *language, code, templates, key)) {
@@ -278,6 +263,26 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
         return chain.iter().find_map(|(_, i18n, language)| i18n.get(*language, "", key).map(|translation| translation != key)).unwrap_or(false);
     }
     false
+}
+
+fn fill_template_with_sample(template: &str) -> String {
+    let mut filled = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        filled.push_str(before);
+        match after.split_once('}').filter(|(name, _)| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')) {
+            Some((_, tail)) => {
+                filled.push_str("sample");
+                rest = tail;
+            }
+            None => {
+                filled.push('{');
+                rest = after;
+            }
+        }
+    }
+    filled.push_str(rest);
+    filled
 }
 
 fn known_template_matches(i18n: &I18n, language: craft_i18n::Lang, code: &str, templates: &BTreeSet<String>, key: &str) -> bool {
@@ -310,6 +315,7 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.extend(equation_message_keys().iter().cloned());
     keys.insert("unexpected end of formula".to_owned());
     keys.insert("Select a chart first.".to_owned());
+    keys.insert("missing `area` (rows|columns|values|filters)".to_owned());
     keys
 }
 
@@ -767,6 +773,22 @@ pub(super) const INTERFACE: &[&str] = &[
     }
 
     #[test]
+    fn equation_template_coverage_requires_a_runtime_shaped_message() {
+        let template = "Undefined control sequence: {name}";
+        static LITERAL: &craft_i18n::Embedded = &[("fr", "", "@msg\tUndefined control sequence: {{name}}\tSéquence inconnue : {{name}}\n")];
+        let (i18n, problems) = I18n::new(LITERAL, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(!external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+
+        static MESSAGE: &craft_i18n::Embedded = &[("fr", "", "@msg\tUndefined control sequence: {name}\tSéquence inconnue : {name}\n")];
+        let (i18n, problems) = I18n::new(MESSAGE, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+    }
+
+    #[test]
     fn quoted_equation_identity_template_does_not_shadow_parent_translation() {
         static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tInvalid color: '{color}'\tInvalid color: '{color}'\n")];
         static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tInvalid color: '{color}'\tCor inválida: '{color}'\n")];
@@ -833,6 +855,38 @@ pub(super) const INTERFACE: &[&str] = &[
         let regional_locale = regional_plain.from_code("pt-br").unwrap();
         let chain = [("pt-br", &regional_plain, regional_locale), ("pt", &parent_message, parent_message.from_code("pt").unwrap())];
         assert!(!external_translation_exists_with_chain(&regional_plain, regional_locale, key, true, &diagnostic_template_keys(), &chain));
+    }
+
+    #[test]
+    fn regional_pivot_message_template_precedes_parent_identity_row() {
+        let key = "missing `area` (rows|columns|values|filters)";
+        static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tmissing {parameter}\tFalta {parameter}\n")];
+        static PARENT: &craft_i18n::Embedded =
+            &[("pt", "", "@msg\tmissing `area` (rows|columns|values|filters)\tmissing `area` (rows|columns|values|filters)\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let regional_locale = regional.from_code("pt-br").unwrap();
+        let chain = [("pt-br", &regional, regional_locale), ("pt", &parent, parent.from_code("pt").unwrap())];
+
+        assert!(external_translation_exists_with_chain(&regional, regional_locale, key, true, &diagnostic_template_keys(), &chain));
+    }
+
+    #[test]
+    fn regional_identity_pivot_message_blocks_parent_template_fallback() {
+        let key = "missing `area` (rows|columns|values|filters)";
+        static REGIONAL: &craft_i18n::Embedded =
+            &[("pt-br", "", "@msg\tmissing `area` (rows|columns|values|filters)\tmissing `area` (rows|columns|values|filters)\n")];
+        static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tmissing {parameter}\tFalta {parameter}\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let regional_locale = regional.from_code("pt-br").unwrap();
+        let chain = [("pt-br", &regional, regional_locale), ("pt", &parent, parent.from_code("pt").unwrap())];
+
+        assert!(!external_translation_exists_with_chain(&regional, regional_locale, key, true, &diagnostic_template_keys(), &chain));
     }
 
     #[test]
