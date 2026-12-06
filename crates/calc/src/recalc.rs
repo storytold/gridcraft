@@ -157,7 +157,7 @@ impl ExternalReferenceTraversal<'_> {
         };
         let scope = definition.scope;
         let resolution_sheet = scope.unwrap_or(sheet);
-        let key = (scope, resolution_sheet, gridcraft_formula::fold_name(bare));
+        let key = (scope, resolution_sheet, definition.name.to_ascii_lowercase());
         if self.seen.insert(key) {
             self.name_signature.push((scope, resolution_sheet, gridcraft_formula::fold_name(bare), Some(definition.formula.clone())));
             self.pending.push((resolution_sheet, definition.formula.clone()));
