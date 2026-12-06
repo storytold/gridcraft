@@ -4,6 +4,255 @@ use super::{
     target_sheet,
 };
 
+/// The most cells one tiled paste may write (tiles × block): the bound the fill commands put on
+/// their writes, which repeat a block the same way.
+pub(crate) const MAX_TILED_PASTE_CELLS: u64 = crate::fill::MAX_FILL_CELLS;
+
+/// How many times a block `len` long fits exactly into `span`; `None` when it doesn't.
+fn repeats(span: u32, len: u32) -> Option<u32> {
+    (span.checked_rem(len)? == 0).then(|| span.checked_div(len)).flatten()
+}
+
+/// Refuses a tiled paste that would change more than [`MAX_TILED_PASTE_CELLS`] cells: the
+/// `per_tile` cells each tile changes (every cell it writes and every cell its merged areas cover,
+/// a cell that is both counted once), plus the `cleared` cells the destination already holds,
+/// which a blank source cell clears or reformats. One bound for all of them, so written and merged
+/// cells can't each take the whole bound. A paste that takes the block once is the copy's own size
+/// and is not limited here.
+fn check_tiled_size(tiles_r: u32, tiles_c: u32, per_tile: u64, cleared: u64) -> Result<()> {
+    if u64::from(tiles_r).saturating_mul(u64::from(tiles_c)) <= 1 {
+        return Ok(());
+    }
+    let changed = u64::from(tiles_r).checked_mul(u64::from(tiles_c)).and_then(|n| n.checked_mul(per_tile)).and_then(|n| n.checked_add(cleared));
+    match changed {
+        Some(n) if n <= MAX_TILED_PASTE_CELLS => Ok(()),
+        _ => Err(EngineError::Other(format!(
+            "The paste is too large: repeating the copied cells over this selection would change more than {MAX_TILED_PASTE_CELLS} cells, so nothing was pasted. Select a smaller area."
+        ))),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Destination cells the tile loop of [`paste_special`] visited on this thread: tests count
+    /// the work a tiled paste does instead of timing it.
+    pub(super) static VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Ranges sorted by start row, then start column, answering "does any range
+/// here intersect this one?" without scanning every candidate.
+///
+/// Rows first: the ranges are grouped by start row, and a tree holding each
+/// group's largest end row finds the groups that start at or above the query's
+/// last row and reach down to its first, skipping every other group. One tall
+/// range therefore costs its own group only; a single window as tall as the
+/// tallest range made every query walk every earlier start row.
+///
+/// Then columns: a wide tiled paste puts thousands of ranges on a single row.
+/// Within a start-row group a binary search drops the ones starting past the
+/// query's last column, and the group's running maximum end column stops the
+/// backward scan once no earlier candidate can reach the query's first column.
+pub(super) struct RangeIndex {
+    sorted: Vec<RangeRef>,
+    /// Per entry, the largest end column among its start-row group up to and
+    /// including it.
+    end_col_prefix_max: Vec<u32>,
+    /// The start-row groups in order: the start row and the entries
+    /// `sorted[first..end]`.
+    groups: Vec<(u32, usize, usize)>,
+    /// The largest end row of each group, as a binary max-tree whose leaves
+    /// start at `leaves` (node `n` covers nodes `2n` and `2n + 1`; unused leaves
+    /// hold 0 and lie past every group, so the search never reaches them).
+    end_row_tree: Vec<u32>,
+    leaves: usize,
+}
+
+impl RangeIndex {
+    pub(super) fn new(mut ranges: Vec<RangeRef>) -> Self {
+        ranges.sort_by_key(|r| (r.start.row, r.start.col));
+        let mut end_col_prefix_max: Vec<u32> = Vec::with_capacity(ranges.len());
+        let mut groups: Vec<(u32, usize, usize)> = Vec::new();
+        let mut group_end_rows: Vec<u32> = Vec::new();
+        for (i, r) in ranges.iter().enumerate() {
+            match (groups.last_mut(), group_end_rows.last_mut(), end_col_prefix_max.last().copied()) {
+                (Some(group), Some(end_row), Some(prev)) if group.0 == r.start.row => {
+                    group.2 = i + 1;
+                    *end_row = (*end_row).max(r.end.row);
+                    end_col_prefix_max.push(prev.max(r.end.col));
+                }
+                _ => {
+                    groups.push((r.start.row, i, i + 1));
+                    group_end_rows.push(r.end.row);
+                    end_col_prefix_max.push(r.end.col);
+                }
+            }
+        }
+        let leaves = groups.len().next_power_of_two();
+        let mut end_row_tree = vec![0; leaves.saturating_mul(2)];
+        for (slot, end_row) in end_row_tree.iter_mut().skip(leaves).zip(&group_end_rows) {
+            *slot = *end_row;
+        }
+        for node in (1..leaves).rev() {
+            let reach = end_row_tree.get(2 * node).copied().unwrap_or(0).max(end_row_tree.get(2 * node + 1).copied().unwrap_or(0));
+            if let Some(slot) = end_row_tree.get_mut(node) {
+                *slot = reach;
+            }
+        }
+        RangeIndex { sorted: ranges, end_col_prefix_max, groups, end_row_tree, leaves }
+    }
+
+    fn any_intersects(&self, q: &RangeRef) -> bool {
+        self.search(q).0
+    }
+
+    /// Whether any range intersects `q`, and how many start-row groups the
+    /// search examined (the work the row tree is there to keep small).
+    pub(super) fn search(&self, q: &RangeRef) -> (bool, usize) {
+        let mut visited = 0;
+        // Groups starting below the query's last row cannot reach it.
+        let hi = self.groups.partition_point(|g| g.0 <= q.end.row);
+        if hi == 0 {
+            return (false, visited);
+        }
+        // Walk the tree, leftmost first, into the subtrees holding a group that
+        // reaches the query's first row. The stack holds at most one pending
+        // right sibling per level of the tree.
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(usize::BITS as usize + 1);
+        stack.push((1, 0, self.leaves));
+        while let Some((node, first, end)) = stack.pop() {
+            if first >= hi || self.end_row_tree.get(node).is_none_or(|&reach| reach < q.start.row) {
+                continue;
+            }
+            if end - first > 1 {
+                let mid = first + (end - first) / 2;
+                stack.push((2 * node + 1, mid, end));
+                stack.push((2 * node, first, mid));
+                continue;
+            }
+            let Some(&(_, group_start, group_end)) = self.groups.get(first) else { continue };
+            visited += 1;
+            let Some(group) = self.sorted.get(group_start..group_end) else { continue };
+            let col_hi = group_start + group.partition_point(|m| m.start.col <= q.end.col);
+            let mut i = col_hi;
+            while i > group_start {
+                i -= 1;
+                if self.end_col_prefix_max.get(i).is_none_or(|&reach| reach < q.start.col) {
+                    break;
+                }
+                if self.sorted.get(i).is_some_and(|m| m.intersects(q)) {
+                    return (true, visited);
+                }
+            }
+        }
+        (false, visited)
+    }
+}
+
+/// Copy the block's merged areas to every tile of a tiled paste, at the same pitch as
+/// the cell writes. A paste that takes the block once is a single tile at the anchor
+/// itself. The source merges are collected once and the destination merges they
+/// displace are dropped in one pass: rescanning the destination list for every tile
+/// made a tall tiled paste unresponsive.
+#[allow(clippy::too_many_arguments)]
+fn copy_merges_tiled(
+    cx: &mut crate::cmd::Ctx,
+    dest_sheet: usize,
+    src_sheet: &gridcraft_model::Sheet,
+    src: RangeRef,
+    at: CellRef,
+    what: What,
+    transpose: bool,
+    tiles_r: u32,
+    tiles_c: u32,
+    pitch_h: u32,
+    pitch_w: u32,
+    skip_rows: &std::collections::BTreeSet<u32>,
+) -> Result<()> {
+    if !matches!(what, What::All | What::Formats) || transpose {
+        return Ok(());
+    }
+    let src_merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|merge| src.contains_range(merge)).copied().collect();
+    if src_merges.is_empty() {
+        return Ok(());
+    }
+    // A table can't hold merged cells (Excel removes the table on open), so a merge a
+    // tile would land inside one is not copied; the cells are pasted there unmerged.
+    let tables = RangeIndex::new(cx.wb.sheet(dest_sheet).map(|sh| sh.tables.iter().map(|t| t.range).collect()).unwrap_or_default());
+    let mut moved: Vec<RangeRef> = Vec::new();
+    for tr in 0..tiles_r {
+        for tc in 0..tiles_c {
+            let row = i64::from(tr).saturating_mul(i64::from(pitch_h));
+            let col = i64::from(tc).saturating_mul(i64::from(pitch_w));
+            let Some(anchor) = at.offset(row, col) else { continue };
+            if skip_rows.contains(&anchor.row) {
+                continue;
+            }
+            let row_offset = anchor.row as i64 - src.start.row as i64;
+            let col_offset = anchor.col as i64 - src.start.col as i64;
+            for merge in &src_merges {
+                if let (Some(start), Some(end)) = (merge.start.offset(row_offset, col_offset), merge.end.offset(row_offset, col_offset)) {
+                    let placed = RangeRef::new(start, end);
+                    if !tables.any_intersects(&placed) {
+                        moved.push(placed);
+                    }
+                }
+            }
+        }
+    }
+    if moved.is_empty() {
+        return Ok(());
+    }
+    // Tile merges never overlap and each spans at most the block's height, so an
+    // index by start row and column lets a destination merge check only the tiles
+    // that can reach it — a repeat paste over an area already holding a tile's
+    // worth of merges stays near-linear instead of existing × moved, on tall and
+    // wide pastes alike.
+    let moved_index = RangeIndex::new(moved.clone());
+    // The rows a filter hides are left as they are, so a destination merge that reaches into one
+    // can't be displaced: unmerging it would change the hidden row. Refused inside the edit, so
+    // nothing the paste wrote so far is kept.
+    if !skip_rows.is_empty()
+        && cx
+            .wb
+            .sheet(dest_sheet)
+            .is_some_and(|sh| sh.merges.iter().any(|m| skip_rows.range(m.start.row..=m.end.row).next().is_some() && moved_index.any_intersects(m)))
+    {
+        return Err(EngineError::Other(
+            "The paste would unmerge cells in rows the filter hides, so nothing was pasted. Unmerge them or clear the filter first.".into(),
+        ));
+    }
+    let sheet = cx.sheet_mut(dest_sheet)?;
+    let mut removed: Vec<RangeRef> = Vec::new();
+    sheet.merges.retain(|existing| {
+        let displaced = moved_index.any_intersects(existing);
+        if displaced {
+            removed.push(*existing);
+        }
+        !displaced
+    });
+    sheet.merges.extend(moved.iter().copied());
+    // A merged cell blocks a dynamic array's spill: spills over the areas whose merging
+    // changed, and blocked ones that could reach them, are evaluated again, as in
+    // format::merge. A displaced merge can cover cells the paste never wrote.
+    let areas: Vec<RangeRef> = removed.iter().copied().chain(moved.iter().copied()).collect();
+    let areas_index = RangeIndex::new(areas.clone());
+    let mut touched: Vec<(usize, CellRef)> =
+        sheet.spill_ranges.iter().filter(|(_, r)| areas_index.any_intersects(r)).map(|(anchor, _)| (dest_sheet, *anchor)).collect();
+    if let Some(reach_end) = areas.iter().map(|a| a.end).reduce(|acc, e| CellRef::new(acc.row.max(e.row), acc.col.max(e.col))) {
+        let reach = RangeRef::new(CellRef::new(0, 0), reach_end);
+        touched.extend(
+            sheet
+                .cells
+                .iter_range(reach)
+                // A Python cell's result is blocked and unblocked like a formula's.
+                .filter(|(_, x)| (x.formula.is_some() || x.py.is_some()) && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill))
+                .map(|(c, _)| (dest_sheet, c)),
+        );
+    }
+    cx.changed.extend(touched);
+    Ok(())
+}
+
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
@@ -51,22 +300,136 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         sel.count()
     };
-    let tile = (multiple || down || across)
-        && !sel.is_single()
-        && cell_param_on(s, p, "at", dest_sheet)?.is_none()
-        && !sel.is_full_cols()
-        && !sel.is_full_rows()
-        && area <= 4_000_000;
-    let (tiles_r, tiles_c) = if tile { ((sel.height() / h).max(1), (sel.width() / w).max(1)) } else { (1, 1) };
+    // An explicit `at` and a single cell take the copy once. Whole columns repeat it across only
+    // (each column gets it once, at the top, and stays blank below), whole rows down only; the
+    // block repeats at the size it was copied, which `src` already is (`A:D` with data only in
+    // A:B still repeats every 4 columns, and a copy of the whole sheet pasted over the whole
+    // sheet lands once). `bounded` marks the modes whose size is refused past the write bound
+    // below; `down`/`across` keep their covered-area gate and fall back to pasting once.
+    let (tiles_r, tiles_c, bounded) = if cell_param_on(s, p, "at", dest_sheet)?.is_some() || sel.is_single() {
+        (1, 1, false)
+    } else if sel.is_full_cols() {
+        repeats(sel.width(), w).map_or((1, 1, false), |tc| (1, tc, true))
+    } else if sel.is_full_rows() {
+        repeats(sel.height(), h).map_or((1, 1, false), |tr| (tr, 1, true))
+    } else if multiple {
+        (sel.height() / h, sel.width() / w, true)
+    } else if (down || across) && area <= 4_000_000 {
+        ((sel.height() / h).max(1), (sel.width() / w).max(1), false)
+    } else {
+        (1, 1, false)
+    };
+    // Refused before anything is written when the tiles would change too many cells. The bound
+    // counts the copy's used part (`clip.range`) at every tile: the rest of whole copied columns or
+    // rows is blank, and the cells are visited sparsely below. A blank source cell still clears what
+    // the destination holds under it, so the cells held in the pasted area outside the used part of
+    // every tile count too (only as far as the bound, so the count costs no more than the paste it
+    // allows). A mid-grid tile is all used part, so this adds only for whole columns and rows.
+    if bounded && u64::from(tiles_r).saturating_mul(u64::from(tiles_c)) > 1 {
+        let (used_h, used_w) = if transpose { (clip.range.width(), clip.range.height()) } else { (clip.range.height(), clip.range.width()) };
+        let visits_destination = !link && !matches!(what, What::Validation | What::ColumnWidths);
+        let cleared = match s.doc()?.wb.sheet(dest_sheet) {
+            Some(sh) if visits_destination => {
+                let pasted = RangeRef::new(
+                    at,
+                    at.offset_clamped(i64::from(tiles_r).saturating_mul(i64::from(h)) - 1, i64::from(tiles_c).saturating_mul(i64::from(w)) - 1),
+                );
+                // Whether a destination cell lies under the copy's used part in its tile, where the
+                // block's own count already covers it.
+                let under_used = |d: CellRef| {
+                    let lr = d.row.saturating_sub(at.row).checked_rem(h).unwrap_or(0);
+                    let lc = d.col.saturating_sub(at.col).checked_rem(w).unwrap_or(0);
+                    let (sr, sc) = if transpose { (lc, lr) } else { (lr, lc) };
+                    clip.range.contains(CellRef::new(src.start.row.saturating_add(sr), src.start.col.saturating_add(sc)))
+                };
+                // With `skipBlanks`, the write loop leaves a destination cell alone when the source
+                // cell that would land on it is blank, so those cells are not writes and must not
+                // count either (the same blank rule the loop applies at the write site).
+                let src_sh = clip.wb.sheet(clip.sheet);
+                let leaves_unchanged = |d: CellRef| {
+                    if !skip_blanks {
+                        return false;
+                    }
+                    let lr = d.row.saturating_sub(at.row).checked_rem(h).unwrap_or(0);
+                    let lc = d.col.saturating_sub(at.col).checked_rem(w).unwrap_or(0);
+                    let (sr, sc) = if transpose { (lc, lr) } else { (lr, lc) };
+                    let sref = CellRef::new(src.start.row.saturating_add(sr), src.start.col.saturating_add(sc));
+                    match src_sh {
+                        Some(ssh) => {
+                            !ssh.cell_pictures.contains_key(&sref)
+                                && ssh.value(sref).is_empty()
+                                && ssh.cell(sref).is_none_or(|x| x.formula.is_none() && x.py.is_none())
+                        }
+                        None => true,
+                    }
+                };
+                let limit = usize::try_from(MAX_TILED_PASTE_CELLS).unwrap_or(usize::MAX).saturating_add(1);
+                let held = sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)));
+                held.filter(|d| !under_used(*d) && !leaves_unchanged(*d)).take(limit).count() as u64
+            }
+            _ => 0,
+        };
+        // The copy's merged areas travel to every tile (as `copy_merges_tiled` copies them), and a
+        // merged cell changes whether or not anything is written to it.
+        let src_sh = clip.wb.sheet(clip.sheet);
+        let src_merges: Vec<RangeRef> = match src_sh {
+            Some(ssh) if matches!(what, What::All | What::Formats) && !transpose => {
+                ssh.merges.iter().filter(|m| src.contains_range(m)).copied().collect()
+            }
+            _ => Vec::new(),
+        };
+        let merged_cells = src_merges.iter().fold(0u64, |n, m| n.saturating_add(m.count()));
+        // With `skipBlanks`, blank source cells inside the copy's used range write nothing
+        // either, so the bounding used range overcounts in the same way: count the copy's
+        // non-blank cells (the same blank rule as the write loop), and among them the ones a
+        // merged area covers, which the merged count already holds.
+        let (non_blank, non_blank_merged) = match src_sh {
+            Some(ssh) if skip_blanks && !link => {
+                let merges_index = RangeIndex::new(src_merges.clone());
+                let held = ssh
+                    .cells
+                    .iter_range(clip.range)
+                    .filter(|(c, cell)| ssh.cell_pictures.contains_key(c) || !ssh.value(*c).is_empty() || cell.formula.is_some() || cell.py.is_some())
+                    .map(|(c, _)| c);
+                let pics = ssh.cell_pictures.keys().copied().filter(|c| clip.range.contains(*c) && ssh.cell(*c).is_none());
+                // Spilled results hold no cell of their own, so the scan above misses
+                // them, but the write loop visits them (its offsets include the spill
+                // keys) and writes them, since `value` reads the spill. Count the ones
+                // inside the copy whose value is not blank, the write loop's own rule;
+                // a spill key with a stored cell was already counted above.
+                let spills = ssh.spill.iter().filter(|(c, v)| clip.range.contains(**c) && ssh.cell(**c).is_none() && !v.is_empty()).map(|(c, _)| *c);
+                held.chain(pics).chain(spills).fold((0u64, 0u64), |(n, in_merge), c| {
+                    (n.saturating_add(1), in_merge.saturating_add(u64::from(merges_index.any_intersects(&RangeRef::new(c, c)))))
+                })
+            }
+            _ => (0, 0),
+        };
+        let per_tile = if non_blank > 0 {
+            non_blank.saturating_add(merged_cells.saturating_sub(non_blank_merged))
+        } else {
+            // Without `skipBlanks` every tile writes the copy's used part. With it and nothing
+            // to write, the tile loops still walk every tile, so the traversal itself is the
+            // work: bound it by the copied area at every tile, as the check did before the
+            // non-blank count, instead of letting an empty paste walk a whole-sheet
+            // selection. A merged area inside the used part is already in its count.
+            let used = clip.range;
+            let outside_used =
+                src_merges.iter().fold(0u64, |n, m| n.saturating_add(m.count().saturating_sub(m.intersection(&used).map_or(0, |x| x.count()))));
+            u64::from(used_h).saturating_mul(u64::from(used_w)).saturating_add(outside_used)
+        };
+        check_tiled_size(tiles_r, tiles_c, per_tile, cleared)?;
+    }
+    let tiled = u64::from(tiles_r).saturating_mul(u64::from(tiles_c)) > 1;
     // A single cell or row repeated down a filtered selection skips the rows the filter hides; a
     // taller block is pasted straight down, hidden rows included, as in Excel.
     let skip_rows = match s.doc()?.wb.sheet(dest_sheet) {
-        Some(sh) if tile && h == 1 => super::filtered_rows(sh, sel),
+        Some(sh) if tiled && h == 1 => super::filtered_rows(sh, sel),
         _ => Default::default(),
     };
     // Excel refuses a paste that would run off the sheet (whole columns pasted below row 1, whole
-    // rows right of column A, a whole column transposed) instead of pasting part of it.
-    if at.offset(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1).is_none() {
+    // rows right of column A, a whole column transposed) instead of pasting part of it. Checked
+    // before anything is written, so a cut that overflows the grid loses nothing.
+    if at.offset(i64::from(tiles_r) * i64::from(h) - 1, i64::from(tiles_c) * i64::from(w) - 1).is_none() {
         return Err(EngineError::Other("The copied cells don't fit here: paste them where the whole copied area fits on the sheet.".into()));
     }
     // Paste Link writes a formula into every cell, blank ones included, so it is the one paste
@@ -153,6 +516,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
             moved_formulas = taken.into_iter().collect();
         }
+        // Under Skip Blanks a blank source cell writes nothing: the loop below skips it.
+        let blank_source = |sc: CellRef| {
+            let cell = if cut_move { moved_formulas.get(&sc) } else { src_sheet.cell(sc) };
+            let picture = if cut_move { moved_pictures.contains_key(&sc) } else { src_sheet.cell_pictures.contains_key(&sc) };
+            !picture && src_sheet.value(sc).is_empty() && cell.is_none_or(|x| x.formula.is_none() && x.py.is_none())
+        };
         // The cells of the copied block that hold something (or that a link reads), as offsets
         // inside it. Blank source cells matter only where the destination holds something.
         let source_offsets: std::collections::BTreeSet<(u32, u32)> = if link {
@@ -163,13 +532,22 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let side =
                 src_sheet.spill.keys().chain(src_sheet.cell_pictures.keys()).chain(src_sheet.comments.keys()).chain(src_sheet.hyperlinks.keys());
             held.extend(side.chain(moved_formulas.keys()).chain(moved_pictures.keys()).filter(|c| src.contains(**c)).map(|c| offset(*c)));
+            // Under Skip Blanks the blank ones (a formatted empty cell, a note) write nothing, so
+            // they stay out of the visit: every tile then walks only the cells the size check
+            // counted, not the whole copied block, which can be a thousand formatted blanks
+            // around one value.
+            if skip_blanks {
+                held.retain(|&(r, c)| !blank_source(CellRef::new(src.start.row + r, src.start.col + c)));
+            }
             held
         };
         let skip_cells = matches!(what, What::Validation | What::ColumnWidths);
         // A blank source cell clears (or reformats) a destination cell that holds something, so
-        // those cells join the visit. One scan of the whole pasted area sorts them by tile.
+        // those cells join the visit. One scan of the whole pasted area sorts them by tile. Under
+        // Skip Blanks a blank source cell writes nothing, so they stay out: the size check doesn't
+        // count them, and scanning them would cost what the destination holds.
         let mut dest_held: std::collections::BTreeMap<(u32, u32), Vec<(u32, u32)>> = Default::default();
-        if !link && !skip_cells {
+        if !link && !skip_cells && !skip_blanks {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
             let held =
                 cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
@@ -194,6 +572,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     None => &source_offsets,
                 };
                 for &(r, c) in offsets {
+                    #[cfg(test)]
+                    VISITED.with(|n| n.set(n.get() + 1));
                     let sc = CellRef::new(src.start.row + r, src.start.col + c);
                     let (dr, dc) = if transpose { (c, r) } else { (r, c) };
                     let Some(dest) = at.offset((tr * h + dr) as i64, (tc * w + dc) as i64) else { continue };
@@ -203,11 +583,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     let src_cell = if cut_move { moved_formulas.get(&sc).cloned() } else { src_sheet.cell(sc).cloned() };
                     let src_val = src_sheet.value(sc);
                     let src_picture = if cut_move { moved_pictures.get(&sc) } else { src_sheet.cell_pictures.get(&sc) }.cloned();
-                    if skip_blanks
-                        && src_picture.is_none()
-                        && src_val.is_empty()
-                        && src_cell.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none())
-                    {
+                    if skip_blanks && blank_source(sc) {
                         continue;
                     }
                     let old = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell(dest)).cloned().unwrap_or_default();
@@ -415,25 +791,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
-        // Merged areas inside the copied block travel with it.
-        if matches!(what, What::All | What::Formats) && !transpose {
-            let merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|m| src.contains_range(m)).copied().collect();
-            for m in merges {
-                let dr = at.row as i64 - src.start.row as i64;
-                let dc = at.col as i64 - src.start.col as i64;
-                if let (Some(a), Some(b)) = (m.start.offset(dr, dc), m.end.offset(dr, dc)) {
-                    let nm = RangeRef::new(a, b);
-                    let sh = cx.sheet_mut(dest_sheet)?;
-                    // A table can't hold merged cells (Excel removes the table on open): the
-                    // cells are pasted there unmerged.
-                    if sh.tables.iter().any(|t| t.range.intersects(&nm)) {
-                        continue;
-                    }
-                    sh.merges.retain(|x| !x.intersects(&nm));
-                    sh.merges.push(nm);
-                }
-            }
-        }
+        // Merged areas inside the copied block travel with it, at every tile.
+        copy_merges_tiled(cx, dest_sheet, src_sheet, src, at, what, transpose, tiles_r, tiles_c, h, w, &skip_rows)?;
         if let Some(live) = &live_source {
             move_cut_rules(cx, live, (clip.sheet, dest_sheet), src, at)?;
             // References elsewhere to the moved block now point to its new place.
@@ -445,8 +804,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e)?;
             cx.structural = true;
         }
-        let end = at.offset_clamped((tiles_r * h) as i64 - 1, (tiles_c * w) as i64 - 1);
-        *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
+        // A tiled paste keeps the selection it filled (whole columns stay whole columns); one
+        // pasted block is selected on its own. A `down`/`across` paste fills the area at the
+        // copy's width/height, which is not the selection, so that area is what stays selected.
+        let selected = if tiled && !(down || across) { sel } else { pasted };
+        *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![selected] };
         Ok(())
     })?;
     // Formulas and validation from an untrusted file leave the destination untrusted; plain values,
