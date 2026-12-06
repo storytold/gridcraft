@@ -1932,6 +1932,7 @@ pub(crate) mod tests {
                 filter: vec![],
                 table_type: None,
                 connection_id: None,
+                query_table: None,
             });
             sh.cells.set(anchor, Cell::formula(Formula::new("=SEQUENCE(1)")));
             let mut py = Cell::value(Value::Number(1.0));
