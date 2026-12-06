@@ -41,7 +41,7 @@ fn has_external_reference(wb: &Workbook, sheet: usize, expr: &Expr) -> bool {
 
 struct ExternalReferenceTraversal<'a> {
     wb: &'a Workbook,
-    memo: HashMap<(Option<usize>, String), bool>,
+    memo: HashMap<(Option<usize>, usize, String), bool>,
     visiting: Vec<(Option<usize>, String)>,
     local_names: Vec<String>,
 }
@@ -105,15 +105,15 @@ impl ExternalReferenceTraversal<'_> {
             },
             None => (sheet, name),
         };
-        if self.local_names.iter().any(|binding| gridcraft_formula::same_name(binding, bare)) {
+        if !name.contains('!') && self.local_names.iter().any(|binding| gridcraft_formula::same_name(binding, bare)) {
             return false;
         }
         let Some(definition) = self.wb.name(bare, scope_sheet) else {
             return false;
         };
         let scope = definition.scope;
-        let resolution_sheet = scope.unwrap_or(scope_sheet);
-        let key = (scope, gridcraft_formula::fold_name(bare));
+        let resolution_sheet = scope.unwrap_or(sheet);
+        let key = (scope, resolution_sheet, gridcraft_formula::fold_name(bare));
         if let Some(&external) = self.memo.get(&key) {
             return external;
         }

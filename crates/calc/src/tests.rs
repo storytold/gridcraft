@@ -204,6 +204,26 @@ fn sheet_qualified_defined_name_detects_external_reference() {
 }
 
 #[test]
+fn qualified_name_is_not_shadowed_by_let_binding() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,Sheet1!ExternalAlias)"))), ..Cell::default() });
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
 fn workbook_name_body_does_not_inherit_caller_let_binding() {
     let mut t = T::new();
     t.wb.names.push(gridcraft_model::DefinedName {
@@ -309,7 +329,10 @@ fn restoring_external_spill_formula_after_local_edit_refreshes_saved_spill() {
     sh.spill.insert(c("B1"), Value::Number(43.0));
     t.calc.rebuild(&t.wb);
 
-    t.set("A1", "=1");
+    t.set("A1", "=SEQUENCE(1,2)");
+    let sh = t.wb.sheet(0).unwrap();
+    assert!(sh.spill_ranges.contains_key(&anchor));
+    assert!(sh.spill.contains_key(&c("B1")));
     t.set("A1", external_formula);
 
     let sh = t.wb.sheet(0).unwrap();
