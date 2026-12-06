@@ -124,8 +124,30 @@ mod tests {
     #[test]
     fn menu_path_names_the_tab_as_the_ribbon_does() {
         assert_eq!(menu_path(Language::Ru, &["Home", "Font"]), "Главная › Шрифт");
-        assert_eq!(menu_path(Language::Ru, &["Insert", "Charts"]).split(" › ").next(), Some("Вставка"));
+        assert_eq!(menu_path(Language::Ru, &["Insert", "Charts"]), "Вставка › Диаграммы");
         assert_eq!(menu_path(Language::En, &["Insert", "Charts"]), "Insert › Charts");
         assert_eq!(menu_path(Language::Ru, &[]), "");
+    }
+
+    /// The palette lists every engine command with its ribbon placement, so a Russian user must
+    /// see each label and each part of each path in Russian.
+    #[test]
+    fn every_palette_label_and_path_part_has_a_russian_row() {
+        // "100%" reads the same in Russian. The engine's two WordArt labels have no row because
+        // tests/display_names.rs keeps that name out of the catalogs.
+        const SAME_IN_RUSSIAN: [&str; 3] = ["100%", "WordArt", "Format WordArt"];
+        let mut missing = std::collections::BTreeSet::new();
+        for c in gridcraft_engine::Session::new().commands() {
+            if Language::Ru.tr(c.label) == c.label && !SAME_IN_RUSSIAN.contains(&c.label) {
+                missing.insert(format!("label {:?}", c.label));
+            }
+            for (i, part) in c.menu.iter().enumerate() {
+                let shown = if i == 0 { Language::Ru.tr_tab(part) } else { Language::Ru.tr(part) };
+                if shown == *part {
+                    missing.insert(format!("{} {part:?}", if i == 0 { "tab" } else { "group" }));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "the Russian palette shows these in English:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
     }
 }
