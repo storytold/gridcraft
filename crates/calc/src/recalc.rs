@@ -35,7 +35,6 @@ fn has_external_reference(wb: &Workbook, sheet: usize, expr: &Expr) -> bool {
         memo: HashMap::default(),
         visiting: Vec::new(),
         local_names: Vec::new(),
-        expansions: 0,
     };
     state.inspect_expr(sheet, expr)
 }
@@ -45,7 +44,6 @@ struct ExternalReferenceTraversal<'a> {
     memo: HashMap<(Option<usize>, String), bool>,
     visiting: Vec<(Option<usize>, String)>,
     local_names: Vec<String>,
-    expansions: usize,
 }
 
 impl ExternalReferenceTraversal<'_> {
@@ -100,31 +98,36 @@ impl ExternalReferenceTraversal<'_> {
         if name.contains('[') && name.contains(']') && name.contains('!') {
             return true;
         }
-        if self.local_names.iter().any(|binding| gridcraft_formula::same_name(binding, name)) {
+        let (scope_sheet, bare) = match name.rsplit_once('!') {
+            Some((qualifier, bare)) => match self.wb.sheet_index(qualifier) {
+                Some(scope_sheet) => (scope_sheet, bare),
+                None => return false,
+            },
+            None => (sheet, name),
+        };
+        if self.local_names.iter().any(|binding| gridcraft_formula::same_name(binding, bare)) {
             return false;
         }
-        let Some(definition) = self.wb.name(name, sheet) else {
+        let Some(definition) = self.wb.name(bare, scope_sheet) else {
             return false;
         };
         let scope = definition.scope;
-        let resolution_sheet = scope.unwrap_or(sheet);
-        let key = (scope, gridcraft_formula::fold_name(name));
+        let resolution_sheet = scope.unwrap_or(scope_sheet);
+        let key = (scope, gridcraft_formula::fold_name(bare));
         if let Some(&external) = self.memo.get(&key) {
             return external;
         }
         if self.visiting.iter().any(|(seen_scope, seen_name)| {
-            *seen_scope == scope && gridcraft_formula::same_name(seen_name, name)
+            *seen_scope == scope && gridcraft_formula::same_name(seen_name, bare)
         }) {
             return false;
         }
-        if self.expansions >= 256 {
-            return false;
-        }
-        self.expansions += 1;
-        self.visiting.push((scope, name.to_string()));
+        self.visiting.push((scope, bare.to_string()));
+        let saved_local_names = std::mem::take(&mut self.local_names);
         let external = gridcraft_model::Formula::new(&definition.formula)
             .with_expr(|body| self.inspect_expr(resolution_sheet, body))
             .unwrap_or(false);
+        self.local_names = saved_local_names;
         self.visiting.pop();
         self.memo.insert(key, external);
         external

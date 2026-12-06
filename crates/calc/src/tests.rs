@@ -182,6 +182,98 @@ fn let_local_name_does_not_hide_external_workbook_name() {
 }
 
 #[test]
+fn sheet_qualified_defined_name_detects_external_reference() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Sheet1!ExternalAlias"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+}
+
+#[test]
+fn workbook_name_body_does_not_inherit_caller_let_binding() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: None,
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "GlobalName".into(),
+        scope: None,
+        formula: "ExternalAlias".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=LET(ExternalAlias,1,GlobalName)"))), ..Cell::default() });
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
+fn deep_defined_name_chain_beyond_previous_expansion_cap_is_detected() {
+    let mut t = T::new();
+    let mut last_name = String::new();
+    for i in 0..300 {
+        let mut n = i + 1;
+        let mut suffix = String::new();
+        while n > 0 {
+            n -= 1;
+            suffix.push((b'A' + (n % 26) as u8) as char);
+            n /= 26;
+        }
+        let name = format!("Chain{suffix}");
+        last_name = name.clone();
+        let formula = if i == 0 {
+            "'[Other.xlsx]Sheet1'!A1".into()
+        } else {
+            let mut n = i;
+            let mut previous = String::new();
+            while n > 0 {
+                n -= 1;
+                previous.push((b'A' + (n % 26) as u8) as char);
+                n /= 26;
+            }
+            format!("Chain{previous}")
+        };
+        t.wb.names.push(gridcraft_model::DefinedName {
+            name,
+            scope: None,
+            formula,
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new(&format!("={last_name}")))), ..Cell::default() });
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
 fn replacing_external_formula_clears_old_saved_spill() {
     let mut t = T::new();
     let anchor = c("A1");
@@ -201,6 +293,7 @@ fn replacing_external_formula_clears_old_saved_spill() {
     assert!(!sh.spill_ranges.contains_key(&anchor));
     assert!(!sh.spill.contains_key(&c("B1")));
 }
+
 
 #[test]
 fn arrays_that_spill_as_before_do_not_requeue_their_dependents() {
