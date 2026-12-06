@@ -124,6 +124,11 @@ real_name = "Davit Matchakhelidze"
 display_name = "Davit Matchakhelidze"
 sync_github_name = false
 
+[people.switch87]
+real_name = "Gert Pellin"
+display_name = "Gert Pellin"
+sync_github_name = false
+
 [people.gmrmad1]
 real_name = "Madhav Agarwal"
 
