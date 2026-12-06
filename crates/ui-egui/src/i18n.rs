@@ -272,6 +272,9 @@ impl Language {
         mut external: impl FnMut(&str) -> Option<String>,
         mut exact_external: impl FnMut(&str) -> Option<String>,
     ) -> String {
+        if let Some(translation) = exact_external(warning) {
+            return translation;
+        }
         if let Some(target) = warning.strip_prefix("missing picture ") {
             return external("missing picture {target}")
                 .unwrap_or_else(|| self.tr("missing picture {target}").to_owned())
@@ -742,6 +745,26 @@ mod tests {
             ),
             "Externe : logo.png"
         );
+        static EXACT_WARNINGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tmissing picture logo.png\tImage de logo précise\n@msg\tchart Quarterly has no supported plot and was skipped\tGraphique trimestriel ignoré\n",
+        )];
+        let (exact_warnings, problems) = craft_i18n::I18n::new(EXACT_WARNINGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        for (warning, expected) in [
+            ("missing picture logo.png", "Image de logo précise"),
+            ("chart Quarterly has no supported plot and was skipped", "Graphique trimestriel ignoré"),
+        ] {
+            assert_eq!(
+                Language::Fr.open_warning_with(
+                    warning,
+                    |key| external::translation_in(&exact_warnings, Language::Fr, key),
+                    |key| external::exact_translation_in(&exact_warnings, Language::Fr, key)
+                ),
+                expected
+            );
+        }
         static CONTEXTUAL: &craft_i18n::Embedded = &[("fr", "", "\tOpen\tOuvrir\n@msg\tOpen\tOuvrir\n")];
         let (contextual, problems) = craft_i18n::I18n::new(CONTEXTUAL, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
