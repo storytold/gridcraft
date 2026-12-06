@@ -200,6 +200,22 @@ fn roundup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 fn rounddown(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     num_val(round_dir(num(a, 0)?, digits_arg(a, 1)?, false))
 }
+/// ROUNDBAHTUP / ROUNDBAHTDOWN(number): rounds to a multiple of 0.25 (25 satang), away from or
+/// toward zero like ROUNDUP and ROUNDDOWN. Scaling by 4 is exact in binary floating point; from
+/// 2^50 up every double is already a multiple of 0.25 and scaling could overflow, so it is kept.
+fn round_baht(a: &[Arg], up: bool) -> R<Value> {
+    let x = num(a, 0)?;
+    if x.abs() >= 2f64.powi(50) {
+        return num_val(x);
+    }
+    num_val(round_dir(x * 4.0, 0, up) / 4.0)
+}
+fn roundbahtup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+    round_baht(a, true)
+}
+fn roundbahtdown(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+    round_baht(a, false)
+}
 fn trunc(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     num_val(round_dir(num(a, 0)?, digits_arg(a, 1)?, false))
 }
@@ -697,6 +713,17 @@ pub(crate) fn specs() -> Vec<FnSpec> {
         f!("ROUND", 2, 2, MathTrig, S, "ROUND(number, num_digits)", "Rounds a number to a given number of digits, halves away from zero.", round),
         f!("ROUNDUP", 2, 2, MathTrig, S, "ROUNDUP(number, num_digits)", "Rounds a number away from zero to a given number of digits.", roundup),
         f!("ROUNDDOWN", 2, 2, MathTrig, S, "ROUNDDOWN(number, num_digits)", "Rounds a number toward zero to a given number of digits.", rounddown),
+        f!("ROUNDBAHTUP", 1, 1, MathTrig, S, "ROUNDBAHTUP(number)", "Rounds a number away from zero to a multiple of 0.25 (25 satang).", roundbahtup),
+        f!(
+            "ROUNDBAHTDOWN",
+            1,
+            1,
+            MathTrig,
+            S,
+            "ROUNDBAHTDOWN(number)",
+            "Rounds a number toward zero to a multiple of 0.25 (25 satang).",
+            roundbahtdown
+        ),
         f!("MROUND", 2, 2, MathTrig, S, "MROUND(number, multiple)", "Rounds a number to the nearest multiple.", mround),
         f!("CEILING", 2, 2, Compatibility, S, "CEILING(number, significance)", "Rounds a number up to a multiple of significance.", ceiling),
         f!(
