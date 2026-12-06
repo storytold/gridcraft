@@ -389,4 +389,43 @@ mod checkbox_on_tests {
         assert!(checkbox_on(false, false));
         assert!(!checkbox_on(false, true));
     }
+
+    #[test]
+    fn rtl_group_column_updates_cached_width_when_content_grows_or_shrinks() {
+        let ctx = egui::Context::default();
+        crate::i18n::set_current(&ctx, crate::i18n::Language::He);
+
+        let run = |label_text: &str| {
+            let mut col_rect = Rect::NOTHING;
+            let mut out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 120.0))), ..Default::default() },
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        reset_column_seq(ui);
+                        col_rect = ui
+                            .scope(|ui| {
+                                group_column(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let _ = ui.button(label_text);
+                                    });
+                                });
+                            })
+                            .response
+                            .rect;
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            col_rect
+        };
+
+        let _ = run("A");
+        let narrow = run("A");
+        let _ = run("A much wider ribbon control label");
+        let wide = run("A much wider ribbon control label");
+        assert!(wide.width() > narrow.width() + 20.0, "expected wide ({wide:?}) > narrow ({narrow:?})");
+        let _ = run("A");
+        let shrunk = run("A");
+        assert!((shrunk.width() - narrow.width()).abs() < 1.0, "expected shrunk ({shrunk:?}) == narrow ({narrow:?})");
+    }
 }

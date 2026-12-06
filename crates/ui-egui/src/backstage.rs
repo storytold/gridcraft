@@ -247,9 +247,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 egui::Margin { left: 44, right: 32, top: 26, bottom: 32 }
             };
             egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
-                let align = if rtl { egui::Align::Max } else { egui::Align::Min };
-                ui.with_layout(egui::Layout::top_down(align), |ui| {
-                    ui.set_max_width(CONTENT_W);
+                content_column(ui, rtl, |ui| {
                     ui.label(RichText::new(lang.tr(bs.page.label())).font(theme::ui_font(28.0)).color(t.text));
                     ui.add_space(18.0);
                     match bs.page {
@@ -294,6 +292,15 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
     } else {
         out.page = Some(Page::SaveAs);
     }
+}
+
+/// Anchors the bounded Backstage content column to the reading-start margin (right in RTL, left in LTR).
+fn content_column(ui: &mut Ui, rtl: bool, body: impl FnOnce(&mut Ui)) {
+    let align = if rtl { egui::Align::Max } else { egui::Align::Min };
+    let content_w = ui.available_width().min(CONTENT_W);
+    ui.with_layout(egui::Layout::top_down(align), |ui| {
+        ui.allocate_ui_with_layout(vec2(content_w, 0.0), egui::Layout::top_down(align), body);
+    });
 }
 
 // ---------------------------------------------------------------- navigation
@@ -952,5 +959,21 @@ mod tests {
     fn recent_paths_split_without_touching_the_disk() {
         assert_eq!(split_path("/home/me/Budget.xlsx"), ("Budget.xlsx".into(), "/home/me".into()));
         assert_eq!(split_path("Budget.xlsx"), ("Budget.xlsx".into(), "".into()));
+    }
+
+    #[test]
+    fn rtl_backstage_content_column_anchors_to_right_margin_on_wide_panels() {
+        let ctx = egui::Context::default();
+        let panel_w = CONTENT_W + 400.0;
+        let mut label_rect = Rect::NOTHING;
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(panel_w, 200.0))), ..Default::default() }, |ui| {
+                content_column(ui, true, |ui| {
+                    label_rect = ui.label("כותרת").rect;
+                });
+            });
+        out.textures_delta.clear();
+        assert!(label_rect.right() > panel_w - 20.0, "expected RTL label near right margin ({panel_w}), got {label_rect:?}");
+        assert!(label_rect.left() > CONTENT_W, "expected RTL label outside LTR left block, got {label_rect:?}");
     }
 }
