@@ -276,6 +276,35 @@ fn changing_defined_name_body_invalidates_saved_external_spill() {
 }
 
 #[test]
+fn external_spill_identity_includes_names_after_external_reference() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "LocalRate".into(),
+        scope: None,
+        formula: "1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let anchor = c("A1");
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.cells.set(
+        anchor,
+        Cell {
+            value: Value::Number(42.0),
+            formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1+LocalRate"))),
+            ..Cell::default()
+        },
+    );
+    sh.spill_ranges.insert(anchor, RangeRef::parse("A1:B1").unwrap());
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+    t.calc.recalc_all(&mut t.wb);
+
+    t.wb.names[0].formula = "2".into();
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("B1"), Value::Empty);
+}
+
+#[test]
 fn changing_local_defined_name_to_external_clears_previous_spill() {
     let mut t = T::new();
     t.wb.names.push(gridcraft_model::DefinedName {
@@ -331,6 +360,34 @@ fn deep_defined_name_chain_beyond_previous_expansion_cap_is_detected() {
     t.calc.recalc_all(&mut t.wb);
 
     assert_eq!(t.get("A1"), Value::Number(42.0));
+}
+
+#[test]
+fn external_name_chain_does_not_overflow_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let mut t = T::new();
+            for i in 0..1500 {
+                let formula = if i == 0 { "'[Source.xlsx]Sheet1'!A1".into() } else { format!("Link_{}", i - 1) };
+                t.wb.names.push(gridcraft_model::DefinedName {
+                    name: format!("Link_{i}"),
+                    scope: None,
+                    formula,
+                    comment: String::new(),
+                    hidden: false,
+                });
+            }
+            t.wb.sheet_mut(0).unwrap().cells.set(
+                c("A1"),
+                Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Link_1499"))), ..Cell::default() },
+            );
+            t.calc.recalc_all(&mut t.wb);
+            assert_eq!(t.get("A1"), Value::Number(42.0));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

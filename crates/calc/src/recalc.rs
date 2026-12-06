@@ -30,72 +30,108 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
 }
 
 fn has_external_reference(wb: &Workbook, sheet: usize, expr: &Expr) -> bool {
-    let mut state =
-        ExternalReferenceTraversal { wb, memo: HashMap::default(), visiting: Vec::new(), local_names: Vec::new(), name_signature: Vec::new() };
+    let mut state = ExternalReferenceTraversal::new(wb);
     state.inspect_expr(sheet, expr)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ExternalSpillIdentity {
     formula: String,
-    name_signature: Vec<(Option<usize>, usize, String, String)>,
+    name_signature: Vec<(Option<usize>, usize, String, Option<String>)>,
 }
 
 struct ExternalReferenceTraversal<'a> {
     wb: &'a Workbook,
-    memo: HashMap<(Option<usize>, usize, String), bool>,
-    visiting: Vec<(Option<usize>, usize, String)>,
-    local_names: Vec<String>,
-    name_signature: Vec<(Option<usize>, usize, String, String)>,
+    seen: HashSet<(Option<usize>, usize, String)>,
+    pending: Vec<(usize, String)>,
+    name_signature: Vec<(Option<usize>, usize, String, Option<String>)>,
 }
 
 impl ExternalReferenceTraversal<'_> {
-    fn inspect_expr(&mut self, sheet: usize, expr: &Expr) -> bool {
-        match expr {
-            Expr::Ref(r) => match &r.sheet {
-                gridcraft_formula::SheetSel::Named(name) => name.contains('[') && name.contains(']'),
-                gridcraft_formula::SheetSel::Span(first, last) => {
-                    (first.contains('[') && first.contains(']')) || (last.contains('[') && last.contains(']'))
-                }
-                gridcraft_formula::SheetSel::Current => false,
-            },
-            Expr::Name(name) => self.inspect_name(sheet, name),
-            Expr::Array(rows) => rows.iter().flatten().any(|item| self.inspect_expr(sheet, item)),
-            Expr::Unary(_, item) | Expr::Paren(item) => self.inspect_expr(sheet, item),
-            Expr::Binary(_, left, right) => self.inspect_expr(sheet, left) || self.inspect_expr(sheet, right),
-            Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
-                let saved = self.local_names.len();
-                let mut external = false;
-                let body_index = args.len() - 1;
-                for index in (0..body_index).step_by(2) {
-                    external |= self.inspect_expr(sheet, &args[index + 1]);
-                    if let Expr::Name(binding) = &args[index] {
-                        self.local_names.push(binding.clone());
-                    }
-                }
-                external |= self.inspect_expr(sheet, &args[body_index]);
-                self.local_names.truncate(saved);
-                external
-            }
-            Expr::Call(name, args) if name == "LAMBDA" && !args.is_empty() => {
-                let saved = self.local_names.len();
-                let body_index = args.len() - 1;
-                for parameter in &args[..body_index] {
-                    if let Expr::Name(binding) = parameter {
-                        self.local_names.push(binding.clone());
-                    }
-                }
-                let external = self.inspect_expr(sheet, &args[body_index]);
-                self.local_names.truncate(saved);
-                external
-            }
-            Expr::Call(_, args) => args.iter().any(|item| self.inspect_expr(sheet, item)),
-            Expr::Invoke(callee, args) => self.inspect_expr(sheet, callee) || args.iter().any(|item| self.inspect_expr(sheet, item)),
-            Expr::Struct(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => false,
-        }
+    fn new(wb: &Workbook) -> ExternalReferenceTraversal<'_> {
+        ExternalReferenceTraversal { wb, seen: HashSet::default(), pending: Vec::new(), name_signature: Vec::new() }
     }
 
-    fn inspect_name(&mut self, sheet: usize, name: &str) -> bool {
+    fn inspect_expr(&mut self, sheet: usize, expr: &Expr) -> bool {
+        let mut external = self.inspect_body(sheet, expr);
+        while let Some((sheet, formula)) = self.pending.pop() {
+            let body = gridcraft_model::Formula::new(&formula);
+            external |= body.with_expr(|expr| self.inspect_body(sheet, expr)).unwrap_or(false);
+        }
+        external
+    }
+
+    fn inspect_body(&mut self, sheet: usize, expr: &Expr) -> bool {
+        enum Step<'a> {
+            Expr(&'a Expr),
+            Bind(&'a str),
+            Unbind(usize),
+        }
+        let mut steps = vec![Step::Expr(expr)];
+        let mut local_names: Vec<&str> = Vec::new();
+        let mut external = false;
+        while let Some(step) = steps.pop() {
+            let expr = match step {
+                Step::Expr(expr) => expr,
+                Step::Bind(name) => {
+                    local_names.push(name);
+                    continue;
+                }
+                Step::Unbind(len) => {
+                    local_names.truncate(len);
+                    continue;
+                }
+            };
+            match expr {
+                Expr::Ref(r) => {
+                    external |= match &r.sheet {
+                        gridcraft_formula::SheetSel::Named(name) => name.contains('[') && name.contains(']'),
+                        gridcraft_formula::SheetSel::Span(first, last) => {
+                            (first.contains('[') && first.contains(']')) || (last.contains('[') && last.contains(']'))
+                        }
+                        gridcraft_formula::SheetSel::Current => false,
+                    };
+                }
+                Expr::Name(name) => external |= self.inspect_name(sheet, name, &local_names),
+                Expr::Array(rows) => steps.extend(rows.iter().rev().flat_map(|row| row.iter().rev()).map(Step::Expr)),
+                Expr::Unary(_, item) | Expr::Paren(item) => steps.push(Step::Expr(item)),
+                Expr::Binary(_, left, right) => {
+                    steps.push(Step::Expr(right));
+                    steps.push(Step::Expr(left));
+                }
+                Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
+                    let body = args.len() - 1;
+                    steps.push(Step::Unbind(local_names.len()));
+                    steps.push(Step::Expr(&args[body]));
+                    for index in (0..body).step_by(2).rev() {
+                        if let Expr::Name(binding) = &args[index] {
+                            steps.push(Step::Bind(binding));
+                        }
+                        steps.push(Step::Expr(&args[index + 1]));
+                    }
+                }
+                Expr::Call(name, args) if name == "LAMBDA" && !args.is_empty() => {
+                    let body = args.len() - 1;
+                    steps.push(Step::Unbind(local_names.len()));
+                    steps.push(Step::Expr(&args[body]));
+                    for parameter in args[..body].iter().rev() {
+                        if let Expr::Name(binding) = parameter {
+                            steps.push(Step::Bind(binding));
+                        }
+                    }
+                }
+                Expr::Call(_, args) => steps.extend(args.iter().rev().map(Step::Expr)),
+                Expr::Invoke(callee, args) => {
+                    steps.extend(args.iter().rev().map(Step::Expr));
+                    steps.push(Step::Expr(callee));
+                }
+                Expr::Struct(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
+            }
+        }
+        external
+    }
+
+    fn inspect_name(&mut self, sheet: usize, name: &str, local_names: &[&str]) -> bool {
         if name.contains('[') && name.contains(']') && name.contains('!') {
             return true;
         }
@@ -106,32 +142,21 @@ impl ExternalReferenceTraversal<'_> {
             },
             None => (sheet, name),
         };
-        if !name.contains('!') && self.local_names.iter().any(|binding| gridcraft_formula::same_name(binding, bare)) {
+        if !name.contains('!') && local_names.iter().any(|binding| gridcraft_formula::same_name(binding, bare)) {
             return false;
         }
         let Some(definition) = self.wb.name(bare, scope_sheet) else {
+            self.name_signature.push((None, scope_sheet, gridcraft_formula::fold_name(bare), None));
             return false;
         };
         let scope = definition.scope;
         let resolution_sheet = scope.unwrap_or(sheet);
         let key = (scope, resolution_sheet, gridcraft_formula::fold_name(bare));
-        self.name_signature.push((scope, resolution_sheet, gridcraft_formula::fold_name(bare), definition.formula.clone()));
-        if let Some(&external) = self.memo.get(&key) {
-            return external;
+        if self.seen.insert(key) {
+            self.name_signature.push((scope, resolution_sheet, gridcraft_formula::fold_name(bare), Some(definition.formula.clone())));
+            self.pending.push((resolution_sheet, definition.formula.clone()));
         }
-        if self.visiting.iter().any(|(seen_scope, seen_sheet, seen_name)| {
-            *seen_scope == scope && *seen_sheet == resolution_sheet && gridcraft_formula::same_name(seen_name, bare)
-        }) {
-            return false;
-        }
-        self.visiting.push((scope, resolution_sheet, bare.to_string()));
-        let saved_local_names = std::mem::take(&mut self.local_names);
-        let external =
-            gridcraft_model::Formula::new(&definition.formula).with_expr(|body| self.inspect_expr(resolution_sheet, body)).unwrap_or(false);
-        self.local_names = saved_local_names;
-        self.visiting.pop();
-        self.memo.insert(key, external);
-        external
+        false
     }
 }
 
@@ -144,8 +169,7 @@ fn formula_has_external_reference(wb: &Workbook, sheet: usize, formula: &gridcra
 }
 
 fn external_spill_identity(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> Option<ExternalSpillIdentity> {
-    let mut state =
-        ExternalReferenceTraversal { wb, memo: HashMap::default(), visiting: Vec::new(), local_names: Vec::new(), name_signature: Vec::new() };
+    let mut state = ExternalReferenceTraversal::new(wb);
     formula.with_expr(|expr| {
         if state.inspect_expr(sheet, expr) {
             state.name_signature.sort();
