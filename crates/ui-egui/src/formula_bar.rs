@@ -148,7 +148,8 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                     // colours); clicking starts editing in the bar.
                     let text = active_input(app);
                     let color = if read_only { t.text_disabled } else { t.text };
-                    let galley = if active_python(app).is_some() && !read_only {
+                    let python = active_python(app).is_some();
+                    let galley = if python && !read_only {
                         let job = code_editor::layout_job(&text, Lang::Python, &code_editor::font(), color, &t.syntax, inner.width());
                         child.fonts_mut(|f| f.layout_job(job))
                     } else {
@@ -165,8 +166,11 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                     egui::ScrollArea::vertical().id_salt(id.with(("view", shown))).max_height(inner.height()).auto_shrink([false, true]).show(
                         &mut child,
                         |ui| {
-                            if ui.add(egui::Label::new(galley).sense(Sense::click())).clicked() && !read_only {
+                            let response = ui.add(egui::Label::new(galley.clone()).sense(Sense::click()));
+                            if !read_only && response.clicked() {
                                 app.begin_edit(None, true);
+                            } else if !read_only && !python {
+                                edit_dragged_formula_text(app, &response, &galley);
                             }
                         },
                     );
@@ -318,6 +322,35 @@ fn active_input(app: &SheetApp) -> String {
         };
     }
     String::new()
+}
+
+/// Hand a selection made on the formula display to the editor before keyboard editing.
+fn edit_dragged_formula_text(app: &mut SheetApp, response: &egui::Response, galley: &egui::Galley) {
+    let button = egui::PointerButton::Primary;
+    let key = response.id.with("formula_drag_anchor");
+    // Match the origin used by the label for this galley, including its alignment.
+    let origin = pos2(galley.job.halign.align_size_within_range(0.0, response.rect.x_range()).min, response.rect.top());
+    let cursor = |pos: egui::Pos2| usize::from(galley.cursor_from_pos(pos - origin).index);
+    if response.drag_started_by(button)
+        && let Some(press) = response.ctx.input(|i| i.pointer.press_origin())
+    {
+        let press = response.ctx.layer_transform_from_global(response.layer_id).map_or(press, |transform| transform * press);
+        response.ctx.data_mut(|data| data.insert_temp(key, cursor(press)));
+    }
+    if response.drag_stopped_by(button)
+        && let Some(anchor) = response.ctx.data_mut(|data| data.remove_temp::<usize>(key))
+        && let Some(end) = response.interact_pointer_pos()
+    {
+        let caret = cursor(end);
+        if anchor == caret {
+            return;
+        }
+        app.begin_edit(None, true);
+        if let Some(editor) = app.editor.as_mut().filter(|ed| ed.text == galley.text()) {
+            editor.caret = caret;
+            editor.select_from = Some(anchor);
+        }
+    }
 }
 
 /// Ctrl+Alt+Shift+P, and Cmd+Option+Shift+P on macOS: Python mode on or off.
