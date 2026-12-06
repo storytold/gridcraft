@@ -13,6 +13,12 @@ use crate::styles::{StylesIn, read_styles};
 use crate::xml::{self, El};
 use crate::{IoError, ReadReport};
 
+pub(crate) struct ChartPart {
+    pub index: usize,
+    pub name: String,
+    pub user_shapes: Option<String>,
+}
+
 /// State shared while reading one package.
 pub struct Ctx<'a> {
     pub pkg: Package<'a>,
@@ -60,9 +66,9 @@ pub struct Ctx<'a> {
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
-    /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
-    /// original XML is kept for saving (see `passthrough`).
-    pub chart_parts: Vec<(u32, String)>,
+    /// The current sheet's charts read from chart parts. Their original XML is kept for saving
+    /// (see `passthrough`), except annotations imported as worksheet objects.
+    pub(crate) chart_parts: Vec<ChartPart>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
 }
@@ -538,7 +544,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &external_pivots, &read_controls);
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
-        kept.charts(&mut cx, &mut sheet);
+        kept.charts(&mut cx, &mut sheet)?;
         sheet.visibility = match se.attr("state") {
             Some("hidden") => Visibility::Hidden,
             Some("veryHidden") => Visibility::VeryHidden,
