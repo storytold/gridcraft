@@ -1800,6 +1800,52 @@ fn show_details_refuses_a_report_its_source_has_moved_on_from() {
 }
 
 #[test]
+fn show_details_takes_a_filter_caption_excel_wrote_in_another_language() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
+    let set_caption = |s: &mut Session, t: &str| {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        wb.sheet_mut(si).unwrap().set_value(CellRef::new(0, 1), Value::text(t));
+    };
+    let gt = find_row(&s, "Grand Total").unwrap();
+    let cell = CellRef::new(gt, 1).a1();
+    // With one item selected the caption is that item: another one is out of date.
+    s.execute("pivot.filter", json!({"field": "Region", "selected": ["East"]})).unwrap();
+    set_caption(&mut s, "West");
+    let e = s.execute("pivot.showDetails", json!({"cell": cell})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+    // Portuguese Excel writes "(Tudo)" where English Excel writes "(All)".
+    s.execute("pivot.filter", json!({"field": "Region", "selected": null})).unwrap();
+    set_caption(&mut s, "(Tudo)");
+    let r = s.execute("pivot.showDetails", json!({"cell": cell})).unwrap();
+    assert!(r["records"].as_u64().unwrap() > 0, "{r}");
+}
+
+#[test]
+fn show_details_takes_a_filter_item_excel_wrote_as_a_number() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Units"]})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Units", "selected": ["10"]})).unwrap();
+    let set_item = |s: &mut Session, v: Value| {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        wb.sheet_mut(si).unwrap().set_value(CellRef::new(0, 1), v);
+    };
+    let gt = find_row(&s, "Grand Total").unwrap();
+    let cell = CellRef::new(gt, 1).a1();
+    // Another number is another item: out of date.
+    set_item(&mut s, Value::Number(5.0));
+    let e = s.execute("pivot.showDetails", json!({"cell": cell})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+    // Excel writes the item as its value, which shows as the label.
+    set_item(&mut s, Value::Number(10.0));
+    assert_eq!(s.execute("pivot.showDetails", json!({"cell": cell})).unwrap()["records"], 1);
+}
+
+#[test]
 fn show_details_refuses_a_report_that_would_now_be_shorter() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"]})).unwrap();

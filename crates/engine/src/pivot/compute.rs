@@ -47,7 +47,10 @@ fn check_current(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, out: &Outpu
             && r.width() == out.width.max(1)
             && out.grid.iter().enumerate().all(|(ri, line)| {
                 line.iter().enumerate().all(|(ci, oc)| {
-                    sh.value_ref(CellRef::new(r.start.row + ri as u32, r.start.col + ci as u32)).unwrap_or(&Value::Empty) == &oc.value
+                    let at = CellRef::new(r.start.row + ri as u32, r.start.col + ci as u32);
+                    let on_sheet = sh.value_ref(at).unwrap_or(&Value::Empty);
+                    on_sheet == &oc.value
+                        || (out.row_kinds.get(ri) == Some(&RowKind::Filter) && ci == 1 && filter_captions_match(wb, sh, at, on_sheet, &oc.value))
                 })
             })
     });
@@ -56,6 +59,21 @@ fn check_current(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, out: &Outpu
     }
     Ok(())
 }
+
+/// A report filter's value cell as Excel wrote it. Showing every item, or several, it reads
+/// "(All)" or "(Multiple Items)" in Excel's own language ("(Tudo)" in Portuguese), so any text
+/// stands for them. One item is written as its value (a date as a number shown as a date), so the
+/// cell matches when it shows the computed label.
+fn filter_captions_match(wb: &Workbook, sh: &gridcraft_model::Sheet, at: CellRef, on_sheet: &Value, computed: &Value) -> bool {
+    match computed.as_text() {
+        Some(ALL_ITEMS | MULTIPLE_ITEMS) => matches!(on_sheet.as_text(), Some(t) if !t.is_empty()),
+        Some(label) => !on_sheet.is_empty() && crate::display::format(on_sheet, wb.styles.get(sh.style_id(at)).num_fmt.as_str(), wb).text == label,
+        None => false,
+    }
+}
+
+const ALL_ITEMS: &str = "(All)";
+const MULTIPLE_ITEMS: &str = "(Multiple Items)";
 
 type ProbePath = (usize, Vec<u32>, Vec<u32>);
 
@@ -731,9 +749,9 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
         let r = g.push_row(RowKind::Filter)?;
         let name = src.headers.get(*c).cloned().unwrap_or_default();
         let shown = match &f.selected {
-            None => "(All)".to_string(),
+            None => ALL_ITEMS.to_string(),
             Some(v) if v.len() == 1 => v.first().cloned().unwrap_or_default(),
-            Some(_) => "(Multiple Items)".to_string(),
+            Some(_) => MULTIPLE_ITEMS.to_string(),
         };
         g.set(r, 0, Value::text(name), CellKind::Filter, 0, None);
         g.set(r, 1, Value::text(shown), CellKind::Filter, 0, None);
