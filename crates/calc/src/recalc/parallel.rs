@@ -1,12 +1,33 @@
 //! Parallel formula evaluation on native builds (WASM stays on the caller thread).
 
 use super::graph::{Graph, HashMap, HashSet, Key};
-use super::pass_host::{finish_formula, spill_cells_in_range};
+use super::pass_host::{apply_displayed_precision, finish_formula, spill_cells_in_range};
 use crate::eval::{Evaluator, Host, MAX_CELLS, binary_values};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::{BinOp, Expr, SheetSel, UnOp};
 use gridcraft_model::Workbook;
 use std::thread::ThreadId;
+
+/// Cell a worker should panic on, for tests. `u64::MAX` is off. Sheet in the high bits, then the
+/// row (20 bits) and the column (14 bits). Only [`eval_frozen`] reads it, so the host fallback
+/// does not panic too.
+#[cfg(test)]
+pub(super) static WORKER_PANIC_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+#[cfg(test)]
+fn worker_panic_bits(k: Key) -> u64 {
+    let sheet = (k.0 as u64) & 0x3FFF_FFFF;
+    let row = u64::from(k.1.row) & 0xF_FFFF;
+    let col = u64::from(k.1.col) & 0x3FFF;
+    (sheet << 34) | (row << 14) | col
+}
+
+/// Arms or clears the worker panic guard. `None` turns it off.
+#[cfg(test)]
+pub(super) fn test_panic_at(k: Option<Key>) {
+    let bits = k.map(worker_panic_bits).unwrap_or(u64::MAX);
+    WORKER_PANIC_AT.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub(super) struct EvalLevelOut {
     pub values: Vec<(Key, Value)>,
@@ -466,7 +487,16 @@ fn eval_flat_agg(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn eval_frozen(inp: &FrozenIn<'_>, k: Key, legacy: Option<RangeRef>) -> Result<(Value, Option<std::sync::Arc<Array>>), ()> {
+fn eval_frozen(
+    inp: &FrozenIn<'_>,
+    k: Key,
+    legacy: Option<RangeRef>,
+    precision: Option<&mut crate::DisplayedPrecision>,
+) -> Result<(Value, Option<std::sync::Arc<Array>>), ()> {
+    #[cfg(test)]
+    if WORKER_PANIC_AT.load(std::sync::atomic::Ordering::Relaxed) == worker_panic_bits(k) {
+        panic!("worker panic test");
+    }
     let Some(expr) = inp.graph.nodes.get(&k).and_then(|n| n.expr.as_ref()) else {
         // No formula (a Python cell): the host lays out the kept result.
         return Err(());
@@ -479,7 +509,8 @@ fn eval_frozen(inp: &FrozenIn<'_>, k: Key, legacy: Option<RangeRef>) -> Result<(
         && !v.is_empty()
         && !matches!(v, Value::Array(_))
     {
-        return Ok((v, None));
+        // Round before returning: this path never reaches `finish_formula`.
+        return Ok((apply_displayed_precision(precision, inp.wb, k, v), None));
     }
     let mut host = FrozenHost {
         wb: inp.wb,
@@ -496,9 +527,13 @@ fn eval_frozen(inp: &FrozenIn<'_>, k: Key, legacy: Option<RangeRef>) -> Result<(
         let mut ev = Evaluator::new(&mut host, k.0, k.1);
         ev.value_root(expr)
     };
+    // A deferred formula is finished on the host, which rounds it itself.
     if host.deferred {
         return Err(());
     }
+    // Round before `finish_formula` takes the anchor from the first element, so the anchor and
+    // the spill store the same rounded values.
+    let v = apply_displayed_precision(precision, inp.wb, k, v);
     Ok(finish_formula(inp.wb, inp.in_pass, k, expr, v, legacy, true))
 }
 
@@ -552,23 +587,29 @@ fn eval_level_native(
         let mut handles = Vec::new();
         for chunk in slices {
             match std::thread::Builder::new().name("gridcraft-calc".into()).spawn_scoped(scope, move || {
-                let mut out = WorkerOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() };
-                let inp = FrozenIn { wb, graph, prior, spills, spill_index: spill_ref, now, pending_parallel: pending, in_pass };
-                for &k in chunk {
-                    let legacy = graph.nodes.get(&k).and_then(|n| n.legacy);
-                    match eval_frozen(&inp, k, legacy) {
-                        Ok((v, sp)) => {
-                            if let Some(a) = sp {
-                                out.spills.insert(k, a);
+                // Catch inside the worker. `thread::scope` still panics on the way out if a scoped
+                // thread panicked, and that would skip the host fallback below.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut out = WorkerOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() };
+                    // One precision cache per worker: it is a local format table, not shared state.
+                    let mut precision = wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new);
+                    let inp = FrozenIn { wb, graph, prior, spills, spill_index: spill_ref, now, pending_parallel: pending, in_pass };
+                    for &k in chunk {
+                        let legacy = graph.nodes.get(&k).and_then(|n| n.legacy);
+                        match eval_frozen(&inp, k, legacy, precision.as_mut()) {
+                            Ok((v, sp)) => {
+                                if let Some(a) = sp {
+                                    out.spills.insert(k, a);
+                                }
+                                out.values.push((k, v));
+                                #[cfg(test)]
+                                out.threads.insert(k, std::thread::current().id());
                             }
-                            out.values.push((k, v));
-                            #[cfg(test)]
-                            out.threads.insert(k, std::thread::current().id());
+                            Err(()) => out.deferred.push(k),
                         }
-                        Err(()) => out.deferred.push(k),
                     }
-                }
-                out
+                    out
+                }))
             }) {
                 Ok(h) => handles.push(h),
                 Err(_) => {
@@ -581,8 +622,8 @@ fn eval_level_native(
         failed |= handles.is_empty();
         for h in handles {
             match h.join() {
-                Ok(out) => outs.push(out),
-                Err(_) => failed = true,
+                Ok(Ok(out)) => outs.push(out),
+                _ => failed = true,
             }
         }
     });

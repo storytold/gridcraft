@@ -434,7 +434,21 @@ impl Graph {
     }
 
     /// Topological levels for `dirty`: formulas in one level do not statically read each other.
+    ///
+    /// The edge list is capped (`n * 8 + (1 << 20)` edges). A whole-column formula is listed once per
+    /// dirty precedent, so a dense sheet can blow that cap. Past it, the whole set is left for
+    /// on-demand calculation ([`Plan::rest`]) instead of scanning dependents a second time.
     pub fn levels(&self, dirty: &[Key]) -> Plan {
+        self.plan_levels(dirty, None)
+    }
+
+    /// [`Self::levels`] with an explicit edge budget. A budget of `0` still levels a graph that
+    /// has no edges; the first stored edge gives the set up.
+    pub(super) fn levels_with_budget(&self, dirty: &[Key], budget: usize) -> Plan {
+        self.plan_levels(dirty, Some(budget))
+    }
+
+    fn plan_levels(&self, dirty: &[Key], budget: Option<usize>) -> Plan {
         let mut index: HashMap<Key, usize> = HashMap::with_capacity_and_hasher(dirty.len(), Default::default());
         let mut keys: Vec<Key> = Vec::with_capacity(dirty.len());
         for &k in dirty {
@@ -443,29 +457,27 @@ impl Graph {
                 keys.push(k);
             }
         }
-        let budget = keys.len().saturating_mul(8).saturating_add(1 << 20);
+        let budget = budget.unwrap_or_else(|| keys.len().saturating_mul(8).saturating_add(1 << 20));
         let mut waiting = vec![0usize; keys.len()];
         let mut edges: Vec<usize> = Vec::new();
         let mut starts: Vec<usize> = Vec::with_capacity(keys.len() + 1);
-        let mut stored = true;
         let mut deps = Vec::new();
         for &k in &keys {
             starts.push(edges.len());
             deps.clear();
+            // Full dependents, not `dependents_untaken`: a wide formula must wait on every dirty
+            // precedent. Listing it once would schedule it before those cells are ready.
             self.dependents(k.0, k.1, &mut deps);
             for d in &deps {
                 if let Some(&j) = index.get(d)
                     && let Some(w) = waiting.get_mut(j)
                 {
                     *w += 1;
-                    if stored {
-                        edges.push(j);
-                    }
+                    edges.push(j);
                 }
             }
-            if stored && edges.len() > budget {
-                stored = false;
-                edges = Vec::new();
+            if edges.len() > budget {
+                return Plan { order: keys, bounds: Vec::new(), leveled: 0 };
             }
         }
         starts.push(edges.len());
@@ -479,15 +491,9 @@ impl Graph {
                 let Some(&k) = keys.get(i) else { continue };
                 order.push(k);
                 released.clear();
-                if stored {
-                    let a = starts.get(i).copied().unwrap_or(0);
-                    let b = starts.get(i + 1).copied().unwrap_or(0);
-                    released.extend(edges.get(a..b).unwrap_or(&[]));
-                } else {
-                    deps.clear();
-                    self.dependents(k.0, k.1, &mut deps);
-                    released.extend(deps.iter().filter_map(|d| index.get(d).copied()));
-                }
+                let a = starts.get(i).copied().unwrap_or(0);
+                let b = starts.get(i + 1).copied().unwrap_or(0);
+                released.extend(edges.get(a..b).unwrap_or(&[]));
                 for &j in &released {
                     if let Some(w) = waiting.get_mut(j)
                         && *w > 0

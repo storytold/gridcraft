@@ -94,6 +94,9 @@ fn run_level(graph: &Graph, host: &mut PassHost<'_>, level: &[Key], threads: usi
             parallel::eval_level(host.wb(), graph, &parallel, &host.results, &host.spills, host.now_value(), threads, &pending, host.in_pass())
         {
             host.direct.extend(out.values);
+            // Index before later formulas on this thread (deferred, host-side, the next level)
+            // read spilled cells. Workers of this level do not read each other.
+            host.index_spills(&out.spills);
             host.spills.extend(out.spills);
             host.thread_log.extend(out.threads);
             if !out.deferred.is_empty() {
@@ -1055,9 +1058,10 @@ pub(crate) mod tests {
         sh.set_cell(at("Q1"), Cell::value(Value::Number(1.0)));
         sh.set_cell(at("A40001"), Cell::value(Value::Number(1.0)));
 
-        let exprs = HashMap::default();
+        let graph = Graph::default();
+        let in_pass = HashSet::default();
         let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &graph, &in_pass, &mut rng, 0.0);
         let mut ev = Evaluator::new(&mut host, 0, at("S1"));
         for (src, expected) in [("B2.:.Q40001", "C3:N39999"), ("TRIMRANGE(B2:Q40001,1,2)", "B3:N40001")] {
             let expr = gridcraft_formula::parse(src).unwrap();
@@ -1081,21 +1085,26 @@ pub(crate) mod tests {
         let target = at("I1");
         let source = Formula::new("SEQUENCE(2,5)");
         let consumer = Formula::new("COLUMNS(TRIMRANGE(C2:G4))");
-        let exprs = [(anchor, source.expr_arc().unwrap()), ((0, target), consumer.expr_arc().unwrap())].into_iter().collect();
         sh.set_cell(anchor.1, Cell::formula(source));
         sh.set_cell(target, Cell::formula(consumer));
         // Extend the read area before the new spill has been committed to the sheet.
         sh.set_cell(at("H5"), Cell::value(Value::Number(1.0)));
 
+        let mut calc = Calc::new();
+        calc.rebuild(&wb);
+        let in_pass: HashSet<Key> = [anchor, (0, target)].into_iter().collect();
         let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
-        host.calculate(anchor);
-        host.calculate((0, target));
-        assert_eq!(host.results.get(&(0, target)), Some(&Value::Number(5.0)), "new spill in the current pass");
+        {
+            let mut host = PassHost::new(&wb, &calc.graph, &in_pass, &mut rng, 0.0);
+            host.calculate(anchor);
+            host.calculate((0, target));
+            assert_eq!(host.results.get(&(0, target)), Some(&Value::Number(5.0)), "new spill in the current pass");
+        }
 
         Calc::new().recalc_all(&mut wb);
-        let exprs = HashMap::default();
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let graph = Graph::default();
+        let in_pass = HashSet::default();
+        let mut host = PassHost::new(&wb, &graph, &in_pass, &mut rng, 0.0);
         let consumer = gridcraft_formula::parse("COLUMNS(TRIMRANGE(C2:G4))").unwrap();
         let result = Evaluator::new(&mut host, 0, target).value(&consumer);
         assert_eq!(result, Value::Number(5.0), "stored spill from a completed recalculation");
@@ -1966,5 +1975,136 @@ pub(crate) mod tests {
         assert_ne!(calc.last_formula_thread.get(&(0, CellRef::new(2, 3))), Some(&caller));
         assert_ne!(calc.last_formula_thread.get(&(0, CellRef::new(0, 26))), Some(&caller));
         assert_eq!(calc.last_formula_thread.get(&(0, CellRef::new(0, 25))), Some(&caller));
+    }
+
+    /// Spills produced on workers stay visible to a formula in a later level.
+    #[test]
+    fn parallel_worker_spills_are_visible_to_a_later_level() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            for row in 0..520 {
+                sh.cells.set(CellRef::new(row, 0), Cell::formula(Formula::new("=SEQUENCE(1,2,1,1)")));
+            }
+            // Depends on A1, so it is a later level, and reads the spill in B1 rather than the anchor.
+            sh.cells.set(CellRef::parse("C1").unwrap(), Cell::formula(Formula::new("=B1+(A1-A1)")));
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 0;
+        Calc::new().recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        assert_eq!(parallel.sheet(0).unwrap().value(CellRef::parse("B1").unwrap()), Value::Number(2.0));
+        assert_eq!(parallel.sheet(0).unwrap().value(CellRef::parse("C1").unwrap()), Value::Number(2.0));
+    }
+
+    /// Workers round to the cell format when precision-as-displayed is on, including inside a spill.
+    #[test]
+    fn parallel_precision_as_displayed_matches_the_caller() {
+        fn build(wb: &mut Workbook) {
+            let id = wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("0.00"), ..Default::default() });
+            let sh = wb.sheet_mut(0).unwrap();
+            for row in 0..520 {
+                let at = CellRef::new(row, 0);
+                sh.cells.set(at, Cell::formula(Formula::new("=1/3")));
+                sh.set_style(at, id);
+            }
+            let anchor = CellRef::parse("D1").unwrap();
+            sh.cells.set(anchor, Cell::formula(Formula::new("=SEQUENCE(1,2,1/3,1/3)")));
+            sh.set_style(anchor, id);
+            sh.set_style(CellRef::parse("E1").unwrap(), id);
+            // Later level: depends on the anchor D1 and reads the spilled cell E1.
+            sh.cells.set(CellRef::parse("F1").unwrap(), Cell::formula(Formula::new("=E1+D1*0")));
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.precision_as_displayed = true;
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.precision_as_displayed = true;
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 0;
+        Calc::new().recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        // `=1/3` and the anchor display as 0.33. SEQUENCE steps by 1/3, so the spilled cell is
+        // 2/3 and displays as 0.67. The later formula reads that spilled cell.
+        assert_eq!(sh.value(CellRef::new(0, 0)), Value::Number(0.33));
+        assert_ne!(sh.value(CellRef::new(0, 0)), Value::Number(1.0 / 3.0));
+        assert_eq!(sh.value(CellRef::parse("D1").unwrap()), Value::Number(0.33));
+        assert_eq!(sh.value(CellRef::parse("E1").unwrap()), Value::Number(0.67));
+        assert_ne!(sh.value(CellRef::parse("E1").unwrap()), Value::Number(2.0 / 3.0));
+        assert_eq!(sh.value(CellRef::parse("F1").unwrap()), Value::Number(0.67));
+    }
+
+    /// Past the edge budget the whole dirty set is calculated on demand, and a short chain under
+    /// the default budget still has levels.
+    #[test]
+    fn levels_over_budget_leave_the_whole_set_for_on_demand_calc() {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.cells.set(CellRef::parse("A1").unwrap(), Cell::value(Value::Number(1.0)));
+        sh.cells.set(CellRef::parse("A2").unwrap(), Cell::formula(Formula::new("=A1")));
+        sh.cells.set(CellRef::parse("A3").unwrap(), Cell::formula(Formula::new("=A2")));
+        let mut calc = Calc::new();
+        calc.rebuild(&wb);
+        let mut dirty: Vec<Key> = calc.graph.nodes.keys().copied().collect();
+        dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
+
+        let tight = calc.graph.levels_with_budget(&dirty, 0);
+        assert!(tight.levels().next().is_none());
+        let mut rest: Vec<Key> = tight.rest().to_vec();
+        rest.sort_by_key(|(s, c)| (*s, c.row, c.col));
+        assert_eq!(rest, dirty);
+
+        let normal = calc.graph.levels(&dirty);
+        assert!(normal.levels().next().is_some());
+        assert!(normal.rest().is_empty());
+    }
+
+    /// A panic inside a worker chunk does not unwind `thread::scope`. The level is recalculated
+    /// on the caller and matches a single-threaded run.
+    #[test]
+    fn parallel_worker_panic_falls_back_to_the_caller() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::parallel::test_panic_at(None);
+            }
+        }
+        let _reset = Reset;
+
+        // High rows, so the process-wide guard does not trip another test's worker.
+        const ROW: u32 = 400_000;
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            for row in 0..520 {
+                sh.cells.set(CellRef::new(ROW + row, 0), Cell::formula(Formula::new("=1+1")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 0;
+        super::parallel::test_panic_at(Some((0, CellRef::new(ROW + 10, 0))));
+        Calc::new().recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        assert_eq!(parallel.sheet(0).unwrap().value(CellRef::new(ROW, 0)), Value::Number(2.0));
     }
 }
