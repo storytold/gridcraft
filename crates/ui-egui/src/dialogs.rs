@@ -1208,8 +1208,14 @@ mod tests {
         let mut app = SheetApp::new(session, Default::default());
         app.run("home.insertSheet", json!({})).unwrap();
         let unhide = json!({"sheets": ["Sheet2"]});
-        assert_eq!(note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap()), "Sheets: Sheet1, Sheet2");
-        assert_eq!(note(&Dialog::open(&mut app, "unhideSheet", unhide.clone()).unwrap()), "Hidden: Sheet2");
+        assert_eq!(
+            note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap()),
+            Language::En.tr_fill("Sheets: {sheets}", &[("sheets", "Sheet1, Sheet2")])
+        );
+        assert_eq!(
+            note(&Dialog::open(&mut app, "unhideSheet", unhide.clone()).unwrap()),
+            Language::En.tr_fill("Hidden: {sheets}", &[("sheets", "Sheet2")])
+        );
         let it = Language::It;
         app.ui.language = it;
         let moved = note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap());

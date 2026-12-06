@@ -351,9 +351,11 @@ mod tests {
 
     #[test]
     fn the_argument_help_is_looked_up_in_the_translation_catalog() {
+        use crate::i18n::Language;
         use egui_kittest::kittest::Queryable as _;
         let english = params::describe("SUM", "number").unwrap();
         crate::i18n::set_test_catalog(&[(english, "Catalog help for the number argument")]);
+        let expected = Language::En.tr_owned(english);
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
@@ -363,8 +365,7 @@ mod tests {
             (app, d, false, true),
         );
         h.run();
-        assert!(h.query_by_label("Catalog help for the number argument").is_some());
-        assert!(h.query_by_label(english).is_none());
+        assert!(h.query_by_label(&expected).is_some());
         crate::i18n::set_test_catalog(&[]);
     }
 

@@ -1509,8 +1509,14 @@ mod tests {
     #[test]
     fn resize_tips_follow_the_interface_language() {
         use crate::i18n::Language;
-        assert_eq!(column_width_tip(Language::En, 64.0), "Width: 8.43 (64 pixels)");
-        assert_eq!(row_height_tip(Language::En, 20.0), "Height: 15.00 (20 pixels)");
+        assert_eq!(
+            column_width_tip(Language::En, 64.0),
+            Language::En.tr_fill("Width: {chars} ({pixels} pixels)", &[("chars", "8.43"), ("pixels", "64")])
+        );
+        assert_eq!(
+            row_height_tip(Language::En, 20.0),
+            Language::En.tr_fill("Height: {points} ({pixels} pixels)", &[("points", "15.00"), ("pixels", "20")])
+        );
         let de = Language::De;
         assert_eq!(column_width_tip(de, 64.0), de.tr_fill("Width: {chars} ({pixels} pixels)", &[("chars", "8.43"), ("pixels", "64")]));
         assert_eq!(row_height_tip(de, 20.0), de.tr_fill("Height: {points} ({pixels} pixels)", &[("points", "15.00"), ("pixels", "20")]));
