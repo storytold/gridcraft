@@ -529,7 +529,7 @@ fn a_report_a_file_brought_shows_its_style_under_the_cells_own_formatting() {
     {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
-        let own_fill = wb.styles.intern(Style { fill: green, ..Style::default() });
+        let own_fill = wb.styles.intern(Style { fill: green, borders: Borders { diag_up: left, ..Borders::default() }, ..Style::default() });
         let own_format = wb.styles.intern(Style { num_fmt: NumFmt::new("0.00"), ..Style::default() });
         let si = wb.active_sheet();
         let sh = wb.sheet_mut(si).unwrap();
@@ -548,9 +548,10 @@ fn a_report_a_file_brought_shows_its_style_under_the_cells_own_formatting() {
     };
     assert_eq!(at("A3").fill, red);
     assert!(at("A3").font.bold);
-    // The cell's own fill and number format stay, with the style's border under them.
+    // The cell's own fill, diagonal border and number format stay, with the style's border under them.
     assert_eq!(at("A4").fill, green);
     assert_eq!(at("A4").borders.left, left);
+    assert_eq!(at("A4").borders.diag_up, left);
     assert_eq!(at("B4").num_fmt, NumFmt::new("0.00"));
     assert_ne!(at("A5").fill, red);
 }

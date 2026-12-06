@@ -549,7 +549,8 @@ pub(super) fn under_cell(own: &Style, report: Style, plain: Color) -> Style {
     lay_over(&mut laid, &top);
     let mut s = own.clone();
     s.fill = laid.fill;
-    s.borders = laid.borders;
+    // The style has no diagonals: the cell keeps its own.
+    s.borders = gridcraft_model::Borders { diag_down: own.borders.diag_down, diag_up: own.borders.diag_up, ..laid.borders };
     if laid.font.color != Color::Auto {
         s.font.color = laid.font.color;
     }

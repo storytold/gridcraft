@@ -251,14 +251,25 @@ fn report_style(lk: &output::Look, custom: Option<&gridcraft_model::CustomTableS
     }
 }
 
+/// Most report lines [`style_loaded_reports`] lets a PivotTable's layout take, by a quick estimate.
+const MAX_LINES_ON_OPEN: u64 = 4 * MAX_OUTPUT_CELLS;
+
 /// Shows each PivotTable's style on a report a file brought: Excel keeps a style's formatting out
 /// of the cells and paints it when it shows the sheet, so the cells of a report it saved carry
 /// only their own formatting. The style goes under that formatting. A report whose size is not
-/// what its PivotTable computes is left as the file has it.
+/// what its PivotTable computes, or that could be too large to lay out, is left as the file has it.
 pub fn style_loaded_reports(wb: &mut Workbook) {
     for si in 0..wb.sheets.len() {
         for idx in 0..wb.sheet(si).map_or(0, |s| s.pivots.len()) {
             let Some((pt, area)) = wb.sheet(si).and_then(|s| s.pivots.get(idx)).and_then(|p| Some((p.clone(), p.last_range?))) else { continue };
+            // Opening a file must stay cheap: a report whose layout could take more lines than
+            // this (one per source record, row field and, with Σ Values in Rows, value field) is
+            // not computed here.
+            let Ok((_, source)) = resolve_source(wb, &pt.source, si) else { continue };
+            let per_item = if pt.values_on_rows { pt.values.len() as u64 + 1 } else { 1 };
+            if u64::from(source.height()) * (pt.rows.len() as u64 + 1) * per_item > MAX_LINES_ON_OPEN {
+                continue;
+            }
             let Ok(out) = compute(wb, &pt, si) else { continue };
             if area.height() != out.height().max(1) || area.width() != out.width.max(1) {
                 continue;
