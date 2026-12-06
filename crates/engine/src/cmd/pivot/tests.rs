@@ -1846,6 +1846,23 @@ fn show_details_takes_a_filter_item_excel_wrote_as_a_number() {
 }
 
 #[test]
+fn show_details_still_checks_one_item_named_like_all_items() {
+    let mut s = sales();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["(All)"]]})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Region", "selected": ["(All)"]})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        wb.sheet_mut(si).unwrap().set_value(CellRef::new(0, 1), Value::text("West"));
+    }
+    let gt = find_row(&s, "Grand Total").unwrap();
+    let e = s.execute("pivot.showDetails", json!({"cell": CellRef::new(gt, 1).a1()})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+}
+
+#[test]
 fn show_details_refuses_a_report_that_would_now_be_shorter() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"]})).unwrap();

@@ -50,7 +50,9 @@ fn check_current(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, out: &Outpu
                     let at = CellRef::new(r.start.row + ri as u32, r.start.col + ci as u32);
                     let on_sheet = sh.value_ref(at).unwrap_or(&Value::Empty);
                     on_sheet == &oc.value
-                        || (out.row_kinds.get(ri) == Some(&RowKind::Filter) && ci == 1 && filter_captions_match(wb, sh, at, on_sheet, &oc.value))
+                        || (out.row_kinds.get(ri) == Some(&RowKind::Filter)
+                            && ci == 1
+                            && filter_captions_match(wb, sh, at, on_sheet, &oc.value, shows_many(pt, line)))
                 })
             })
     });
@@ -64,12 +66,19 @@ fn check_current(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, out: &Outpu
 /// "(All)" or "(Multiple Items)" in Excel's own language ("(Tudo)" in Portuguese), so any text
 /// stands for them. One item is written as its value (a date as a number shown as a date), so the
 /// cell matches when it shows the computed label.
-fn filter_captions_match(wb: &Workbook, sh: &gridcraft_model::Sheet, at: CellRef, on_sheet: &Value, computed: &Value) -> bool {
+fn filter_captions_match(wb: &Workbook, sh: &gridcraft_model::Sheet, at: CellRef, on_sheet: &Value, computed: &Value, many: bool) -> bool {
     match computed.as_text() {
-        Some(ALL_ITEMS | MULTIPLE_ITEMS) => matches!(on_sheet.as_text(), Some(t) if !t.is_empty()),
+        Some(ALL_ITEMS | MULTIPLE_ITEMS) if many => matches!(on_sheet.as_text(), Some(t) if !t.is_empty()),
         Some(label) => !on_sheet.is_empty() && crate::display::format(on_sheet, wb.styles.get(sh.style_id(at)).num_fmt.as_str(), wb).text == label,
         None => false,
     }
+}
+
+/// Does the report filter on this row (its field name first) show every item, or several, rather
+/// than one? An item may itself be named "(All)".
+fn shows_many(pt: &PivotTable, line: &[super::output::OutCell]) -> bool {
+    let name = line.first().and_then(|c| c.value.as_text()).unwrap_or_default();
+    pt.filters.iter().find(|f| f.source_col.eq_ignore_ascii_case(name)).is_some_and(|f| f.selected.as_ref().is_none_or(|v| v.len() != 1))
 }
 
 const ALL_ITEMS: &str = "(All)";
