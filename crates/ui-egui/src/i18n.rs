@@ -138,6 +138,34 @@ impl Language {
         }
     }
 
+    /// Localizes the generated name of a new, unsaved workbook without changing
+    /// the engine title or any saved-file references.
+    pub fn document_title(self, title: &str, unsaved: bool) -> String {
+        if self == Self::PtBr
+            && unsaved
+            && let Some(number) = title.strip_prefix("Book")
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+        {
+            return format!("Pasta{number}");
+        }
+        title.to_string()
+    }
+
+    /// Localizes generated worksheet names for a new workbook.
+    pub fn sheet_title(self, title: &str, default_workbook: bool) -> String {
+        if self == Self::PtBr
+            && default_workbook
+            && let Some(number) = title.strip_prefix("Sheet")
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+        {
+            format!("Planilha{number}")
+        } else {
+            title.to_string()
+        }
+    }
+
     pub fn parse(code: &str) -> Option<Self> {
         Self::from_tag(code)
     }
@@ -447,6 +475,16 @@ fn name_sort_key(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portuguese_localizes_all_generated_sheet_names() {
+        for number in ["1", "2", "5", "10"] {
+            assert_eq!(Language::PtBr.sheet_title(&format!("Sheet{number}"), true), format!("Planilha{number}"));
+        }
+        assert_eq!(Language::PtBr.sheet_title("Sheet2", false), "Sheet2");
+        assert_eq!(Language::PtBr.sheet_title("Summary", true), "Summary");
+        assert_eq!(Language::En.sheet_title("Sheet2", true), "Sheet2");
+    }
 
     /// Every shipped catalog names GridCraft's own Diagram and Decorative Text features, and
     /// Diagram never repeats that catalog's chart word (both sit on the Insert tab).

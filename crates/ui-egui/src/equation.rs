@@ -196,6 +196,7 @@ fn parse_error_text(lang: crate::i18n::Language, position: Option<usize>, messag
 /// The editor's body: quick-insert buttons, the LaTeX source with its error underlined, a live
 /// preview on a sheet-coloured card, and OK/Cancel.
 pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    let lang = app.ui.language;
     let _ = app;
     let t = Tokens::get(ui.ctx());
     let edit_id = ui.scope_id().with("equation-source");
@@ -210,7 +211,7 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
         }
     });
     ui.add_space(6.0);
-    ui.label("LaTeX:");
+    ui.label(lang.tr("LaTeX:"));
     let pv = preview(ui.ctx(), ui.scope_id().with("equation-preview"), &text);
     let mark = pv.result.as_ref().err().and_then(|e| e.span.clone()).or_else(|| pv.result.as_ref().err().map(|_| text.len()..text.len()));
     let mark = mark.filter(|_| !text.trim().is_empty());
@@ -232,7 +233,7 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
             ui.colored_label(t.danger, msg);
         }
         _ => {
-            ui.label(egui::RichText::new("Preview").color(t.text_dim));
+            ui.label(egui::RichText::new(lang.tr("Preview")).color(t.text_dim));
         }
     }
     // The preview card is the sheet's colour, with the sheet's ink, in both themes.
@@ -247,7 +248,7 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
             paint_at(&ui.painter().with_clip_rect(card), o, list, t.cell_text, s);
         }
         _ => {
-            let hint = if text.trim().is_empty() { "Type an equation in LaTeX, such as x^2 + y^2 = r^2" } else { "" };
+            let hint = if text.trim().is_empty() { lang.tr("Type an equation in LaTeX, such as x^2 + y^2 = r^2") } else { "" };
             ui.painter().text(card.center(), egui::Align2::CENTER_CENTER, hint, theme::ui_font(12.0), t.sheet_control_text);
         }
     }
@@ -255,15 +256,16 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
     let valid = pv.result.as_ref().is_ok_and(|l| !l.items.is_empty());
     let cmd_enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let ok = ui.add_enabled(valid, egui::Button::new(egui::RichText::new("OK").color(t.on_accent)).fill(t.accent).min_size(vec2(64.0, 0.0)));
+        let ok =
+            ui.add_enabled(valid, egui::Button::new(egui::RichText::new(lang.tr("OK")).color(t.on_accent)).fill(t.accent).min_size(vec2(64.0, 0.0)));
         if ok.clicked() || (valid && cmd_enter) {
             *confirm = true;
         }
-        if ui.add(egui::Button::new("Cancel").min_size(vec2(64.0, 0.0))).clicked() {
+        if ui.add(egui::Button::new(lang.tr("Cancel")).min_size(vec2(64.0, 0.0))).clicked() {
             *open = false;
         }
-        let verb = if d.command == Some("equation.edit") { "apply" } else { "insert" };
-        ui.label(egui::RichText::new(format!("\u{2318}/Ctrl+Enter to {verb}")).small().color(t.text_dim));
+        let hint = if d.command == Some("equation.edit") { lang.tr("⌘/Ctrl+Enter to apply") } else { lang.tr("⌘/Ctrl+Enter to insert") };
+        ui.label(egui::RichText::new(hint).small().color(t.text_dim));
     });
 }
 
@@ -275,7 +277,7 @@ fn gallery_layouts() -> &'static [(&'static str, &'static str, Option<MathList>)
 
 /// The gallery as menu rows: a name over a preview on a sheet-coloured card. Returns the source
 /// of the row clicked.
-pub fn gallery(ui: &mut egui::Ui) -> Option<&'static str> {
+pub fn gallery(ui: &mut egui::Ui, lang: crate::i18n::Language) -> Option<&'static str> {
     let t = Tokens::get(ui.ctx());
     let mut picked = None;
     for (name, src, list) in gallery_layouts() {
@@ -283,7 +285,7 @@ pub fn gallery(ui: &mut egui::Ui) -> Option<&'static str> {
         if resp.hovered() {
             ui.painter().rect_filled(r, 4.0, t.hover);
         }
-        ui.painter().text(r.left_top() + vec2(6.0, 4.0), egui::Align2::LEFT_TOP, *name, theme::ui_font(12.0), t.text);
+        ui.painter().text(r.left_top() + vec2(6.0, 4.0), egui::Align2::LEFT_TOP, lang.tr(name), theme::ui_font(12.0), t.text);
         let card = Rect::from_min_max(r.left_top() + vec2(6.0, 21.0), r.right_bottom() - vec2(6.0, 3.0));
         ui.painter().rect_filled(card, 3.0, t.grid_bg);
         if let Some(list) = list {

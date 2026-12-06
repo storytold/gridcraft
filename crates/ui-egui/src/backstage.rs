@@ -628,7 +628,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
         dim(ui, lang.tr("No workbook is open."));
         return;
     };
-    let title = d.display_title();
+    let title = lang.document_title(&d.display_title(), d.path.is_none());
     let path = d.path.clone();
     let sheets = d.wb.sheets.len();
     let protected = d.wb.protected_structure;
@@ -767,7 +767,11 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
         "html" => "file.exportHtml",
         _ => return false,
     };
-    let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+    let title = app
+        .session
+        .active()
+        .map(|d| app.ui.language.document_title(&d.display_title(), d.path.is_none()))
+        .unwrap_or_else(|| app.ui.language.document_title("Book1", true));
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
     if let Some(pick) = &app.services.pick_save {
         let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };

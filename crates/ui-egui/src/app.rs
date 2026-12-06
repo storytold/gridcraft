@@ -181,7 +181,8 @@ impl SheetApp {
             return;
         }
         let Some(d) = self.session.active() else { return };
-        let title = format!("{}{}", d.display_title(), if d.is_dirty() { " — Edited" } else { "" });
+        let base = self.ui.language.document_title(&d.display_title(), d.path.is_none());
+        let title = if d.is_dirty() { format!("{base} — {}", self.ui.language.tr("Edited")) } else { base };
         let title = crate::channel::window_title(&title);
         if self.grid.last_title.as_deref() != Some(title.as_str()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

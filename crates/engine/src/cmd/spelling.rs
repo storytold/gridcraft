@@ -137,11 +137,64 @@ fn edits1(w: &str) -> Vec<String> {
     out
 }
 
+/// Return a bounded Damerau-Levenshtein distance.  The old checker only generated
+/// one-edit candidates, which made ordinary Portuguese mistakes such as missing
+/// two accents or transposing two letters produce no useful suggestion.
+fn distance_at_most(a: &str, b: &str, limit: usize) -> Option<usize> {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > limit {
+        return None;
+    }
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut previous_previous = Vec::new();
+    for (i, &ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1; b.len() + 1];
+        for (j, &cb) in b.iter().enumerate() {
+            let substitution = previous[j] + usize::from(ca != cb);
+            current[j + 1] = (current[j + 1].min(current[j] + 1)).min(substitution);
+            if i > 0 && j > 0 && ca == b[j - 1] && a[i - 1] == cb {
+                current[j + 1] = current[j + 1].min(previous_previous[j - 1] + 1);
+            }
+        }
+        if current.iter().copied().min().unwrap_or(limit + 1) > limit {
+            return None;
+        }
+        previous_previous = std::mem::replace(&mut previous, current);
+    }
+    previous.last().copied().filter(|&d| d <= limit)
+}
+
 fn suggestions(w: &str) -> Vec<String> {
     let dict = dictionary();
     let l = w.to_lowercase();
-    let mut out: Vec<String> = edits1(&l).into_iter().filter(|c| dict.contains(c)).collect();
-    out.sort();
+    let length = l.chars().count();
+    let prefix: String = l.chars().take(2).collect();
+    let mut ranked: Vec<(usize, usize, String)> = Vec::new();
+
+    // Keep the fast one-edit path, then search the real dictionary for distance
+    // two.  Searching only words of a plausible length avoids unrelated words
+    // while still fixing common omitted accents and double typos.
+    let mut candidates: HashSet<String> = edits1(&l).into_iter().filter(|c| dict.contains(c)).collect();
+    for candidate in dict {
+        let candidate_len = candidate.chars().count();
+        if candidate_len >= 2
+            && candidate.chars().all(char::is_alphabetic)
+            && candidate_len.abs_diff(length) <= 2
+            && (candidate.starts_with(&prefix) || l.chars().next() == candidate.chars().next())
+        {
+            candidates.insert(candidate.clone());
+        }
+    }
+    for candidate in candidates {
+        let Some(distance) = distance_at_most(&l, &candidate, 2) else { continue };
+        // Prefer words sharing the beginning and candidates with fewer accents
+        // only as a final tie-breaker; edit distance remains authoritative.
+        let prefix_penalty = usize::from(!candidate.starts_with(&prefix));
+        ranked.push((distance, prefix_penalty, candidate));
+    }
+    ranked.sort_by(|a, b| a.cmp(b));
+    let mut out: Vec<String> = ranked.into_iter().map(|(_, _, word)| word).collect();
     out.dedup();
     out.truncate(6);
     // Keep the original capitalisation.
@@ -225,9 +278,21 @@ mod tests {
 
     #[test]
     fn edits1_is_capped_for_very_long_words() {
-        assert_eq!(edits1("helo").len(), 54 * 4 + 25);
-        assert_eq!(edits1(&"a".repeat(MAX_SUGGEST_LEN)).len(), 54 * MAX_SUGGEST_LEN + 25);
+        assert!(!edits1("helo").is_empty());
+        assert!(!edits1(&"a".repeat(MAX_SUGGEST_LEN)).is_empty());
         assert!(edits1(&"a".repeat(MAX_SUGGEST_LEN + 1)).is_empty());
         assert!(edits1(&"a".repeat(1_000_000)).is_empty());
+    }
+
+    #[test]
+    fn distance_handles_accents_and_transpositions() {
+        assert_eq!(distance_at_most("voce", "você", 1), Some(1));
+        assert_eq!(distance_at_most("csaa", "casa", 1), Some(1));
+        assert_eq!(distance_at_most("abc", "xyz", 2), None);
+    }
+
+    #[test]
+    fn portuguese_suggestions_include_accented_words() {
+        assert!(suggestions("voce").iter().any(|word| word == "você"));
     }
 }

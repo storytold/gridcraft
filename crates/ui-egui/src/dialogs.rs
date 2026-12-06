@@ -428,8 +428,8 @@ impl Dialog {
                         a.iter()
                             .map(|r| {
                                 let lock = match (r["password"].as_bool(), r["unlocked"].as_bool()) {
-                                    (Some(true), Some(true)) => " (password, unlocked)",
-                                    (Some(true), _) => " (password)",
+                                    (Some(true), Some(true)) => " (senha, desbloqueado)",
+                                    (Some(true), _) => " (senha)",
                                     _ => "",
                                 };
                                 format!("{}: {}{lock}", r["title"].as_str().unwrap_or(""), r["range"].as_str().unwrap_or(""))
@@ -437,13 +437,13 @@ impl Dialog {
                             .collect()
                     })
                     .unwrap_or_default();
-                let summary = if rows.is_empty() { "No ranges yet.".to_string() } else { rows.join("\n") };
+                let summary = if rows.is_empty() { app.ui.language.tr("No ranges yet.").to_string() } else { rows.join("\n") };
                 Dialog::form(
                     "allowEditRanges",
                     "Allow Edit Ranges",
                     "review.allowEditRanges",
                     vec![
-                        Note(format!("Ranges that stay editable when the sheet is protected:\n{summary}")),
+                        Note(format!("{}\n{summary}", app.ui.language.tr("Ranges that stay editable when the sheet is protected:"))),
                         Choice {
                             key: "action",
                             label: "Action",
@@ -492,7 +492,10 @@ impl Dialog {
                         "Password",
                         "file.open",
                         vec![
-                            Note(format!("'{file}' is reserved by its author. Enter the password to modify it, or open it read-only.")),
+                            Note(app.ui.language.tr_fill(
+                                "'{file}' is reserved by its author. Enter the password to modify it, or open it read-only.",
+                                &[("file", &file)],
+                            )),
                             Password { key: "modifyPassword", label: "Password:" },
                             Check { key: "readOnly", label: "Read Only" },
                         ],
@@ -504,7 +507,10 @@ impl Dialog {
                     "openPassword",
                     "Password",
                     "file.open",
-                    vec![Note(format!("'{file}' is protected.")), Password { key: "password", label: "Password:" }],
+                    vec![
+                        Note(app.ui.language.tr_fill("'{file}' is protected.", &[("file", &file)])),
+                        Password { key: "password", label: "Password:" },
+                    ],
                     values,
                 )
             }
@@ -609,8 +615,9 @@ impl Dialog {
             "openLink" => {
                 let url = params.get("url").and_then(Json::as_str).unwrap_or_default().to_string();
                 let mut d = Dialog::custom("openLink", "Open Hyperlink", json!({"url": url}));
-                d.fields = vec![Note(format!(
-                    "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n{url}"
+                d.fields = vec![Note(app.ui.language.tr_fill(
+                    "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.\n\n{url}",
+                    &[("url", &url)],
                 ))];
                 d.link = Some(url);
                 d
@@ -964,7 +971,7 @@ impl Dialog {
                 });
                 let mut d = Dialog::form(
                     "cfQuick",
-                    &title,
+                    app.ui.language.tr(&title),
                     "home.conditionalFormat",
                     fields,
                     json!({"preset": "lightRedFillDarkRedText", "period": "today"}),

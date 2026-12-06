@@ -242,7 +242,7 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
             ui.close();
         }
         ui.separator();
-        if let Some(latex) = crate::equation::gallery(ui) {
+        if let Some(latex) = crate::equation::gallery(ui, lang) {
             act(app, "insert.equation", json!({"latex": latex}));
             ui.close();
         }
