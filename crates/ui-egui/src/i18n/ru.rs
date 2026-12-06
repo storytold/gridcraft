@@ -1207,6 +1207,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Invalid environment name character: {character}" => "Недопустимый символ в имени окружения: {character}",
         // Menus, galleries, dialogs, panes and messages the catalog lacked (`cargo xtask i18n-report`).
         "100% Stacked Area" => "С областями и накоплением 100%",
+        "100% Stacked Line" => "Нормированный график",
+        "100% Stacked Line with Markers" => "Нормированный график с маркерами",
+        "Sort Ascending" => "Сортировка по возрастанию",
+        "Sort Descending" => "Сортировка по убыванию",
+        "(Select All)" => "(Выделить все)",
+        "(Select All Search Results)" => "(Выделить все результаты поиска)",
         "20% - Accent1" => "20% - Акцент1",
         "20% - Accent2" => "20% - Акцент2",
         "20% - Accent3" => "20% - Акцент3",
