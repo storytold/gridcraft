@@ -1785,9 +1785,8 @@ const CHART_RELS: &[(&str, &str, &str)] = &[
     ("rId3", "chartUserShapes", "../drawings/drawing2.xml"),
 ];
 
-/// A column chart with what GridCraft's chart model doesn't hold: a title taken from a cell on
-/// another sheet, a title and a chart-wide font size, a series line dash, one point's colour, gap
-/// width and overlap, axis bounds and an axis number format.
+/// A column chart with a typed value-axis format and settings the model doesn't hold: a title
+/// taken from another sheet, font sizes, a series dash, one point's colour, gap/overlap and axis bounds.
 fn formatted_chart_xml() -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1899,17 +1898,25 @@ fn a_moved_and_resized_kept_chart_keeps_its_xml() {
 fn an_edited_kept_chart_is_written_from_the_model() {
     use gridcraft_model::{Chart, ChartKind};
     type Edit = fn(&mut Chart);
-    let chart = formatted_chart_xml();
-    let edits: [(&str, Edit); 4] = [
+    let chart = formatted_chart_xml().replace(
+        "<c:cat><c:strRef>",
+        r#"<c:dLbls><c:numFmt formatCode="0&quot; kg&quot;" sourceLinked="0"/><c:showVal val="1"/></c:dLbls><c:cat><c:strRef>"#,
+    );
+    let edits: [(&str, Edit); 6] = [
         ("title", |c| c.title = Some("Renamed".into())),
         ("series range", |c| c.series[0].values = "Data!$B$2:$B$3".into()),
         ("kind", |c| c.kind = ChartKind::Line),
         ("legend", |c| c.legend = gridcraft_model::LegendPos::Bottom),
+        ("axis format", |c| c.axis_number_formats.y = Some("0.00".into())),
+        ("label format", |c| c.series[0].label_number_format = Some("0.0".into())),
     ];
     for (what, edit) in edits {
         let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
-        edit(&mut wb.sheet_mut(0).unwrap().charts[0]);
-        let edited = wb.sheet(0).unwrap().charts[0].clone();
+        let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+        assert_eq!(ch.axis_number_formats.y.as_deref(), Some("0.0"));
+        assert_eq!(ch.series[0].label_number_format.as_deref(), Some("0\" kg\""));
+        edit(ch);
+        let edited = ch.clone();
         let out = write_xlsx(&wb).unwrap();
         let u = Unpacked::new(&out);
         u.assert_valid();
@@ -1923,6 +1930,8 @@ fn an_edited_kept_chart_is_written_from_the_model() {
             (&edited.title, &edited.series[0].values, edited.kind, edited.legend),
             "{what}"
         );
+        assert_eq!(back.axis_number_formats, edited.axis_number_formats, "{what}");
+        assert_eq!(back.series[0].label_number_format, edited.series[0].label_number_format, "{what}");
     }
     // A deleted chart takes its kept parts with it.
     let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
