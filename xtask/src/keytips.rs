@@ -342,10 +342,18 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
                 seq = e.seq,
                 dialog = e.target,
             ),
-            "control" => format!(
-                "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().message.is_none() && h.state().toast.is_none(), \"{seq} must route to its control without an error box\");\n    assert_eq!(h.state().keytips.prefix(), None);",
-                seq = e.seq,
-            ),
+            "control" => {
+                let seq = &e.seq;
+                let mut body = format!(
+                    "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().message.is_none() && h.state().toast.is_none(), \"{seq} must route to its control without an error box\");\n    assert_eq!(h.state().keytips.prefix(), None);",
+                );
+                if e.target == "review.newNote" {
+                    body.push_str(&format!(
+                        "\n    assert_eq!(h.state().dialog.as_ref().map(|d| d.title.as_str()), Some(\"New Note\"), \"{seq} must open the New Note dialog\");",
+                    ));
+                }
+                body
+            }
             "continue" => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().keytips.prefix(), Some({seq:?}), \"{seq} must stay armed waiting for more input\");",
                 seq = e.seq,
