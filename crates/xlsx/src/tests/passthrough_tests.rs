@@ -1798,6 +1798,10 @@ fn formatted_chart_xml() -> String {
 /// Sheets "Data" (with the chart in its drawing) and "Notes" (the cell the chart's title shows).
 /// `chart_rels` are the chart part's relationships.
 fn embedded_chart_package(chart: &str, chart_rels: &[(&str, &str, &str)]) -> Vec<u8> {
+    embedded_chart_package_with_shapes(chart, chart_rels, CHART_SHAPES)
+}
+
+fn embedded_chart_package_with_shapes(chart: &str, chart_rels: &[(&str, &str, &str)], user_shapes: &str) -> Vec<u8> {
     let workbook = format!(
         r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets></workbook>"#
     );
@@ -1829,7 +1833,7 @@ fn embedded_chart_package(chart: &str, chart_rels: &[(&str, &str, &str)]) -> Vec
         ("xl/charts/_rels/chart1.xml.rels", rels(chart_rels).as_bytes()),
         ("xl/charts/style1.xml", CHART_STYLE.as_bytes()),
         ("xl/charts/colors1.xml", CHART_COLORS.as_bytes()),
-        ("xl/drawings/drawing2.xml", CHART_SHAPES.as_bytes()),
+        ("xl/drawings/drawing2.xml", user_shapes.as_bytes()),
     ])
 }
 
@@ -1873,6 +1877,47 @@ fn an_unedited_embedded_chart_keeps_its_xml_and_parts_on_save() {
     let again = Unpacked::new(&write_xlsx(&wb2).unwrap());
     again.assert_valid();
     assert_eq!(again.text(&written_chart(&again)), chart);
+}
+
+#[test]
+fn chart_annotations_are_not_duplicated_by_passthrough() {
+    let chart = formatted_chart_xml();
+    let shapes = format!(
+        r#"<c:userShapes xmlns:c="{NS_C}" xmlns:a="{NS_A}" xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing">
+<cdr:relSizeAnchor>
+  <cdr:from><cdr:x>0.2</cdr:x><cdr:y>0.3</cdr:y></cdr:from><cdr:to><cdr:x>0.6</cdr:x><cdr:y>0.7</cdr:y></cdr:to>
+  <cdr:sp><cdr:nvSpPr><cdr:cNvPr id="1" name="Callout"/><cdr:cNvSpPr/></cdr:nvSpPr><cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></cdr:spPr><cdr:txBody><a:bodyPr/><a:p><a:r><a:t>Callout</a:t></a:r></a:p></cdr:txBody></cdr:sp>
+</cdr:relSizeAnchor>
+<cdr:absSizeAnchor>
+  <cdr:from><cdr:x>0.1</cdr:x><cdr:y>0.1</cdr:y></cdr:from><cdr:ext cx="952500" cy="476250"/>
+  <cdr:grpSp><cdr:nvGrpSpPr><cdr:cNvPr id="2" name="Unmodelled group"/><cdr:cNvGrpSpPr/></cdr:nvGrpSpPr><cdr:grpSpPr/></cdr:grpSp>
+</cdr:absSizeAnchor>
+</c:userShapes>"#,
+    );
+    let (wb, _) = read_xlsx(&embedded_chart_package_with_shapes(&chart, CHART_RELS, &shapes)).unwrap();
+    let expected = |wb: &gridcraft_model::Workbook| {
+        let shapes = &wb.sheet(0).unwrap().shapes;
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes[0].text, "Callout");
+    };
+    expected(&wb);
+
+    let bytes = write_xlsx(&wb).unwrap();
+    let out = Unpacked::new(&bytes);
+    out.assert_valid();
+    let part = written_chart(&out);
+    assert_eq!(out.text(&part), chart);
+    let (_, shapes) = out.target(&part, "rId3");
+    let kept = out.text(&shapes);
+    assert!(kept.contains("Unmodelled group") && !kept.contains("Callout"), "{kept}");
+    expected(&read_xlsx(&bytes).unwrap().0);
+}
+
+#[test]
+fn oversized_chart_drawing_stops_at_its_own_allowance() {
+    let oversized = " ".repeat(16 * 1024 * 1024 + 1);
+    let package = embedded_chart_package_with_shapes(&formatted_chart_xml(), CHART_RELS, &oversized);
+    assert!(matches!(read_xlsx(&package), Err(crate::IoError::TooLarge(message)) if message.contains("xl/drawings/drawing2.xml")));
 }
 
 #[test]

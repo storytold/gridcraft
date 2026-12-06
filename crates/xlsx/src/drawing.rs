@@ -9,11 +9,12 @@
 use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
+use craft_xml::{Local, Node};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
 
 use crate::IoError;
-use crate::read::Ctx;
+use crate::read::{ChartPart, Ctx};
 use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
@@ -232,7 +233,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                         cx.pivot_charts.push((ch.id, caches));
                                     }
                                     if !chartex {
-                                        cx.chart_parts.push((ch.id, target.clone()));
+                                        let user_shapes = cx_xml.child("userShapes").and_then(|u| u.attr("id")).map(str::to_string);
+                                        cx.chart_parts.push(ChartPart { index: sheet.charts.len(), name: target, user_shapes });
                                     }
                                     sheet.charts.push(ch);
                                 }
@@ -259,6 +261,160 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
     }
     Ok(())
+}
+
+const MAX_ANNOTATION_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ANNOTATION_RELS_BYTES: u64 = 4 * 1024 * 1024;
+
+fn annotation_rels(cx: &mut Ctx<'_>, part: &str) -> Result<craft_opc::Rels, IoError> {
+    let rels_part = craft_opc::rels_path(part);
+    match cx.pkg.read_optional_limited(&rels_part, MAX_ANNOTATION_RELS_BYTES) {
+        Ok(Some(bytes)) => Ok(craft_opc::Rels::parse_in(&bytes, part, |n| cx.pkg.has(n).then(|| n.to_string()))),
+        Ok(None) => Ok(craft_opc::Rels::default()),
+        Err(e @ IoError::TooLarge(_)) => Err(e),
+        Err(e) => {
+            cx.warn(format!("skipped {rels_part}: {e}"));
+            Ok(craft_opc::Rels::default())
+        }
+    }
+}
+
+/// Import chart-relative objects as worksheet objects. Return the drawing with only those
+/// objects removed, so a kept chart part can still refer to its unmodelled annotations.
+pub(crate) fn read_user_shapes(
+    cx: &mut Ctx<'_>,
+    chart_part: &str,
+    rid: &str,
+    chart_anchor: Anchor,
+    sheet: &mut Sheet,
+) -> Result<Option<(String, craft_xml::El)>, IoError> {
+    let chart_rels = annotation_rels(cx, chart_part)?;
+    let Some(rel) = chart_rels.by_id(rid).filter(|r| !r.external && r.kind().eq_ignore_ascii_case("chartUserShapes")) else {
+        return Ok(None);
+    };
+    let part = &rel.target;
+    let bytes = match cx.pkg.read_optional_limited(part, MAX_ANNOTATION_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            cx.warn(format!("missing part {part}"));
+            return Ok(None);
+        }
+        Err(e @ IoError::TooLarge(_)) => return Err(e),
+        Err(e) => {
+            cx.warn(format!("skipped {part}: {e}"));
+            return Ok(None);
+        }
+    };
+    let opts = craft_xml::Options { comments: true, pis: true, cdata: true, ..craft_xml::Options::default() }.with_limits(craft_xml::Limits {
+        max_input: MAX_ANNOTATION_BYTES as usize,
+        max_depth: crate::xml::MAX_DEPTH,
+        max_nodes: crate::xml::MAX_XML_NODES,
+        ..craft_xml::Limits::DEFAULT
+    });
+    let mut root = match opts.parse(&bytes) {
+        Ok(root) if root.local() == "userShapes" => root,
+        Ok(_) => return Ok(None),
+        Err(e) if e.is_limit() => return Err(IoError::TooLarge(format!("{part}: {e}"))),
+        Err(e) => {
+            cx.warn(format!("skipped {part}: {e}"));
+            return Ok(None);
+        }
+    };
+    drop(bytes);
+    let rels = annotation_rels(cx, part)?;
+    let chart_x = sheet.col_left(chart_anchor.cell.col) + f64::from(chart_anchor.dx);
+    let chart_y = sheet.row_top(chart_anchor.cell.row) + f64::from(chart_anchor.dy);
+    let chart_w = f64::from(chart_anchor.width);
+    let chart_h = f64::from(chart_anchor.height);
+    let mut changed = false;
+    let mut result = Ok(());
+    root.children.retain_mut(|node| {
+        let Node::El(a) = node else { return true };
+        if result.is_err() || !matches!(a.local(), "relSizeAnchor" | "absSizeAnchor") {
+            return true;
+        }
+        let frac = |parent, child, default| {
+            a.path(&[Local(parent), Local(child)])
+                .and_then(|e| e.text().trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+                .clamp(0.0, 1.0)
+        };
+        let fx = frac("from", "x", 0.0);
+        let fy = frac("from", "y", 0.0);
+        let (width, height) = if a.local() == "relSizeAnchor" {
+            (((frac("to", "x", 1.0) - fx).max(0.0) * chart_w) as f32, ((frac("to", "y", 1.0) - fy).max(0.0) * chart_h) as f32)
+        } else {
+            a.child(Local("ext")).map_or((0.0, 0.0), |x| (emu_px(x.attr_i64("cx")).max(0.0), emu_px(x.attr_i64("cy")).max(0.0)))
+        };
+        let x = chart_x + fx * chart_w;
+        let y = chart_y + fy * chart_h;
+        let col = sheet.col_at(x);
+        let row = sheet.row_at(y);
+        let anchor = Anchor {
+            cell: CellRef::new(row, col),
+            dx: (x - sheet.col_left(col)).max(0.0) as f32,
+            dy: (y - sheet.row_top(row)).max(0.0) as f32,
+            width,
+            height,
+            mode: chart_anchor.mode,
+        };
+        let mut lifted = false;
+        a.children.retain(|node| {
+            let Node::El(obj) = node else { return true };
+            if result.is_err() {
+                return true;
+            }
+            match read_user_shape(cx, obj, &rels, anchor, sheet) {
+                Ok(imported) => {
+                    lifted |= imported;
+                    !imported
+                }
+                Err(e) => {
+                    result = Err(e);
+                    true
+                }
+            }
+        });
+        changed |= lifted;
+        !lifted || a.elements().any(|e| !matches!(e.local(), "from" | "to" | "ext"))
+    });
+    result?;
+    Ok(changed.then(|| (part.clone(), root)))
+}
+
+fn read_user_shape(cx: &mut Ctx<'_>, obj: &craft_xml::El, rels: &craft_opc::Rels, anchor: Anchor, sheet: &mut Sheet) -> Result<bool, IoError> {
+    match obj.local() {
+        "pic" => {
+            let Some(rid) = obj.path(&[Local("blipFill"), Local("blip")]).and_then(|b| b.attr_local("embed")) else { return Ok(false) };
+            let Some(rel) = rels.by_id(rid).filter(|r| !r.external && r.kind().eq_ignore_ascii_case("image")) else {
+                cx.warn("a picture with a missing or external relationship in a chart drawing was skipped");
+                return Ok(false);
+            };
+            let target = &rel.target;
+            let data = match cx.pkg.read_optional_limited(target, crate::package::MAX_PART) {
+                Ok(Some(data)) => data,
+                Ok(None) => {
+                    cx.warn(format!("missing picture {target}"));
+                    return Ok(false);
+                }
+                Err(e @ IoError::TooLarge(_)) => return Err(e),
+                Err(e) => {
+                    cx.warn(format!("skipped picture {target}: {e}"));
+                    return Ok(false);
+                }
+            };
+            let alt = obj.path(&[Local("nvPicPr"), Local("cNvPr")]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
+            let id = cx.next_object_id();
+            sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(target).to_string(), alt });
+        }
+        "sp" | "cxnSp" => {
+            let Some(shape) = read_shape(&from_craft_el(obj), anchor) else { return Ok(false) };
+            sheet.shapes.push(Shape { id: cx.next_object_id(), ..shape });
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
