@@ -797,3 +797,16 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
     assert_eq!(chart.series[1].name.as_deref(), Some("_xlchart.v1.5"));
     assert_eq!(chart.series[1].values, "_xlchart.v1.3");
 }
+
+#[test]
+fn inline_dxf_number_formats_are_shared() {
+    let code = format!("0.00{}", " \"x\"".repeat(50));
+    let dxfs: String = (0..3).map(|_| format!(r#"<dxf><numFmt numFmtId="170" formatCode="{}"/></dxf>"#, code.replace('"', "&quot;"))).collect();
+    let styles =
+        format!(r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dxfs count="3">{dxfs}</dxfs></styleSheet>"#);
+    let root = crate::xml::parse(styles.as_bytes()).unwrap();
+    let read = crate::styles::read_styles(&root, &[], "Calibri");
+    assert_eq!(read.dxfs.len(), 3);
+    assert_eq!(read.dxfs[0].num_fmt.as_str(), code);
+    assert!(read.dxfs.iter().all(|d| std::sync::Arc::ptr_eq(d.num_fmt.shared_code(), read.dxfs[0].num_fmt.shared_code())));
+}
