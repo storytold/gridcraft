@@ -157,6 +157,31 @@ fn external_workbook_dynamic_spill_is_preserved_on_full_recalculation() {
 }
 
 #[test]
+fn let_local_name_does_not_hide_external_workbook_name() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalRate".into(),
+        scope: None,
+        formula: "'[Other.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell::value(Value::Number(2.0)));
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("B1"), Cell::formula(Formula::new("=LET(ExternalRate,A1,ExternalRate+1)")));
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 3.0);
+
+    t.set("A1", "3");
+    assert_eq!(t.num("B1"), 4.0);
+}
+
+#[test]
 fn arrays_that_spill_as_before_do_not_requeue_their_dependents() {
     // Two arrays that each read the other's spill area, and a formula reading both spills.
     let mut t = T::new();

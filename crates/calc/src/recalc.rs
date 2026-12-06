@@ -30,13 +30,27 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
 }
 
 fn has_external_reference(wb: &Workbook, sheet: usize, expr: &Expr) -> bool {
-    has_external_reference_with_names(wb, sheet, expr, &mut Vec::new())
+    let mut state = ExternalReferenceTraversal {
+        wb,
+        memo: HashMap::default(),
+        visiting: Vec::new(),
+        local_names: Vec::new(),
+        expansions: 0,
+    };
+    state.inspect_expr(sheet, expr)
 }
 
-fn has_external_reference_with_names(wb: &Workbook, sheet: usize, expr: &Expr, visiting: &mut Vec<(Option<usize>, String)>) -> bool {
-    let mut found = false;
-    expr.walk(&mut |node| {
-        found |= match node {
+struct ExternalReferenceTraversal<'a> {
+    wb: &'a Workbook,
+    memo: HashMap<(Option<usize>, String), bool>,
+    visiting: Vec<(Option<usize>, String)>,
+    local_names: Vec<String>,
+    expansions: usize,
+}
+
+impl ExternalReferenceTraversal<'_> {
+    fn inspect_expr(&mut self, sheet: usize, expr: &Expr) -> bool {
+        match expr {
             Expr::Ref(r) => match &r.sheet {
                 gridcraft_formula::SheetSel::Named(name) => name.contains('[') && name.contains(']'),
                 gridcraft_formula::SheetSel::Span(first, last) => {
@@ -44,32 +58,77 @@ fn has_external_reference_with_names(wb: &Workbook, sheet: usize, expr: &Expr, v
                 }
                 gridcraft_formula::SheetSel::Current => false,
             },
-            Expr::Name(name) => {
-                if name.contains('[') && name.contains(']') && name.contains('!') {
-                    true
-                } else if let Some(definition) = wb.name(name, sheet) {
-                    let scope = definition.scope;
-                    if visiting.iter().any(|(seen_scope, seen_name)| {
-                        *seen_scope == scope && gridcraft_formula::same_name(seen_name, name)
-                    }) {
-                        false
-                    } else {
-                        visiting.push((scope, name.clone()));
-                        let resolution_sheet = scope.unwrap_or(sheet);
-                        let external = gridcraft_model::Formula::new(&definition.formula)
-                            .with_expr(|body| has_external_reference_with_names(wb, resolution_sheet, body, visiting))
-                            .unwrap_or(false);
-                        visiting.pop();
-                        external
+            Expr::Name(name) => self.inspect_name(sheet, name),
+            Expr::Array(rows) => rows.iter().flatten().any(|item| self.inspect_expr(sheet, item)),
+            Expr::Unary(_, item) | Expr::Paren(item) => self.inspect_expr(sheet, item),
+            Expr::Binary(_, left, right) => self.inspect_expr(sheet, left) || self.inspect_expr(sheet, right),
+            Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
+                let saved = self.local_names.len();
+                let mut external = false;
+                let body_index = args.len() - 1;
+                for index in (0..body_index).step_by(2) {
+                    external |= self.inspect_expr(sheet, &args[index + 1]);
+                    if let Expr::Name(binding) = &args[index] {
+                        self.local_names.push(binding.clone());
                     }
-                } else {
-                    false
                 }
+                external |= self.inspect_expr(sheet, &args[body_index]);
+                self.local_names.truncate(saved);
+                external
             }
-            _ => false,
+            Expr::Call(name, args) if name == "LAMBDA" && !args.is_empty() => {
+                let saved = self.local_names.len();
+                let body_index = args.len() - 1;
+                for parameter in &args[..body_index] {
+                    if let Expr::Name(binding) = parameter {
+                        self.local_names.push(binding.clone());
+                    }
+                }
+                let external = self.inspect_expr(sheet, &args[body_index]);
+                self.local_names.truncate(saved);
+                external
+            }
+            Expr::Call(_, args) => args.iter().any(|item| self.inspect_expr(sheet, item)),
+            Expr::Invoke(callee, args) => {
+                self.inspect_expr(sheet, callee) || args.iter().any(|item| self.inspect_expr(sheet, item))
+            }
+            Expr::Struct(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => false,
+        }
+    }
+
+    fn inspect_name(&mut self, sheet: usize, name: &str) -> bool {
+        if name.contains('[') && name.contains(']') && name.contains('!') {
+            return true;
+        }
+        if self.local_names.iter().any(|binding| gridcraft_formula::same_name(binding, name)) {
+            return false;
+        }
+        let Some(definition) = self.wb.name(name, sheet) else {
+            return false;
         };
-    });
-    found
+        let scope = definition.scope;
+        let resolution_sheet = scope.unwrap_or(sheet);
+        let key = (scope, gridcraft_formula::fold_name(name));
+        if let Some(&external) = self.memo.get(&key) {
+            return external;
+        }
+        if self.visiting.iter().any(|(seen_scope, seen_name)| {
+            *seen_scope == scope && gridcraft_formula::same_name(seen_name, name)
+        }) {
+            return false;
+        }
+        if self.expansions >= 256 {
+            return false;
+        }
+        self.expansions += 1;
+        self.visiting.push((scope, name.to_string()));
+        let external = gridcraft_model::Formula::new(&definition.formula)
+            .with_expr(|body| self.inspect_expr(resolution_sheet, body))
+            .unwrap_or(false);
+        self.visiting.pop();
+        self.memo.insert(key, external);
+        external
+    }
 }
 
 fn formula_precedents(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> Option<(Vec<crate::eval::Area>, bool)> {
