@@ -11,6 +11,7 @@
 //! version the app answers `--version` with. Anything else than `stable`, empty or `nightly-v1`
 //! is a build error, so a typo cannot silently ship the wrong channel.
 
+craft_wingman::host! {
 #[path = "src/build_channel.rs"]
 mod build_channel;
 
@@ -70,3 +71,4 @@ fn main() {
         println!("cargo:warning=gridcraft.exe built without icon/version resources: {e}");
     }
 }
+} // wingman:host

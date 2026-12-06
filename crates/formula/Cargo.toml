@@ -9,6 +9,7 @@ description = "GridCraft formula language: lexer, parser, printer and reference 
 workspace = true
 
 [dependencies]
+craft-wingman.workspace = true
 gridcraft-core = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
