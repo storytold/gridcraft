@@ -155,6 +155,59 @@ fn external_reference_in_defined_name_union_keeps_cached_value() {
 }
 
 #[test]
+fn called_external_named_lambda_keeps_and_invalidates_saved_spill() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalFn".into(),
+        scope: None,
+        formula: "LAMBDA(x,'[Source.xlsx]Sheet1'!A1:B1)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "Wrapper".into(),
+        scope: None,
+        formula: "LAMBDA(x,ExternalFn(x))".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let anchor = c("A1");
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.cells.set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=Wrapper(1)"))), ..Cell::default() });
+    sh.spill_ranges.insert(anchor, RangeRef::parse("A1:B1").unwrap());
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+    sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+1")));
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.get("B1"), Value::Number(43.0));
+    assert_eq!(t.get("C1"), Value::Number(44.0));
+
+    t.wb.names[0].formula = "LAMBDA(x,'[Other.xlsx]Sheet1'!A1:B1)".into();
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("B1"), Value::Empty);
+    assert_eq!(t.get("C1"), Value::Number(1.0));
+}
+
+#[test]
+fn builtins_and_local_lambda_calls_do_not_use_external_workbook_names() {
+    let mut t = T::new();
+    for name in ["SUM", "ExternalFn"] {
+        t.wb.names.push(gridcraft_model::DefinedName {
+            name: name.into(),
+            scope: None,
+            formula: "LAMBDA(x,'[Source.xlsx]Sheet1'!A1)".into(),
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+    t.set("A1", "=SUM(1,2)");
+    t.set("A2", "=LET(ExternalFn,LAMBDA(x,x+1),ExternalFn(2))");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("A1"), Value::Number(3.0));
+    assert_eq!(t.get("A2"), Value::Number(3.0));
+}
+
+#[test]
 fn external_workbook_dynamic_spill_is_preserved_on_full_recalculation() {
     let mut t = T::new();
     let anchor = c("A1");

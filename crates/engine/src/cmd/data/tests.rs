@@ -583,6 +583,35 @@ fn opening_external_dynamic_spill_preserves_values_through_recalculation() {
 }
 
 #[test]
+fn opening_external_named_lambda_spill_preserves_cached_values() {
+    let mut wb = Workbook::new();
+    wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalFn".into(),
+        scope: None,
+        formula: "LAMBDA(x,'[Source.xlsx]Sheet1'!A1:B1)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let sh = wb.sheet_mut(0).unwrap();
+    let anchor = CellRef::new(0, 0);
+    let mut formula = Formula::new("=ExternalFn(1)");
+    formula.dynamic = true;
+    sh.cells.set(anchor, Cell { value: Value::Number(42.0), formula: Some(Arc::new(formula)), ..Cell::default() });
+    sh.spill_ranges.insert(anchor, RangeRef::new(anchor, CellRef::new(0, 1)));
+    sh.spill.insert(CellRef::new(0, 1), Value::Number(43.0));
+    sh.cells.set(CellRef::new(0, 2), Cell::formula(Formula::new("=B1+1")));
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "external.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(anchor), Value::Number(42.0));
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(43.0));
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Number(44.0));
+}
+
+#[test]
 fn changing_local_name_to_external_clears_spill_and_updates_dependents() {
     let mut s = Session::new();
     s.new_workbook();

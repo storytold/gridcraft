@@ -16,7 +16,7 @@ use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Workbook};
 
-use crate::eval::{Evaluator, Host, precedents, stack_position};
+use crate::eval::{Evaluator, Host, is_known_function, precedents, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
 
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
@@ -121,7 +121,12 @@ impl ExternalReferenceTraversal<'_> {
                         }
                     }
                 }
-                Expr::Call(_, args) => steps.extend(args.iter().rev().map(Step::Expr)),
+                Expr::Call(name, args) => {
+                    if !is_known_function(name) {
+                        external |= self.inspect_name(sheet, name, &local_names);
+                    }
+                    steps.extend(args.iter().rev().map(Step::Expr));
+                }
                 Expr::Invoke(callee, args) => {
                     steps.extend(args.iter().rev().map(Step::Expr));
                     steps.push(Step::Expr(callee));
