@@ -1299,6 +1299,25 @@ fn rotated_wrapped_text_prints_rotated() {
 }
 
 #[test]
+fn upright_dates_in_narrow_columns_print_the_date_not_hashes() {
+    // An upright date takes its line height across the column, so it fits where the same date
+    // lying flat prints as ####.
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "2026-11-29"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "2026-11-29"})).unwrap();
+    s.execute("home.orientation", json!({"range": "A1", "angle": "up"})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:B", "chars": 3})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 120})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let pdf = String::from_utf8_lossy(&pdf);
+    let blocks: Vec<&str> = pdf.split("BT\n").skip(1).filter(|b| b.contains(" Tj")).collect();
+    let up: Vec<_> = blocks.iter().filter(|b| b.contains("\n0 1 -1 0 ")).collect();
+    assert_eq!(up.len(), 1, "A1 prints upright: {blocks:?}");
+    assert!(up[0].contains("2026") && !up[0].contains("(#"), "A1 prints its date: {up:?}");
+    assert!(blocks.iter().any(|b| !b.contains("\n0 1 -1 0 ") && b.contains("(#")), "the flat date in B1 prints ####: {blocks:?}");
+}
+
+#[test]
 fn checkbox_cells_print_as_boxes_not_true_false() {
     // #2972: a checkbox cell printed its value as TRUE or FALSE.
     let mut s = s();

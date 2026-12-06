@@ -424,12 +424,16 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     };
     let mut galley = layout(first_line.clone());
     let mut w = galley.size().x;
-    // Numbers and dates never overflow: they show #### when too narrow.
-    let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > avail_w - 2.0 * pad && st.align.h != HAlign::Fill;
+    // Numbers and dates never overflow: they show #### when too narrow. Turned text is measured
+    // across the column as drawn: an upright date takes only its line height.
+    let line_h = galley.size().y;
+    let across = gridcraft_engine::display::turned_width(w, line_h, st.align.rotation);
+    let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && across > avail_w - 2.0 * pad && st.align.h != HAlign::Fill;
     if hashed {
         // Measured on `#` itself: it is wider than `0` in some fonts, and #### must fit its cell.
         let hash_w = p.layout_no_wrap("#".to_string(), font.clone(), color).size().x.max(1.0);
-        let n = ((avail_w - 2.0 * pad) / hash_w).floor().max(1.0) as usize;
+        let room = gridcraft_engine::display::turned_room(avail_w - 2.0 * pad, rect.height() - 2.0 * pad, line_h, st.align.rotation);
+        let n = (room / hash_w).floor().max(1.0) as usize;
         galley = layout("#".repeat(n));
         w = galley.size().x;
     }
@@ -511,7 +515,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     if rotated {
         let angle = -(st.align.rotation as f32).to_radians();
         // Upright (±90°) wrapped text wraps to the row height: lines then stack across the column.
-        let galley = if st.align.wrap && st.align.rotation.abs() == 90 {
+        let galley = if st.align.wrap && st.align.rotation.abs() == 90 && !hashed {
             let mut job = cell_job(text.clone(), font.clone(), color, (rect.height() - 2.0 * pad).max(4.0), slant);
             job.direction = direction;
             p.layout_job(job)

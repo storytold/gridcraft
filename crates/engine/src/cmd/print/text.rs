@@ -287,13 +287,16 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         size = (size * avail / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
-    if is_num && !wrap && tw > avail + 0.01 && !sh.show_formulas {
+    let rot = st.align.rotation;
+    // Turned text is measured across the column as printed: an upright date takes its line height.
+    let line_h = size * 1.2;
+    if is_num && !wrap && crate::display::turned_width(tw, line_h, rot) > avail + 0.01 && !sh.show_formulas {
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
-        text = "#".repeat(((avail / hash).floor().max(1.0) as usize).min(255));
+        let room = crate::display::turned_room(avail, h - 2.0 * pad, line_h, rot);
+        text = "#".repeat(((room / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
-    let rot = st.align.rotation;
     let rotated = rot != 0 && rot != 255;
     // Rotated text wraps along its own direction: upright (±90°) text to the row height.
     let lines: Vec<TextLine> = match (wrap, rotated) {
