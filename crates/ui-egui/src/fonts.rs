@@ -477,6 +477,45 @@ fn face_key(face: &Face) -> String {
 ///
 /// Each role's chain ends with egui's default proportional fonts, so glyphs the installed font
 /// lacks (emoji, a stray script) still render.
+fn recovery_faces(faces: &[Face], bold: bool, italic: bool) -> Vec<&Face> {
+    let mut ordered: Vec<&Face> = faces.iter().collect();
+
+    // Mirror pick_face's preference tiers, retaining discovery order within
+    // each tier (especially its final first-face fallback).
+    ordered.sort_by_key(|face| {
+        let is_bold = face.weight >= 600.0;
+        let is_regular = (face.weight - 400.0).abs() < 1.0;
+
+        match (bold, italic) {
+            (true, true) => match (is_bold, face.italic, is_regular) {
+                (true, true, _) => 0,   // Bold italic.
+                (true, false, _) => 1,  // Bold upright.
+                (false, true, _) => 2,     // Non-bold italic.
+                (false, false, true) => 3, // Regular upright.
+                _ => 4,                  // First remaining face.
+            },
+            (true, false) => match (is_bold, face.italic, is_regular) {
+                (true, false, _) => 0,   // Bold upright.
+                (false, false, true) => 1, // Regular upright.
+                (false, false, false) => 2, // Other upright.
+                _ => 3,                  // First remaining face.
+            },
+            (false, true) => match (is_bold, face.italic, is_regular) {
+                (false, true, _) => 0, // Non-bold italic.
+                (false, false, true) => 1, // Regular upright.
+                _ => 2,                  // First remaining face.
+            },
+            (false, false) => match (face.italic, is_regular) {
+                (false, true) => 0,  // Regular upright.
+                (false, false) => 1, // Any other upright face.
+                _ => 2,             // First remaining face.
+            },
+        }
+    });
+
+    ordered
+}
+
 pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face]) -> Vec<String> {
     if faces.is_empty() {
         return Vec::new();
@@ -492,7 +531,7 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
         let mut tried = HashSet::new();
         let candidates = std::iter::once((primary, false))
             .chain(pick_face(faces, false, false).map(|face| (face, false)))
-            .chain(faces.iter().map(|face| (face, true)));
+            .chain(recovery_faces(faces, bold, italic).into_iter().map(|face| (face, true)));
 
         for (face, recovery) in candidates {
             if recovery && drawn.is_some() {
@@ -854,15 +893,17 @@ mod tests {
         );
         bound.extend(bind_faces(&mut fonts, "Upright Fallback", &upright_fallback));
 
-        // If the preferred upright medium file cannot be read, recover using
-        // the readable italic face rather than leaving the upright roles unbound.
+        // If the preferred upright medium file cannot be read, recovery
+        // should prefer another readable upright face over an earlier italic face.
         let unreadable_upright = [
             face("Unreadable Upright", "unreadable-i.ttf", 400.0, true),
             Face {
                 path: dir.join("missing-medium.ttf"),
                 ..face("Unreadable Upright", "medium-fixture.ttf", 500.0, false)
             },
+            face("Unreadable Upright", "readable-light.ttf", 300.0, false),
         ];
+        let readable_upright_key = face_key(&unreadable_upright[2]);
         let readable_italic_key = face_key(&unreadable_upright[0]);
         let missing_medium_key = face_key(&unreadable_upright[1]);
         bound.extend(bind_faces(&mut fonts, "Unreadable Upright", &unreadable_upright));
@@ -874,8 +915,12 @@ mod tests {
             .expect("bold upright role should remain bound");
         assert_eq!(
             bold_chain.first(),
-            Some(&readable_italic_key),
-            "readable italic face should be used when upright medium cannot be read"
+            Some(&readable_upright_key),
+            "readable upright face should be preferred over an earlier italic face"
+        );
+        assert!(
+            !bold_chain.contains(&readable_italic_key),
+            "italic face must not be used as an upright recovery face"
         );
         assert!(
             !bold_chain.contains(&missing_medium_key),
