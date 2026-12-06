@@ -275,7 +275,7 @@ fn gallery_layouts() -> &'static [(&'static str, &'static str, Option<MathList>)
 
 /// The gallery as menu rows: a name over a preview on a sheet-coloured card. Returns the source
 /// of the row clicked.
-pub fn gallery(ui: &mut egui::Ui) -> Option<&'static str> {
+pub fn gallery(ui: &mut egui::Ui, lang: crate::i18n::Language) -> Option<&'static str> {
     let t = Tokens::get(ui.ctx());
     let mut picked = None;
     for (name, src, list) in gallery_layouts() {
@@ -283,7 +283,7 @@ pub fn gallery(ui: &mut egui::Ui) -> Option<&'static str> {
         if resp.hovered() {
             ui.painter().rect_filled(r, 4.0, t.hover);
         }
-        ui.painter().text(r.left_top() + vec2(6.0, 4.0), egui::Align2::LEFT_TOP, *name, theme::ui_font(12.0), t.text);
+        ui.painter().text(r.left_top() + vec2(6.0, 4.0), egui::Align2::LEFT_TOP, lang.tr(name), theme::ui_font(12.0), t.text);
         let card = Rect::from_min_max(r.left_top() + vec2(6.0, 21.0), r.right_bottom() - vec2(6.0, 3.0));
         ui.painter().rect_filled(card, 3.0, t.grid_bg);
         if let Some(list) = list {

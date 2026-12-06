@@ -1104,21 +1104,22 @@ fn ref_edit(app: &SheetApp, ui: &mut Ui, d: &mut Dialog, refs: &mut RefPick, key
 
 /// Keep changes? (stopping a debugged run) and Save changes? (closing with unsaved edits).
 fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut bool) {
+    let lang = app.ui.language;
     if ed.ask_stop {
         let mut answer: Option<Option<bool>> = None;
         egui::Modal::new(Id::unique("gridcraft.macro_editor.stop")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(egui::RichText::new("Stop debugging").strong());
-            ui.label("Keep the changes the macro has made so far? They are one undo step either way.");
+            ui.label(egui::RichText::new(lang.tr("Stop debugging")).strong());
+            ui.label(lang.tr("Keep the changes the macro has made so far? They are one undo step either way."));
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                if ui.button(lang.tr("Cancel")).clicked() || crate::framework::escape_pressed(ui.ctx()) {
                     answer = Some(None);
                 }
-                if ui.button("Undo Changes").clicked() {
+                if ui.button(lang.tr("Undo Changes")).clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Keep Changes").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ui.button(lang.tr("Keep Changes")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     answer = Some(Some(true));
                 }
             });
@@ -1146,16 +1147,16 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
         let mut answer: Option<Option<bool>> = None;
         egui::Modal::new(Id::unique("gridcraft.macro_editor.close")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(egui::RichText::new(format!("Save changes to macro “{}”?", ed.draft.name)).strong());
+            ui.label(egui::RichText::new(lang.tr_fill("Save changes to macro “{name}”?", &[("name", &ed.draft.name)])).strong());
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                if ui.button(lang.tr("Cancel")).clicked() || crate::framework::escape_pressed(ui.ctx()) {
                     answer = Some(None);
                 }
-                if ui.button("Don't Save").clicked() {
+                if ui.button(lang.tr("Don't Save")).clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ui.button(lang.tr("Save")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     answer = Some(Some(true));
                 }
             });
