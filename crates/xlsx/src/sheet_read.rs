@@ -966,6 +966,8 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
         Some(r) => {
             if !value.is_empty() {
                 sheet.spill.insert(pos, value);
+            } else {
+                sheet.spill.remove(&pos);
             }
             sheet.spill_ranges.insert(r.start, r);
             Value::Empty

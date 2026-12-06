@@ -65,6 +65,18 @@ fn external_dynamic_array_preserves_cached_child_values_on_import() {
 }
 
 #[test]
+fn repeated_empty_dynamic_spill_child_replaces_cached_value() {
+    let source = super::minimal(
+        r#"<sheetData><row r="1"><c r="A1" cm="1"><f t="array" ref="A1:B1">'[Source.xlsx]Sheet1'!A1:B1</f><v>42</v></c><c r="B1"><v>43</v></c><c r="B1"/></row></sheetData>"#,
+        &[],
+        "",
+        "",
+    );
+    let (wb, _) = read_xlsx(&source).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().value(at("B1")), Value::Empty);
+}
+
+#[test]
 fn nonspilling_formulas_preserve_array_evaluation_and_metadata() {
     let mut wb = Workbook::new();
     let data = wb.sheet_mut(0).unwrap();
