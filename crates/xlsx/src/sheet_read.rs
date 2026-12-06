@@ -51,8 +51,7 @@ struct LinkBudget {
 #[derive(Default)]
 struct RowState {
     shared: HashMap<u32, Shared>,
-    /// Dynamic-array spill ranges and legacy array ranges: cached values inside them (other than
-    /// the anchor) are not stored, so the formula can fill them again.
+    /// Dynamic-array spill ranges and legacy array ranges encountered while reading the sheet.
     dynamic: Vec<RangeRef>,
     /// Cells inside the ranges above, for a cap before a pathological sheet proves it itself.
     dynamic_cells: u64,
@@ -963,7 +962,10 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             Value::Empty
         }
         Some(_) if python_anchor => value,
-        Some(r) => {
+        Some(r) if sheet.cells.get(r.start).and_then(|a| a.formula.as_ref()).is_some_and(|f| f.dynamic && f.array.is_none()) => {
+            if long && matches!(value, Value::Text(_)) {
+                st.long = st.long.saturating_add(1);
+            }
             if !value.is_empty() {
                 sheet.spill.insert(pos, value);
             } else {
@@ -972,6 +974,7 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             sheet.spill_ranges.insert(r.start, r);
             Value::Empty
         }
+        Some(_) => Value::Empty,
         None => value,
     };
     if dynamic
