@@ -475,7 +475,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
     }
     if let Some(log) = d.edits.as_mut() {
-        log.extend(edits);
+        log.extend(edits.iter().cloned());
     }
     if changed.len() <= 200_000 {
         fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
@@ -494,6 +494,24 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
         if let Some((old, scope, new)) = &spill_name_rename {
             d.calc.rename_spill_name(&d.wb, &wb, old, *scope, new);
+        }
+        if !edits.is_empty()
+            && edits.len() == spill_line_edits.len()
+            && edits.iter().zip(&spill_line_edits).all(|((target, edit), (sheet, line))| {
+                edit == line
+                    && matches!(edit, gridcraft_formula::adjust::Edit::Insert { .. } | gridcraft_formula::adjust::Edit::Delete { .. })
+                    && d.wb.sheet(*sheet).is_some_and(|sh| sh.name == *target)
+            })
+        {
+            d.calc.adjust_spill_lines(&d.wb, &wb, &edits, |key| {
+                spill_line_edits.iter().try_fold(key, |(sheet, cell), (target, edit)| {
+                    if sheet == *target {
+                        sheet::map_range(RangeRef::cell(cell), edit).map(|range| (sheet, range.start))
+                    } else {
+                        Some((sheet, cell))
+                    }
+                })
+            });
         }
         for (sheet, edit) in &spill_line_edits {
             d.calc.remap_spill_anchors(|(si, cell)| {

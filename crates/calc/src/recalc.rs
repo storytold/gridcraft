@@ -201,6 +201,36 @@ fn sheet_rename_safe(expr: &Expr) -> bool {
     safe
 }
 
+fn adjust_spill_expr(expr: &Expr, host: &str, edits: &[(String, gridcraft_formula::adjust::Edit)]) -> Option<Expr> {
+    use gridcraft_formula::{BinOp, RefKind, SheetSel, UnOp, adjust};
+
+    let mut current = expr.clone();
+    for (target, edit) in edits {
+        let mut safe = true;
+        current.walk(&mut |node| match node {
+            Expr::Call(_, _) | Expr::Invoke(_, _) | Expr::Struct(_) => safe = false,
+            Expr::Unary(UnOp::At | UnOp::Spill | UnOp::Trim(_), _) => safe = false,
+            Expr::Binary(BinOp::Range | BinOp::Union | BinOp::Intersect, _, _) => safe = false,
+            Expr::Ref(reference) => {
+                if matches!(reference.sheet, SheetSel::Span(..)) || matches!(reference.kind, RefKind::Rows(..) | RefKind::Cols(..)) {
+                    safe = false;
+                }
+                let old = reference.range();
+                match adjust::adjust(Expr::Ref(reference.clone()), host, target, edit) {
+                    Expr::Ref(updated) if updated.range().width() == old.width() && updated.range().height() == old.height() => {}
+                    _ => safe = false,
+                }
+            }
+            _ => {}
+        });
+        if !safe {
+            return None;
+        }
+        current = adjust::adjust(current, host, target, edit);
+    }
+    Some(current)
+}
+
 mod graph;
 mod pass_host;
 
@@ -556,6 +586,71 @@ impl Calc {
             });
             if let Some(new_identity) = valid {
                 *identity = new_identity;
+            } else {
+                self.invalid_external_spills.insert(key);
+            }
+        }
+    }
+
+    /// Preserves identities for line edits only when their references still name the same cells.
+    pub fn adjust_spill_lines(
+        &mut self,
+        before: &Workbook,
+        after: &Workbook,
+        edits: &[(String, gridcraft_formula::adjust::Edit)],
+        map: impl Fn(Key) -> Option<Key>,
+    ) {
+        for (&(sheet, anchor), identity) in &mut self.external_spills {
+            let key = (sheet, anchor);
+            if self.invalid_external_spills.contains(&key) {
+                continue;
+            }
+            let Some((new_sheet, new_anchor)) = map(key) else { continue };
+            let valid = (|| {
+                let old_sheet = before.sheet(sheet)?;
+                let next_sheet = after.sheet(new_sheet)?;
+                let old_range = old_sheet.spill_ranges.get(&anchor)?;
+                let new_range = next_sheet.spill_ranges.get(&new_anchor)?;
+                if old_range.width() != new_range.width() || old_range.height() != new_range.height() {
+                    return None;
+                }
+                let old_formula = old_sheet.cell(anchor)?.formula.as_ref()?;
+                let new_formula = next_sheet.cell(new_anchor)?.formula.as_ref()?;
+                if external_spill_identity(before, sheet, old_formula).as_ref() != Some(identity) {
+                    return None;
+                }
+                let expr = old_formula.with_expr(Clone::clone)?;
+                let adjusted = adjust_spill_expr(&expr, &old_sheet.name, edits)?;
+                if new_formula.with_expr(|actual| *actual == adjusted) != Some(true) {
+                    return None;
+                }
+                let mut expected = identity.name_signature.clone();
+                for (scope, resolution, _, body) in &mut expected {
+                    let text = body.as_mut()?;
+                    let expr = gridcraft_formula::parse_name(text.trim_start_matches('=')).ok()?;
+                    if gridcraft_formula::adjust::has_relative_refs(&expr) {
+                        return None;
+                    }
+                    let host = scope.and_then(|scope| before.sheet(scope)).map_or(gridcraft_model::workbook::NAME_HOST, |sheet| &sheet.name);
+                    let adjusted = adjust_spill_expr(&expr, host, edits)?;
+                    if scope.is_none() {
+                        let resolution_host = &before.sheet(*resolution)?.name;
+                        if adjust_spill_expr(&expr, resolution_host, edits)? != adjusted {
+                            return None;
+                        }
+                    }
+                    if adjusted != expr {
+                        let printed = gridcraft_formula::print(&adjusted);
+                        *text = if text.starts_with('=') { format!("={printed}") } else { printed };
+                    }
+                }
+                expected.sort();
+                expected.dedup();
+                let current = external_spill_identity(after, new_sheet, new_formula)?;
+                (expected == current.name_signature).then_some(current)
+            })();
+            if let Some(current) = valid {
+                *identity = current;
             } else {
                 self.invalid_external_spills.insert(key);
             }
