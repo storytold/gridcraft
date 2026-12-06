@@ -112,9 +112,22 @@ impl SheetApp {
         embed::logic(ctx, || self.close_decision(ctx));
     }
 
+    /// Whether this pass draws [`SheetApp::framework_dialogs`]: the pass of the window the unsaved-changes
+    /// question asks about (the window that keeps it, as a GridCraft dialog stays in its window), else the root's.
+    /// `drawn` is the window the pass began drawing: a question a command in it opened for another window (a quit
+    /// moving on to the next unsaved workbook) shows in that window's own pass, not for a frame in this one.
+    pub(crate) fn framework_dialogs_here(&self, ctx: &egui::Context, drawn: Option<u64>) -> bool {
+        let shown = |w: &u64| self.session.window(*w).is_some_and(|w| !w.hidden);
+        match self.unsaved_prompt.as_ref().and_then(|p| p.window).filter(shown) {
+            Some(w) => drawn == Some(w),
+            None => ctx.viewport_id() == egui::ViewportId::ROOT,
+        }
+    }
+
     /// The framework dialogs open on [`SheetApp::framework_dialogs`], once per frame after GridCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
         self.framework_dialogs.run(ui);
+        self.take_unsaved_changes_dialog(ui.ctx());
     }
 }
 
