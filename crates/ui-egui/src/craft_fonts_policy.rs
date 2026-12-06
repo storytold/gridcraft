@@ -33,9 +33,9 @@ pub const REQUIRED_FACES: &[(&str, &str, &[&str])] = &[
 /// the manifest, so only `CRAFT_FONTS_REQUIRED=1` builds demand it.
 pub const CHINESE_FACES: &[(&str, &str, &[&str])] = &[("LXGW WenKai Lite", "Regular", &["Hani", "Hans"])];
 
-/// The explicit web allowlist. Browser builds embed only these faces; the Noto CJK collection and
-/// the document-only faces stay off the wasm bundle. `Noto Sans Symbols` supplies `⌃`, and
-/// `Noto Sans Symbols 2` supplies `✕`, `◀` and `✓`; `📋` still comes from egui's bundled emoji.
+/// The web allowlist for the script fallback chains. The Noto CJK collection and document-only
+/// faces stay out of the wasm bundle. `Noto Sans Symbols` supplies `⌃`, and `Noto Sans Symbols 2`
+/// supplies `✕`, `◀` and `✓`; `📋` still comes from egui's bundled emoji.
 pub const WEB_ALLOWED: &[(&str, &str)] = &[
     ("BIZ UDPGothic", "Regular"),
     ("BIZ UDPGothic", "Bold"),
@@ -43,6 +43,18 @@ pub const WEB_ALLOWED: &[(&str, &str)] = &[
     ("Noto Sans Symbols", "Regular"),
     ("Noto Sans Symbols 2", "Regular"),
     ("Noto Sans Arabic", "Regular"),
+];
+
+/// The separate native and web allowlist for `fonts/latin-manifest.txt`. These faces supply
+/// built-in roles only, not the script fallback chains or the pinned font definitions.
+pub const LATIN_ROLE_FACES: &[(&str, &str)] = &[
+    ("Carlito", "Regular"),
+    ("Carlito", "Bold"),
+    ("Carlito", "Italic"),
+    ("Carlito", "Bold Italic"),
+    ("Caladea", "Regular"),
+    ("Caladea", "Bold"),
+    ("Caladea", "Italic"),
 ];
 
 /// One validated `fonts/manifest.txt` row. Only the fields GridCraft consumes are kept.
@@ -151,10 +163,16 @@ pub fn check_chinese_required(rows: &[ManifestRow]) -> Result<(), String> {
     }
 }
 
-/// The rows this build should embed, in manifest order. Barred families are always excluded; a
-/// web build additionally keeps only [`WEB_ALLOWED`].
+/// The script fallback rows this build should embed, in manifest order. Barred and Latin role
+/// families are excluded on both targets; the web fallback chain keeps only [`WEB_ALLOWED`].
 pub fn embeddable(rows: &[ManifestRow], wasm: bool) -> Vec<&ManifestRow> {
-    rows.iter().filter(|row| !barred(&row.family) && (!wasm || web_allowed(&row.family, &row.style))).collect()
+    rows.iter()
+        .filter(|row| {
+            !barred(&row.family)
+                && !LATIN_ROLE_FACES.iter().any(|(family, _)| *family == row.family)
+                && (!wasm || web_allowed(&row.family, &row.style))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -256,15 +274,15 @@ mod tests {
     }
 
     #[test]
-    /// Native embedding excludes the barred CJK face; web embedding keeps only allowlisted faces.
+    /// Neither barred nor dedicated Latin role faces may enter the script fallback chains.
     fn web_embedding_keeps_only_the_allowlist() {
         let manifest = format!(
-            "{GOOD}\nNoto Sans CJK SC | Regular | fonts/cjk.otf | Hans,Latn | OFL-1.1 | fonts/OFL.txt | 76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31 | https://example.invalid/cjk"
+            "{GOOD}\nNoto Sans CJK SC | Regular | fonts/cjk.otf | Hans,Latn | OFL-1.1 | fonts/OFL.txt | 76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31 | https://example.invalid/cjk\nCarlito | Regular | fonts/carlito.ttf | Latn | OFL-1.1 | fonts/OFL.txt | 76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31 | https://example.invalid/carlito"
         );
         let rows = parse_manifest(&manifest).unwrap_or_default();
         let native: Vec<&str> = embeddable(&rows, false).iter().map(|r| r.family.as_str()).collect();
         let web: Vec<&str> = embeddable(&rows, true).iter().map(|r| r.family.as_str()).collect();
-        assert_eq!(native, ["NanumGothic"], "the barred CJK face is never embedded natively");
-        assert_eq!(web, ["NanumGothic"], "the web build keeps only allowlisted faces");
+        assert_eq!(native, ["NanumGothic"], "the native fallback chain excludes barred and Latin role faces");
+        assert_eq!(web, ["NanumGothic"], "the web fallback chain excludes barred and Latin role faces");
     }
 }

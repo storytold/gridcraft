@@ -15,6 +15,10 @@ list (author, source, license) is in ATTRIBUTION.md.
 GridCraft's original assets and the UI's bundled egui font inputs are listed in ATTRIBUTION.md.
 Builds made with craft-fonts (CRAFT_FONTS_DIR) also embed the fonts listed there under the SIL Open
 Font License 1.1.
+When the optional Latin role faces are embedded, this includes Carlito (copyright 2013 The
+Carlito Project Authors; Reserved Font Name "Carlito") and Caladea (copyright 2012 The Caladea
+Project Authors). Their licenses are in fonts/carlito/OFL.txt and fonts/caladea/OFL.txt in the
+craft-fonts checkout.
 
 
 The UI's egui-icons.ttf subset and emoji-icon-font.ttf fallback are provided by epaint_default_fonts

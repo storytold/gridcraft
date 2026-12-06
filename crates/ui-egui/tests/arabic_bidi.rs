@@ -1,5 +1,7 @@
 //! Spreadsheet text remains logical while the shared renderer lays it out visually.
 
+mod common;
+
 use egui::{Event, Key, Modifiers, Shape, vec2};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::{
@@ -12,6 +14,10 @@ use serde_json::json;
 type Harness = egui_kittest::Harness<'static, SheetApp>;
 
 fn app(text: &str, order: &str, sheet_rtl: bool) -> Harness {
+    app_with_fonts(text, order, sheet_rtl, false)
+}
+
+fn app_with_fonts(text: &str, order: &str, sheet_rtl: bool, pinned: bool) -> Harness {
     let mut session = Session::new();
     session.new_workbook();
     session.execute("cell.set", json!({"cell": "B2", "input": text})).unwrap();
@@ -19,6 +25,9 @@ fn app(text: &str, order: &str, sheet_rtl: bool) -> Harness {
     session.execute("selection.set", json!({"cell":"B2"})).unwrap();
     if sheet_rtl {
         session.execute("view.rightToLeft", json!({"on":true})).unwrap();
+    }
+    if pinned {
+        return common::os_harness(session, egui::os::OperatingSystem::from_target_os());
     }
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut SheetApp| {
@@ -326,17 +335,33 @@ fn unwrapped_rtl_overflow_keeps_the_anchor_and_the_frozen_pane_clip() {
 #[test]
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn unwrapped_rtl_styled_text_and_underline_share_a_logical_anchor() {
-    let text = "بَاب";
-    let mut h = app(text, "RightToLeft", true);
-    h.state_mut().run("home.formatCells", json!({"range": "B2", "style": {"font": {"italic": true, "bold": true, "underline": "Single"}}})).unwrap();
-    h.run_steps(3);
-    let (painted, clip) = cell_text(&h, text);
-    let logical = painted.galley.rect.translate(painted.pos.to_vec2());
-    let right = cell_box(&h).right() - 2.5;
-    near_anchor(logical.right(), right);
-    let underline = h.output().shapes.iter().any(|s| {
-        let Shape::LineSegment { points: [a, b], .. } = &s.shape else { return false };
-        s.clip_rect == clip && a.y == b.y && (a.x.max(b.x) - right).abs() <= 0.02 && (a.x.min(b.x) - logical.left()).abs() <= 0.02
-    });
-    assert!(underline, "the underline must use the same logical horizontal bounds as text");
+    let arabic = "بَاب";
+    let has_arabic_fixture = gridcraft_ui_egui::theme::craft_fonts_cover(arabic);
+    assert!(has_arabic_fixture || !gridcraft_ui_egui::theme::craft_fonts_required(), "required font fixture does not cover {arabic}");
+    // Latin exercises faux bold on both sheet geometries even without optional script fonts.
+    let cases =
+        [(arabic, "RightToLeft", false, true, "General"), ("jT", "LeftToRight", true, true, "General"), ("jT", "LeftToRight", true, false, "Right")];
+    let pinned_arabic = has_arabic_fixture.then_some((arabic, "RightToLeft", true, true, "General"));
+    for (text, order, pinned, sheet_rtl, align) in cases.into_iter().chain(pinned_arabic) {
+        let mut h = app_with_fonts(text, order, sheet_rtl, pinned);
+        let style = json!({"align": {"h": align}, "font": {"italic": true, "bold": true, "underline": "Single"}});
+        h.state_mut().run("home.formatCells", json!({"range": "B2", "style": style})).unwrap();
+        h.run_steps(3);
+        let (painted, clip) = cell_text(&h, text);
+        let logical = painted.galley.rect.translate(painted.pos.to_vec2());
+        let right = cell_box(&h).right() - 2.5;
+        near_anchor(logical.right(), right);
+        if pinned {
+            let doubled = h.output().shapes.iter().any(|s| {
+                s.clip_rect == clip
+                    && matches!(&s.shape, Shape::Text(t) if t.galley.text() == text && t.pos.y == painted.pos.y && t.pos.x != painted.pos.x)
+            });
+            assert!(doubled, "the pinned fixture must render faux bold");
+        }
+        let underline = h.output().shapes.iter().any(|s| {
+            let Shape::LineSegment { points: [a, b], .. } = &s.shape else { return false };
+            s.clip_rect == clip && a.y == b.y && (a.x.max(b.x) - right).abs() <= 0.02 && (a.x.min(b.x) - logical.left()).abs() <= 0.02
+        });
+        assert!(underline, "the underline must match the logical text box: pinned={pinned}, RTL sheet={sheet_rtl}");
+    }
 }

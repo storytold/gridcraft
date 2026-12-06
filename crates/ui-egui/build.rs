@@ -43,9 +43,10 @@ fn main() {
 /// GridCraft never copies font bytes into this repository and never reads a fixture from Cargo
 /// configuration: the only input is the environment variable. Barred Adobe/Source/Noto CJK faces
 /// stay in the shared repository for other consumers but are filtered here. A web build embeds
-/// only the explicit `WEB_ALLOWED` faces (no CJK collection). Native builds additionally opt into
-/// craft-fonts' `fonts/simplified-chinese-manifest.txt` (the OFL LXGW face DeckCraft uses): it is
-/// optional for ordinary builds and required for `CRAFT_FONTS_REQUIRED=1` native builds.
+/// only the faces on the script fallback and Latin role allowlists (no CJK collection). Native
+/// builds additionally opt into craft-fonts' `fonts/simplified-chinese-manifest.txt` (the OFL LXGW
+/// face DeckCraft uses): it is optional for ordinary builds and required for `CRAFT_FONTS_REQUIRED=1`.
+/// Builds with a checkout containing `fonts/latin-manifest.txt` also opt into the Latin role faces.
 fn emit_craft_fonts() {
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
@@ -54,35 +55,44 @@ fn emit_craft_fonts() {
     let mut src = String::new();
     let _ = writeln!(src, "pub static CRAFT_FONTS_REQUIRED: bool = {required};");
     src.push_str("pub static CRAFT_FONTS: &[CraftFont] = &[\n");
+    let mut latin_src = String::from("pub static CRAFT_LATIN_FONTS: &[(&str, &str, &[u8])] = &[\n");
     match std::env::var_os("CRAFT_FONTS_DIR").map(std::path::PathBuf::from) {
-        Some(dir) => match craft_fonts(&dir, wasm, required) {
-            Ok(entries) => src.push_str(&entries),
-            Err(e) if required => {
-                println!("cargo::error=CRAFT_FONTS_DIR={}: {e}", dir.display());
+        Some(dir) => {
+            match craft_fonts(&dir, wasm, required) {
+                Ok(entries) => src.push_str(&entries),
+                Err(e) if required => {
+                    println!("cargo::error=CRAFT_FONTS_DIR={}: {e}", dir.display());
+                }
+                Err(e) => println!("cargo::warning=building without craft-fonts: CRAFT_FONTS_DIR={}: {e}", dir.display()),
             }
-            Err(e) => println!("cargo::warning=building without craft-fonts: CRAFT_FONTS_DIR={}: {e}", dir.display()),
-        },
+            match latin_role_fonts(&dir) {
+                Ok(entries) => latin_src.push_str(&entries),
+                Err(e) => println!("cargo::warning=skipping optional Latin role fonts: {e}"),
+            }
+        }
         None if required => {
             println!("cargo::error=CRAFT_FONTS_REQUIRED=1 requires CRAFT_FONTS_DIR (an absolute craft-fonts checkout)");
         }
         None => {}
     }
     src.push_str("];\n");
+    latin_src.push_str("];\n");
+    src.push_str(&latin_src);
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_fonts.rs");
     if let Err(e) = std::fs::write(&out, src) {
         println!("cargo::error=writing {}: {e}", out.display());
     }
 }
 
+/// Resolves an embedded input without letting a manifest or font symlink escape the checkout.
+fn checkout_path(root: &std::path::Path, path: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
+    let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    if real.starts_with(root) { Ok(real) } else { Err(format!("{} is outside the craft-fonts checkout {}", path.display(), root.display())) }
+}
+
 /// One `CraftFont { .. }` initialiser per manifest row GridCraft may embed.
 fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<String, String> {
-    // Every file embedded comes from inside the checkout: a manifest row (or a symlink) naming a
-    // path outside it would put that file of the build machine into the binary.
     let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
-    let inside = |path: std::path::PathBuf| -> Result<std::path::PathBuf, String> {
-        let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-        if real.starts_with(&root) { Ok(real) } else { Err(format!("{} is outside the craft-fonts checkout {}", path.display(), root.display())) }
-    };
     // Registered before validation, by the path as given (and its folder, to see the manifest appear
     // or a symlink replaced): a build that skipped the fonts must rebuild once they are there.
     let manifest_path = dir.join("fonts/manifest.txt");
@@ -90,7 +100,7 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
     if let Some(parent) = manifest_path.parent() {
         println!("cargo::rerun-if-changed={}", parent.display());
     }
-    let manifest = inside(manifest_path)?;
+    let manifest = checkout_path(&root, manifest_path)?;
     println!("cargo::rerun-if-changed={}", manifest.display());
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let rows = craft_fonts_policy::parse_manifest(&text)?;
@@ -106,7 +116,7 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
     }
     let mut out = String::new();
     for row in craft_fonts_policy::embeddable(&rows, wasm).into_iter().chain(craft_fonts_policy::embeddable(&chinese, wasm)) {
-        let path = inside(root.join(&row.file)).map_err(|e| format!("{}: {e}", row.file))?;
+        let path = checkout_path(&root, root.join(&row.file))?;
         println!("cargo::rerun-if-changed={}", path.display());
         let scripts: Vec<String> = row.scripts.iter().map(|s| format!("{s:?}")).collect();
         let family = &row.family;
@@ -149,6 +159,35 @@ fn chinese_font_rows(dir: &std::path::Path, required: bool) -> Result<Vec<craft_
         },
         Err(e) => optional(e.to_string()),
     }
+}
+
+/// Optional OFL Latin role faces (`Carlito` for sans/cell/UI and `Caladea` for serif/math) from
+/// `fonts/latin-manifest.txt`, used when no host font is installed (including `wasm32`).
+fn latin_role_fonts(dir: &std::path::Path) -> Result<String, String> {
+    let manifest_path = dir.join("fonts/latin-manifest.txt");
+    // `craft_fonts` tracks the containing directory, including when this manifest first appears.
+    match manifest_path.symlink_metadata() {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(format!("{}: {e}", manifest_path.display())),
+    }
+    println!("cargo::rerun-if-changed={}", manifest_path.display());
+    let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let manifest = checkout_path(&root, manifest_path)?;
+    println!("cargo::rerun-if-changed={}", manifest.display());
+    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let rows = craft_fonts_policy::parse_manifest(&text)?;
+    let mut out = String::new();
+    for &(family, style) in craft_fonts_policy::LATIN_ROLE_FACES {
+        let row = rows
+            .iter()
+            .find(|r| r.family == family && r.style == style && !craft_fonts_policy::barred(&r.family))
+            .ok_or_else(|| format!("{}: missing required Latin role face {family} {style}", manifest.display()))?;
+        let path = checkout_path(&root, root.join(&row.file))?;
+        println!("cargo::rerun-if-changed={}", path.display());
+        let _ = writeln!(out, "    ({family:?}, {style:?}, include_bytes!({path:?})),");
+    }
+    Ok(out)
 }
 
 fn read<T>(path: &std::path::Path, fallback: &str, parse: impl Fn(&str) -> Result<T, String>) -> Option<T> {
