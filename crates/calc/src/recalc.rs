@@ -380,7 +380,7 @@ impl Calc {
     pub fn rebuild(&mut self, wb: &Workbook) {
         self.graph = Graph::default();
         let old_external_spills = std::mem::take(&mut self.external_spills);
-        self.invalid_external_spills.clear();
+        self.invalid_external_spills.retain(|(si, c)| wb.sheet(*si).is_some_and(|sheet| sheet.spill_ranges.contains_key(c)));
         let mut circ = Vec::new();
         self.spill_errors.clear();
         for (si, sheet) in wb.sheets.iter().enumerate() {
@@ -398,7 +398,7 @@ impl Calc {
                             } else {
                                 self.invalid_external_spills.insert((si, c));
                             }
-                        } else {
+                        } else if !self.invalid_external_spills.contains(&(si, c)) {
                             self.external_spills.insert((si, c), identity);
                         }
                     } else if old_external_spills.contains_key(&(si, c)) {
@@ -536,6 +536,7 @@ impl Calc {
                 sh.spill_ranges.retain(|anchor, _| external_anchors.contains(anchor));
             }
         }
+        self.invalid_external_spills.clear();
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
         self.run(wb, all, true);

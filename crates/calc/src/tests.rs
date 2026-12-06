@@ -334,6 +334,27 @@ fn replacing_external_formula_clears_old_saved_spill() {
 }
 
 #[test]
+fn repeated_rebuilds_do_not_accept_replaced_external_spill() {
+    let mut t = T::new();
+    let anchor = c("A1");
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.cells.set(
+        anchor,
+        Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:B1"))), ..Cell::default() },
+    );
+    sh.spill_ranges.insert(anchor, RangeRef::parse("A1:B1").unwrap());
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+    t.calc.recalc_all(&mut t.wb);
+
+    t.wb.sheet_mut(0).unwrap().cells.get_mut(anchor).unwrap().formula =
+        Some(std::sync::Arc::new(Formula::new("='[Other.xlsx]Sheet1'!A1:B1")));
+    t.calc.rebuild(&t.wb);
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("B1"), Value::Empty);
+    assert!(!t.wb.sheet(0).unwrap().spill_ranges.contains_key(&anchor));
+}
+
+#[test]
 fn restoring_external_spill_formula_after_local_edit_refreshes_saved_spill() {
     let mut t = T::new();
     let anchor = c("A1");
