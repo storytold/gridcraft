@@ -315,9 +315,9 @@ pub(super) struct Node {
 /// an other-axis path.
 pub(super) type ValueLookup<'a> = &'a dyn Fn(&[u32], &[u32], usize) -> Option<f64>;
 
-/// The sheet row where the report as last laid out shows an item label, the first one below
-/// `after` (its parent's row).
-pub(super) type ShownRow<'a> = &'a dyn Fn(&str, u32) -> Option<u32>;
+/// The sheet row where the report as last laid out shows an item label of the row field at a
+/// depth, the first one from `after` (its parent's row) on.
+pub(super) type ShownRow<'a> = &'a dyn Fn(&str, usize, u32) -> Option<u32>;
 
 pub(super) struct ByValue<'a> {
     pub(super) fields: Vec<Option<(usize, Vec<u32>)>>,
@@ -346,9 +346,10 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
         .map(|it| {
             let ps = groups.remove(&it).unwrap_or_default();
             let key = vi.and_then(|(vi, other)| ps.first().and_then(|p| p.get(..=depth)).and_then(|p| (by_value.value)(p, other, *vi)));
-            let shown =
-                by_value.shown.filter(|_| vi.is_some()).and_then(|f| fi.get(it).and_then(|x| f(x.caption.as_deref().unwrap_or(&x.label), after)));
-            (key, shown, Node { item: it, children: build_tree(&ps, depth + 1, fields, items, by_value, shown.unwrap_or(after)) })
+            // Found however this field sorts, so that its children look below it.
+            let shown = by_value.shown.and_then(|f| fi.get(it).and_then(|x| f(x.caption.as_deref().unwrap_or(&x.label), depth, after)));
+            let children = build_tree(&ps, depth + 1, fields, items, by_value, shown.unwrap_or(after));
+            (key, shown.filter(|_| vi.is_some()), Node { item: it, children })
         })
         .collect();
     let by_label = |a: &Node, b: &Node| match (fi.get(a.item), fi.get(b.item)) {
@@ -363,7 +364,7 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
         _ => Ordering::Equal,
     };
     // By value: numbers in the sort direction, then items without a number; ties as the sheet
-    // shows them, then by label.
+    // shows them, items it doesn't show after those, then by label.
     let by_key = |a: &Option<f64>, b: &Option<f64>| match (a, b) {
         (Some(x), Some(y)) if field.sort == PivotSort::Desc => y.total_cmp(x),
         (Some(x), Some(y)) => x.total_cmp(y),
@@ -373,7 +374,9 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
     };
     let by_shown = |a: &Option<u32>, b: &Option<u32>| match (a, b) {
         (Some(x), Some(y)) => x.cmp(y),
-        _ => Ordering::Equal,
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
     };
     nodes.sort_by(|(ka, ra, a), (kb, rb, b)| by_key(ka, kb).then_with(|| by_shown(ra, rb)).then_with(|| by_label(a, b)));
     nodes.into_iter().map(|(_, _, n)| n).collect()

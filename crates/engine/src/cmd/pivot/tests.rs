@@ -545,6 +545,65 @@ fn items_tied_in_a_sort_by_value_keep_the_order_the_sheet_shows() {
     assert_eq!(labels(&s), shown);
 }
 
+/// Writes `labels` down column `col` from `row` as Excel could have laid out tied items.
+fn lay_out(s: &mut Session, col: u32, row: u32, labels: &[&str]) {
+    let d = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    let si = wb.active_sheet();
+    let sh = wb.sheet_mut(si).unwrap();
+    for (i, l) in labels.iter().enumerate() {
+        sh.set_value(CellRef::new(row + i as u32, col), Value::text(*l));
+    }
+}
+
+/// The first sheet row (0-based) in column `col` showing `label`.
+fn row_of(s: &Session, col: &str, label: &str) -> u32 {
+    (1..40).find(|r| text(s, &format!("{col}{r}")) == label).map(|r| r - 1).unwrap()
+}
+
+#[test]
+fn tied_items_keep_their_order_under_each_parent_in_tabular_layout() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Group", "Item", "N"], ["P", "A", 1], ["P", "B", 1], ["Q", "A", 3], ["Q", "B", 3]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Group", "Item"], "values": ["N"]})).unwrap();
+    s.execute("pivot.layout", json!({"layout": "tabular"})).unwrap();
+    // Only the items sort by value; each group's tied items in their own order, the first on the
+    // group's row.
+    s.execute("pivot.sort", json!({"field": "Item", "order": "desc", "by": "Sum of N"})).unwrap();
+    let (p, q) = (row_of(&s, "A", "P"), row_of(&s, "A", "Q"));
+    lay_out(&mut s, 1, p, &["B", "A"]);
+    lay_out(&mut s, 1, q, &["A", "B"]);
+    let labels = |s: &Session| [p, p + 1, q, q + 1].map(|r| text(s, &format!("B{}", r + 1)));
+    let shown = labels(&s);
+    assert!(s.execute("pivot.showDetails", json!({"cell": format!("C{}", q + 1)})).is_ok());
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!(labels(&s), shown);
+}
+
+#[test]
+fn a_column_item_named_like_a_tied_row_item_does_not_reorder_it() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Item", "Type", "N"], ["B", "A", 1], ["A", "A", 1]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Item"], "columns": ["Type"], "values": ["N"]})).unwrap();
+    s.execute("pivot.sort", json!({"field": "Item", "order": "desc", "by": "Sum of N"})).unwrap();
+    // The column item A sits above both rows; the rows show B before A.
+    let first = row_of(&s, "A", "A");
+    lay_out(&mut s, 0, first, &["B", "A"]);
+    let labels = |s: &Session| [first, first + 1].map(|r| text(s, &format!("A{}", r + 1)));
+    let shown = labels(&s);
+    assert!(s.execute("pivot.showDetails", json!({"cell": format!("B{}", first + 1)})).is_ok());
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!(labels(&s), shown);
+}
+
 #[test]
 fn sort_by_value_within_each_parent() {
     let mut s = sales();

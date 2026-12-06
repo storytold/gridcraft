@@ -548,21 +548,19 @@ fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value
     Ok(columns)
 }
 
-/// Each text in the report's area on its sheet (lowercased) and the rows it shows on, top down.
-/// `None` for an area larger than a report can be.
-fn shown_labels(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<HashMap<String, Vec<u32>>> {
+/// Row labels of the report as last laid out on its sheet: for each column of its label area
+/// (`label_cols` wide, below its `skip` report filter rows) and each text there (lowercased), the
+/// rows it shows on, top down. `None` for an area larger than a report can be.
+fn shown_labels(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, label_cols: u32, skip: u32) -> Option<HashMap<(u32, String), Vec<u32>>> {
     let (r, sh) = pt.last_range.zip(wb.sheet(pivot_sheet))?;
     if u64::from(r.height()) * u64::from(r.width()) > MAX_OUTPUT_CELLS {
         return None;
     }
-    let mut rows: HashMap<String, Vec<u32>> = HashMap::new();
-    for row in r.start.row..=r.end.row {
-        for col in r.start.col..=r.end.col {
-            if let Some(t) = sh.value_ref(CellRef::new(row, col)).and_then(Value::as_text) {
-                let at = rows.entry(t.to_lowercase()).or_default();
-                if at.last() != Some(&row) {
-                    at.push(row);
-                }
+    let mut rows: HashMap<(u32, String), Vec<u32>> = HashMap::new();
+    for row in r.start.row.saturating_add(skip)..=r.end.row {
+        for col in 0..label_cols.min(r.width()) {
+            if let Some(t) = sh.value_ref(CellRef::new(row, r.start.col + col)).and_then(Value::as_text) {
+                rows.entry((col, t.to_lowercase())).or_default().push(row);
             }
         }
     }
@@ -692,9 +690,21 @@ pub(super) fn compute_from(
     let col_value = |p: &[u32], other: &[u32], vi: usize| get(other, p, vi).as_ref().and_then(Value::as_f64);
     let row_sorts: Vec<_> = row_fields.iter().map(|f| sorting(f, &cols, &col_items)).collect();
     // Row labels of the report as last laid out on the sheet, for items tied in a sort by value.
-    let shown_rows = row_sorts.iter().any(Option::is_some).then(|| shown_labels(wb, pt, pivot_sheet)).flatten();
-    let top = pt.last_range.map_or(0, |r| r.start.row);
-    let shown = |label: &str, after: u32| shown_rows.as_ref()?.get(&label.to_lowercase())?.iter().copied().find(|r| *r > after);
+    // Compact layout lays every row field out in one column, each child below its parent; the
+    // others give each its own column (Σ Values takes one too), a Tabular child on its parent's row.
+    let one_column = pt.layout == PivotLayout::Compact;
+    let label_col = |depth: usize| if one_column { 0 } else { depth + usize::from(vpos.is_some_and(|v| v <= depth)) };
+    let filter_rows = if shown_filters.is_empty() { 0 } else { shown_filters.len() + 1 };
+    let shown_rows = row_sorts
+        .iter()
+        .any(Option::is_some)
+        .then(|| shown_labels(wb, pt, pivot_sheet, if one_column { 1 } else { row_levels as u32 }, filter_rows as u32))
+        .flatten();
+    let top = pt.last_range.map_or(0, |r| r.start.row + filter_rows as u32);
+    let shown = |label: &str, depth: usize, after: u32| {
+        let rows = shown_rows.as_ref()?.get(&(label_col(depth) as u32, label.to_lowercase()))?;
+        rows.get(rows.partition_point(|r| if one_column { *r <= after } else { *r < after })).copied()
+    };
     let row_by = ByValue { fields: row_sorts, value: &row_value, shown: shown_rows.is_some().then_some(&shown as ShownRow) };
     let col_by = ByValue { fields: col_fields.iter().map(|f| sorting(f, &rows, &row_items)).collect(), value: &col_value, shown: None };
     let row_tree = build_tree(&row_paths, 0, &row_fields, &row_items, &row_by, top);
