@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::{Session, core::CellRef, core::Value};
 use gridcraft_ui_egui::i18n::Language;
-use gridcraft_ui_egui::{Services, SheetApp};
+use gridcraft_ui_egui::{HostSaveMode, Services, SheetApp};
 
 fn harness(services: Services) -> egui_kittest::Harness<'static, SheetApp> {
     crate::support::services_harness(services, 4)
@@ -219,6 +219,359 @@ fn the_title_bar_save_button_saves_the_cell_being_typed() {
 }
 
 #[test]
+fn host_save_sends_save_as_for_untitled_and_in_place_save_for_saved_xlsx() {
+    let saves = Arc::new(Mutex::new(Vec::<(String, bool, Vec<u8>)>::new()));
+    let capture = saves.clone();
+    let mut h = harness(Services {
+        host_save: Some(Box::new(move |name, bytes, mode| {
+            capture.lock().unwrap().push((name.to_string(), mode == HostSaveMode::SaveAs, bytes.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    });
+
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    choose(&mut h, "Save");
+    assert_eq!(page(&h), Some("saveAs"), "untitled workbook opens Save As first");
+    click(&mut h, "Download (.xlsx)");
+    assert!(h.state().backstage.is_none());
+    assert!(!h.state().session.active().unwrap().is_dirty(), "host_save marks the workbook clean");
+
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "99"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    choose(&mut h, "Save");
+    assert!(h.state().backstage.is_none(), "Backstage Save closes immediately for a saved .xlsx");
+    assert!(!h.state().session.active().unwrap().is_dirty());
+
+    let got = saves.lock().unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!((got[0].0.as_str(), got[0].1), ("Book1.xlsx", true));
+    assert_eq!((got[1].0.as_str(), got[1].1), ("Book1.xlsx", false));
+    for (expected, (_, _, bytes)) in [(42.0, &got[0]), (99.0, &got[1])] {
+        assert!(!bytes.is_empty());
+        let (wb, _) = gridcraft_engine::io::open_bytes("Book1.xlsx", bytes).unwrap();
+        assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(expected));
+    }
+}
+
+#[test]
+fn host_save_saves_opened_xlsx_in_place_and_save_as_sends_save_as_flag() {
+    let mut seed = Session::new();
+    seed.new_workbook();
+    seed.execute("cell.set", serde_json::json!({"cell": "A1", "input": "10"})).unwrap();
+    let seed_bytes = gridcraft_engine::io::save_bytes(&seed.doc().unwrap().wb, "Quarterly.xlsx").unwrap();
+
+    let saves = Arc::new(Mutex::new(Vec::<(String, bool, Vec<u8>)>::new()));
+    let capture = saves.clone();
+    let mut h = harness(Services {
+        host_save: Some(Box::new(move |name, bytes, mode| {
+            capture.lock().unwrap().push((name.to_string(), mode == HostSaveMode::SaveAs, bytes.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    });
+
+    let b64 = gridcraft_engine::io::base64_encode(&seed_bytes);
+    h.state_mut().run("file.open", serde_json::json!({"name": "Quarterly.xlsx", "base64": b64})).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "B1", "input": "7"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+
+    choose(&mut h, "Save");
+    assert!(h.state().backstage.is_none(), "opened .xlsx saves in-place from Backstage");
+    assert!(!h.state().session.active().unwrap().is_dirty());
+
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "B1", "input": "8"})).unwrap();
+    choose(&mut h, "Save As");
+    click(&mut h, "Download (.xlsx)");
+    assert!(h.state().backstage.is_none());
+    assert!(!h.state().session.active().unwrap().is_dirty());
+
+    h.state_mut().run("file.saveAs", serde_json::json!({})).unwrap();
+
+    let got = saves.lock().unwrap();
+    assert_eq!(got.len(), 3);
+    assert_eq!((got[0].0.as_str(), got[0].1), ("Quarterly.xlsx", false));
+    assert_eq!((got[1].0.as_str(), got[1].1), ("Quarterly.xlsx", true));
+    assert_eq!((got[2].0.as_str(), got[2].1), ("Quarterly.xlsx", true));
+    for (expected, (_, _, bytes)) in [7.0, 8.0, 8.0].into_iter().zip(got.iter()) {
+        let (wb, _) = gridcraft_engine::io::open_bytes("Quarterly.xlsx", bytes).unwrap();
+        assert_eq!(wb.active().unwrap().value(CellRef::new(0, 1)), Value::Number(expected));
+    }
+}
+
+type HostFiles = Arc<Mutex<Vec<(String, HostSaveMode, Vec<u8>)>>>;
+
+fn host_files_harness() -> (egui_kittest::Harness<'static, SheetApp>, HostFiles) {
+    let saved = HostFiles::default();
+    let capture = saved.clone();
+    let h = harness(Services {
+        host_save: Some(Box::new(move |name, bytes, mode| {
+            capture.lock().unwrap().push((name.into(), mode, bytes.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    (h, saved)
+}
+
+#[test]
+fn repeated_host_saves_keep_vba_with_the_correct_destination() {
+    let project = gridcraft_xlsx::testing::compound_file(&[("Regression", b"VBA bytes to preserve")]);
+    let mut workbook = gridcraft_engine::model::Workbook::new();
+    workbook.vba_project = Some(Arc::new(project.clone()));
+    for (open_name, save_name, first_mode) in [
+        ("Quarterly.XLSM", "Quarterly.XLSM", HostSaveMode::Save),
+        ("Quarterly", "Quarterly.xlsm", HostSaveMode::SaveAs),
+        ("Quarterly.xlsx", "Quarterly.xlsm", HostSaveMode::SaveAs),
+    ] {
+        let (mut h, saves) = host_files_harness();
+        open_workbook_as(&mut h, &workbook, "Quarterly.xlsm", open_name);
+        h.state_mut().run("ui.message.dismiss", serde_json::json!({})).unwrap();
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "7"})).unwrap();
+        choose(&mut h, "Save");
+        if first_mode == HostSaveMode::SaveAs {
+            assert_eq!(page(&h), Some("saveAs"), "correcting the filename requires Save As");
+            click(&mut h, "Download (.xlsm)");
+        }
+        assert_eq!(page(&h), None, "Backstage Save must not route a writable .xlsm through Save As");
+        let doc = h.state().session.active().unwrap();
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.display_title(), save_name);
+
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "8"})).unwrap();
+        h.state_mut().run("file.save", serde_json::json!({})).unwrap();
+        assert!(!h.state().session.active().unwrap().is_dirty());
+
+        let got = saves.lock().unwrap();
+        assert_eq!(got.len(), 2);
+        for ((name, mode, bytes), (expected_mode, expected_value)) in got.iter().zip([(first_mode, 7.0), (HostSaveMode::Save, 8.0)]) {
+            assert_eq!((name.as_str(), *mode), (save_name, expected_mode));
+            let (saved, _) = gridcraft_xlsx::read_xlsx(bytes).unwrap();
+            assert_eq!(saved.vba_project.as_deref(), Some(&project));
+            assert_eq!(saved.active().unwrap().value(CellRef::new(0, 0)), Value::Number(expected_value));
+        }
+    }
+}
+
+#[test]
+fn failing_host_save_keeps_workbook_dirty_and_backstage_open() {
+    let mut h = harness(Services { host_save: Some(Box::new(|_, _, _| Err("disk quota exceeded".into()))), ..Default::default() });
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+
+    choose(&mut h, "Save As");
+    click(&mut h, "Download (.xlsx)");
+    assert_eq!(page(&h), Some("saveAs"), "failed host_save keeps Backstage Save As open");
+    let doc = h.state().session.active().unwrap();
+    assert!(doc.is_dirty(), "failed host_save leaves workbook dirty");
+    assert_eq!(doc.wb.source_path, None);
+    assert_eq!(doc.display_title(), "Book1");
+    assert_eq!(h.state().message.as_ref().map(|(_, m)| m.as_str()), Some("disk quota exceeded"));
+    h.state_mut().message = Some(("GridCraft".into(), "An earlier message".into()));
+    h.state_mut().run("file.saveAs", serde_json::json!({})).unwrap();
+    assert_eq!(h.state().message.as_ref().map(|(_, m)| m.as_str()), Some("disk quota exceeded"));
+    assert!(h.state().session.active().unwrap().is_dirty(), "a retry with a prior message does not count as success");
+}
+
+#[test]
+fn backstage_save_on_imported_or_encrypted_workbooks_opens_save_as_without_calling_host_save() {
+    let mut seed = Session::new();
+    seed.new_workbook();
+    seed.execute("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    let xlsx = gridcraft_engine::io::save_bytes(&seed.doc().unwrap().wb, "Secret.xlsx").unwrap();
+    let encrypted = gridcraft_xlsx::testing::encrypt_workbook(&xlsx, "pw-42");
+
+    let (mut h, saves) = host_files_harness();
+
+    // Encrypted .xlsx opened with password must not save in-place over the encrypted original.
+    h.state_mut()
+        .run("file.open", serde_json::json!({"name": "Secret.xlsx", "base64": gridcraft_engine::io::base64_encode(&encrypted), "password": "pw-42"}))
+        .unwrap();
+    choose(&mut h, "Save");
+    assert_eq!(page(&h), Some("saveAs"), "encrypted workbook opens Save As instead of saving in-place");
+    assert!(saves.lock().unwrap().is_empty());
+
+    // Imported formats (.xls, .xlsb, .ods) have content_kind = None and also open Save As.
+    for ext in ["xls", "xlsb", "ods"] {
+        h.state_mut().run("ui.backstage", serde_json::json!({"page": "home"})).unwrap();
+        h.run_steps(2);
+        if let Some(doc) = h.state_mut().session.active_mut() {
+            std::sync::Arc::make_mut(&mut doc.wb).source_path = Some(std::path::PathBuf::from(format!("Imported.{ext}")));
+            doc.content_kind = None;
+        }
+        click(&mut h, "Save");
+        assert_eq!(page(&h), Some("saveAs"), ".{ext} import opens Save As instead of saving in-place");
+        assert!(saves.lock().unwrap().is_empty(), ".{ext} import must not call host_save on Save");
+    }
+}
+
+#[test]
+fn download_only_web_save_delivers_an_opened_workbook_without_marking_it_clean() {
+    let mut seed = Session::new();
+    seed.new_workbook();
+    seed.execute("cell.set", serde_json::json!({"cell": "A1", "input": "5"})).unwrap();
+    let xlsx = gridcraft_engine::io::save_bytes(&seed.doc().unwrap().wb, "WebBook.xlsx").unwrap();
+
+    let downloads = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let capture = downloads.clone();
+    let mut h = harness(Services {
+        download: Some(Box::new(move |name, bytes| capture.lock().unwrap().push((name.to_string(), bytes.to_vec())))),
+        ..Default::default()
+    });
+
+    h.state_mut().run("file.open", serde_json::json!({"name": "WebBook.xlsx", "base64": gridcraft_engine::io::base64_encode(&xlsx)})).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "6"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+
+    // An opened .xlsx on web with `download` service is treated as having a file by Backstage Save.
+    choose(&mut h, "Save");
+    assert!(h.state().backstage.is_none());
+    assert!(h.state().session.active().unwrap().is_dirty(), "download-only branch does not mark the workbook clean inline");
+    let got = downloads.lock().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "WebBook.xlsx");
+    let (wb, _) = gridcraft_engine::io::open_bytes(&got[0].0, &got[0].1).unwrap();
+    assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(6.0));
+}
+
+fn open_workbook_as(h: &mut egui_kittest::Harness<'static, SheetApp>, wb: &gridcraft_engine::model::Workbook, package: &str, name: &str) {
+    let bytes = gridcraft_engine::io::save_bytes(wb, package).unwrap();
+    h.state_mut().run("file.open", serde_json::json!({"name": name, "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+}
+
+#[test]
+fn web_workbook_download_keeps_templates_and_preserves_vba_even_with_odd_names() {
+    let downloads = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let capture = downloads.clone();
+    let mut h = harness(Services {
+        download: Some(Box::new(move |name, bytes| capture.lock().unwrap().push((name.into(), bytes.to_vec())))),
+        ..Default::default()
+    });
+    // A synthetic compound file holding an opaque project, with no executable macros.
+    let project = gridcraft_xlsx::testing::compound_file(&[("Regression", b"VBA bytes to preserve")]);
+    for (name, package, expected, macro_enabled) in [
+        ("Macros.XLSM", "Macros.XLSM", "Macros.XLSM", true),
+        ("Organiser.xltx", "Organiser.xltx", "Organiser.xltx", false),
+        ("Template.xltm", "Template.xltm", "Template.xltm", true),
+        ("Macros", "Macros.xlsm", "Macros.xlsm", true),
+        ("Macros.xlsx", "Macros.xlsm", "Macros.xlsm", true),
+        ("Macros.backup", "Macros.xlsm", "Macros.xlsm", true),
+        ("Template.xltx", "Template.xltm", "Template.xltm", true),
+    ] {
+        let mut input = gridcraft_engine::model::Workbook::new();
+        input.vba_project = macro_enabled.then(|| Arc::new(project.clone()));
+        open_workbook_as(&mut h, &input, package, name);
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "73"})).unwrap();
+        h.state_mut().run("file.save", serde_json::json!({})).unwrap();
+
+        let (filename, bytes) = downloads.lock().unwrap().pop().expect("the browser received the workbook");
+        assert_eq!(filename, expected);
+        let (saved, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert_eq!(saved.vba_project.as_deref().map(Vec::as_slice), macro_enabled.then_some(project.as_slice()));
+        assert_eq!(saved.active().unwrap().value(CellRef::new(0, 0)), Value::Number(73.0));
+    }
+}
+
+#[test]
+fn hosted_templates_remain_save_as_after_delivery_and_loss_confirmation() {
+    let project = gridcraft_xlsx::testing::compound_file(&[("Regression", b"VBA bytes to preserve")]);
+    for (name, has_vba) in [("Organiser.xltx", false), ("Macros.xltm", true)] {
+        let (mut h, saves) = host_files_harness();
+        let mut input = gridcraft_engine::model::Workbook::new();
+        input.vba_project = has_vba.then(|| Arc::new(project.clone()));
+        open_workbook_as(&mut h, &input, name, name);
+        h.state_mut().run("ui.message.dismiss", serde_json::json!({})).unwrap();
+        h.state_mut().run("pageLayout.pageSetup", serde_json::json!({"excluded": true})).unwrap();
+
+        choose(&mut h, "Save");
+        assert_eq!(page(&h), Some("saveAs"), "Save must not overwrite a template");
+        click(&mut h, if has_vba { "Download (.xltm)" } else { "Download (.xltx)" });
+        assert_eq!(page(&h), None, "show the confirmation over the sheet");
+        assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+        assert!(saves.lock().unwrap().is_empty(), "do not save before the user agrees to the loss");
+        click(&mut h, "Save Anyway");
+        assert!(!h.state().session.active().unwrap().is_dirty(), "the accepted host save marks the workbook clean");
+
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "73"})).unwrap();
+        h.state_mut().run("file.save", serde_json::json!({})).unwrap();
+        assert!(!h.state().session.active().unwrap().is_dirty());
+        let got = saves.lock().unwrap();
+        assert_eq!(got.len(), 2);
+        for (filename, mode, bytes) in got.iter() {
+            assert_eq!((filename.as_str(), *mode), (name, HostSaveMode::SaveAs), "delivery must not make a template eligible for in-place Save");
+            let (saved, _) = gridcraft_xlsx::read_xlsx(bytes).unwrap();
+            assert_eq!(saved.vba_project.as_deref(), has_vba.then_some(&project));
+            assert!(!saved.active().unwrap().print.excluded, "the confirmed loss occurred");
+        }
+    }
+}
+
+#[test]
+fn hosted_save_as_offers_plain_xlsx_without_replacing_a_workbook_with_its_macro_free_copy() {
+    let project = gridcraft_xlsx::testing::compound_file(&[("Regression", b"VBA bytes to preserve")]);
+    for (name, default, has_vba) in [("Report.xlsm", "Download (.xlsm)", true), ("Report.xltx", "Download (.xltx)", false)] {
+        let (mut h, saves) = host_files_harness();
+        let mut input = gridcraft_engine::model::Workbook::new();
+        input.vba_project = has_vba.then(|| Arc::new(project.clone()));
+        open_workbook_as(&mut h, &input, name, name);
+        h.state_mut().run("ui.message.dismiss", serde_json::json!({})).unwrap();
+        h.state_mut().run("pageLayout.pageSetup", serde_json::json!({"excluded": true})).unwrap();
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "25"})).unwrap();
+        let before = h.state().session.active().unwrap().saved.clone();
+
+        choose(&mut h, "Save As");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, default);
+        h.get_by_role(egui::accesskit::Role::ComboBox).click();
+        h.run_steps(3);
+        h.get_by_label("Excel Workbook (*.xlsx)").click();
+        h.run_steps(3);
+        click(&mut h, "Download (.xlsx)");
+        assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+        assert!(saves.lock().unwrap().is_empty());
+        click(&mut h, "Save Anyway");
+
+        let (filename, mode, bytes) = saves.lock().unwrap().pop().unwrap();
+        let expected_mode = if has_vba { HostSaveMode::Export } else { HostSaveMode::SaveAs };
+        assert_eq!((filename.as_str(), mode), ("Report.xlsx", expected_mode), "confirmation preserves the explicitly selected type");
+        let (saved, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert_eq!(saved.active().unwrap().value(CellRef::new(0, 0)), Value::Number(25.0));
+        assert!(saved.vba_project.is_none());
+        let doc = h.state().session.active().unwrap();
+        assert_eq!(doc.wb.vba_project.as_deref(), has_vba.then_some(&project));
+        let owned_name = if has_vba { name } else { "Report.xlsx" };
+        assert_eq!(doc.display_title(), owned_name);
+        assert_eq!(doc.wb.source_path.as_deref(), Some(std::path::Path::new(owned_name)));
+        assert_eq!(doc.is_dirty(), has_vba, "a macro-free copy must not replace the saved snapshot; a template conversion does");
+        assert_eq!(Arc::ptr_eq(&doc.saved, &before), has_vba);
+
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "73"})).unwrap();
+        h.state_mut().run("file.save", serde_json::json!({})).unwrap();
+        let (filename, mode, bytes) = saves.lock().unwrap().pop().unwrap();
+        assert_eq!((filename.as_str(), mode), (owned_name, HostSaveMode::Save));
+        let (saved, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert_eq!(saved.vba_project.as_deref(), has_vba.then_some(&project));
+        assert!(!h.state().session.active().unwrap().is_dirty());
+    }
+}
+
+#[test]
+fn a_host_without_a_browser_download_can_export_the_json_loss_alternative() {
+    let (mut h, saves) = host_files_harness();
+    h.state_mut().run("pageLayout.pageSetup", serde_json::json!({"excluded": true})).unwrap();
+    choose(&mut h, "Save As");
+    click(&mut h, "Download (.xlsx)");
+    assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+    click(&mut h, "Save as GridCraft Workbook…");
+    let (filename, mode, bytes) = saves.lock().unwrap().pop().unwrap();
+    assert_eq!((filename.as_str(), mode), ("Book1.json", HostSaveMode::Export));
+    let (saved, _) = gridcraft_engine::io::open_bytes(&filename, &bytes).unwrap();
+    assert!(saved.active().unwrap().print.excluded);
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.display_title(), "Book1");
+    assert!(doc.is_dirty());
+}
+
+#[test]
 /// Options opens, named Backstage pages are reachable and accessible, an invalid page errors, and both close and Back leave Backstage.
 fn file_options_opens_the_options_page_and_pages_are_reachable_by_command() {
     let mut h = harness(Services::default());
@@ -334,7 +687,7 @@ fn save_as_offers_pdf_and_leaves_the_workbook_file_alone() {
     });
     h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
     choose(&mut h, "Save As");
-    h.state_mut().backstage.as_mut().unwrap().save_format = "pdf";
+    h.state_mut().backstage.as_mut().unwrap().save_format = Some("pdf");
     h.run_steps(2);
     click(&mut h, "Browse…");
     assert!(asked.lock().unwrap().first().is_some_and(|s| s.ends_with(".pdf")), "the picker is offered a .pdf name");

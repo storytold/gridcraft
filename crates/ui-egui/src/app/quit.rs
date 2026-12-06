@@ -1,6 +1,8 @@
 use craft_ui::shell::embed::CloseDecision;
 use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
 
+use crate::HostSaveMode;
+
 use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
 
 impl SheetApp {
@@ -98,14 +100,7 @@ impl SheetApp {
     /// may lose, the question takes `after` along and the answer goes on with it.
     fn save_then(&mut self, request: SaveRequest, after: AfterSave, ctx: &egui::Context) {
         self.after_save = Some(after);
-        match request {
-            SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
-            SaveRequest::Download => {
-                if !self.hold_save(SaveRequest::Download) {
-                    self.download_workbook("xlsx");
-                }
-            }
-        }
+        self.ask_or_run_save(request);
         if let Some(after) = self.after_save.take()
             && after.close
         {
@@ -113,13 +108,40 @@ impl SheetApp {
         }
     }
 
+    /// Runs a user-initiated save, or asks first when the selected format would lose data.
+    /// Backstage closes on success or to show the confirmation over the sheet.
+    pub(crate) fn ask_or_run_save(&mut self, request: SaveRequest) -> bool {
+        if self.hold_save(&request) {
+            return self.dialog.as_ref().is_some_and(|d| d.name() == "saveLoss");
+        }
+        match request {
+            SaveRequest::Command { id, params } => match self.run(&id, params) {
+                Ok(_) => true,
+                Err(e) => {
+                    // A refused draft already shows its own message with the rule's title.
+                    if !self.message.as_ref().is_some_and(|(_, m)| *m == e) {
+                        self.alert(e);
+                    }
+                    false
+                }
+            },
+            SaveRequest::Web { format, save_as } => {
+                let mode = if save_as || !self.session.active().is_some_and(gridcraft_engine::DocState::can_save_web_in_place) {
+                    HostSaveMode::SaveAs
+                } else {
+                    HostSaveMode::Save
+                };
+                self.deliver_workbook(format.unwrap_or_else(|| self.web_workbook_format()), mode)
+            }
+        }
+    }
+
     /// Holds back a save that would lose something the user hasn't agreed to losing, and asks.
-    /// Returns whether it was held: the answer runs it ([`Self::answer_save_loss`]).
-    pub(super) fn hold_save(&mut self, request: SaveRequest) -> bool {
-        let losses = self.save_losses_to_ask(&request);
+    fn hold_save(&mut self, request: &SaveRequest) -> bool {
+        let losses = self.save_losses_to_ask(request);
         let Some(doc) = self.session.active().map(|d| d.uid).filter(|_| !losses.is_empty()) else { return false };
-        let destination = self.save_destination(&request);
-        let pending = PendingSave { doc, request, destination, losses, after: self.after_save.take().unwrap_or_default() };
+        let destination = self.save_destination(request);
+        let pending = PendingSave { doc, request: request.clone(), destination, losses, after: self.after_save.take().unwrap_or_default() };
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), super::clean_error(&e)));
         } else {
@@ -134,6 +156,7 @@ impl SheetApp {
             SaveRequest::Command { id, params } if id == "file.save" && params.get("path").is_none() => {
                 self.session.active().and_then(|d| d.path.clone())
             }
+            SaveRequest::Web { .. } => self.session.active().map(|d| d.display_title()),
             _ => None,
         }
     }
@@ -142,7 +165,7 @@ impl SheetApp {
     pub(super) fn save_losses_to_ask(&self, request: &SaveRequest) -> SaveLosses {
         let losses = match request {
             SaveRequest::Command { id, params } => save_losses(&self.session, id, params),
-            SaveRequest::Download => xlsx_save_losses(&self.session),
+            SaveRequest::Web { .. } => xlsx_save_losses(&self.session),
         };
         let agreed = self.session.active().and_then(|d| self.accepted_losses.get(&d.uid));
         if agreed == Some(&losses) { SaveLosses::default() } else { losses }
@@ -180,9 +203,8 @@ impl SheetApp {
                     // type goes by its extension, and asks again if it loses something.
                     let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.json") } else { path };
                     self.save_then(SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) }, pending.after, ctx);
-                } else if self.services.download.is_some() {
-                    self.download_workbook("json");
-                    if pending.after.close {
+                } else if self.has_web_save() {
+                    if self.deliver_workbook("json", HostSaveMode::Export) && pending.after.close {
                         self.close_if_saved(pending.after.quit, ctx);
                     }
                 } else {
@@ -195,18 +217,72 @@ impl SheetApp {
         true
     }
 
-    /// Hands the workbook, encoded as `format`, to the browser.
-    pub(super) fn download_workbook(&mut self, format: &str) {
-        match self.run("file.saveBytes", json!({"format": format})) {
-            Ok(r) => {
-                if let Some(dl) = &self.services.download
-                    && let Some(b) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode)
-                {
-                    dl(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
+    /// Whether a workbook can be delivered to the web host or the browser instead of a file picker.
+    pub(crate) fn has_web_save(&self) -> bool {
+        self.services.pick_save.is_none() && (self.services.host_save.is_some() || self.services.download.is_some())
+    }
+
+    pub(crate) fn web_workbook_format(&self) -> &'static str {
+        self.session.active().map_or("xlsx", gridcraft_engine::DocState::web_workbook_format)
+    }
+
+    /// Saves via the native picker, the host, or a browser download, retaining the Save As intent
+    /// if the operation first has to confirm a format loss.
+    pub(crate) fn save_workbook_as(&mut self, save_as: bool) -> bool {
+        if let Some(pick) = &self.services.pick_save {
+            let suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+            let Some(path) = pick(&suggested) else { return false };
+            let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
+            return self.ask_or_run_save(SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) });
+        }
+        self.has_web_save() && self.ask_or_run_save(SaveRequest::Web { format: None, save_as })
+    }
+
+    pub(crate) fn save_web_workbook_as(&mut self, format: &'static str) -> bool {
+        self.ask_or_run_save(SaveRequest::Web { format: Some(format), save_as: true })
+    }
+
+    /// A hosted save updates its document after successful delivery. A copy leaves both the
+    /// host's destination and the active workbook alone; a browser download is always a copy.
+    fn deliver_workbook(&mut self, format: &str, mode: HostSaveMode) -> bool {
+        let result = match self.run("file.saveBytes", json!({"format": format})) {
+            Ok(result) => result,
+            Err(e) => {
+                if !self.message.as_ref().is_some_and(|(_, m)| *m == e) {
+                    self.alert(e);
+                }
+                return false;
+            }
+        };
+        let Some(name) = result.get("name").and_then(Json::as_str) else { return false };
+        let Some(bytes) = result.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode) else { return false };
+        if let Some(host) = &self.services.host_save {
+            let copy =
+                self.session.active().is_some_and(|doc| doc.path.is_some() || (doc.wb.vba_project.is_some() && !matches!(format, "xlsm" | "xltm")));
+            let mode = if copy { HostSaveMode::Export } else { mode };
+            if let Err(e) = host(name, &bytes, mode) {
+                self.alert(e);
+                return false;
+            }
+            if mode != HostSaveMode::Export
+                && let Some(doc) = self.session.active_mut()
+            {
+                let file = std::path::Path::new(name);
+                if doc.wb.source_path.as_deref() != Some(file) {
+                    std::sync::Arc::make_mut(&mut doc.wb).source_path = Some(file.to_path_buf());
+                }
+                doc.content_kind = Some(gridcraft_engine::io::FileKind::Xlsx);
+                doc.saved = doc.wb.clone();
+                if doc.title != name {
+                    doc.title = name.to_owned();
                 }
             }
-            Err(e) => self.alert(e),
+        } else if let Some(download) = &self.services.download {
+            download(name, &bytes);
+        } else {
+            return false;
         }
+        true
     }
 
     /// Quit (the macOS app menu, ⌘Q): commits every window's cell draft as Enter would, lets the

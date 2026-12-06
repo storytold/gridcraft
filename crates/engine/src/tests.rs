@@ -5782,6 +5782,9 @@ fn a_password_to_modify_asks_for_it_or_a_read_only_open() {
     open(&mut s, json!({"readOnly": true})).unwrap();
     assert_eq!(v(&s, "A1"), Value::Number(42.0));
     assert!(s.doc().unwrap().wb.write_reservation.is_some());
+    s.take_ui_requests();
+    s.execute("file.save", json!({})).unwrap();
+    assert_eq!(s.take_ui_requests(), vec![crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true}))]);
 
     // The password: opens, and the reservation survives a save.
     let mut s = Session::new();
@@ -8460,6 +8463,60 @@ fn internal_link_targets_stay_as_typed() {
     let mut targets: Vec<String> = wb.sheets[one].hyperlinks.values().map(|h| h.target.clone()).collect();
     targets.sort();
     assert_eq!(targets, vec!["Lists!B5".to_string(), "Sheet1!C9".to_string()]);
+}
+
+#[test]
+fn save_dialog_distinguishes_writable_workbooks_from_new_destinations() {
+    let mut src = s();
+    src.execute("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    let xlsx = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsx").unwrap();
+    std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb).vba_project = Some(b"opaque VBA project".to_vec().into());
+    let xlsm = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsm").unwrap();
+    let xltm = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xltm").unwrap();
+    let xltx = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xltx").unwrap();
+
+    // Untitled workbook: save and saveAs both queue Save As (`saveAs: true`).
+    src.take_ui_requests();
+    src.execute("file.save", json!({})).unwrap();
+    assert_eq!(src.take_ui_requests(), vec![crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true}))]);
+    src.execute("file.saveAs", json!({})).unwrap();
+    assert_eq!(src.take_ui_requests(), vec![crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true}))]);
+
+    // Writable workbooks with a matching workbook extension can be saved in place.
+    for (name, bytes) in [("Quarterly.xlsx", &xlsx), ("Macros.XLSM", &xlsm)] {
+        let mut s = s();
+        s.execute("file.open", json!({"name": name, "base64": crate::io::base64_encode(bytes)})).unwrap();
+        s.take_ui_requests();
+        s.execute("file.save", json!({})).unwrap();
+        assert_eq!(s.take_ui_requests(), vec![crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": false}))], "{name}");
+        s.execute("file.saveAs", json!({})).unwrap();
+        assert_eq!(s.take_ui_requests(), vec![crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true}))], "{name}");
+    }
+
+    // Imports, protected files, templates, and files that need a new extension require Save As.
+    for (name, bytes, pw) in [
+        ("legacy.xls", xls_fixture(), None),
+        ("source.xlsb", xlsb_fixture(), None),
+        ("source.ods", ods_fixture(), None),
+        ("disguised.xlsx", ods_fixture(), None),
+        ("Quarterly", xlsx, None),
+        ("Macros", xlsm.clone(), None),
+        ("Macros.xlsx", xlsm, None),
+        ("Template.xltx", xltx, None),
+        ("Template.xltm", xltm, None),
+        ("Secret.xlsx", encrypted_book("pw-99"), Some("pw-99")),
+        ("notes.csv", b"a,b\n1,2\n".to_vec(), None),
+    ] {
+        let mut s = s();
+        let mut params = json!({"name": name, "base64": crate::io::base64_encode(&bytes)});
+        if let Some(pw) = pw {
+            params["password"] = json!(pw);
+        }
+        s.execute("file.open", params).unwrap();
+        s.take_ui_requests();
+        s.execute("file.save", json!({})).unwrap();
+        assert_eq!(s.take_ui_requests(), vec![crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true}))], "{name}");
+    }
 }
 
 #[test]
