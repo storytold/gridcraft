@@ -23,7 +23,6 @@ mod compute;
 mod items;
 mod output;
 
-use charts::rebind_charts;
 pub use charts::{chart_link, chart_series, clear_output, links_to, parse_chart_link};
 use compute::compute_from;
 pub use compute::{NOT_A_VALUE_CELL, detail_cells, detail_records};
@@ -255,7 +254,16 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
-    let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
+    refresh_report(wb, sheet, idx, replace, None)
+}
+
+/// Writes an updated definition only after the old report and linked chart names are read.
+pub(crate) fn refresh_report(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool, updated: Option<PivotTable>) -> Result<RangeRef, String> {
+    let previous = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).ok_or("There's no such PivotTable.")?;
+    let same_layout = updated.as_ref().is_none_or(|pt| charts::same_series_layout(previous, pt));
+    let old_area = previous.last_range;
+    let report = old_area.map(|area| charts::OldReport { area, top: previous.anchor.row });
+    let mut pt = updated.unwrap_or_else(|| previous.clone());
     let out = compute(wb, &pt, sheet)?;
     let h = out.height().max(1);
     let w = out.width.max(1);
@@ -288,7 +296,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     if !replace {
         for (c, cell) in sh.cells.iter_range(area) {
-            if cell.has_content() && !pt.last_range.is_some_and(|r| r.contains(c)) {
+            if cell.has_content() && !old_area.is_some_and(|r| r.contains(c)) {
                 return Err(format!(
                     "There's already data in {}!{}. Do you want to replace it? (Run again with replace: true to overwrite.)",
                     quote_sheet(&sh.name),
@@ -296,7 +304,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
                 ));
             }
         }
-        if let Some(c) = sh.spill.keys().find(|c| area.contains(**c) && !pt.last_range.is_some_and(|r| r.contains(**c))) {
+        if let Some(c) = sh.spill.keys().find(|c| area.contains(**c) && !old_area.is_some_and(|r| r.contains(**c))) {
             return Err(format!(
                 "There's already data in {}!{}. Do you want to replace it? (Run again with replace: true to overwrite.)",
                 quote_sheet(&sh.name),
@@ -356,8 +364,12 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         let e = widths.entry(c.col).or_insert(0.0);
         *e = e.max(wpt.min(320.0));
     }
+    // The charts' label formats by series items, read while their names still point at the old
+    // report.
+    let sheet_name = wb.sheet(sheet).ok_or("There's no such sheet.")?.name.clone();
+    let label_formats = charts::chart_label_formats(wb, &pt, &sheet_name, sheet, report, out.chart_value_item, same_layout);
     let shm = wb.sheet_mut(sheet).ok_or("There's no such sheet.")?;
-    if let Some(old) = pt.last_range {
+    if let Some(old) = old_area {
         shm.take_cells(old);
     }
     shm.take_cells(area);
@@ -369,16 +381,14 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
             shm.cols.entry(col).or_default().set_size(Some(wpt));
         }
     }
-    if let Some(p) = shm.pivots.get_mut(idx) {
-        p.last_range = Some(area);
-    }
-    let sheet_name = shm.name.clone();
-    rebind_charts(wb, &sheet_name, &pt.name, origin, &out);
+    charts::rebind_charts(wb, &pt, &sheet_name, sheet, origin, &out, label_formats);
     // The index of the new report; its lookup hash is built on the first GETPIVOTDATA.
     if let Some(p) = wb.sheet_mut(sheet).and_then(|s| s.pivots.get_mut(idx)) {
         let index = PivotLookup::default();
         index.set_cells(out.data);
-        p.data_index = index;
+        pt.last_range = Some(area);
+        pt.data_index = index;
+        *p = pt;
     }
     Ok(area)
 }
@@ -412,6 +422,7 @@ pub fn index_cells(wb: &Workbook, sheet: usize, pt: &PivotTable) -> Result<Vec<P
 
 #[cfg(test)]
 mod fit_tests {
+    use super::charts::{joined_match_count, joined_name_match, rebuilt_item_set, same_items, value_item_match};
     use super::data_cols_exceed_sheet;
 
     #[test]
@@ -421,5 +432,49 @@ mod fit_tests {
         assert!(!data_cols_exceed_sheet(64, false, 256));
         assert!(!data_cols_exceed_sheet(16_384, false, 0));
         assert!(data_cols_exceed_sheet(16_385, false, 0));
+    }
+    #[test]
+    fn joined_item_names_with_separator_are_rejected_when_ambiguous() {
+        let saved = ["A - B - C"].map(String::from);
+        let rebuilt = [["A", "B - C"].map(String::from), ["A - B", "C"].map(String::from)];
+        let candidates: Vec<&[String]> = rebuilt.iter().map(|items| &items[..]).collect();
+        assert_eq!(joined_match_count(&saved, &candidates), 2);
+        assert!(same_items(&saved, &saved, false));
+    }
+    #[test]
+    fn joined_match_count_precomputes_key_matches() {
+        let unique = [String::from("A - B - C")];
+        let ambiguous = [String::from("A - B"), String::from("C")];
+        let candidates = [unique.as_slice(), ambiguous.as_slice()];
+        assert_eq!(joined_match_count(&[String::from("A - B - C")], &candidates), 1);
+    }
+    #[test]
+    fn unique_joined_item_name_matches_single_rebuilt_sequence() {
+        let saved = [String::from("A - B - C")];
+        let first = [String::from("A - B"), String::from("C")];
+        let second = [String::from("X"), String::from("Y")];
+        let candidates = [first.as_slice(), second.as_slice()];
+        assert!(same_items(&saved, &first, false));
+        assert_eq!(joined_match_count(&saved, &candidates), 1);
+    }
+    #[test]
+    fn value_item_match_is_not_gated_by_joined_match() {
+        let saved = [String::from("Sales"), String::from("A")];
+        let value_items = [String::from("A"), String::from("Sales")];
+        let joined_items = [String::from("Sales - A")];
+        let candidates = [value_items.as_slice(), joined_items.as_slice()];
+        assert!(value_item_match(&saved, &value_items, true));
+        assert!(joined_name_match(&saved, &joined_items));
+        assert_eq!(joined_match_count(&saved, &candidates), 1);
+        assert!(same_items(&saved, &value_items, true));
+    }
+    #[test]
+    fn rebuilt_item_set_matches_content() {
+        let first = [String::from("A")];
+        let second = [String::from("B")];
+        let items = [first.as_slice(), second.as_slice()];
+        let set = rebuilt_item_set(items);
+        assert!(set.contains(first.as_slice()));
+        assert!(!set.contains([String::from("C")].as_slice()));
     }
 }

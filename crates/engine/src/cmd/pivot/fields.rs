@@ -217,14 +217,11 @@ pub(super) fn update(s: &mut Session, p: &Json, f: impl FnOnce(&mut PivotTable, 
     let (si, pi) = find_pivot(s, p)?;
     let replace = bool_param(p, "replace").unwrap_or(false);
     edit(s, |cx| {
-        let pt = cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).cloned().ok_or_else(|| other("There's no such PivotTable."))?;
+        let pt = cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).ok_or_else(|| other("There's no such PivotTable."))?;
         let src = pv::read_source(&cx.wb, &pt.source, si).map_err(other)?;
         let mut new = pt.clone();
         let mut out = f(&mut new, &src, &cx.wb)?;
-        if let Some(slot) = cx.sheet_mut(si)?.pivots.get_mut(pi) {
-            *slot = new;
-        }
-        let area = pv::refresh(&mut cx.wb, si, pi, replace).map_err(other)?;
+        let area = pv::refresh_report(&mut cx.wb, si, pi, replace, Some(new)).map_err(other)?;
         cx.structural = true;
         if out.is_null() {
             out = json!({});
