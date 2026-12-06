@@ -72,22 +72,31 @@ fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
     }
 }
 
-pub(super) fn message(language: Language, message: &str) -> String {
-    message_in(registry(), language, message)
+pub(super) fn message_translation(language: Language, message: &str) -> Option<String> {
+    message_translation_in(registry(), language, message)
 }
 
+#[cfg(test)]
 pub(super) fn message_in(i18n: &I18n, language: Language, message: &str) -> String {
-    let Some(locale) = locale(i18n, language) else { return message.to_owned() };
+    message_translation_in(i18n, language, message).unwrap_or_else(|| message.to_owned())
+}
+
+pub(super) fn message_translation_in(i18n: &I18n, language: Language, message: &str) -> Option<String> {
+    let locale = locale(i18n, language)?;
     if let Some(translation) = literal_translation(i18n, locale, message) {
-        return translation;
+        return Some(translation);
     }
     if let Some(translation) = i18n.message_exact(locale, message) {
-        return translation;
+        return Some(translation);
     }
     if crate::i18n::error_templates::has_ambiguous_capture(message) {
-        return message.to_owned();
+        return None;
     }
-    i18n.message_with(locale, message, &|matched, key, value| captured(i18n, language, matched, key, value))
+    let translated = i18n.message_with(locale, message, &|matched, key, value| captured(i18n, language, matched, key, value));
+    let identity_template = crate::i18n::error_templates::TEMPLATES
+        .iter()
+        .any(|template| i18n.get(locale, "@msg", template).is_some() && crate::i18n::unfill(template, message).is_some());
+    (translated != message || identity_template).then_some(translated)
 }
 
 fn captured(i18n: &I18n, language: Language, matched: &MessageMatch<'_>, key: &str, value: &str) -> Option<String> {
@@ -118,6 +127,14 @@ mod tests {
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "menu|Open")), Some("Ouvrir menu".into()));
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "other|Open")), Some("Ouvrir".into()));
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "Missing")), None);
+    }
+
+    #[test]
+    fn exact_lookup_includes_plain_diagnostic_rows() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tSelect a chart first.\tSélectionnez un graphique.\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(exact_translation_in(&i18n, Language::Fr, "Select a chart first."), Some("Sélectionnez un graphique.".into()));
     }
 
     #[test]

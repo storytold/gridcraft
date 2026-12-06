@@ -64,6 +64,8 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
     if !dir.is_absolute() {
         return Err("the checkout path must be absolute".into());
     }
+    // Also watch a checkout that does not exist yet, so creating it invalidates an empty build.
+    println!("cargo::rerun-if-changed={}", dir.display());
     let root = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
     println!("cargo::rerun-if-changed={}", root.display());
     let locales = craft_i18n_policy::inside(&root, &root.join("locales"))?;
@@ -74,19 +76,37 @@ fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
         .collect::<Result<_, _>>()?;
     dirs.sort();
     let mut rows = String::new();
-    for locale in dirs.into_iter().filter(|path| path.is_dir()) {
+    for locale in dirs {
+        let metadata = match std::fs::metadata(&locale) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", locale.display())),
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
         let Some(code) = locale.file_name().and_then(std::ffi::OsStr::to_str) else {
             return Err(format!("invalid locale directory name: {}", locale.display()));
         };
         let locale = craft_i18n_policy::inside(&root, &locale)?;
         let app = locale.join("gridcraft.tsv");
-        if !app.is_file() || std::fs::metadata(&app).map_err(|error| format!("{}: {error}", app.display()))?.len() == 0 {
+        let app_metadata = match std::fs::metadata(&app) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", app.display())),
+        };
+        if !app_metadata.is_file() || app_metadata.len() == 0 {
             continue;
         }
         let app = craft_i18n_policy::inside(&root, &app)?;
         let common = locale.join("common.tsv");
         println!("cargo::rerun-if-changed={}", app.display());
-        let common = if common.is_file() {
+        let common_metadata = match std::fs::metadata(&common) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("{}: {error}", common.display())),
+        };
+        let common = if common_metadata.is_some_and(|metadata| metadata.is_file()) {
             let common = craft_i18n_policy::inside(&root, &common)?;
             println!("cargo::rerun-if-changed={}", common.display());
             format!("include_str!({:?})", common.display().to_string())

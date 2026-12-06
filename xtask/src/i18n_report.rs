@@ -75,7 +75,12 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
     let mut locales = Vec::new();
     for entry in entries {
         let path = entry.map_err(|e| format!("can't read {}: {e}", locales_dir.display()))?.path();
-        if !path.is_dir() {
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("can't read {}: {error}", path.display())),
+        };
+        if !metadata.is_dir() {
             continue;
         }
         let Some(code) = path.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_owned) else {
@@ -83,13 +88,23 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
         };
         let path = craft_i18n_policy::inside(&root, &path)?;
         let app_path = path.join("gridcraft.tsv");
-        if !app_path.is_file() || std::fs::metadata(&app_path).map_err(|e| format!("can't read {}: {e}", app_path.display()))?.len() == 0 {
+        let app_metadata = match std::fs::metadata(&app_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("can't read {}: {error}", app_path.display())),
+        };
+        if !app_metadata.is_file() || app_metadata.len() == 0 {
             continue;
         }
         let app_path = craft_i18n_policy::inside(&root, &app_path)?;
         let common_path = path.join("common.tsv");
         let app = std::fs::read_to_string(&app_path).map_err(|e| format!("can't read {}: {e}", app_path.display()))?;
-        let common = if common_path.is_file() {
+        let common_metadata = match std::fs::metadata(&common_path) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("can't read {}: {error}", common_path.display())),
+        };
+        let common = if common_metadata.is_some_and(|metadata| metadata.is_file()) {
             let common_path = craft_i18n_policy::inside(&root, &common_path)?;
             std::fs::read_to_string(&common_path).map_err(|e| format!("can't read {}: {e}", common_path.display()))?
         } else {
@@ -154,7 +169,7 @@ fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &st
         return i18n.get(language, "", key).is_some() || i18n.message_exact(language, key).is_some();
     }
     if uses_message_lookup && diagnostics.contains(key) {
-        return i18n.message_exact(language, key).is_some() || i18n.message(language, key) != key;
+        return i18n.get(language, "@msg", key).is_some() || i18n.message_exact(language, key).is_some() || i18n.message(language, key) != key;
     }
     let (context, source) = key.rsplit_once('|').unwrap_or(("", key));
     i18n.get(language, context, source).is_some()
@@ -392,6 +407,11 @@ mod tests {
         let (message_i18n, problems) = I18n::new(message_templates, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         assert!(external_translation_exists(&message_i18n, message_i18n.from_code("fr").unwrap(), "bad number `{number}`", true, &diagnostics));
+
+        let identity_template: &craft_i18n::Embedded = &[("fr", "", "@msg\tbad number `{number}`\tbad number `{number}`\n")];
+        let (identity_i18n, problems) = I18n::new(identity_template, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(external_translation_exists(&identity_i18n, identity_i18n.from_code("fr").unwrap(), "bad number `{number}`", true, &diagnostics));
 
         let plain_catalog: &craft_i18n::Embedded = &[("fr", "", "\tmissing `area` (rows|columns|values|filters)\tZone simple\n")];
         let (plain_i18n, problems) = I18n::new(plain_catalog, &["fr"]);

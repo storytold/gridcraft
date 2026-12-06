@@ -259,10 +259,15 @@ impl Language {
     /// Translates an import warning for display in the interface. File-format and engine layers
     /// retain canonical English for the CLI, control channel and MCP.
     pub(crate) fn open_warning(self, warning: &str) -> String {
-        self.open_warning_with(warning, |key| external::translation(self, key))
+        self.open_warning_with(warning, |key| external::translation(self, key), |key| external::exact_translation(self, key))
     }
 
-    fn open_warning_with(self, warning: &str, mut external: impl FnMut(&str) -> Option<String>) -> String {
+    fn open_warning_with(
+        self,
+        warning: &str,
+        mut external: impl FnMut(&str) -> Option<String>,
+        mut exact_external: impl FnMut(&str) -> Option<String>,
+    ) -> String {
         if let Some(target) = warning.strip_prefix("missing picture ") {
             return external("missing picture {target}")
                 .unwrap_or_else(|| self.tr("missing picture {target}").to_owned())
@@ -299,10 +304,7 @@ impl Language {
             let translated = external(key).or_else(|| self.translation(key).map(str::to_owned));
             return format!("{}{suffix}", translated.as_deref().unwrap_or(original));
         }
-        external(warning)
-            .or_else(|| self.translation(warning).map(str::to_owned))
-            .or_else(|| warning.rsplit_once('|').and_then(|(_, label)| self.translation(label)).map(str::to_owned))
-            .unwrap_or_else(|| warning.to_owned())
+        exact_external(warning).or_else(|| self.translation(warning).map(str::to_owned)).unwrap_or_else(|| warning.to_owned())
     }
 
     /// Translates `template`, then fills in its `{name}` placeholders (see [`fill`]).
@@ -311,13 +313,13 @@ impl Language {
     }
 
     pub(crate) fn tr_error(self, message: &str) -> String {
-        self.tr_error_with(message, |message| external::message(self, message), |key| external::exact_translation(self, key))
+        self.tr_error_with(message, |message| external::message_translation(self, message), |key| external::exact_translation(self, key))
     }
 
     fn tr_error_with(
         self,
         message: &str,
-        external_message: impl Fn(&str) -> String,
+        external_message: impl Fn(&str) -> Option<String>,
         exact_external_translation: impl Fn(&str) -> Option<String>,
     ) -> String {
         let original_parameters = message.starts_with("invalid parameters for `").then_some(message);
@@ -330,18 +332,16 @@ impl Language {
         if let Some(external) = exact_external_translation(&message) {
             return external;
         }
-        let external = external_message(&message);
-        if external != message {
+        if let Some(external) = external_message(&message) {
             return external;
         }
-        if let Some(detail) = message.strip_prefix("There's a problem with this formula: ") {
-            let translated = external_message(detail);
-            if translated != detail {
-                let prefix = exact_external_translation("There's a problem with this formula:")
-                    .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
-                    .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
-                return format!("{prefix} {translated}");
-            }
+        if let Some(detail) = message.strip_prefix("There's a problem with this formula: ")
+            && let Some(translated) = external_message(detail)
+        {
+            let prefix = exact_external_translation("There's a problem with this formula:")
+                .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
+                .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
+            return format!("{prefix} {translated}");
         }
         if let Some(translated) = self.translation(&message) {
             return translated.to_owned();
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(Language::En.tr("Page Layout|Orientation"), "Orientation");
         // Errors drop the `command `id`:` prefix before translating; an untranslated one stays whole.
         assert_eq!(
-            Language::PtBr.tr_error_with("command `chart`: Select a chart first.", str::to_owned, |_| None),
+            Language::PtBr.tr_error_with("command `chart`: Select a chart first.", |_| None, |_| None),
             Language::PtBr.tr("Select a chart first.")
         );
         static ERROR_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "\tSelect a chart first.\tSelect a chart first.\n")];
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(
             Language::PtBr.tr_error_with(
                 "Select a chart first.",
-                |message| external::message_in(&i18n, Language::PtBr, message),
+                |message| external::message_translation_in(&i18n, Language::PtBr, message),
                 |key| external::exact_translation_in(&i18n, Language::PtBr, key)
             ),
             "Select a chart first."
@@ -630,16 +630,30 @@ mod tests {
         static IDENTITY_MESSAGE_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tSelect a chart first.\tSelect a chart first.\n")];
         let (i18n, problems) = craft_i18n::I18n::new(IDENTITY_MESSAGE_CATALOG, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        set_test_catalog(&[("Select a chart first.", "Selecione um gráfico.")]);
         assert_eq!(
             Language::PtBr.tr_error_with(
                 "Select a chart first.",
-                |message| external::message_in(&i18n, Language::PtBr, message),
+                |message| external::message_translation_in(&i18n, Language::PtBr, message),
                 |key| external::exact_translation_in(&i18n, Language::PtBr, key)
             ),
             "Select a chart first."
         );
-        assert_eq!(Language::PtBr.tr_error_with("Sheet|Unknown failure", str::to_owned, |_| None), "Sheet|Unknown failure");
-        assert_eq!(Language::PtBr.tr_error_with("Printer Office: permission denied", str::to_owned, |_| None), "Printer Office: permission denied");
+        static IDENTITY_TEMPLATE: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tunexpected {token}\tunexpected {token}\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(IDENTITY_TEMPLATE, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        set_test_catalog(&[("unexpected {token}", "LEGACY {token}")]);
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "unexpected A",
+                |message| external::message_translation_in(&i18n, Language::PtBr, message),
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
+            ),
+            "unexpected A"
+        );
+        set_test_catalog(&[]);
+        assert_eq!(Language::PtBr.tr_error_with("Sheet|Unknown failure", |_| None, |_| None), "Sheet|Unknown failure");
+        assert_eq!(Language::PtBr.tr_error_with("Printer Office: permission denied", |_| None, |_| None), "Printer Office: permission denied");
         assert_eq!(Language::parse("xx"), None);
     }
 
@@ -650,24 +664,33 @@ mod tests {
             ("missing picture {target}", "Image manquante : {target}"),
             ("grouped shapes are not supported and were skipped", "Les formes groupées ne sont pas prises en charge."),
         ]);
-        assert_eq!(Language::Fr.open_warning_with("missing picture logo{target}.png", |_| None), "Image manquante : logo{target}.png");
+        assert_eq!(Language::Fr.open_warning_with("missing picture logo{target}.png", |_| None, |_| None), "Image manquante : logo{target}.png");
         let suffix = " (xl/drawings/drawing1.xml, object 7)";
         assert_eq!(
-            Language::Fr.open_warning_with(&format!("grouped shapes are not supported and were skipped{suffix}"), |_| None),
+            Language::Fr.open_warning_with(&format!("grouped shapes are not supported and were skipped{suffix}"), |_| None, |_| None),
             format!("Les formes groupées ne sont pas prises en charge.{suffix}")
         );
-        assert_eq!(Language::Fr.open_warning_with("Archive|Open", |_| None), Language::Fr.tr("Open"));
-        assert_eq!(Language::Fr.open_warning_with("Archive|Impossible failure xyz", |_| None), "Archive|Impossible failure xyz");
+        assert_eq!(Language::Fr.open_warning_with("Archive|Open", |_| None, |_| None), "Archive|Open");
+        assert_eq!(Language::Fr.open_warning_with("missing part xl/foo|Open", |_| None, |_| None), "missing part xl/foo|Open");
+        assert_eq!(Language::Fr.open_warning_with("Archive|Impossible failure xyz", |_| None, |_| None), "Archive|Impossible failure xyz");
         assert_eq!(
-            Language::En.open_warning_with("an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)", |_| None),
+            Language::En.open_warning_with(
+                "an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)",
+                |_| None,
+                |_| None
+            ),
             "an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)"
         );
-        assert_eq!(Language::Fr.open_warning_with("Open", |_| None), "Ouvrir");
+        assert_eq!(Language::Fr.open_warning_with("Open", |_| None, |_| None), "Ouvrir");
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tmissing picture {target}\tExterne : {target}\n")];
         let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(
-            Language::Fr.open_warning_with("missing picture logo.png", |key| external::translation_in(&i18n, Language::Fr, key)),
+            Language::Fr.open_warning_with(
+                "missing picture logo.png",
+                |key| external::translation_in(&i18n, Language::Fr, key),
+                |key| external::exact_translation_in(&i18n, Language::Fr, key)
+            ),
             "Externe : logo.png"
         );
         set_test_catalog(&[]);

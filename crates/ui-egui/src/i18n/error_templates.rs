@@ -1,6 +1,6 @@
 //! Shared dynamic UI error messages, translated by any language catalog. Captured workbook data is not translated or reinterpreted as a template.
 
-const TEMPLATES: &[&str] = &[
+pub(super) const TEMPLATES: &[&str] = &[
     "{function} has too few arguments. Use {signature}",
     "{function} has too many arguments. Use {signature}",
     "no sheet named `{sheet}`",
@@ -149,7 +149,7 @@ mod tests {
         );
         let unknown = "There's a problem with this formula: unknown detail";
         assert_eq!(format_message(unknown, super::super::Language::Ru), None);
-        assert_eq!(super::super::Language::Ru.tr_error_with(unknown, str::to_owned, |_| None), unknown);
+        assert_eq!(super::super::Language::Ru.tr_error_with(unknown, |_| None, |_| None), unknown);
     }
 
     #[test]
@@ -160,7 +160,7 @@ mod tests {
         let message = "There's a problem with this formula: unexpected end of formula";
         let result = crate::i18n::Language::Ru.tr_error_with(
             message,
-            |detail| crate::i18n::external::message_in(&i18n, crate::i18n::Language::Ru, detail),
+            |detail| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, detail),
             |_| None,
         );
         assert_eq!(result, "There's a problem with this formula: Неожиданный элемент: end of formula");
@@ -193,6 +193,6 @@ mod contract_tests {
         crate::i18n::set_test_catalog(&[("unexpected end of formula", "Неожиданный конец формулы")]);
         let error = gridcraft_engine::formula::parse("=1+").unwrap_err().to_string();
         assert_eq!(error, "unexpected end of formula");
-        assert_eq!(crate::i18n::Language::Ru.tr_error_with(&error, str::to_owned, |_| None), "Неожиданный конец формулы");
+        assert_eq!(crate::i18n::Language::Ru.tr_error_with(&error, |_| None, |_| None), "Неожиданный конец формулы");
     }
 }
