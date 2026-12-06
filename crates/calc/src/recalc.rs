@@ -29,6 +29,28 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
     batch > INDEX_SPILLS_FROM && areas.len() > 0 && indexing_pays(areas, on_sheet)
 }
 
+fn has_external_reference(expr: &Expr) -> bool {
+    let mut found = false;
+    expr.walk(&mut |node| {
+        found |= match node {
+            Expr::Ref(r) => match &r.sheet {
+                gridcraft_formula::SheetSel::Named(name) => name.contains('[') && name.contains(']'),
+                gridcraft_formula::SheetSel::Span(first, last) => {
+                    (first.contains('[') && first.contains(']')) || (last.contains('[') && last.contains(']'))
+                }
+                gridcraft_formula::SheetSel::Current => false,
+            },
+            Expr::Name(name) => name.contains('[') && name.contains(']') && name.contains('!'),
+            _ => false,
+        };
+    });
+    found
+}
+
+fn formula_precedents(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> Option<(Vec<crate::eval::Area>, bool)> {
+    formula.with_expr(|expr| (!has_external_reference(expr)).then(|| precedents(wb, sheet, expr)))?
+}
+
 mod graph;
 mod pass_host;
 
@@ -254,7 +276,7 @@ impl Calc {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some(f) = &cell.formula
-                    && let Some((areas, dynamic)) = f.with_expr(|e| precedents(wb, si, e))
+                    && let Some((areas, dynamic)) = formula_precedents(wb, si, f)
                 {
                     self.graph.insert((si, c), Node { areas, dynamic });
                     if cell.value == Value::Error(CellError::Circ) {
@@ -369,8 +391,7 @@ impl Calc {
             } else {
                 self.spill_errors.remove(&k);
             }
-            let precedent =
-                wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.with_expr(|e| precedents(wb, k.0, e)));
+            let precedent = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| formula_precedents(wb, k.0, f));
             let py = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref());
             let python = py.is_some();
             // A Python cell whose result (if any) is not an array spills nothing.

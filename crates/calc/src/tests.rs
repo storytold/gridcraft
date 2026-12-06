@@ -68,6 +68,24 @@ fn spill_range_operator() {
 }
 
 #[test]
+fn external_workbook_references_keep_their_cached_values_on_recalculation() {
+    let mut t = T::new();
+    let external = Formula::new("'https://d.docs.live.net/account/Folder/[Source.xlsx]Sheet1'!A1");
+    assert!(external.expr.is_some(), "test formula must parse as an external sheet reference");
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+    assert!(t.wb.sheet(0).unwrap().cell(c("A1")).unwrap().formula.is_some());
+}
+
+#[test]
 fn arrays_that_spill_as_before_do_not_requeue_their_dependents() {
     // Two arrays that each read the other's spill area, and a formula reading both spills.
     let mut t = T::new();
