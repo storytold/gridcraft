@@ -35,6 +35,9 @@ fn sample() -> Workbook {
         company: "Co".into(),
         keywords: "k".into(),
         description: "d".into(),
+        last_modified_by: "Other".into(),
+        created: "2024-01-15T10:30:00Z".into(),
+        modified: "2024-06-20T14:45:00Z".into(),
     };
     wb.theme.colors[4] = 0x112233;
     wb.theme.minor_font = "Aptos".into();
@@ -1947,6 +1950,9 @@ fn doc_props_keep_boundary_whitespace() {
         company: " Co ".into(),
         keywords: " a, b ".into(),
         description: "\n  d\n".into(),
+        last_modified_by: "  Editor  ".into(),
+        created: "2025-01-01T00:00:00Z".into(),
+        modified: "2025-02-02T12:34:56Z".into(),
     };
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     assert_eq!(back.props, wb.props);
@@ -2347,6 +2353,7 @@ fn remove_personal_information_is_kept_and_honoured() {
     let (mut wb, _) = read_xlsx(&bytes).unwrap();
     assert!(wb.remove_personal_info);
     wb.props.author = "Jane Example".into();
+    wb.props.last_modified_by = "Last Editor".into();
     wb.props.company = "Example Co".into();
     wb.props.title = "Budget".into();
     let saved = write_xlsx(&wb).unwrap();
@@ -2355,7 +2362,7 @@ fn remove_personal_information_is_kept_and_honoured() {
     assert_eq!(book.child("workbookPr").and_then(|p| p.attr("filterPrivacy")), Some("1"));
     let core = String::from_utf8(pkg.read("docProps/core.xml").unwrap().unwrap()).unwrap();
     let app = String::from_utf8(pkg.read("docProps/app.xml").unwrap().unwrap()).unwrap();
-    assert!(!core.contains("Jane Example") && !app.contains("Example Co"), "{core}\n{app}");
+    assert!(!core.contains("Jane Example") && !core.contains("Last Editor") && !app.contains("Example Co"), "{core}\n{app}");
     assert!(core.contains("<dc:title>Budget</dc:title>"), "other properties stay: {core}");
     // Off (the default), nothing changes.
     wb.remove_personal_info = false;
@@ -2363,7 +2370,8 @@ fn remove_personal_information_is_kept_and_honoured() {
     let mut pkg = Package::open(&saved).unwrap();
     let book = pkg.read_xml("xl/workbook.xml").unwrap().unwrap();
     assert_eq!(book.child("workbookPr").and_then(|p| p.attr("filterPrivacy")), None);
-    assert!(String::from_utf8(pkg.read("docProps/core.xml").unwrap().unwrap()).unwrap().contains("Jane Example"));
+    let core = String::from_utf8(pkg.read("docProps/core.xml").unwrap().unwrap()).unwrap();
+    assert!(core.contains("Jane Example") && core.contains("<cp:lastModifiedBy>Last Editor</cp:lastModifiedBy>"), "{core}");
 }
 
 /// A password set in GridCraft (both forms) is written as its Excel form, which reads back and
