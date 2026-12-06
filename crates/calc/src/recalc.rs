@@ -621,6 +621,19 @@ impl Calc {
         // Spills are laid out again from the formulas where they are now (a structural edit moves
         // or deletes the formulas, not the values they spilled).
         for i in 0..wb.sheets.len() {
+            let invalid_external_anchors: HashSet<CellRef> = wb
+                .sheet(i)
+                .into_iter()
+                .flat_map(|sheet| sheet.spill_ranges.keys().copied())
+                .filter(|anchor| {
+                    self.invalid_external_spills.contains(&(i, *anchor))
+                        && wb
+                            .sheet(i)
+                            .and_then(|sheet| sheet.cell(*anchor))
+                            .and_then(|cell| cell.formula.as_ref())
+                            .is_some_and(|formula| formula_has_external_reference(wb, i, formula))
+                })
+                .collect();
             let external_anchors: Vec<CellRef> = wb
                 .sheet(i)
                 .map(|saved| {
@@ -649,6 +662,11 @@ impl Calc {
                     .collect();
                 for range in invalid_ranges {
                     sh.clear_spill(range);
+                }
+                for anchor in invalid_external_anchors {
+                    if let Some(cell) = sh.cells.get_mut(anchor) {
+                        cell.value = Value::Error(CellError::Ref);
+                    }
                 }
                 let local_ranges: Vec<RangeRef> =
                     sh.spill_ranges.iter().filter(|(anchor, _)| !external_anchors.contains(anchor)).map(|(_, range)| *range).collect();
