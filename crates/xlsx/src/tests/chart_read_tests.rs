@@ -36,6 +36,21 @@ fn minor_axis_gridlines_survive_an_xlsx_round_trip() {
     assert!(reread.minor_category_gridlines);
 }
 
+#[test]
+fn scatter_x_axis_minor_gridlines_survive_an_xlsx_round_trip() {
+    let xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="marker"/><c:axId val="1"/><c:axId val="2"/></c:scatterChart><c:valAx><c:axId val="1"/><c:axPos val="b"/><c:minorGridlines/><c:crossAx val="2"/></c:valAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let chart = read(&xml);
+    assert_eq!(chart.kind, ChartKind::Scatter);
+    assert!(chart.minor_category_gridlines);
+
+    let written = crate::chart::write_chart(&Workbook::new(), 0, &chart, "Book.xlsx");
+    assert_eq!(written.matches("<c:minorGridlines/>").count(), 1);
+    let reread = read(&written);
+    assert!(reread.minor_category_gridlines);
+}
+
 /// A workbook with one sheet holding `cells` (A1 address, value).
 fn book(name: &str, cells: &[(&str, Value)]) -> Workbook {
     let mut sheet = Sheet::new(name);

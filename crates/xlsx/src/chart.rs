@@ -720,8 +720,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         }),
         gridlines: dc.gridlines,
         minor_gridlines: y_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
-        minor_category_gridlines: !matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble)
-            && x_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
+        minor_category_gridlines: x_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
         // Excel can wrap the legacy chart style in mc:AlternateContent.
         // The c14 Choice uses different IDs, so read the c:style Fallback.
         style: root
