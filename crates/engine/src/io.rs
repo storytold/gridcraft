@@ -969,9 +969,12 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     }
     let f = match open_nonblocking(std::path::Path::new(path)) {
         Ok(f) => f,
-        // A conflicting lease (Samba, NFS) makes a non-blocking open of a regular file wait to be retried; the
-        // path was just checked to be a regular file, so open it the plain way, as before.
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?,
+        // A conflicting lease (Samba, NFS) refuses a non-blocking open until its holder lets go. A
+        // plain (blocking) retry would wait on a FIFO swapped in meanwhile, so report it instead:
+        // the refused open has asked the holder to let go, and opening again later succeeds.
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            return Err(EngineError::Other(format!("{path}: another program is using this file; try again")));
+        }
         Err(e) => return Err(EngineError::Other(format!("{path}: {e}"))),
     };
     // A symlink to an endless device reports length 0 but streams forever, so metadata
