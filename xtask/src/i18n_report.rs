@@ -313,7 +313,7 @@ fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template
                 matched.set(true);
                 Some(value.to_owned())
             });
-            matched_both &= matched.get();
+            matched_both &= matched.get() || output != message;
             translated_both &= output != message;
         }
         if matched_both {
@@ -811,6 +811,17 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         let key = "prooftree ended with {count} proof stack item(s), expected 1";
+        assert!(diagnostic_translation_exists(&[("fr", &i18n, fr)], key, &BTreeSet::from([key.to_owned()])));
+    }
+
+    #[test]
+    fn counted_message_rows_match_numeric_captures_quoted_in_report() {
+        static CATALOGS: &craft_i18n::Embedded =
+            &[("fr", "", "@msgplural\tInvalid size: '{n}'|Invalid size: '{n}'\tTaille invalide : '{n}'|Taille invalide : '{n}'\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        let key = "Invalid size: '{size}'";
         assert!(diagnostic_translation_exists(&[("fr", &i18n, fr)], key, &BTreeSet::from([key.to_owned()])));
     }
 

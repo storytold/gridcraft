@@ -990,7 +990,7 @@ mod spill_tests {
         put(&mut app, "A1", "");
         put(&mut app, "A2", "Logo {alt}");
         select(&mut app, "A1");
-        assert_eq!(active_input(&app), Language::En.tr_owned("Picture in cell"));
+        assert_eq!(active_input(&app), Language::En.tr("Picture in cell"));
         select(&mut app, "A2");
         assert_eq!(active_input(&app), Language::En.tr_fill("Picture: {alt}", &[("alt", "Logo {alt}")]));
         app.ui.language = Language::It;
