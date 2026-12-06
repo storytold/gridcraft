@@ -1396,6 +1396,24 @@ mod agents {
         assert_eq!(saves.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was saved");
     }
 
+    /// A change to the settings and the consent at once is saved in one step: when the save fails,
+    /// neither changes.
+    #[test]
+    fn a_failed_save_keeps_the_settings_and_the_consent() {
+        let dir = temp("failed-save");
+        let mut app = test_app();
+        let switch = craft_control::agents::AgentSwitch::fixed(false, false);
+        let settings = craft_control::agents::AgentSettings::default();
+        app.agents = Some(
+            crate::agents::Agents::new(Some(dir), "GridCraft test".into(), switch, settings.clone(), true, Box::new(|_, _| Err("disk full".into())))
+                .with_default_folder(None),
+        );
+        let saved = app.run("options.agents", serde_json::json!({"connectAgents": false, "controlPort": 4242}));
+        assert!(saved.is_err_and(|e| e.contains("disk full")));
+        let agents = app.agents.as_ref().unwrap();
+        assert!(agents.connect_agents() && *agents.settings() == settings, "neither the consent nor the port changed");
+    }
+
     /// Frames that apply input an agent sent run confined to its folders (`with_agent_input`):
     /// the consent checkbox's command run there can't let agents in.
     #[test]
@@ -1605,6 +1623,35 @@ mod launch_control {
         let replies = client.join().unwrap();
         assert!(replies[0].as_ref().unwrap_err().contains("outside the read root"), "{:?}", replies[0]);
         assert!(replies[1].is_ok(), "{:?}", replies[1]);
+    }
+
+    /// Allow Agent Control off refuses a `--control` server's requests too, though the server
+    /// itself serves the whole run.
+    #[test]
+    fn allow_agent_control_off_refuses_control_requests() {
+        let token = "cd".repeat(32);
+        let host = craft_ui::runtime::windows::WindowHost::of(&egui::Context::default());
+        let (requests, server) = craft_automation::server::listen(0, token.clone(), host).unwrap();
+        let addr = server.addr;
+        let mut settings = craft_control::agents::AgentSettings::default();
+        settings.allow_agent_control = false;
+        let mut app = test_app();
+        app.agents = Some(
+            crate::agents::Agents::new(None, "GridCraft test".into(), AgentSwitch::fixed(true, false), settings, false, Box::new(|_, _| Ok(())))
+                .with_default_folder(None)
+                .launched_with_control(server, requests, None),
+        );
+        let ctx = egui::Context::default();
+        let client = std::thread::spawn(move || {
+            let mut c = craft_automation::client::ControlClient::connect(addr, &token).unwrap();
+            c.call("ui.inspect", json!({}))
+        });
+        while !client.is_finished() {
+            poll_agents(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let reply = client.join().unwrap();
+        assert!(reply.as_ref().is_err_and(|e| e.contains("agent control is off")), "{reply:?}");
     }
 }
 

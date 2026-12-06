@@ -127,17 +127,14 @@ impl Agents {
         self.switch.allows(self.connect_agents)
     }
 
-    /// Saves `settings` and applies them on the next [`Self::sync`].
-    pub fn set(&mut self, settings: AgentSettings) -> Result<(), String> {
-        (self.save)(&settings, self.connect_agents)?;
+    /// Saves `settings` and the person's own consent `connect_agents` together, each `None` keeping
+    /// what is saved, and applies them on the next [`Self::sync`]. A failed save changes neither.
+    pub fn set(&mut self, settings: Option<AgentSettings>, connect_agents: Option<bool>) -> Result<(), String> {
+        let settings = settings.unwrap_or_else(|| self.settings.clone());
+        let connect_agents = connect_agents.unwrap_or(self.connect_agents);
+        (self.save)(&settings, connect_agents)?;
         self.settings = settings;
-        Ok(())
-    }
-
-    /// Saves the person's own consent and applies it on the next [`Self::sync`].
-    pub fn set_connect_agents(&mut self, on: bool) -> Result<(), String> {
-        (self.save)(&self.settings, on)?;
-        self.connect_agents = on;
+        self.connect_agents = connect_agents;
         Ok(())
     }
 

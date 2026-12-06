@@ -560,16 +560,17 @@ impl SheetApp {
                     Some(v) => Some(v.as_bool().ok_or("bad agent setting: connectAgents must be true or false")?),
                     None => None,
                 };
-                if !given.is_empty() {
+                let settings = if given.is_empty() {
+                    None
+                } else {
                     let mut next = serde_json::to_value(agents.settings()).map_err(|e| e.to_string())?;
                     if let Some(next) = next.as_object_mut() {
                         next.extend(given);
                     }
-                    let next = serde_json::from_value(next).map_err(|e| format!("bad agent setting: {e}"))?;
-                    agents.set(next)?;
-                }
-                if let Some(on) = connect {
-                    agents.set_connect_agents(on)?;
+                    Some(serde_json::from_value(next).map_err(|e| format!("bad agent setting: {e}"))?)
+                };
+                if settings.is_some() || connect.is_some() {
+                    agents.set(settings, connect)?;
                 }
             }
             Ok(json!({

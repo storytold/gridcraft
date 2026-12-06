@@ -32,7 +32,7 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
         app.toggle_autosave();
     }
     #[cfg(not(target_arch = "wasm32"))]
-    agents_options(app, ui, lang);
+    ui.scope(|ui| agents_options(app, ui, lang));
     let Some((calc, view)) = app.session.active().map(|d| (d.wb.calc.clone(), d.wb.view)) else { return };
     ui.add_space(18.0);
     // Excel's Advanced › Display options for this workbook: saved with the workbook (#3101).
@@ -66,9 +66,9 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
 /// (Allow Agent Control and Control Port). With the flag the ArtCraft Launcher's switch decides and
 /// the shared page shows the folders and the closed-app choice instead. A change runs
 /// `options.agents`, which saves it where `gridcraft-cli mcp` reads it. In a frame that applies
-/// input an agent sent (over the agent link or `--control`), the section ignores its own changes:
-/// an agent can't tick the consent or change the agent settings by clicking them (the command
-/// refuses confined requests too).
+/// input an agent sent (over the agent link or `--control`), the section is disabled and ignores
+/// its own changes: an agent can't tick the consent or change the agent settings by clicking or
+/// typing in them (the command refuses confined requests too).
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     use craft_automation::agents::AgentSettings;
@@ -80,6 +80,10 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     let (settings, status, mcp_flag, connect) = (agents.settings().clone(), agents.status().clone(), agents.mcp_flag(), agents.connect_agents());
     ui.add_space(18.0);
     section(ui, lang, "Agents");
+    if agent_frame {
+        // The agent settings are the person's: the section takes no input an agent sent.
+        ui.disable();
+    }
     if !mcp_flag {
         let mut on = connect;
         if ui.checkbox(&mut on, lang.tr("Let AI agents use this window")).changed() && !agent_frame {
