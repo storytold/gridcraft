@@ -17,6 +17,10 @@ const MAX_ITERATION_WORK: usize = 10_000_000;
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
+/// Maximum cells in a single range array kept in [`PassHost::range_cache`], and total cells cached
+/// across all ranges before the cache is evicted to bound pass memory.
+const MAX_SINGLE_CACHE_CELLS: usize = 524_288;
+const MAX_RANGE_CACHE_CELLS: usize = 1_500_000;
 pub(super) struct PassHost<'a> {
     wb: &'a Workbook,
     exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
@@ -30,6 +34,12 @@ pub(super) struct PassHost<'a> {
     /// Used range per sheet: the workbook doesn't change during a pass, and working it out walks
     /// every row, so once per sheet rather than once per range read.
     used: HashMap<usize, Option<RangeRef>>,
+    /// Evaluated range arrays (`(sheet, range)` → `Arc<Array>`) once every cell in the range has
+    /// finished evaluating; cleared if dynamic-array spills change.
+    range_cache: HashMap<(usize, RangeRef), (std::sync::Arc<Array>, usize)>,
+    range_cache_cells: usize,
+    /// Bounds of new, unblocked spills. The stored sheet's bounds are tracked separately.
+    spill_bounds: HashMap<usize, RangeRef>,
     rng: &'a mut u64,
     /// Who held a spill before the calculation; unset: every formula did (reading order decides).
     pub(super) standing: Option<&'a super::Standing>,
@@ -103,6 +113,9 @@ impl<'a> PassHost<'a> {
             spills: HashMap::default(),
             spill_index: SpillIndex::default(),
             used: HashMap::default(),
+            range_cache: HashMap::default(),
+            range_cache_cells: 0,
+            spill_bounds: HashMap::default(),
             rng,
             standing: None,
             now,
@@ -260,6 +273,34 @@ impl PassHost<'_> {
             self.spill_visits += _seen;
         }
         stored
+    }
+
+    fn clear_range_cache(&mut self) {
+        self.range_cache.clear();
+        self.range_cache_cells = 0;
+    }
+
+    fn cached_range_array(&mut self, sheet: usize, range: RangeRef) -> Option<std::sync::Arc<Array>> {
+        let (arr, accounted) = self.range_cache.get_mut(&(sheet, range))?;
+        let arr = std::sync::Arc::clone(arr);
+        let indexes = arr.lookup_index_count();
+        self.range_cache_cells += arr.data.len() * indexes.saturating_sub(*accounted);
+        *accounted = indexes;
+        if self.range_cache_cells > MAX_RANGE_CACHE_CELLS {
+            self.clear_range_cache();
+            let cost = arr.data.len() * (1 + indexes);
+            if cost <= MAX_RANGE_CACHE_CELLS {
+                self.range_cache_cells = cost;
+                self.range_cache.insert((sheet, range), (std::sync::Arc::clone(&arr), indexes));
+            }
+        }
+        Some(arr)
+    }
+
+    fn extend_spill_bounds(&mut self, (sheet, anchor): Key) {
+        if let Some((range, false)) = self.spill_index.area(sheet, anchor) {
+            self.spill_bounds.entry(sheet).and_modify(|prev| *prev = prev.union(&range)).or_insert(range);
+        }
     }
 
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
@@ -433,6 +474,8 @@ impl PassHost<'_> {
                 // value -- a FILTER matching one row, a SORT or UNIQUE over one item -- so `C1#`
                 // is the 1 x 1 range and `ROWS(C1#)` is 1, as in Excel (#1491). A formula that
                 // returns a scalar never reaches this arm, so it does not become an anchor.
+                // Adding even a one-cell spill can reorder the hash table of overlapping spills.
+                self.clear_range_cache();
                 self.spill_index.insert(k, a.rows, a.cols);
                 self.spills.insert(k, a.clone());
                 a.data.first().cloned().unwrap_or_default()
@@ -451,7 +494,11 @@ impl PassHost<'_> {
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
-            _ => v,
+            Some(_) => {
+                self.extend_spill_bounds(k);
+                v
+            }
+            None => v,
         };
         self.results.insert(k, v.clone());
         v
@@ -468,6 +515,7 @@ impl PassHost<'_> {
                     && a.cols >= 1
                     && a.rows.checked_mul(a.cols).is_some_and(|n| n == a.data.len() && n <= gridcraft_model::python::MAX_RESULT_CELLS);
                 if sane {
+                    self.clear_range_cache();
                     self.spill_index.insert(k, a.rows, a.cols);
                     self.spills.insert(k, a.clone());
                     a.data.first().cloned().unwrap_or_default()
@@ -483,7 +531,11 @@ impl PassHost<'_> {
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
-            _ => v,
+            Some(_) => {
+                self.extend_spill_bounds(k);
+                v
+            }
+            None => v,
         };
         self.results.insert(k, v.clone());
         v
@@ -532,6 +584,13 @@ impl PassHost<'_> {
                 self.spills.remove(&a);
                 self.spill_index.remove(a);
             }
+            self.spill_bounds.clear();
+            for &(sheet, anchor) in self.spills.keys() {
+                if let Some((range, false)) = self.spill_index.area(sheet, anchor) {
+                    self.spill_bounds.entry(sheet).and_modify(|prev| *prev = prev.union(&range)).or_insert(range);
+                }
+            }
+            self.clear_range_cache();
             for k in &again {
                 self.calculate(*k);
             }
@@ -713,6 +772,44 @@ impl Host for PassHost<'_> {
         }
         out
     }
+    /// Evaluates `range` into a shared [`Array`], caching ranges up to [`MAX_SINGLE_CACHE_CELLS`]
+    /// while no cell inside `range` is in progress or waiting and dynamic-array spills are unchanged.
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Option<std::sync::Arc<Array>> {
+        if !self.iterate
+            && let Some(arr) = self.cached_range_array(sheet, range)
+        {
+            return Some(arr);
+        }
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        let cells = h.saturating_mul(w);
+        let data = self.range_values(sheet, range);
+        let arr = std::sync::Arc::new(Array::new(h, w, data)?);
+        if !self.iterate
+            && cells <= MAX_SINGLE_CACHE_CELLS
+            && self.suspend.is_none()
+            && !self.in_progress.iter().any(|&(s, c)| s == sheet && range.contains(c))
+            && !self.waiting.iter().any(|&(s, c)| s == sheet && range.contains(c))
+        {
+            if self.range_cache_cells.saturating_add(cells) > MAX_RANGE_CACHE_CELLS {
+                self.clear_range_cache();
+            }
+            self.range_cache_cells = self.range_cache_cells.saturating_add(cells);
+            self.range_cache.insert((sheet, range), (std::sync::Arc::clone(&arr), 0));
+        }
+        Some(arr)
+    }
+    fn range_array_for_index(&mut self, sheet: usize, range: RangeRef, prefix: Option<RangeRef>) -> Option<std::sync::Arc<Array>> {
+        if self.iterate || range.count() > MAX_SINGLE_CACHE_CELLS as u64 {
+            return None;
+        }
+        if let Some(arr) = self.cached_range_array(sheet, range) {
+            return Some(arr);
+        }
+        if let Some(prefix) = prefix {
+            self.range_nonempty_bounds(sheet, prefix)?;
+        }
+        self.range_array(sheet, range)
+    }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
         let wb = self.wb;
         let Some(sh) = wb.sheet(sheet) else { return false };
@@ -766,7 +863,7 @@ impl Host for PassHost<'_> {
     fn range_sum(&mut self, sheet: usize, range: RangeRef) -> Option<(f64, u64)> {
         // Constants can't change during a pass, so a block's result stays valid for it. Spills
         // found in this pass (and iteration, which tracks what a read depends on) go the long way.
-        if self.iterate || self.spills.keys().any(|a| a.0 == sheet) {
+        if self.iterate || self.spill_bounds.contains_key(&sheet) {
             return None;
         }
         let sh = self.wb.sheet(sheet)?;
@@ -809,7 +906,11 @@ impl Host for PassHost<'_> {
     }
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
         let wb = self.wb;
-        *self.used.entry(sheet).or_insert_with(|| wb.sheet(sheet).and_then(|s| s.used_range()))
+        let base = *self.used.entry(sheet).or_insert_with(|| wb.sheet(sheet).and_then(|s| s.used_range()));
+        match self.spill_bounds.get(&sheet) {
+            Some(spill) => Some(base.map_or(*spill, |prev| prev.union(spill))),
+            None => base,
+        }
     }
     fn now_serial(&self) -> f64 {
         self.now
@@ -822,5 +923,33 @@ impl Host for PassHost<'_> {
         x ^= x >> 27;
         *self.rng = x;
         (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_range_reads_follow_a_new_spill() {
+        use gridcraft_model::{Cell, Formula};
+
+        let mut wb = Workbook::new();
+        let anchor = CellRef::new(0, 0);
+        let first = CellRef::new(1, 0);
+        let last = CellRef::new(2, 0);
+        let range = RangeRef::new(first, last);
+        wb.sheet_mut(0).unwrap().set_cell(anchor, Cell::formula(Formula::new("=SEQUENCE(3)")));
+        let formula = gridcraft_formula::parse("SEQUENCE(3)").unwrap();
+        let mut exprs = HashMap::default();
+        exprs.insert((0, anchor), std::sync::Arc::new(formula));
+        let mut rng = 1;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let before = host.range_array(0, range).unwrap();
+        assert_eq!(before.data, [Value::Empty, Value::Empty]);
+        assert_eq!(host.cell_value(0, anchor), Value::Number(1.0));
+        let after = host.range_array(0, range).unwrap();
+        assert_eq!(after.data, [Value::Number(2.0), Value::Number(3.0)]);
+        assert_eq!(host.used_range(0), Some(RangeRef::new(anchor, last)));
     }
 }

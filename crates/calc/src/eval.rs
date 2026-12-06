@@ -141,6 +141,17 @@ pub trait Host {
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         range.iter().map(|c| self.cell_value(sheet, c)).collect()
     }
+    /// Values of a block as an [`Array`]. Hosts can cache immutable evaluated ranges.
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Option<Arc<Array>> {
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        let data = self.range_values(sheet, range);
+        Array::new(h, w, data).map(Arc::new)
+    }
+    /// A reusable index source. `prefix`, if given, is outside the formula's reference and may
+    /// only be read when doing so cannot evaluate any otherwise unread formulas.
+    fn range_array_for_index(&mut self, _sheet: usize, _range: RangeRef, _prefix: Option<RangeRef>) -> Option<Arc<Array>> {
+        None
+    }
     /// Finds the smallest rectangle covering the non-empty cells of a block without reading its
     /// full grid. The outer `None` leaves the read to `range_values`. `Some(None)` means all blank.
     fn range_nonempty_bounds(&mut self, _sheet: usize, _range: RangeRef) -> Option<Option<RangeRef>> {
@@ -407,8 +418,7 @@ impl<'h> Evaluator<'h> {
         if !self.spend((h as u64) * (w as u64)) {
             return Value::Error(CellError::Calc);
         }
-        let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        self.host.range_array(a.sheet, range).map(Value::Array).unwrap_or(Value::Error(CellError::Value))
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's
