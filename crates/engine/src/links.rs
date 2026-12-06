@@ -11,7 +11,7 @@
 
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Hyperlink, Workbook};
+use gridcraft_model::{Color, Hyperlink, StyleId, Underline, Workbook};
 use serde_json::{Value as Json, json};
 
 use crate::{EngineError, Result, Session, UiRequest};
@@ -88,6 +88,23 @@ pub fn classify(target: &str) -> LinkKind {
     }
 }
 
+/// Detect a whole, explicitly qualified web address in pasted text.
+pub(crate) fn is_pasted_web_address(text: &str) -> bool {
+    let Some((scheme, address)) = text.split_once("://") else { return false };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !address.starts_with('/')
+        && !text.contains('\\')
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(text).is_ok_and(|address| address.has_host())
+}
+
+pub(crate) fn hyperlink_style(wb: &mut Workbook, base: StyleId) -> StyleId {
+    wb.styles.derive(base, |style| {
+        style.font.color = Color::Theme(10, 0);
+        style.font.underline = Underline::Single;
+    })
+}
+
 /// The link of a cell: the one stored with it, or, for a cell whose formula is `HYPERLINK(target, …)`,
 /// the target that formula currently evaluates to. A scheme-less web address (`google.com`) is
 /// opened over `https`, as Excel does.
@@ -110,7 +127,7 @@ pub fn cell_link(wb: &Workbook, sheet: usize, at: CellRef) -> Option<Hyperlink> 
     let internal_name = wb.name(&target, sheet).is_some() || wb.table(&target).is_some();
     let target = if looks_like_web_address(&target) && !internal_name { format!("https://{target}") } else { target };
     let external = !matches!(classify(&target), LinkKind::Internal(_));
-    Some(Hyperlink { target, tooltip: None, external })
+    Some(Hyperlink { target, tooltip: None, external, auto_pasted: false })
 }
 
 fn looks_like_web_address(t: &str) -> bool {
