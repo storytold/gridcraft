@@ -694,8 +694,10 @@ fn localized_format_code_edit_keeps_its_text_and_caret_between_frames() {
     h.run_steps(3);
 
     let label = Language::Ru.tr("Type (custom format code):");
-    h.get_by_label(label).click();
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+    field.click();
     h.run_steps(2);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).is_focused());
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(1);
     for ch in "[Red]0".chars() {
@@ -714,6 +716,9 @@ fn localized_format_code_edit_keeps_its_text_and_caret_between_frames() {
         }
     }
     assert!(h.output().shapes.iter().any(|shape| paints(&shape.shape, "[Red]0")));
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+    assert!(field.is_focused());
+    assert_eq!(field.value().as_deref(), Some("[Red]0"));
     let caret = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap().cursor.char_range().unwrap().primary.index.0;
     assert_eq!(caret, "[Red]0".chars().count());
 
