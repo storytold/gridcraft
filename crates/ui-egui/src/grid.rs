@@ -50,6 +50,7 @@ pub use editor::validation_arrow;
 use editor::{editor_slack, editor_width, list_picker_height};
 pub use geo::Geo;
 pub use interact::{follow_link, freeze_handles, point_move};
+pub(crate) use keyboard::{frame_end, is_keyboard_event};
 pub(crate) use quadrant::{QuadrantPaint, paint_quadrant};
 pub use selection::selection_fill;
 pub(crate) use selection::{SelectionPaintInput, paint_selection};
@@ -308,6 +309,8 @@ pub struct GridState {
     /// The conditional formatting statistics (minimum, maximum, percentiles, duplicates) of the
     /// active sheet's rules, kept the same way: they are read from that sheet's cells alone.
     pub(crate) cf: Option<(std::sync::Weak<Sheet>, CfCache)>,
+    /// Keyboard events waiting for this window's next UI frame.
+    pub(crate) held_keys: Vec<egui::Event>,
     pub drag: Drag,
     /// A header-boundary resize drag: the workbook as it was when the drag began. The drag's own
     /// undo entries are the ones from the first entry that snapshots it; earlier edits with the
