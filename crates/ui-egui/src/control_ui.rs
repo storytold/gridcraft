@@ -584,7 +584,7 @@ mod format_title_tests {
         let name = control(&app, id as u32).unwrap().display_name();
         assert_eq!(open_format(&app, &json!({"id": id})).unwrap().title, format!("Format Control: {name}"));
         app.ui.language = Language::It;
-        let want = Language::It.tr("Format Control: {name}").replace("{name}", &name);
+        let want = Language::It.tr_fill("Format Control: {name}", &[("name", &name)]);
         assert_eq!(open_format(&app, &json!({"id": id})).unwrap().title, want);
         assert!(!want.starts_with("Format Control"));
     }

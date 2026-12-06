@@ -242,10 +242,11 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
     let message = key.to_owned();
     for (code, i18n, language) in chain {
         if equation_template || dynamic_template {
-            if dynamic_template_translated(i18n, *language, key) {
-                return true;
+            match dynamic_template_translated(i18n, *language, key) {
+                Some(true) => return true,
+                Some(false) => return false,
+                None => continue,
             }
-            continue;
         }
         if !dynamic_template && let Some(exact) = i18n.get(*language, "", key) {
             return exact != key;
@@ -275,20 +276,32 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
     false
 }
 
-fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template: &str) -> bool {
-    ["__gridcraft_report_probe_a_7f3c__", "__gridcraft_report_probe_b_9d2e__"].iter().all(|sample| {
-        let message = fill_template_with_sample(template, sample);
-        i18n.message_with(language, &message, &|_, _, value| Some(value.to_owned())) != message
-    })
+fn dynamic_template_translated(i18n: &I18n, language: craft_i18n::Lang, template: &str) -> Option<bool> {
+    let mut translated = true;
+    let mut template_matched = false;
+    for probe in ['a', 'b'] {
+        let message = fill_template_with_sample(template, probe);
+        let matched = Cell::new(false);
+        let output = i18n.message_with(language, &message, &|_, _, value| {
+            matched.set(true);
+            Some(value.to_owned())
+        });
+        translated &= output != message;
+        template_matched |= matched.get();
+    }
+    if translated { Some(true) } else { template_matched.then_some(false) }
 }
 
-fn fill_template_with_sample(template: &str, sample: &str) -> String {
+fn fill_template_with_sample(template: &str, probe: char) -> String {
     let mut filled = String::with_capacity(template.len());
+    let mut values = BTreeMap::new();
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('{') {
         filled.push_str(before);
         match after.split_once('}').filter(|(name, _)| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')) {
-            Some((_, tail)) => {
+            Some((name, tail)) => {
+                let index = values.len();
+                let sample = values.entry(name).or_insert_with(|| format!("__gridcraft_report_probe_{probe}_{index}__"));
                 filled.push_str(sample);
                 rest = tail;
             }
@@ -336,6 +349,9 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("The formula is empty.".to_owned());
     keys.insert("a linked (not embedded) picture was skipped".to_owned());
     keys.insert("There's a problem with this formula:".to_owned());
+    keys.extend(
+        ["array rows must have the same length", "formula is nested too deeply", "invalid 3-D reference", "too many arguments"].map(str::to_owned),
+    );
     keys
 }
 
@@ -769,7 +785,7 @@ pub(super) const INTERFACE: &[&str] = &[
         static CATALOGS: &craft_i18n::Embedded = &[(
             "fr",
             "",
-            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n",
+            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n@msg\tarray rows must have the same length\tLes lignes du tableau doivent avoir la même longueur\n@msg\tformula is nested too deeply\tLa formule est trop imbriquée\n@msg\tinvalid 3-D reference\tRéférence 3D invalide\n@msg\ttoo many arguments\tTrop d'arguments\n",
         )];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -778,6 +794,10 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(external_translation_exists_test(&i18n, fr, "The formula is empty.", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "a linked (not embedded) picture was skipped", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "There's a problem with this formula:", true, &diagnostics));
+        for key in ["array rows must have the same length", "formula is nested too deeply", "invalid 3-D reference", "too many arguments"] {
+            assert!(diagnostics.contains(key), "{key} is missing from diagnostic inventory");
+            assert!(external_translation_exists_test(&i18n, fr, key, true, &diagnostics), "{key}");
+        }
     }
 
     #[test]
@@ -828,6 +848,24 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+
+        let repeated_template = "Too many math in a row: expected {expected}, but got {got}";
+        static REPEATED_CAPTURE: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\tToo many math in a row: expected {x}, but got {x}\tTrop de mathématiques en ligne\n")];
+        let (i18n, problems) = I18n::new(REPEATED_CAPTURE, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(!external_translation_exists_test(&i18n, fr, repeated_template, true, &diagnostic_template_keys()));
+
+        static DISTINCT_CAPTURE: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tToo many math in a row: expected {expected}, but got {got}\tTrop de mathématiques : attendu {expected}, reçu {got}\n",
+        )];
+        let (i18n, problems) = I18n::new(DISTINCT_CAPTURE, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(external_translation_exists_test(&i18n, fr, repeated_template, true, &diagnostic_template_keys()));
 
         static FIXED: &craft_i18n::Embedded = &[("fr", "", "@msg\tUndefined control sequence: sample\tSéquence inconnue : sample\n")];
         let (i18n, problems) = I18n::new(FIXED, &["fr"]);
@@ -899,6 +937,19 @@ pub(super) const INTERFACE: &[&str] = &[
         let chain = [("pt-br", &regional, regional_locale), ("pt", &parent, parent_locale)];
 
         assert!(diagnostic_translation_exists(&chain, "Invalid color: '{color}'", &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn regional_identity_equation_template_stops_fallback() {
+        let template = "Undefined control sequence: {name}";
+        static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tUndefined control sequence: {name}\tUndefined control sequence: {name}\n")];
+        static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tUndefined control sequence: {name}\tSequência de controle indefinida: {name}\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
+        assert!(!diagnostic_translation_exists(&chain, template, &diagnostic_template_keys()));
     }
 
     #[test]

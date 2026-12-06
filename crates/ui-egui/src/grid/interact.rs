@@ -1512,8 +1512,8 @@ mod tests {
         assert_eq!(column_width_tip(Language::En, 64.0), "Width: 8.43 (64 pixels)");
         assert_eq!(row_height_tip(Language::En, 20.0), "Height: 15.00 (20 pixels)");
         let de = Language::De;
-        assert_eq!(column_width_tip(de, 64.0), de.tr("Width: {chars} ({pixels} pixels)").replace("{chars}", "8.43").replace("{pixels}", "64"));
-        assert_eq!(row_height_tip(de, 20.0), de.tr("Height: {points} ({pixels} pixels)").replace("{points}", "15.00").replace("{pixels}", "20"));
+        assert_eq!(column_width_tip(de, 64.0), de.tr_fill("Width: {chars} ({pixels} pixels)", &[("chars", "8.43"), ("pixels", "64")]));
+        assert_eq!(row_height_tip(de, 20.0), de.tr_fill("Height: {points} ({pixels} pixels)", &[("points", "15.00"), ("pixels", "20")]));
         assert!(!column_width_tip(de, 64.0).starts_with("Width"));
     }
 
