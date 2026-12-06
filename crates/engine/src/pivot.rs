@@ -431,6 +431,7 @@ mod tests {
             numeric: vec![],
             dates: vec![],
             rows: vec![],
+            record_rows: vec![],
         }
     }
 
