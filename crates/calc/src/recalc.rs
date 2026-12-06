@@ -157,7 +157,8 @@ impl ExternalReferenceTraversal<'_> {
         };
         let scope = definition.scope;
         let resolution_sheet = scope.unwrap_or(sheet);
-        let mut bindings: Vec<String> = if capture { local_names.iter().map(|name| gridcraft_formula::fold_name(name)).collect() } else { Vec::new() };
+        let mut bindings: Vec<String> =
+            if capture { local_names.iter().map(|name| gridcraft_formula::fold_name(name)).collect() } else { Vec::new() };
         bindings.sort();
         bindings.dedup();
         let key = (scope, resolution_sheet, definition.name.to_ascii_lowercase(), bindings.clone(), capture);
@@ -188,6 +189,16 @@ fn external_spill_identity(wb: &Workbook, sheet: usize, formula: &gridcraft_mode
             None
         }
     })?
+}
+
+fn sheet_rename_safe(expr: &Expr) -> bool {
+    let mut safe = true;
+    expr.walk(&mut |node| {
+        if matches!(node, Expr::Call(_, _) | Expr::Invoke(_, _) | Expr::Struct(_)) {
+            safe = false;
+        }
+    });
+    safe
 }
 
 mod graph;
@@ -507,13 +518,56 @@ impl Calc {
         }
     }
 
+    /// Preserves identities only when a sheet rename changes no other dependency.
+    pub fn rename_spill_sheet(&mut self, before: &Workbook, after: &Workbook, old: &str, new: &str) {
+        for (&(sheet, anchor), identity) in &mut self.external_spills {
+            let key = (sheet, anchor);
+            if self.invalid_external_spills.contains(&key) {
+                continue;
+            }
+            let old_formula = before.sheet(sheet).and_then(|sh| sh.cell(anchor)).and_then(|cell| cell.formula.as_ref());
+            let new_formula = after.sheet(sheet).and_then(|sh| sh.cell(anchor)).and_then(|cell| cell.formula.as_ref());
+            let valid = old_formula.zip(new_formula).and_then(|(old_formula, new_formula)| {
+                if external_spill_identity(before, sheet, old_formula).as_ref() != Some(identity) {
+                    return None;
+                }
+                let old_expr = old_formula.with_expr(Clone::clone)?;
+                let new_expr = new_formula.with_expr(Clone::clone)?;
+                if !sheet_rename_safe(&old_expr) || gridcraft_formula::adjust::rename_sheet(old_expr, old, new) != new_expr {
+                    return None;
+                }
+                let mut expected = identity.name_signature.clone();
+                for (_, _, _, body) in &mut expected {
+                    let text = body.as_mut()?;
+                    let expr = gridcraft_formula::parse_name(text.trim_start_matches('=')).ok()?;
+                    if !sheet_rename_safe(&expr) {
+                        return None;
+                    }
+                    let rewritten = gridcraft_formula::adjust::rename_sheet(expr.clone(), old, new);
+                    if rewritten != expr {
+                        let printed = gridcraft_formula::print(&rewritten);
+                        *text = if text.starts_with('=') { format!("={printed}") } else { printed };
+                    }
+                }
+                expected.sort();
+                expected.dedup();
+                let new_identity = external_spill_identity(after, sheet, new_formula)?;
+                (expected == new_identity.name_signature).then_some(new_identity)
+            });
+            if let Some(new_identity) = valid {
+                *identity = new_identity;
+            } else {
+                self.invalid_external_spills.insert(key);
+            }
+        }
+    }
+
     /// Updates saved identities after an unchanged defined name is renamed.
     pub fn rename_spill_name(&mut self, before: &Workbook, after: &Workbook, old: &str, scope: Option<usize>, new: &str) {
         let old_folded = old.to_ascii_lowercase();
         let new_folded = new.to_ascii_lowercase();
         let Some(definition) = before.names.iter().find(|name| name.scope == scope && name.name.eq_ignore_ascii_case(old)) else { return };
-        if !after.names.iter().any(|name| name.scope == scope && name.name.eq_ignore_ascii_case(new) && name.formula == definition.formula)
-        {
+        if !after.names.iter().any(|name| name.scope == scope && name.name.eq_ignore_ascii_case(new) && name.formula == definition.formula) {
             return;
         }
         for (&(sheet, anchor), identity) in &mut self.external_spills {

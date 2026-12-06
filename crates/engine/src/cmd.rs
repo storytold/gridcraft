@@ -399,6 +399,8 @@ pub struct Ctx<'a> {
     pub spill_line_edits: Vec<(usize, gridcraft_formula::adjust::Edit)>,
     /// An unchanged name whose references were rewritten after a rename.
     pub spill_name_rename: Option<(String, Option<usize>, String)>,
+    /// A worksheet rename whose references were rewritten.
+    pub spill_sheet_rename: Option<(String, String)>,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
@@ -432,6 +434,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         edits: Vec::new(),
         spill_line_edits: Vec::new(),
         spill_name_rename: None,
+        spill_sheet_rename: None,
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
@@ -449,6 +452,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         grown,
         spill_line_edits,
         spill_name_rename,
+        spill_sheet_rename,
         ..
     } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
@@ -480,8 +484,12 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
     if structural || recalc_all {
+        if let Some((old, new)) = &spill_sheet_rename {
+            d.calc.rename_spill_sheet(&d.wb, &wb, old, new);
+        }
         if d.wb.sheets.len() != wb.sheets.len() || d.wb.sheets.iter().zip(&wb.sheets).any(|(old, new)| old.name != new.name) {
-            let sheets: Vec<Option<usize>> = d.wb.sheets.iter().map(|old| wb.sheet_index(&old.name)).collect();
+            let by_uid: std::collections::HashMap<u64, usize> = wb.sheets.iter().enumerate().map(|(i, sheet)| (sheet.uid.get(), i)).collect();
+            let sheets: Vec<Option<usize>> = d.wb.sheets.iter().map(|old| by_uid.get(&old.uid.get()).copied()).collect();
             d.calc.remap_spill_sheets(&sheets);
         }
         if let Some((old, scope, new)) = &spill_name_rename {
