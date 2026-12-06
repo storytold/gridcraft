@@ -255,6 +255,19 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
         if !dynamic_template && let Some(exact) = i18n.message_exact(*language, key) {
             return exact != key;
         }
+        if matches!(
+            key,
+            "a linked (not embedded) picture was skipped"
+                | "XLSB module sheets were skipped."
+                | "XLSB non-worksheet sheets were skipped."
+                | "unsupported XLSB future-record and alternate-content blocks were skipped"
+                | "Invalid XLSB merged ranges were skipped."
+                | "a histogram, waterfall, treemap… chart without its chart part was skipped"
+                | "grouped shapes are not supported and were skipped"
+                | "an embedded object (diagram, OLE…) was skipped"
+        ) {
+            return false;
+        }
         let template_match = Cell::new(false);
         let translated = i18n.message_with(*language, &message, &|_, capture, value| {
             template_match.set(true);
@@ -863,6 +876,17 @@ pub(super) const INTERFACE: &[&str] = &[
         let fr = i18n.from_code("fr").unwrap();
         assert_eq!(i18n.message_exact(fr, "Select a chart first."), Some("Sélectionnez un graphique.".into()));
         assert!(external_translation_exists_test(&i18n, fr, "Select a chart first.", true, &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn import_warning_coverage_requires_an_exact_row() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\ta linked {rest}\tImage liée {rest}\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        let warning = "a linked (not embedded) picture was skipped";
+        assert_eq!(i18n.message(fr, warning), "Image liée (not embedded) picture was skipped");
+        assert!(!external_translation_exists_test(&i18n, fr, warning, true, &diagnostic_template_keys()));
     }
 
     #[test]

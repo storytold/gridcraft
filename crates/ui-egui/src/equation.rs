@@ -596,7 +596,7 @@ mod tests {
         use crate::i18n::Language;
         assert_eq!(
             parse_error_text_with(Language::En, Some(3), "Missing }", None),
-            Language::En.tr_fill("Error at character {position}: {message}", &[("position", "3"), ("message", "Missing }")])
+            Language::En.tr_fill_legacy("Error at character {position}: {message}", &[("position", "3"), ("message", "Missing }")])
         );
         assert_eq!(parse_error_text_with(Language::En, None, "Empty {group}", None), "Empty {group}");
         let it = Language::It;
