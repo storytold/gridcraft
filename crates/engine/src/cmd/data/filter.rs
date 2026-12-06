@@ -106,8 +106,13 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
     {
         let d = s.doc()?;
         let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
+        // A PivotTable report has its own filters: Excel turns AutoFilter off inside one.
+        if p.get("range").is_none() && sh.pivots.iter().any(|pt| pt.last_range.is_some_and(|lr| lr.contains(d.selection.active))) {
+            return Err(bad("data.filter", "a PivotTable report can't take an AutoFilter; use the PivotTable's own filters, or start from a cell outside it"));
+        }
         if p.get("range").is_none() && sh.table_at(d.selection.active).is_none() && d.selection.current().is_single() {
             r = crate::selection::current_region_outside_tables(sh, d.selection.active);
+            r = below_pivot_captions(&d.wb, d.wb.active_sheet(), sh, r);
         }
         // A selected header row filters the data below it (#201).
         if p.get("range").is_none() && r.height() == 1 {
@@ -149,6 +154,25 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
         sh.autofilter = Some(AutoFilter { range: r, criteria });
         Ok(json!({"filter": true, "range": r.a1()}))
     })
+}
+
+/// A region that takes in the top of a PivotTable report starts at the report's last header row,
+/// the one with its column labels, as in Excel: the report filters, the blank row and the caption
+/// rows above it are not the filter's header.
+fn below_pivot_captions(wb: &Workbook, sheet: usize, sh: &Sheet, r: RangeRef) -> RangeRef {
+    let mut start = r.start.row;
+    for pt in &sh.pivots {
+        let Some(lr) = pt.last_range.filter(|lr| lr.intersects(&r)) else { continue };
+        // The header rows depend on the fields and the layout only, so a report that is out of
+        // date still gives them.
+        let Ok(out) = crate::pivot::compute(wb, pt, sheet) else { continue };
+        let Some(last) = out.row_kinds.iter().rposition(|k| *k == crate::pivot::RowKind::Header) else { continue };
+        let header = lr.start.row + last as u32;
+        if header > start && header < r.end.row {
+            start = header;
+        }
+    }
+    RangeRef::new(CellRef::new(start, r.start.col), r.end)
 }
 
 /// Applies, updates, or clears an AutoFilter criterion on a column.

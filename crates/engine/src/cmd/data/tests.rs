@@ -756,3 +756,44 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+/// A PivotTable report (Region × Status, sum of Units) with a column beside it whose header sits on
+/// the report's column-label row, like a share-of-total column added next to a report.
+fn report_with_side_column() -> (Session, RangeRef, u32) {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Region", "Status", "Units"], ["East", "Done", 3], ["East", "Late", 1], ["West", "Done", 2], ["West", "Late", 4]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Status"], "values": ["Units"]})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let report = sh.pivots[0].last_range.unwrap();
+    let labels = (report.start.row..=report.end.row)
+        .find(|r| (report.start.col..=report.end.col).any(|c| sh.value(CellRef::new(*r, c)).display() == "Done"))
+        .unwrap();
+    let side = report.end.col + 1;
+    let mut column = vec![json!(["Share"])];
+    column.extend((labels + 1..=report.end.row).map(|_| json!([0.5])));
+    s.execute("range.setValues", json!({"range": CellRef::new(labels, side).a1(), "values": column})).unwrap();
+    (s, report, labels)
+}
+
+#[test]
+fn autofilter_next_to_a_pivot_report_starts_on_its_column_labels() {
+    let (mut s, report, labels) = report_with_side_column();
+    let below = CellRef::new(report.end.row, report.end.col + 1);
+    s.execute("selection.set", json!({"range": below.a1()})).unwrap();
+    let r = s.execute("data.filter", json!({})).unwrap();
+    let range = RangeRef::parse(r["range"].as_str().unwrap()).unwrap();
+    // Not the caption row above: the header is the row with the column labels and the side
+    // column's own header, so filtering never hides them.
+    assert_eq!(range.start.row, labels, "{r}");
+}
+
+#[test]
+fn autofilter_is_refused_inside_a_pivot_report() {
+    let (mut s, report, _) = report_with_side_column();
+    s.execute("selection.set", json!({"range": report.end.a1()})).unwrap();
+    assert!(s.execute("data.filter", json!({})).is_err());
+    assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
+}
