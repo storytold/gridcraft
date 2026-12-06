@@ -297,7 +297,7 @@ impl Language {
                 && suffix.starts_with(" (")
                 && suffix.ends_with(')')
             {
-                let translated = external(key).or_else(|| self.translation(key).map(str::to_owned));
+                let translated = exact_external(key).or_else(|| self.translation(key).map(str::to_owned));
                 return format!("{}{suffix}", translated.as_deref().unwrap_or(base));
             }
         }
@@ -308,7 +308,7 @@ impl Language {
         {
             let key = "an embedded object (diagram, OLE…) was skipped";
             let original = warning.strip_suffix(suffix).unwrap_or(key);
-            let translated = external(key).or_else(|| self.translation(key).map(str::to_owned));
+            let translated = exact_external(key).or_else(|| self.translation(key).map(str::to_owned));
             return format!("{}{suffix}", translated.as_deref().unwrap_or(original));
         }
         exact_external(warning).or_else(|| self.translation(warning).map(str::to_owned)).unwrap_or_else(|| warning.to_owned())
@@ -784,6 +784,32 @@ mod tests {
                     warning,
                     |key| external::translation_in(&exact_warnings, Language::Fr, key),
                     |key| external::exact_translation_in(&exact_warnings, Language::Fr, key)
+                ),
+                expected
+            );
+        }
+        static DRAWING_WARNINGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\ta histogram, waterfall, treemap… chart without its chart part was skipped\tGraphique ignoré\n@msg\tgrouped shapes are not supported and were skipped\tFormes groupées ignorées\n",
+        )];
+        let (drawing_warnings, problems) = craft_i18n::I18n::new(DRAWING_WARNINGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        for (warning, expected) in [
+            (
+                "a histogram, waterfall, treemap… chart without its chart part was skipped (xl/drawings/drawing1.xml, object 7)",
+                "Graphique ignoré (xl/drawings/drawing1.xml, object 7)",
+            ),
+            (
+                "grouped shapes are not supported and were skipped (xl/drawings/drawing1.xml, object 7)",
+                "Formes groupées ignorées (xl/drawings/drawing1.xml, object 7)",
+            ),
+        ] {
+            assert_eq!(
+                Language::Fr.open_warning_with(
+                    warning,
+                    |key| external::translation_in(&drawing_warnings, Language::Fr, key),
+                    |key| external::exact_translation_in(&drawing_warnings, Language::Fr, key)
                 ),
                 expected
             );
