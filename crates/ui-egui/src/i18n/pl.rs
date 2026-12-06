@@ -1174,6 +1174,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Percentyl",
         "Formula" => "Formuła",
         "More Rules…" => "Więcej reguł…",
+
+        "Picture" => "Obraz",
+        "Format\nPicture" => "Formatuj\nobraz",
+        "Format Picture" => "Formatuj obraz",
+        "Height:" => "Wysokość:",
+        "Width:" => "Szerokość:",
+        "Lock aspect ratio" => "Zablokuj proporcje",
         _ => return None,
     })
 }

@@ -1180,6 +1180,12 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
 pub(super) const EXTRA: &[(&str, &str)] = &[
     ("Linear Trend", "線形近似"),
     ("Growth Trend", "乗算近似"),
+    ("Picture", "図"),
+    ("Format\nPicture", "図の\n書式"),
+    ("Format Picture", "図の書式"),
+    ("Height:", "高さ:"),
+    ("Width:", "幅:"),
+    ("Lock aspect ratio", "縦横比を固定する"),
     ("Cut (⌘X)", "切り取り (⌘X)"),
     ("Copy (⌘C)", "コピー (⌘C)"),
     ("Bold (⌘B)", "太字 (⌘B)"),

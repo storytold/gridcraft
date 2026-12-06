@@ -782,6 +782,13 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Světle červená výplň",
         "Red Text" => "Červený text",
         "Red Border" => "Červený rámeček",
+
+        "Picture" => "Obrázek",
+        "Format\nPicture" => "Formátovat\nobrázek",
+        "Format Picture" => "Formátovat obrázek",
+        "Height:" => "Výška:",
+        "Width:" => "Šířka:",
+        "Lock aspect ratio" => "Zamknout poměr stran",
         _ => return None,
     })
 }
