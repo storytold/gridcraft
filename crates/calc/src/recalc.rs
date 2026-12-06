@@ -51,6 +51,10 @@ fn formula_precedents(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Fo
     formula.with_expr(|expr| (!has_external_reference(expr)).then(|| precedents(wb, sheet, expr)))?
 }
 
+fn formula_has_external_reference(_wb: &Workbook, _sheet: usize, formula: &gridcraft_model::Formula) -> bool {
+    formula.with_expr(|expr| has_external_reference(expr)).unwrap_or(false)
+}
+
 mod graph;
 mod pass_host;
 
@@ -399,6 +403,15 @@ impl Calc {
             match precedent {
                 Some((areas, dynamic)) => {
                     self.graph.insert(k, Node { areas, dynamic });
+                }
+                None if wb
+                    .sheet(k.0)
+                    .and_then(|sh| sh.cell(k.1))
+                    .and_then(|cell| cell.formula.as_ref())
+                    .is_some_and(|formula| formula_has_external_reference(wb, k.0, formula)) =>
+                {
+                    self.graph.remove(k);
+                    self.spill_errors.remove(&k);
                 }
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
