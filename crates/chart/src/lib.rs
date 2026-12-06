@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
 pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_with_labels, supports_trendline};
-pub use resolve::{default_palette, has_volatile_series, resolve, series_color};
+pub use resolve::{default_palette, formula_is_volatile, has_volatile_series, resolve, series_color};
 pub use sparkline::render_sparkline;
 
 /// Straight (non-premultiplied) RGBA colour.
