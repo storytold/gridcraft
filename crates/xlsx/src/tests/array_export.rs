@@ -215,13 +215,22 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
         header_row: true,
         totals_row: false,
         columns: vec![
-            TableColumn { name: "Input".into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None },
+            TableColumn {
+                name: "Input".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            },
             TableColumn {
                 name: "Output".into(),
                 totals: TotalsFn::None,
                 totals_label: None,
                 formula: Some("A2*2".into()),
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
             },
         ],
@@ -234,6 +243,7 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     let bytes = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&bytes).unwrap();
@@ -263,13 +273,22 @@ fn this_row_references_are_written_in_long_form() {
         header_row: true,
         totals_row: false,
         columns: vec![
-            TableColumn { name: "Input".into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None },
+            TableColumn {
+                name: "Input".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            },
             TableColumn {
                 name: "Output".into(),
                 totals: TotalsFn::None,
                 totals_label: None,
                 formula: Some("[@Input]*2".into()),
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
             },
         ],
@@ -282,6 +301,7 @@ fn this_row_references_are_written_in_long_form() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     let bytes = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&bytes).unwrap();
@@ -434,13 +454,22 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
         header_row: true,
         totals_row: false,
         columns: vec![
-            TableColumn { name: "Input".into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None },
+            TableColumn {
+                name: "Input".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            },
             TableColumn {
                 name: "Output".into(),
                 totals: TotalsFn::None,
                 totals_label: None,
                 formula: Some("[@Input]*2".into()),
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
             },
         ],
@@ -453,6 +482,7 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     sh.cells.set(at("A2"), Cell::value(Value::Number(3.0)));
     sh.cells.set(at("B2"), formula("[@Input]*2", 6.0));
@@ -622,4 +652,25 @@ fn long_flat_chains_are_scalar_formulas() {
     // A range anywhere in the chain still needs array evaluation.
     assert_dynamic(&sheet, "B4", "B4");
     assert_eq!(cell(&sheet, "B1").child("f").unwrap().text, refs);
+}
+
+#[test]
+fn spilled_text_is_written_as_a_cached_string_not_a_shared_string() {
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    let mut anchor = Cell::formula(Formula::new("SORT({\"b\";\"a\";\"c\"})"));
+    anchor.value = Value::text("a");
+    sh.cells.set(at("K4"), anchor);
+    sh.spill_ranges.insert(at("K4"), range("K4:K6"));
+    sh.spill.insert(at("K5"), Value::text("b"));
+    sh.spill.insert(at("K6"), Value::text("c"));
+
+    let bytes = write_xlsx(&wb).unwrap();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+    for (address, text) in [("K4", "a"), ("K5", "b"), ("K6", "c")] {
+        let c = cell(&sheet, address);
+        assert_eq!(c.attr("t"), Some("str"), "{address}");
+        assert_eq!(c.child("v").unwrap().text, text, "{address}");
+    }
 }
