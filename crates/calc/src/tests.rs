@@ -104,6 +104,35 @@ fn external_workbook_formula_changes_preserve_cached_value_and_invalidate_depend
 }
 
 #[test]
+fn external_workbook_reference_through_scoped_defined_name_keeps_cached_value() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalAlias".into(),
+        scope: Some(0),
+        formula: "'[Source.xlsx]Sheet1'!A1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "ExternalRate".into(),
+        scope: Some(0),
+        formula: "ExternalAlias".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("=ExternalRate"))), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+}
+
+#[test]
 fn arrays_that_spill_as_before_do_not_requeue_their_dependents() {
     // Two arrays that each read the other's spill area, and a formula reading both spills.
     let mut t = T::new();

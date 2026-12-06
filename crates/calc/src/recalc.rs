@@ -29,7 +29,11 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
     batch > INDEX_SPILLS_FROM && areas.len() > 0 && indexing_pays(areas, on_sheet)
 }
 
-fn has_external_reference(expr: &Expr) -> bool {
+fn has_external_reference(wb: &Workbook, sheet: usize, expr: &Expr) -> bool {
+    has_external_reference_with_names(wb, sheet, expr, &mut Vec::new())
+}
+
+fn has_external_reference_with_names(wb: &Workbook, sheet: usize, expr: &Expr, visiting: &mut Vec<(Option<usize>, String)>) -> bool {
     let mut found = false;
     expr.walk(&mut |node| {
         found |= match node {
@@ -40,7 +44,28 @@ fn has_external_reference(expr: &Expr) -> bool {
                 }
                 gridcraft_formula::SheetSel::Current => false,
             },
-            Expr::Name(name) => name.contains('[') && name.contains(']') && name.contains('!'),
+            Expr::Name(name) => {
+                if name.contains('[') && name.contains(']') && name.contains('!') {
+                    true
+                } else if let Some(definition) = wb.name(name, sheet) {
+                    let scope = definition.scope;
+                    if visiting.iter().any(|(seen_scope, seen_name)| {
+                        *seen_scope == scope && gridcraft_formula::same_name(seen_name, name)
+                    }) {
+                        false
+                    } else {
+                        visiting.push((scope, name.clone()));
+                        let resolution_sheet = scope.unwrap_or(sheet);
+                        let external = gridcraft_model::Formula::new(&definition.formula)
+                            .with_expr(|body| has_external_reference_with_names(wb, resolution_sheet, body, visiting))
+                            .unwrap_or(false);
+                        visiting.pop();
+                        external
+                    }
+                } else {
+                    false
+                }
+            }
             _ => false,
         };
     });
@@ -48,11 +73,11 @@ fn has_external_reference(expr: &Expr) -> bool {
 }
 
 fn formula_precedents(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> Option<(Vec<crate::eval::Area>, bool)> {
-    formula.with_expr(|expr| (!has_external_reference(expr)).then(|| precedents(wb, sheet, expr)))?
+    formula.with_expr(|expr| (!has_external_reference(wb, sheet, expr)).then(|| precedents(wb, sheet, expr)))?
 }
 
-fn formula_has_external_reference(_wb: &Workbook, _sheet: usize, formula: &gridcraft_model::Formula) -> bool {
-    formula.with_expr(|expr| has_external_reference(expr)).unwrap_or(false)
+fn formula_has_external_reference(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> bool {
+    formula.with_expr(|expr| has_external_reference(wb, sheet, expr)).unwrap_or(false)
 }
 
 mod graph;
