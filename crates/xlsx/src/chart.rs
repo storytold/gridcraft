@@ -593,6 +593,15 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
     };
+    let primary_x_ax = plot.into_iter().flat_map(|p| p.children.iter()).find(|a| {
+        a.child_val("axId").is_some_and(|id| primary_axes.contains(&id))
+            && if matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble) {
+                a.name == "valAx" && a.child_val("axPos").is_some_and(|pos| matches!(pos, "b" | "t"))
+            } else {
+                matches!(a.name.as_str(), "catAx" | "dateAx")
+            }
+    });
+    let minor_category_ax = primary_x_ax.or(x_ax);
     let primary_y_ax = plot.into_iter().flat_map(|p| p.children.iter()).find(|a| {
         a.name == "valAx"
             && a.child_val("axId").is_some_and(|id| primary_axes.contains(&id))
@@ -727,7 +736,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         }),
         gridlines: dc.gridlines,
         minor_gridlines: minor_y_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
-        minor_category_gridlines: x_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
+        minor_category_gridlines: minor_category_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
         // Excel can wrap the legacy chart style in mc:AlternateContent.
         // The c14 Choice uses different IDs, so read the c:style Fallback.
         style: root
