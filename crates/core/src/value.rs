@@ -102,43 +102,199 @@ impl fmt::Display for CellError {
     }
 }
 
+/// Maximum total text bytes across keys in a [`TextIndex`] before indexing is declined.
+const MAX_TEXT_INDEX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Case-insensitive exact-text lookup index over an [`Array`]'s elements.
+#[derive(Default, Debug)]
+#[doc(hidden)]
+pub struct TextIndex {
+    by_text: Option<std::collections::HashMap<Arc<str>, Vec<u32>>>,
+}
+
+impl TextIndex {
+    /// Builds a case-insensitive text position index from `data`.
+    fn build(data: &[Value]) -> Self {
+        let mut by_text: std::collections::HashMap<Arc<str>, Vec<u32>> = std::collections::HashMap::new();
+        let mut key_bytes = 0usize;
+        for (i, v) in data.iter().enumerate() {
+            if let Value::Text(t) = v {
+                if t.is_ascii() && !t.bytes().any(|b| b.is_ascii_uppercase()) {
+                    let entry = by_text.entry(Arc::clone(t)).or_insert_with(|| {
+                        key_bytes = key_bytes.saturating_add(t.len());
+                        Vec::new()
+                    });
+                    entry.push(i as u32);
+                } else {
+                    let k = lower_text_key(t);
+                    if let Some(vec) = by_text.get_mut(k.as_str()) {
+                        vec.push(i as u32);
+                    } else {
+                        key_bytes = key_bytes.saturating_add(k.len());
+                        by_text.insert(Arc::from(k.into_boxed_str()), vec![i as u32]);
+                    }
+                }
+                if key_bytes > MAX_TEXT_INDEX_BYTES {
+                    return Self { by_text: None };
+                }
+            }
+        }
+        Self { by_text: Some(by_text) }
+    }
+
+    /// Returns the 0-based positions whose text matches `pat` case-insensitively, or `None` when
+    /// the array exceeded [`MAX_TEXT_INDEX_BYTES`].
+    fn positions(&self, pat: &str) -> Option<&[u32]> {
+        let by_text = self.by_text.as_ref()?;
+        if pat.is_ascii() {
+            if !pat.bytes().any(|b| b.is_ascii_uppercase()) {
+                return Some(by_text.get(pat).map_or(&[], Vec::as_slice));
+            }
+            if pat.len() <= 128 {
+                let mut buf = [0u8; 128];
+                for (dst, src) in buf[..pat.len()].iter_mut().zip(pat.bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                if let Ok(s) = std::str::from_utf8(&buf[..pat.len()]) {
+                    return Some(by_text.get(s).map_or(&[], Vec::as_slice));
+                }
+            }
+        }
+        let k = lower_text_key(pat);
+        Some(by_text.get(k.as_str()).map_or(&[], Vec::as_slice))
+    }
+}
+
+/// Exact-number lookup index over an [`Array`]'s elements (`0.0` and `-0.0` normalized to `+0.0`).
+#[derive(Default, Debug)]
+#[doc(hidden)]
+pub struct NumberIndex {
+    by_bits: Option<std::collections::HashMap<u64, Vec<u32>>>,
+}
+
+/// Canonical IEEE-754 bit pattern for exact numeric lookup (`-0.0` normalized to `+0.0`).
+fn number_bits(n: f64) -> u64 {
+    if n == 0.0 { 0.0f64.to_bits() } else { n.to_bits() }
+}
+
+impl NumberIndex {
+    fn build(data: &[Value], rounded: bool) -> Self {
+        let mut by_bits: std::collections::HashMap<u64, Vec<u32>> = std::collections::HashMap::new();
+        for (i, v) in data.iter().enumerate() {
+            if let Value::Number(n) = v {
+                if n.is_nan() {
+                    // `compare_numbers` treats unordered comparisons as equal; defer to it.
+                    if rounded {
+                        return Self { by_bits: None };
+                    }
+                } else {
+                    by_bits.entry(number_bits(if rounded { round15(*n) } else { *n })).or_default().push(i as u32);
+                }
+            }
+        }
+        Self { by_bits: Some(by_bits) }
+    }
+
+    fn positions(&self, n: f64, rounded: bool) -> Option<&[u32]> {
+        let by_bits = self.by_bits.as_ref()?;
+        if n.is_nan() {
+            return if rounded { None } else { Some(&[]) };
+        }
+        Some(by_bits.get(&number_bits(if rounded { round15(n) } else { n })).map_or(&[], Vec::as_slice))
+    }
+}
+
+/// Lowercases `s` for case-insensitive text indexing.
+fn lower_text_key(s: &str) -> String {
+    if s.is_ascii() { s.to_ascii_lowercase() } else { s.chars().flat_map(char::to_lowercase).collect() }
+}
+
 /// A 2-D array of values (row-major). Always at least 1×1.
 ///
 /// Indexing assumes `data` holds `rows × cols` values. Loading doesn't check that (the fields are
 /// public, so a file can say anything): whoever loads values from a file checks them with
 /// [`Value::is_well_formed`] and repairs what fails (#2160).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Array {
     pub rows: usize,
     pub cols: usize,
     pub data: Vec<Value>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub text_index: std::sync::OnceLock<Box<TextIndex>>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub text_queries: std::sync::atomic::AtomicU32,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub number_index: std::sync::OnceLock<Box<NumberIndex>>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub number_queries: std::sync::atomic::AtomicU32,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub rounded_number_index: std::sync::OnceLock<Box<NumberIndex>>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub rounded_number_queries: std::sync::atomic::AtomicU32,
+}
+
+impl Default for Array {
+    fn default() -> Self {
+        Array::scalar(Value::Empty)
+    }
+}
+
+impl Clone for Array {
+    fn clone(&self) -> Self {
+        Self::with_data(self.rows, self.cols, self.data.clone())
+    }
+}
+
+impl PartialEq for Array {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows && self.cols == other.cols && self.data == other.data
+    }
 }
 
 impl Array {
+    fn with_data(rows: usize, cols: usize, data: Vec<Value>) -> Array {
+        Array {
+            rows,
+            cols,
+            data,
+            text_index: std::sync::OnceLock::new(),
+            text_queries: std::sync::atomic::AtomicU32::new(0),
+            number_index: std::sync::OnceLock::new(),
+            number_queries: std::sync::atomic::AtomicU32::new(0),
+            rounded_number_index: std::sync::OnceLock::new(),
+            rounded_number_queries: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
     pub fn new(rows: usize, cols: usize, data: Vec<Value>) -> Option<Array> {
         if rows == 0 || cols == 0 || rows.checked_mul(cols)? != data.len() {
             return None;
         }
-        Some(Array { rows, cols, data })
+        Some(Array::with_data(rows, cols, data))
     }
     pub fn filled(rows: usize, cols: usize, v: Value) -> Array {
         let (rows, cols) = (rows.max(1), cols.max(1));
-        Array { rows, cols, data: vec![v; rows.saturating_mul(cols)] }
+        Array::with_data(rows, cols, vec![v; rows.saturating_mul(cols)])
     }
     pub fn scalar(v: Value) -> Array {
-        Array { rows: 1, cols: 1, data: vec![v] }
+        Array::with_data(1, 1, vec![v])
     }
     pub fn column(v: Vec<Value>) -> Array {
         if v.is_empty() {
             return Array::scalar(Value::Error(CellError::Calc));
         }
-        Array { rows: v.len(), cols: 1, data: v }
+        Array::with_data(v.len(), 1, v)
     }
     pub fn row(v: Vec<Value>) -> Array {
         if v.is_empty() {
             return Array::scalar(Value::Error(CellError::Calc));
         }
-        Array { rows: 1, cols: v.len(), data: v }
+        Array::with_data(1, v.len(), v)
     }
     pub fn get(&self, r: usize, c: usize) -> Option<&Value> {
         if r >= self.rows || c >= self.cols {
@@ -160,10 +316,49 @@ impl Array {
                 data.push(self.get(r, c).cloned().unwrap_or(Value::Empty));
             }
         }
-        Array { rows: self.cols, cols: self.rows, data }
+        Array::with_data(self.cols, self.rows, data)
     }
     pub fn iter(&self) -> impl Iterator<Item = &Value> {
         self.data.iter()
+    }
+    /// Positions (0-based into `data`, ascending) whose value is `Value::Text` equal to `pat`
+    /// under [`text_eq`], or `None` when the array is too small to index or only queried once.
+    pub fn text_positions(&self, pat: &str) -> Option<&[u32]> {
+        if self.data.len() < 64 {
+            return None;
+        }
+        if self.text_index.get().is_none() && self.text_queries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            return None;
+        }
+        self.text_index.get_or_init(|| Box::new(TextIndex::build(&self.data))).positions(pat)
+    }
+    /// Positions (0-based into `data`, ascending) whose value is `Value::Number` equal to `n`
+    /// (`0.0 == -0.0`), or `None` when the array is too small to index or only queried once.
+    pub fn number_positions(&self, n: f64) -> Option<&[u32]> {
+        if self.data.len() < 64 {
+            return None;
+        }
+        if self.number_index.get().is_none() && self.number_queries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            return None;
+        }
+        self.number_index.get_or_init(|| Box::new(NumberIndex::build(&self.data, false))).positions(n, false)
+    }
+    /// Numeric positions equal under [`compare_numbers`], excluding values of other types.
+    /// A caller matching against zero must also consider blank cells separately.
+    pub fn rounded_number_positions(&self, n: f64) -> Option<&[u32]> {
+        if self.data.len() < 64 || n.is_nan() {
+            return None;
+        }
+        if self.rounded_number_index.get().is_none() && self.rounded_number_queries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            return None;
+        }
+        self.rounded_number_index.get_or_init(|| Box::new(NumberIndex::build(&self.data, true))).positions(n, true)
+    }
+    /// Number of materialized position indexes on this array, for bounding cached range memory.
+    pub fn lookup_index_count(&self) -> usize {
+        usize::from(self.text_index.get().is_some_and(|idx| idx.by_text.is_some()))
+            + usize::from(self.number_index.get().is_some())
+            + usize::from(self.rounded_number_index.get().is_some_and(|idx| idx.by_bits.is_some()))
     }
 }
 
@@ -350,12 +545,13 @@ pub fn compare(a: &Value, b: &Value) -> Ordering {
     }
 }
 
+fn round15(x: f64) -> f64 {
+    if !x.is_finite() || (x.abs() < 1e15 && x.fract() == 0.0) { x } else { format!("{x:.14e}").parse().unwrap_or(x) }
+}
+
 /// Compares numbers the way Excel does: both are rounded to 15 significant digits first, so binary
 /// noise such as `0.1+0.2` versus `0.3` counts as equal.
 pub fn compare_numbers(a: f64, b: f64) -> Ordering {
-    fn round15(x: f64) -> f64 {
-        if !x.is_finite() || x == 0.0 { x } else { format!("{x:.14e}").parse().unwrap_or(x) }
-    }
     if a == b {
         return Ordering::Equal;
     }
@@ -374,15 +570,25 @@ pub fn compare_numbers(a: f64, b: f64) -> Ordering {
 /// break a remaining tie, by every character (Unicode lowercase). Only text that is equal at the
 /// last level compares equal.
 pub fn compare_text(a: &str, b: &str) -> Ordering {
-    if !(a.is_ascii() && b.is_ascii()) {
-        let primary = primary_chars(a).cmp(primary_chars(b));
-        if primary != Ordering::Equal {
-            return primary;
+    if std::ptr::eq(a.as_ptr(), b.as_ptr()) && a.len() == b.len() {
+        return Ordering::Equal;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes()) {
+            let o = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+            if o != Ordering::Equal {
+                return o;
+            }
         }
-        let secondary = secondary_weights(a).cmp(secondary_weights(b));
-        if secondary != Ordering::Equal {
-            return secondary;
-        }
+        return a.len().cmp(&b.len());
+    }
+    let primary = primary_chars(a).cmp(primary_chars(b));
+    if primary != Ordering::Equal {
+        return primary;
+    }
+    let secondary = secondary_weights(a).cmp(secondary_weights(b));
+    if secondary != Ordering::Equal {
+        return secondary;
     }
     lowercase_chars(a).cmp(lowercase_chars(b))
 }
@@ -452,6 +658,15 @@ fn secondary_weights(s: &str) -> impl Iterator<Item = u16> + '_ {
         })
         .flatten()
         .chain(std::iter::once(0))
+}
+
+/// Case-insensitive text equality (Unicode lowercase).
+#[inline]
+pub fn text_eq(a: &str, b: &str) -> bool {
+    if (std::ptr::eq(a.as_ptr(), b.as_ptr()) && a.len() == b.len()) || a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    (!a.is_ascii() || !b.is_ascii()) && lowercase_chars(a).eq(lowercase_chars(b))
 }
 
 /// Sorting order used by Sort (ascending): numbers, text, booleans, errors, then blanks last.

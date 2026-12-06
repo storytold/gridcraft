@@ -216,65 +216,202 @@ impl<'h> Evaluator<'h> {
         }
     }
 
+    /// Freeze the first argument before evaluating later arguments, as in `builtin`. A union
+    /// must still go through `builtin`, which knows how to flatten it.
+    fn evaluated_lookup_key(&mut self, e: &Expr) -> Ev {
+        let ev = self.eval(e);
+        if matches!(&ev, Ev::R(areas) if areas.len() > 1) { ev } else { Ev::V(self.deref(ev)) }
+    }
+
+    fn lookup_key_values(&mut self, area: Area, keys: RangeRef) -> Value {
+        let value = self.area_value(&Area { sheet: area.sheet, range: keys });
+        // An error in a one-position key axis of a table is an entry, not an error reading
+        // the whole table. A genuinely single-cell table, on the other hand, is scalar.
+        if keys.is_single() && !area.range.is_single() && value.is_error() { Value::from(Array::scalar(value)) } else { value }
+    }
+
     /// XLOOKUP whose result range is a reference returns a reference, as in Excel, so that it can
     /// end a range (`SUM(XLOOKUP(a,…):XLOOKUP(b,…))`) or feed CELL. Everything else (arrays of
     /// lookup values, array arguments, errors) goes to the library function.
     pub(super) fn xlookup(&mut self, args: &[Expr]) -> Ev {
         if (3..=6).contains(&args.len())
-            && let (Ev::R(look), Ev::R(ret)) = (self.eval(&args[1]), self.eval(&args[2]))
-            && let ([l], [r]) = (look.as_slice(), ret.as_slice())
             && let Some(spec) = gridcraft_functions::lookup("XMATCH")
         {
-            let key = self.value(&args[0]);
-            let (l, r) = (*l, *r);
-            let vertical = l.range.width() == 1 && l.range.height() > 1;
-            let horizontal = l.range.height() == 1 && l.range.width() > 1;
-            let same_len = if vertical { r.range.height() == l.range.height() } else { r.range.width() == l.range.width() };
-            if !matches!(key, Value::Array(_)) && (vertical || horizontal) && same_len {
-                let mut xargs = vec![Arg::val(key), Arg::reference(self.area_value(&l))];
-                // An empty match_mode before a given search_mode is the default (0), not the end.
-                let given = |i: usize| args.get(i).is_some_and(|e| !matches!(e, Expr::Missing));
-                let last = if given(5) {
-                    5
-                } else if given(4) {
-                    4
-                } else {
-                    3
-                };
-                for i in 4..=last {
-                    match args.get(i) {
-                        Some(Expr::Missing) | None => xargs.push(Arg::val(Value::Number(0.0))),
-                        Some(e) => {
-                            let value = self.value(e);
-                            let blank_value = value == Value::Empty;
-                            xargs.push(Arg { value, from_ref: false, blank_value });
+            let ev0 = self.evaluated_lookup_key(&args[0]);
+            let ev1 = self.eval(&args[1]);
+            let ev2 = self.eval(&args[2]);
+            if let (Ev::V(key), Ev::R(look), Ev::R(ret)) = (&ev0, &ev1, &ev2)
+                && let ([l], [r]) = (look.as_slice(), ret.as_slice())
+            {
+                let (l, r) = (*l, *r);
+                let vertical = l.range.width() == 1 && l.range.height() > 1;
+                let horizontal = l.range.height() == 1 && l.range.width() > 1;
+                let same_len = if vertical { r.range.height() == l.range.height() } else { r.range.width() == l.range.width() };
+                if !matches!(key, Value::Array(_)) && (vertical || horizontal) && same_len {
+                    if let Value::Error(e) = key {
+                        return err(*e);
+                    }
+                    let blank_value = matches!(key, Value::Empty) && !matches!(args[0], Expr::Missing);
+                    let mut xargs = vec![Arg { value: key.clone(), from_ref: false, blank_value }, Arg::reference(self.area_value(&l))];
+                    // An empty match_mode before a given search_mode is the default (0), not the end.
+                    let given = |i: usize| args.get(i).is_some_and(|e| !matches!(e, Expr::Missing));
+                    let last = if given(5) {
+                        5
+                    } else if given(4) {
+                        4
+                    } else {
+                        3
+                    };
+                    for i in 4..=last {
+                        match args.get(i) {
+                            Some(Expr::Missing) | None => xargs.push(Arg::val(Value::Number(0.0))),
+                            Some(e) => {
+                                let value = self.value(e);
+                                let blank_value = value == Value::Empty;
+                                xargs.push(Arg { value, from_ref: false, blank_value });
+                            }
                         }
                     }
+                    let mut ctx = FnCtx { ev: self, criteria: None, lambda: None };
+                    return match gridcraft_functions::call(spec, &xargs, &mut ctx) {
+                        Value::Number(p) if p >= 1.0 => {
+                            let k = p as u32 - 1;
+                            let range = if vertical {
+                                RangeRef::new(
+                                    CellRef::new(r.range.start.row + k, r.range.start.col),
+                                    CellRef::new(r.range.start.row + k, r.range.end.col),
+                                )
+                            } else {
+                                RangeRef::new(
+                                    CellRef::new(r.range.start.row, r.range.start.col + k),
+                                    CellRef::new(r.range.end.row, r.range.start.col + k),
+                                )
+                            };
+                            Ev::R(vec![Area { sheet: r.sheet, range }])
+                        }
+                        Value::Error(CellError::NA) if args.get(3).is_some_and(|e| !matches!(e, Expr::Missing)) => self.eval(&args[3]),
+                        Value::Error(e) => err(e),
+                        _ => err(CellError::Value),
+                    };
                 }
-                let mut ctx = FnCtx { ev: self, criteria: None, lambda: None };
-                return match gridcraft_functions::call(spec, &xargs, &mut ctx) {
-                    Value::Number(p) if p >= 1.0 => {
-                        let k = p as u32 - 1;
-                        let range = if vertical {
-                            RangeRef::new(
-                                CellRef::new(r.range.start.row + k, r.range.start.col),
-                                CellRef::new(r.range.start.row + k, r.range.end.col),
-                            )
-                        } else {
-                            RangeRef::new(
-                                CellRef::new(r.range.start.row, r.range.start.col + k),
-                                CellRef::new(r.range.end.row, r.range.start.col + k),
-                            )
-                        };
-                        Ev::R(vec![Area { sheet: r.sheet, range }])
-                    }
-                    Value::Error(CellError::NA) if args.get(3).is_some_and(|e| !matches!(e, Expr::Missing)) => self.eval(&args[3]),
-                    Value::Error(e) => err(e),
-                    _ => err(CellError::Value),
-                };
             }
+            return self.builtin_with_pre("XLOOKUP", args, vec![(0, ev0), (1, ev1), (2, ev2)]);
         }
         self.builtin("XLOOKUP", args)
+    }
+
+    /// `VLOOKUP` and `HLOOKUP` over a single-area reference: evaluates only the key column (or
+    /// row) and the matched result cell(s), never unused columns or unmatched rows of
+    /// `table_array`. This avoids both O(rows * cols) array copies on wide tables and false
+    /// `#CIRC!` cycles through columns `col_index_num` never reads.
+    pub(super) fn vh_lookup(&mut self, vertical: bool, args: &[Expr]) -> Ev {
+        if (3..=4).contains(&args.len()) {
+            let ev0 = self.evaluated_lookup_key(&args[0]);
+            let ev1 = self.eval(&args[1]);
+            if let (Ev::V(key), Ev::R(areas)) = (&ev0, &ev1)
+                && let [area] = areas.as_slice()
+            {
+                let area = *area;
+                let max_len = if vertical { area.range.width() } else { area.range.height() } as usize;
+                let eff = self.read_range(&area);
+                let key_range = if vertical {
+                    RangeRef::new(eff.start, CellRef::new(eff.end.row, eff.start.col))
+                } else {
+                    RangeRef::new(eff.start, CellRef::new(eff.start.row, eff.end.col))
+                };
+                let keys = self.lookup_key_values(area, key_range);
+                let supplied = [
+                    Arg::val(key.clone()),
+                    Arg::reference(keys),
+                    Arg::val(self.value(&args[2])),
+                    Arg::val(args.get(3).map_or(Value::Empty, |e| self.value(e))),
+                ];
+                return Ev::V(gridcraft_functions::vh_lookup_ref(vertical, &supplied[..args.len()], max_len, |pos, idx| {
+                    let (row, col) = if vertical { (pos, idx) } else { (idx, pos) };
+                    let c = CellRef::new(area.range.start.row + row as u32, area.range.start.col + col as u32);
+                    self.host.cell_value(area.sheet, c)
+                }));
+            }
+            return self.builtin_with_pre(if vertical { "VLOOKUP" } else { "HLOOKUP" }, args, vec![(0, ev0), (1, ev1)]);
+        }
+        self.builtin(if vertical { "VLOOKUP" } else { "HLOOKUP" }, args)
+    }
+
+    /// `LOOKUP` over reference vector/array arguments: evaluates only the search vector and the
+    /// single matched result cell.
+    pub(super) fn lookup_call(&mut self, args: &[Expr]) -> Ev {
+        if args.len() == 2 {
+            let ev0 = self.evaluated_lookup_key(&args[0]);
+            let ev1 = self.eval(&args[1]);
+            if let (Ev::V(v0), Ev::R(areas)) = (&ev0, &ev1)
+                && let [area] = areas.as_slice()
+            {
+                let area = *area;
+                if !matches!(v0, Value::Array(_)) {
+                    let eff = self.read_range(&area);
+                    let wide = area.range.width() > area.range.height();
+                    let key_range = if wide {
+                        RangeRef::new(eff.start, CellRef::new(eff.start.row, eff.end.col))
+                    } else {
+                        RangeRef::new(eff.start, CellRef::new(eff.end.row, eff.start.col))
+                    };
+                    let keys_val = self.lookup_key_values(area, key_range);
+                    return Ev::V(match gridcraft_functions::lookup_vec_pos(v0, &keys_val) {
+                        Ok(pos) => {
+                            let c = if wide {
+                                CellRef::new(area.range.end.row, area.range.start.col + pos as u32)
+                            } else {
+                                CellRef::new(area.range.start.row + pos as u32, area.range.end.col)
+                            };
+                            self.host.cell_value(area.sheet, c)
+                        }
+                        Err(e) => Value::Error(e),
+                    });
+                }
+            }
+            return self.builtin_with_pre("LOOKUP", args, vec![(0, ev0), (1, ev1)]);
+        } else if args.len() == 3 {
+            let ev0 = self.evaluated_lookup_key(&args[0]);
+            let ev1 = self.eval(&args[1]);
+            let ev2 = self.eval(&args[2]);
+            if let (Ev::V(v0), Ev::R(la), Ev::R(ra)) = (&ev0, &ev1, &ev2)
+                && let ([l], [r]) = (la.as_slice(), ra.as_slice())
+            {
+                let (l, r) = (*l, *r);
+                if !matches!(v0, Value::Array(_)) {
+                    let eff_l = self.read_range(&l);
+                    let key_range = if l.range.height() == 1 || l.range.width() == 1 {
+                        eff_l
+                    } else {
+                        RangeRef::new(eff_l.start, CellRef::new(eff_l.end.row, eff_l.start.col))
+                    };
+                    let key_len = key_range.count() as usize;
+                    let keys_val = self.lookup_key_values(l, key_range);
+                    return Ev::V(match gridcraft_functions::lookup_vec_pos(v0, &keys_val) {
+                        Ok(pos) if r.range.is_single() => {
+                            let value = self.host.cell_value(r.sheet, r.range.start);
+                            if pos == 0 || value.is_error() { value } else { Value::Error(CellError::NA) }
+                        }
+                        Ok(pos) => {
+                            let target = if r.range.height() == 1 {
+                                (pos < r.range.width() as usize).then(|| CellRef::new(r.range.start.row, r.range.start.col + pos as u32))
+                            } else if r.range.width() == 1 || r.range.height() as usize >= key_len {
+                                (pos < r.range.height() as usize).then(|| CellRef::new(r.range.start.row + pos as u32, r.range.start.col))
+                            } else {
+                                None
+                            };
+                            match target {
+                                Some(c) => self.host.cell_value(r.sheet, c),
+                                None => Value::Error(CellError::NA),
+                            }
+                        }
+                        Err(e) => Value::Error(e),
+                    });
+                }
+            }
+            return self.builtin_with_pre("LOOKUP", args, vec![(0, ev0), (1, ev1), (2, ev2)]);
+        }
+        self.builtin("LOOKUP", args)
     }
 
     pub(super) fn cell_info(&mut self, args: &[Expr]) -> Ev {
@@ -371,10 +508,24 @@ impl<'h> Evaluator<'h> {
         enum Input {
             Cells(usize, RangeRef),
             Values(Value),
+            Filtered(Vec<Value>),
         }
         let mut inputs = Vec::new();
         let mut budget = MAX_CELLS;
         for e in refs {
+            if name == "AGGREGATE"
+                && skip_errors
+                && let Some(filtered) = self.eval_aggregate_filtered_div(e)
+            {
+                let filtered = match filtered {
+                    Ok(filtered) => filtered,
+                    Err(e) => return err(e),
+                };
+                let Some(left) = budget.checked_sub(filtered.len() as u64) else { return err(CellError::Num) };
+                budget = left;
+                inputs.push(Input::Filtered(filtered));
+                continue;
+            }
             match self.eval(e) {
                 Ev::R(areas) => {
                     for a in areas {
@@ -428,12 +579,137 @@ impl<'h> Evaluator<'h> {
                 }
                 Input::Values(Value::Array(a)) => values.extend(a.data.iter().filter(|v| !(skip_errors && v.is_error())).cloned()),
                 Input::Values(v) => values.push(v),
+                Input::Filtered(filtered) if values.is_empty() => values = filtered,
+                Input::Filtered(filtered) => values.extend(filtered),
             }
         }
         if let Some(k) = k {
             return Ev::V(gridcraft_functions::aggregate_values_k(func, &values, &k));
         }
         Ev::V(gridcraft_functions::aggregate_values(func, &values))
+    }
+
+    /// Evaluates `num / (cond_lhs <cmp> cond_rhs)` inside `AGGREGATE` with `skip_errors` when
+    /// both references have the same vector shape and the comparison is false for blank cells.
+    /// Each unmatched position divides by zero, so only the matching numerator cells are read.
+    fn eval_aggregate_filtered_div(&mut self, e: &Expr) -> Option<Result<Vec<Value>, CellError>> {
+        use gridcraft_formula::BinOp;
+        let Expr::Binary(BinOp::Div, num_expr, den_expr) = e else { return None };
+        let mut inner = den_expr.as_ref();
+        while let Expr::Paren(p) = inner {
+            inner = p.as_ref();
+        }
+        let Expr::Binary(cmp_op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge), lhs, rhs) = inner else {
+            return None;
+        };
+        let single_area = |e: &Expr| {
+            let Expr::Ref(reference) = e else { return None };
+            match self.reference_areas(reference).ok()?.as_slice() {
+                [a] => Some(*a),
+                _ => None,
+            }
+        };
+        let mut num = single_area(num_expr)?;
+        let (rows, cols) = (num.range.height(), num.range.width());
+        if rows > 1 && cols > 1 || num.range.is_single() {
+            return None;
+        }
+        let matching = |e: &Expr| single_area(e).filter(|a| (a.range.height(), a.range.width()) == (rows, cols));
+        let (mut cond, mut key, ref_on_left) =
+            if let Some(a) = matching(lhs) { (a, rhs.as_ref(), true) } else { (matching(rhs)?, lhs.as_ref(), false) };
+        while let Expr::Paren(expr) = key {
+            key = expr.as_ref();
+        }
+        // A fallback must not evaluate a volatile expression twice. A literal or a single-cell
+        // reference can be read again without another invocation of the cell's formula.
+        match key {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
+            Expr::Ref(_) if single_area(key).is_some_and(|a| a.range.is_single()) => {}
+            _ => return None,
+        }
+        let key = self.value(key);
+        if matches!(&key, Value::Array(_)) {
+            return None;
+        }
+        let eval_cmp = |v: &Value| {
+            let ord = if ref_on_left { super::compare(v, &key) } else { super::compare(&key, v) };
+            use std::cmp::Ordering::*;
+            match cmp_op {
+                BinOp::Eq => ord == Equal,
+                BinOp::Ne => ord != Equal,
+                BinOp::Lt => ord == Less,
+                BinOp::Gt => ord == Greater,
+                BinOp::Le => ord != Greater,
+                BinOp::Ge => ord != Less,
+                _ => false,
+            }
+        };
+        if eval_cmp(&Value::Empty) {
+            return None;
+        }
+        num.range = self.read_range(&num);
+        cond.range = self.read_range(&cond);
+        if num.range.count() != cond.range.count() {
+            // Independently trimmed ranges can broadcast or pad with #N/A; let the array
+            // evaluator decide that shape rather than pairing different effective vectors here.
+            return None;
+        }
+        if key.is_error() {
+            return Some(Ok(Vec::new()));
+        }
+        let Some(used) = self.host.used_range(cond.sheet) else { return Some(Ok(Vec::new())) };
+        let vertical = cols == 1;
+        let coordinate = |c: CellRef| if vertical { c.row } else { c.col };
+        let at = |c: CellRef, i: u32| if vertical { CellRef::new(i, c.col) } else { CellRef::new(c.row, i) };
+        let start = coordinate(cond.range.start);
+        let end = coordinate(cond.range.end).min(coordinate(used.end));
+        if start > end || !used.intersects(&cond.range) {
+            return Some(Ok(Vec::new()));
+        }
+        let sys = self.host.workbook().date_system;
+        let first_num = coordinate(num.range.start);
+        let read_num = |this: &mut Self, offset| {
+            let c = at(num.range.start, first_num + offset);
+            let n = this.host.cell_value(num.sheet, c).to_number_in(sys).ok()?;
+            n.is_finite().then_some(Value::Number(n))
+        };
+        if *cmp_op == BinOp::Eq && matches!(key, Value::Text(_) | Value::Number(_)) {
+            // Share a stable index across overlapping suffixes. The host accepts a widened
+            // read only if the prefix is cached already or safe to read without new evaluation.
+            let base = coordinate(used.start).min(start);
+            let full = RangeRef::new(at(cond.range.start, base), at(cond.range.start, end));
+            let prefix = (base < start).then(|| RangeRef::new(full.start, at(cond.range.start, start - 1)));
+            if full.count() >= 64 {
+                if !self.spend(full.count()) {
+                    return Some(Err(CellError::Calc));
+                }
+                if let Some(arr) = self.host.range_array_for_index(cond.sheet, full, prefix)
+                    && let Some(positions) = match &key {
+                        Value::Text(t) => arr.text_positions(t),
+                        Value::Number(n) => arr.rounded_number_positions(*n),
+                        _ => None,
+                    }
+                {
+                    let offset = start - base;
+                    let hits = &positions[positions.partition_point(|&p| p < offset)..];
+                    return Some(Ok(hits.iter().filter_map(|&p| read_num(self, p - offset)).collect()));
+                }
+            }
+        }
+        if !self.spend(u64::from(end - start + 1) * 2) {
+            return Some(Err(CellError::Calc));
+        }
+        let mut matched = Vec::new();
+        for i in start..=end {
+            let cv = self.host.cell_value(cond.sheet, at(cond.range.start, i));
+            if !cv.is_error()
+                && eval_cmp(&cv)
+                && let Some(n) = read_num(self, i - start)
+            {
+                matched.push(n);
+            }
+        }
+        Some(Ok(matched))
     }
 }
 
@@ -463,8 +739,8 @@ mod tests {
         fn workbook(&self) -> &Workbook {
             &self.wb
         }
-        fn cell_value(&mut self, _sheet: usize, _c: CellRef) -> Value {
-            Value::Empty
+        fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
+            self.wb.sheet(sheet).map_or(Value::Empty, |s| s.value(c))
         }
         fn now_serial(&self) -> f64 {
             0.0
@@ -472,9 +748,9 @@ mod tests {
         fn random(&mut self) -> f64 {
             0.0
         }
-        fn range_values(&mut self, _sheet: usize, range: RangeRef) -> Vec<Value> {
+        fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
             self.cells_read += range.count() as usize;
-            vec![Value::Empty; range.count() as usize]
+            range.iter().map(|c| self.cell_value(sheet, c)).collect()
         }
     }
 
@@ -502,5 +778,23 @@ mod tests {
         // Single cells are still read.
         let (v, _) = eval("=INDEX({1,2,3;4,5,6;7,8,9},{1,3},2)");
         assert!(matches!(&v, Value::Array(a) if a.data == vec![Value::number(2.0), Value::number(8.0)]), "{v:?}");
+    }
+
+    #[test]
+    fn aggregate_with_skip_errors_trims_bounded_references_past_used_range() {
+        let mut wb = Workbook::default();
+        let sh = wb.sheet_mut(0).unwrap_or_else(|| panic!("sheet"));
+        sh.set_value(CellRef::new(1, 0), Value::from("k"));
+        sh.set_value(CellRef::new(1, 1), Value::Number(10.0));
+        sh.set_value(CellRef::new(2, 0), Value::from("other"));
+        sh.set_value(CellRef::new(2, 1), Value::Number(20.0));
+        sh.set_value(CellRef::new(3, 0), Value::from("k"));
+        sh.set_value(CellRef::new(3, 1), Value::Number(42.0));
+        let mut host = Counting { wb, cells_read: 0 };
+        let mut ev = Evaluator::new(&mut host, 0, CellRef::new(1, 3));
+        let expr = gridcraft_formula::parser::parse("=AGGREGATE(15,6,B3:$B$100000/(A3:$A$100000=A2),1)").unwrap_or_else(|e| panic!("{e}"));
+        let v = ev.value(&expr);
+        assert_eq!(v, Value::Number(42.0));
+        assert_eq!(host.cells_read, 0);
     }
 }
