@@ -82,8 +82,7 @@ struct RowState {
 /// The known dynamic range `pos` lies in, when it isn't the range's anchor: the cell's cached
 /// value gives way to the formula that will fill it (or, for a Python cell, becomes its
 /// result). Charges every scanned range against one work budget, then gives up consulting the
-/// ranges at all: the worst kind of file may then import a few cached spill values, but it
-/// never stalls the whole import.
+/// ranges at all; the final bounded range pass reconciles dynamic spill values read afterwards.
 fn dynamic_range(st: &mut RowState, pos: CellRef) -> Option<RangeRef> {
     if st.dynamic_checks > MAX_DYNAMIC_CHECKS || st.dynamic.is_empty() {
         return None;
@@ -139,9 +138,6 @@ fn record_python_spill(st: &mut RowState, sheet: &mut Sheet, pos: CellRef) {
 }
 
 fn reconcile_dynamic_spill_children(st: &RowState, sheet: &mut Sheet) {
-    if st.dynamic_checks > MAX_DYNAMIC_CHECKS {
-        return;
-    }
     for &range in &st.dynamic {
         let anchor = range.start;
         if sheet.spill_ranges.get(&anchor) != Some(&range)
@@ -212,9 +208,8 @@ const MAX_DYNAMIC_RANGES: usize = 65_536;
 /// dropped: they would cost their storage in every membership lookup that follows.
 const MAX_DYNAMIC_CELLS: u64 = 16_000_000;
 /// Most row-membership checks the sheet's ranges may serve. Beyond it the remaining cells are
-/// imported with their cached values instead of being blanked for a spill that may still come,
-/// so adversarial range counts can't make each cell scan a long list (a real workbook has a
-/// handful of ranges).
+/// initially imported with their cached values, so adversarial range counts can't make each cell
+/// scan a long list (a real workbook has a handful of ranges).
 const MAX_DYNAMIC_CHECKS: u64 = 16_000_000;
 /// Most conditional-format range cells one sheet keeps, over all rules of an element: every
 /// rule copies its element's whole range list, so rules × ranges must stay bounded.
@@ -790,8 +785,8 @@ fn warn_row_state(cx: &mut Ctx<'_>, name: &str, st: &RowState) {
     if st.repeated > 0 {
         // A later cell or row is read again where the earlier one was, as on main, which mostly
         // leaves the last one read; not always: a cell repeating a picture cell's address replaces
-        // the cell's value, but the picture stays and is what is saved, and an empty cell repeating
-        // a value in a Python cell's spill leaves that value.
+        // the cell's value, but the picture stays and is what is saved, and before the membership
+        // budget is exhausted an empty cell repeating a Python spill value leaves that value.
         cx.warn(format!(
             "sheet \"{name}\": {} cell(s), or a row's properties, repeated an address or row already read; the later ones were read again",
             st.repeated
@@ -885,6 +880,9 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
                     || sheet.spill.contains_key(&pos));
         if repeat {
             st.repeated = st.repeated.saturating_add(1);
+            if st.dynamic_checks > MAX_DYNAMIC_CHECKS {
+                sheet.spill.remove(&pos);
+            }
         } else if pos.row != r || rightmost.is_some_and(|m| pos.col <= m) {
             // Out of column order, or naming another row than the one it sits in: placed where
             // its address says, as it always has been, and said.

@@ -91,6 +91,35 @@ fn dynamic_spill_child_before_anchor_is_owned_by_spill() {
 }
 
 #[test]
+fn dynamic_spill_children_remain_owned_after_membership_budget_is_exhausted() {
+    use std::fmt::Write;
+
+    let mut xml = String::from(
+        r#"<sheetData><row r="1"><c r="B1"><v>43</v></c><c r="A1" cm="1"><f t="array" ref="A1:B1">'[Source.xlsx]Sheet1'!A1:B1</f><v>42</v></c></row>"#,
+    );
+    for row in 2..=5700 {
+        write!(
+            xml,
+            r#"<row r="{row}"><c r="A{row}" cm="1"><f t="array" ref="A{row}:B{row}">'[Source.xlsx]Sheet1'!A1:B1</f><v>42</v></c><c r="B{row}"><v>43</v></c></row>"#
+        )
+        .unwrap();
+    }
+    xml.push_str(r#"<row r="2"><c r="B2"/></row></sheetData>"#);
+    let source = super::minimal(&xml, &[], "", "");
+    let (mut wb, _) = read_xlsx(&source).unwrap();
+    let sh = wb.sheet_mut(0).unwrap();
+    for address in ["B1", "B5700"] {
+        assert_eq!(sh.spill.get(&at(address)), Some(&Value::Number(43.0)));
+        assert!(sh.cell(at(address)).is_none());
+    }
+    assert_eq!(sh.value(at("B2")), Value::Empty);
+    sh.clear_spill(range("A1:B1"));
+    sh.clear_spill(range("A5700:B5700"));
+    assert_eq!(sh.value(at("B1")), Value::Empty);
+    assert_eq!(sh.value(at("B5700")), Value::Empty);
+}
+
+#[test]
 fn nonspilling_formulas_preserve_array_evaluation_and_metadata() {
     let mut wb = Workbook::new();
     let data = wb.sheet_mut(0).unwrap();
