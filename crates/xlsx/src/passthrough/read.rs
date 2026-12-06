@@ -53,6 +53,12 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    /// Whether the workbook's model database (`xl/model/item.data`) was dropped by the budget.
+    model_dropped: bool,
+    /// The model database when the reader could not keep it — above
+    /// [`crate::passthrough::MAX_KEPT_PART`], or out of keep budget or part slots — which makes
+    /// saving refuse rather than lose it.
+    dropped_model: Option<DroppedPart>,
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
@@ -71,7 +77,9 @@ impl KeptReader {
             defaults: HashMap::new(),
             overrides: HashMap::new(),
             budget: kept_total(),
-            parts_left: MAX_KEPT_PARTS,
+            parts_left: kept_parts(),
+            model_dropped: false,
+            dropped_model: None,
             pivot_caches: vec![],
         };
         if let Ok(root) = raw_rels(cx, "")
@@ -96,6 +104,14 @@ impl KeptReader {
             None => k.on = false,
         }
         k
+    }
+
+    /// The model database the reader could not keep, if any, with the reason.
+    ///
+    /// Such a part can't be kept, so saving the workbook would lose the model: the writer refuses
+    /// it instead ([`crate::IoError::DroppedPart`]).
+    pub fn dropped_model(&self) -> Option<DroppedPart> {
+        self.dropped_model.clone()
     }
 
     fn content_type(&self, part: &str) -> Option<String> {
@@ -131,7 +147,7 @@ impl KeptReader {
                 return Err("its relationships are nested too deeply".into());
             }
             if parts.len() >= self.parts_left {
-                return Err("it has too many parts".into());
+                return Err(format!("it has too many parts: no slot left for {name} ({} parts)", self.parts_left));
             }
             let content_type = self.content_type(&name).ok_or_else(|| format!("{name} has no content type"))?;
             let data = match cx.pkg.read_limited(&name, MAX_KEPT_PART) {
@@ -141,7 +157,7 @@ impl KeptReader {
             };
             bytes = bytes.saturating_add(data.len());
             if bytes > self.budget {
-                return Err("it is too large".into());
+                return Err(format!("it is too large: {name} needs {bytes} bytes and only {} are left", self.budget));
             }
             let rels = raw_rels(cx, &name)?;
             for r in rels.iter().filter(|r| !r.external) {
@@ -224,6 +240,17 @@ impl KeptReader {
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
+                // The data model is kept on its own, connections or not: a save must not lose it,
+                // and GridCraft refuses to write a package without a model it could not keep. A
+                // dangling relationship names a part the package never held, so nothing was lost
+                // there (`closure` fails it with "is missing") and no drop is recorded.
+                if kind(&r.rel_type) == "powerPivotData" && cx.pkg.has(&r.target) {
+                    self.model_dropped = true;
+                    // Any keep failure counts, not only the per-part size limit: parts kept earlier
+                    // can use up the byte budget or the part slots first, and the save must lose
+                    // nothing either way.
+                    self.dropped_model = Some(DroppedPart { name: r.target.clone(), size: cx.pkg.part_size(&r.target), reason: why });
+                }
             }
         }
         // The Data Model: its tables are loaded through the workbook's connections, so it is kept
@@ -237,6 +264,8 @@ impl KeptReader {
             };
             match kept {
                 Ok(()) => cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here"),
+                // The parts themselves are kept through the workbook roots above; this records why
+                // the Data Model's caches can't be used, so the pivots on it go as plain cells.
                 Err(why) => cx.warn(format!("the workbook's Data Model was dropped: {why}")),
             }
         }
@@ -298,7 +327,7 @@ impl KeptReader {
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
         // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
-        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), &mut p);
+        crate::extlist::keep_workbook(cx, wb_part, wb_xml.child("extLst"), &mut p);
         (!p.is_empty()).then(|| Arc::new(p))
     }
 
@@ -340,7 +369,11 @@ impl KeptReader {
                     no_connections += 1;
                     continue;
                 }
-                KeptSource::DataModel if !model => {
+                // A workbook written without the model part still carries its PivotTable: GridCraft
+                // writes that shape when the caller has no model bytes, and dropping it on the next
+                // save would lose the user's pivot. Only a model the package held and the keep budget
+                // refused makes the cache unusable.
+                KeptSource::DataModel if !model && cx.pkg.has(crate::pivot_model::MODEL_DATA_PART) => {
                     no_model += 1;
                     continue;
                 }

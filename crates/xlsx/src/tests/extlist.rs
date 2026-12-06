@@ -16,6 +16,7 @@ const X14_WB: &str = r#"<ext uri="{79F54976-1DA5-4618-B147-4CDE4B953A38}" xmlns:
 const X15_WB: &str = r#"<ext uri="{140A7094-0E35-4892-8432-C4D2E57EDEB5}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:workbookPr chartTrackingRefBase="1"/></ext>"#;
 const XLWCV: &str = r#"<ext uri="{D14903EA-33C4-47F7-8F05-3474C54BE107}" xmlns:xlwcv="http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion"><xlwcv:version setVersion="1"/></ext>"#;
 const ARCH_ID: &str = r#"<ext uri="{7523E5D3-25F3-A5E0-1632-64F254C22452}" xmlns:mx="http://schemas.microsoft.com/office/mac/excel/2008/main"><mx:ArchID Flags="2"/></ext>"#;
+const DATA_MODEL: &str = r#"<ext uri="{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext>"#;
 const PLV: &str = r#"<ext uri="{64002731-A6B0-56B0-2670-7721B7C09600}" xmlns:mx="http://schemas.microsoft.com/office/mac/excel/2008/main"><mx:PLV Mode="1" OnePage="0" WScale="0"/></ext>"#;
 
 /// A workbook whose `<extLst>` holds the kept extensions, interleaved with ones that point at
@@ -58,8 +59,10 @@ fn ext_lst(xml: &str) -> &str {
 fn self_contained_extensions_survive_saves_in_source_order() {
     let (wb, report) = read_xlsx(&package()).unwrap();
     let w = report.warnings.iter().find(|w| w.starts_with("the workbook:")).unwrap_or_else(|| panic!("{:?}", report.warnings));
+    // The data model's extension names no other part GridCraft rewrites: it is kept verbatim, so
+    // only the Google Sheets custom data (whose `r:id` is renumbered) is reported as dropped.
     assert!(
-        w.contains("2 Excel extensions") && w.contains("{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}") && w.contains("GOOGLESHEETSCUSTOMDATAVERSION2"),
+        w.contains("1 Excel extension") && w.contains("GOOGLESHEETSCUSTOMDATAVERSION2") && !w.contains("{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}"),
         "{w}"
     );
     let s = report.warnings.iter().find(|w| w.starts_with("sheet \"A\":")).unwrap_or_else(|| panic!("{:?}", report.warnings));
@@ -70,7 +73,7 @@ fn self_contained_extensions_survive_saves_in_source_order() {
     assert!(!report.warnings.iter().any(|w| w.contains("Excel extension")), "{:?}", report.warnings);
     for saved in [first, write_xlsx(&again).unwrap()] {
         let book = part(&saved, "xl/workbook.xml");
-        assert_eq!(ext_lst(&book), format!("<extLst>{X14_WB}{X15_WB}{CALC}{XLWCV}{ARCH_ID}</extLst>"));
+        assert_eq!(ext_lst(&book), format!("<extLst>{X14_WB}{DATA_MODEL}{X15_WB}{CALC}{XLWCV}{ARCH_ID}</extLst>"));
         assert!(book.ends_with("</extLst></workbook>"), "{book}");
         let sheet = part(&saved, "xl/worksheets/sheet1.xml");
         let list = ext_lst(&sheet);
