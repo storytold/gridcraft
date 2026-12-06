@@ -4,11 +4,19 @@
 use gridcraft_formula::Expr;
 use gridcraft_model::Formula;
 
+struct Xlsx;
+
+impl gridcraft_formula::printer::Dialect for Xlsx {
+    fn scalar_text_limit(&self) -> Option<std::num::NonZeroUsize> {
+        std::num::NonZeroUsize::new(255)
+    }
+}
+
 /// Formula text for a file.
 pub fn to_file(f: &Formula) -> String {
     match f.expr_arc() {
         // Most formulas have nothing the file spells differently: print them without copying.
-        Some(e) if !needs_file_spelling(&e) => gridcraft_formula::print(&e),
+        Some(e) if !needs_file_spelling(&e) => gridcraft_formula::printer::print_with(&e, &Xlsx),
         Some(e) => expr_to_file(Expr::clone(&e)),
         None => f.text.clone(),
     }
@@ -47,6 +55,7 @@ fn prefix_params(e: Expr, scope: &[String]) -> Expr {
         Expr::Name(n) if scope.iter().any(|s| s.eq_ignore_ascii_case(&n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
         Expr::Unary(op, x) => Expr::Unary(op, sub(x, scope)),
         Expr::Paren(x) => Expr::Paren(sub(x, scope)),
+        Expr::Binary(op, a, b) if !matches!(*a, Expr::Binary(..)) => Expr::Binary(op, sub(a, scope), sub(b, scope)),
         Expr::Binary(op, a, b) => {
             // A long chain such as A1+A2+… nests on its left: follow it in a loop, not one
             // level of recursion per operand.
@@ -133,7 +142,7 @@ fn expr_to_file(e: Expr) -> String {
         }
         other => other,
     });
-    gridcraft_formula::print(&e)
+    gridcraft_formula::printer::print_with(&e, &Xlsx)
 }
 
 /// The operands whose parentheses the reader adds back to `_xlfn.SINGLE(x)` (see the formula
@@ -270,6 +279,15 @@ pub(crate) fn test_known_function(n: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xlsx_long_text_is_written_as_short_quoted_literals() {
+        let first = "a".repeat(254);
+        let rest = "😀\"last";
+        let input = format!("LEN(\"{first}{}\")", rest.replace('"', "\"\""));
+        let expected = format!("LEN((\"{first}\"&\"😀\"\"last\"))");
+        assert_eq!(to_file(&Formula::new(&input)), expected);
+        assert_eq!(text_to_file(&input), expected);
+    }
     use super::*;
 
     /// Formulas without a file spelling skip the rewrite; the text must be what it would give.
@@ -332,6 +350,18 @@ mod tests {
             }
         }
         assert!(checked > gridcraft_functions::all().len() * 10, "only {checked} formulas parsed");
+    }
+
+    /// NETWORKDAYS.INTL and WORKDAY.INTL are in the file format's own function list: saved without
+    /// `_xlfn.` (LibreOffice gives #NAME? for the prefixed spelling), and the prefixed spelling of a
+    /// file written by an older version still reads (#3517, #2775).
+    #[test]
+    fn intl_day_functions_are_saved_without_the_prefix() {
+        let f = Formula::new("NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),1)+WORKDAY.INTL(DATE(2026,1,5),3,1)");
+        assert_eq!(to_file(&f), "NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),1)+WORKDAY.INTL(DATE(2026,1,5),3,1)");
+        assert_eq!(text_to_file("=WORKDAY.INTL(A1,3,1)"), "WORKDAY.INTL(A1,3,1)");
+        assert_eq!(from_file("_xlfn.NETWORKDAYS.INTL(A1,B1,1)+_xlfn.WORKDAY.INTL(A1,3,1)"), "NETWORKDAYS.INTL(A1,B1,1)+WORKDAY.INTL(A1,3,1)");
+        assert_eq!(from_file("NETWORKDAYS.INTL(A1,B1,1)"), "NETWORKDAYS.INTL(A1,B1,1)");
     }
 
     #[test]

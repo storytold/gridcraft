@@ -2,13 +2,13 @@
 //! which files keep as `cx:chartSpace` "chartex" parts (`xl/charts/chartExN.xml`) rather than
 //! DrawingML chart parts.
 
-use std::fmt::Write as _;
+use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
 use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Workbook};
 
-use crate::drawing::{dml_color, srgb};
+use crate::drawing::srgb;
 use crate::xml::{El, esc, esc_attr};
 
 pub const CT_CHARTEX: &str = "application/vnd.ms-office.chartex+xml";
@@ -20,7 +20,17 @@ pub const REL_COLORS: &str = "http://schemas.microsoft.com/office/2011/relations
 
 /// Kinds written as chartex parts.
 pub fn is_chartex(k: ChartKind) -> bool {
-    matches!(k, ChartKind::Histogram | ChartKind::BoxWhisker | ChartKind::Waterfall | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst)
+    use craft_drawingml::chart::ChartType;
+    match k {
+        ChartKind::Histogram => ChartType::Histogram.is_chartex(),
+        ChartKind::Pareto => ChartType::Pareto.is_chartex(),
+        ChartKind::BoxWhisker => ChartType::BoxWhisker.is_chartex(),
+        ChartKind::Waterfall => ChartType::Waterfall.is_chartex(),
+        ChartKind::Funnel => ChartType::Funnel.is_chartex(),
+        ChartKind::Treemap => ChartType::Treemap.is_chartex(),
+        ChartKind::Sunburst => ChartType::Sunburst.is_chartex(),
+        _ => false,
+    }
 }
 
 /// The `mc:Choice` requirement for a kind's drawing frame: (prefix, namespace). Funnel charts
@@ -34,24 +44,12 @@ pub fn requires(k: ChartKind) -> (&'static str, &'static str) {
 
 // ---------------------------------------------------------------- reading
 
-fn kind_of(layout: &str) -> Option<ChartKind> {
-    Some(match layout {
-        "clusteredColumn" | "paretoLine" => ChartKind::Histogram,
-        "boxWhisker" => ChartKind::BoxWhisker,
-        "waterfall" => ChartKind::Waterfall,
-        "funnel" => ChartKind::Funnel,
-        "treemap" => ChartKind::Treemap,
-        "sunburst" => ChartKind::Sunburst,
-        _ => return None,
-    })
-}
-
-fn formula(dim: &El) -> Option<String> {
+fn chartex_formula(dim: &El) -> Option<String> {
     let f = dim.child("f")?;
     Some(crate::fmla::from_file(&crate::chart::chart_ref_from_file(&f.text)))
 }
 
-fn text(tx: &El) -> Option<String> {
+fn chartex_text(tx: &El) -> Option<String> {
     if let Some(d) = tx.child("txData") {
         if let Some(f) = d.child("f") {
             return Some(crate::chart::chart_ref_from_file(&f.text));
@@ -64,83 +62,146 @@ fn text(tx: &El) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-pub fn read_chartex(root: &El) -> Option<Chart> {
-    let chart = root.child("chart")?;
-    let plot = chart.child("plotArea")?;
-    let region = plot.child("plotAreaRegion")?;
-    // Data by id: (categories, values).
-    let data: Vec<(String, Option<String>, Option<String>)> = root
-        .child("chartData")
-        .map(|cd| {
-            cd.kids("data")
-                .map(|d| {
-                    let id = d.attr("id").unwrap_or("").to_string();
-                    let cat = d.kids("strDim").chain(d.kids("numDim")).find(|x| matches!(x.attr("type"), Some("cat" | "x"))).and_then(formula);
-                    let val = d.kids("numDim").find(|x| matches!(x.attr("type"), Some("val" | "size" | "y"))).and_then(formula);
-                    (id, cat, val)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut kind = None;
-    let mut series = vec![];
-    let mut data_labels = false;
-    for s in region.kids("series") {
-        let layout = s.attr("layoutId").unwrap_or("");
-        // A Pareto line belongs to its histogram.
-        if layout == "paretoLine" {
-            continue;
-        }
-        let k = kind_of(layout)?;
-        kind.get_or_insert(k);
-        let id = s.child_val("dataId").unwrap_or("");
-        let (cat, val) = data.iter().find(|(i, _, _)| i == id).map(|(_, c, v)| (c.clone(), v.clone())).unwrap_or_default();
-        data_labels |= s.path(&["dataLabels", "visibility"]).is_some_and(|v| v.flag("value", false));
-        series.push(Series {
-            quartiles: match s.path(&["layoutPr", "statistics"]).and_then(|el| el.attr("quartileMethod")) {
-                Some("inclusive") => QuartileMethod::Inclusive,
-                _ => QuartileMethod::Exclusive,
-            },
-            name: s.child("tx").and_then(text),
-            categories: cat,
-            values: val.unwrap_or_default(),
-            // The default colour (the series' theme accent, which the writer spells out) isn't kept.
-            color: s
-                .path(&["spPr", "solidFill"])
-                .and_then(dml_color)
-                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (series.len() % 6) as u8, 0)),
-            ..Default::default()
-        });
-    }
-    let legend = match chart.child("legend") {
-        None => LegendPos::None,
-        Some(l) => match l.attr("pos").unwrap_or("r") {
-            "b" => LegendPos::Bottom,
-            "t" => LegendPos::Top,
-            "l" => LegendPos::Left,
-            _ => LegendPos::Right,
-        },
+pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&El>) -> Option<Chart> {
+    use craft_drawingml::chart::ChartType;
+    let kind = match dc.kind {
+        ChartType::Histogram => ChartKind::Histogram,
+        ChartType::Pareto => ChartKind::Pareto,
+        ChartType::BoxWhisker => ChartKind::BoxWhisker,
+        ChartType::Waterfall => ChartKind::Waterfall,
+        ChartType::Funnel => ChartKind::Funnel,
+        ChartType::Treemap => ChartKind::Treemap,
+        ChartType::Sunburst => ChartKind::Sunburst,
+        _ => return None,
     };
-    let axis_title = |id: &str| plot.kids("axis").find(|a| a.attr("id") == Some(id)).and_then(|a| a.path(&["title", "tx"])).and_then(text);
+    let default_quartiles = if dc.inclusive_quartiles { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive };
+    let mut data = HashMap::new();
+    if let Some(chart_data) = root.and_then(|r| r.child("chartData")) {
+        for d in chart_data.kids("data") {
+            // Match the previous first-definition lookup even if an input repeats an ID.
+            data.entry(d.attr("id").unwrap_or("")).or_insert_with(|| {
+                let cat = d.kids("strDim").chain(d.kids("numDim")).find(|x| matches!(x.attr("type"), Some("cat" | "x"))).and_then(chartex_formula);
+                let val = d.kids("numDim").find(|x| matches!(x.attr("type"), Some("val" | "size" | "y"))).and_then(chartex_formula);
+                (cat, val)
+            });
+        }
+    }
+    // Match craft-drawingml's boolean rule: only true literals hide a series. An explicit
+    // hidden="0" is visible and must stay paired with its parsed series by index.
+    let hidden_true = |e: &El| matches!(e.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"));
+    let series_els: Vec<&El> = root
+        .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
+        .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine") && !hidden_true(s)).collect())
+        .unwrap_or_default();
+    let mut series: Vec<Series> = dc
+        .series
+        .into_iter()
+        .enumerate()
+        .map(|(idx, s)| {
+            let sel = series_els.get(idx).copied();
+            let (cat, val) = sel.and_then(|el| el.child_val("dataId")).and_then(|id| data.get(id)).cloned().unwrap_or_default();
+            let color = s
+                .fill
+                .as_ref()
+                .and_then(|f| match f {
+                    craft_drawingml::style::Fill::Solid { color } => crate::chart::map_dml_color(color),
+                    _ => None,
+                })
+                .or_else(|| sel.and_then(|el| el.path(&["spPr", "solidFill"])).and_then(crate::drawing::dml_color))
+                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
+            let quartiles = sel
+                .and_then(|el| el.path(&["layoutPr", "statistics"]))
+                .and_then(|st| st.attr("quartileMethod"))
+                .map(|m| if m == "inclusive" { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive })
+                .unwrap_or(default_quartiles);
+            let name = sel
+                .and_then(|el| el.child("tx"))
+                .and_then(chartex_text)
+                .or_else(|| s.refs.name.as_deref().map(crate::chart::chart_ref_from_file))
+                .or_else(|| (!s.name.is_empty()).then_some(s.name));
+            let categories = cat.or_else(|| s.refs.categories.as_deref().map(|f| crate::fmla::from_file(&crate::chart::chart_ref_from_file(f))));
+            let values =
+                val.or_else(|| s.refs.values.as_deref().map(|f| crate::fmla::from_file(&crate::chart::chart_ref_from_file(f)))).unwrap_or_default();
+            Series { quartiles, name, categories, values, color, ..Default::default() }
+        })
+        .collect();
+    // Excel hides every Pareto column after the first, and craft's chartex parser drops
+    // hidden series. Keep them so the extra value columns survive an xlsx round trip.
+    if kind == ChartKind::Pareto
+        && let Some(region) = root.and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
+    {
+        for sel in region.kids("series").filter(|s| hidden_true(s) && s.attr("layoutId") != Some("paretoLine")) {
+            let (cat, val) = sel.child_val("dataId").and_then(|id| data.get(id)).cloned().unwrap_or_default();
+            let idx = series.len();
+            let quartiles = sel
+                .path(&["layoutPr", "statistics"])
+                .and_then(|st| st.attr("quartileMethod"))
+                .map(|m| if m == "inclusive" { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive })
+                .unwrap_or(default_quartiles);
+            let color = sel
+                .path(&["spPr", "solidFill"])
+                .and_then(crate::drawing::dml_color)
+                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
+            series.push(Series {
+                quartiles,
+                name: sel.child("tx").and_then(chartex_text),
+                categories: cat,
+                values: val.unwrap_or_default(),
+                color,
+                ..Default::default()
+            });
+        }
+    }
+    let legend = match dc.legend.as_deref() {
+        None => LegendPos::None,
+        Some("b") => LegendPos::Bottom,
+        Some("t") => LegendPos::Top,
+        Some("l") => LegendPos::Left,
+        Some(_) => LegendPos::Right,
+    };
+    let axis_title = |is_val: bool| -> Option<String> {
+        let pa = root?.path(&["chart", "plotArea"])?;
+        let ax = pa.kids("axis").find(|a| if is_val { a.child("valScaling").is_some() } else { a.child("catScaling").is_some() })?;
+        let title = ax.child("title")?;
+        if let Some(v) = title.path(&["tx", "txData", "v"]).map(|v| v.text.trim()).filter(|t| !t.is_empty()) {
+            return Some(v.to_string());
+        }
+        let rich = title.path(&["tx", "rich"])?;
+        let text: String = rich
+            .kids("p")
+            .map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (!text.trim().is_empty()).then_some(text)
+    };
     Some(Chart {
         id: 0,
-        kind: kind?,
+        kind,
         anchor: Default::default(),
-        title: chart.path(&["title", "tx"]).and_then(text),
+        title: dc.title,
         series,
         legend,
-        data_labels,
+        data_labels: dc.data_labels,
         data_table: None,
-        gridlines: plot.kids("axis").any(|a| a.child("majorGridlines").is_some()),
+        gridlines: dc.gridlines,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
-        x_title: axis_title("0"),
-        y_title: axis_title("1"),
+        x_title: dc.axis_titles.0.or_else(|| axis_title(false)),
+        y_title: dc.axis_titles.1.or_else(|| axis_title(true)),
         source: None,
         by_rows: false,
         pivot: None,
     })
+}
+
+pub fn read_chartex(root: &El) -> Option<Chart> {
+    let mut craft = crate::chart::to_craft_el(root);
+    if craft.child(craft_xml::Local("chartData")).is_none() {
+        craft.push(craft_xml::El::new("chartData").with_child(craft_xml::El::new("data").with_attr("id", "0")));
+    }
+    let dc = craft_drawingml::chart::chartex::chartex_from(&craft)?;
+    from_dml_chartex(dc, Some(root))
 }
 
 // ---------------------------------------------------------------- writing
@@ -174,8 +235,7 @@ fn tx_xml(t: &str, wb: &Workbook, si: usize, names: &mut Vec<String>) -> String 
         let v = crate::chart::ref_values(wb, si, t).and_then(|v| v.into_iter().next()).map(|v| v.display()).unwrap_or_default();
         format!("<cx:tx><cx:txData>{}<cx:v>{}</cx:v></cx:txData></cx:tx>", f_xml(wb, si, t, names), esc(&v))
     } else {
-        let lit = t.trim().strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(t);
-        format!("<cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>", esc(lit))
+        format!("<cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>", esc(&crate::chart::literal_text(t)))
     }
 }
 
@@ -283,8 +343,15 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         ChartKind::Sunburst => "sunburst",
         _ => "clusteredColumn",
     };
+    let pareto = ch.kind == ChartKind::Pareto;
+    // Excel stores one clusteredColumn series per value column and a paretoLine for each,
+    // hiding every column after the first. Opening a Pareto made from two value columns in
+    // Excel 365 and saving it keeps that shape (observed 2026-10-18); the hidden series are
+    // part of Excel's own file, so they stay here too.
     for (i, ser) in ch.series.iter().enumerate() {
-        let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\">", ch.id);
+        // Excel shows the first Pareto series and hides the rest.
+        let hidden = if pareto && i > 0 { " hidden=\"1\"" } else { "" };
+        let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\"{hidden}>", ch.id);
         if let Some(n) = &ser.name {
             s.push_str(&tx_xml(n, wb, si, names));
         }
@@ -325,13 +392,32 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
                 );
             }
             ChartKind::Treemap => s.push_str("<cx:layoutPr><cx:parentLabelLayout val=\"overlapping\"/></cx:layoutPr>"),
+            ChartKind::Pareto => {
+                if ser.categories.is_some() {
+                    s.push_str("<cx:layoutPr><cx:aggregation/></cx:layoutPr>");
+                } else {
+                    s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>");
+                }
+            }
             _ => {}
         }
+        if pareto {
+            s.push_str("<cx:axisId val=\"1\"/>");
+        }
         s.push_str("</cx:series>");
+        if pareto {
+            let _ = write!(
+                s,
+                "<cx:series layoutId=\"paretoLine\" ownerIdx=\"{}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{:04X}}}\"><cx:axisId val=\"2\"/></cx:series>",
+                i * 2,
+                ch.id,
+                0x8000 + i
+            );
+        }
     }
     s.push_str("</cx:plotAreaRegion>");
     let gap = match ch.kind {
-        ChartKind::Histogram => Some("0"),
+        ChartKind::Histogram | ChartKind::Pareto => Some("0"),
         ChartKind::BoxWhisker => Some("1"),
         ChartKind::Waterfall => Some("0.5"),
         ChartKind::Funnel => Some("0.06"),
@@ -357,6 +443,9 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
                 }
             );
         }
+    }
+    if pareto {
+        s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
