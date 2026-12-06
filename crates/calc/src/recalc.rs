@@ -398,11 +398,35 @@ impl Calc {
         // Spills are laid out again from the formulas where they are now (a structural edit moves
         // or deletes the formulas, not the values they spilled).
         for i in 0..wb.sheets.len() {
+            let external_anchors: Vec<CellRef> = wb
+                .sheet(i)
+                .map(|saved| {
+                    saved
+                        .spill_ranges
+                        .keys()
+                        .copied()
+                        .filter(|anchor| {
+                            saved
+                                .cell(*anchor)
+                                .and_then(|cell| cell.formula.as_ref())
+                                .is_some_and(|formula| formula_has_external_reference(wb, i, formula))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             if wb.sheet(i).is_some_and(|s| !s.spill_ranges.is_empty() || !s.spill.is_empty())
                 && let Some(sh) = wb.sheet_mut(i)
             {
-                sh.spill.clear();
-                sh.spill_ranges.clear();
+                let local_ranges: Vec<RangeRef> = sh
+                    .spill_ranges
+                    .iter()
+                    .filter(|(anchor, _)| !external_anchors.contains(anchor))
+                    .map(|(_, range)| *range)
+                    .collect();
+                for range in local_ranges {
+                    sh.clear_spill(range);
+                }
+                sh.spill_ranges.retain(|anchor, _| external_anchors.contains(anchor));
             }
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();

@@ -1,4 +1,4 @@
-use gridcraft_core::{CellError, CellRef, Value};
+use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{Cell, Formula, Workbook};
 
 use crate::Calc;
@@ -130,6 +130,26 @@ fn external_workbook_reference_through_scoped_defined_name_keeps_cached_value() 
 
     assert_eq!(t.get("A1"), Value::Number(42.0));
     assert_eq!(t.num("B1"), 43.0);
+}
+
+#[test]
+fn external_workbook_dynamic_spill_is_preserved_on_full_recalculation() {
+    let mut t = T::new();
+    let anchor = c("A1");
+    let range = RangeRef::parse("A1:B2").unwrap();
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.spill_ranges.insert(anchor, range);
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    let sh = t.wb.sheet(0).unwrap();
+    assert_eq!(sh.spill_ranges.get(&anchor), Some(&range));
+    assert_eq!(sh.spill.get(&c("B1")), Some(&Value::Number(43.0)));
 }
 
 #[test]
