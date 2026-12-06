@@ -21,6 +21,7 @@ fn note(author: &str, text: &str) -> Comment {
         author: author.into(),
         text: text.into(),
         replies: vec![],
+        other_threads: vec![],
         threaded: false,
         resolved: false,
         visible: false,
