@@ -152,7 +152,7 @@ impl ExternalReferenceTraversal<'_> {
             return false;
         }
         let Some(definition) = self.wb.name(bare, scope_sheet) else {
-            self.name_signature.push((None, scope_sheet, gridcraft_formula::fold_name(bare), None));
+            self.name_signature.push((None, scope_sheet, bare.to_ascii_lowercase(), None));
             return false;
         };
         let scope = definition.scope;
@@ -162,7 +162,7 @@ impl ExternalReferenceTraversal<'_> {
         bindings.dedup();
         let key = (scope, resolution_sheet, definition.name.to_ascii_lowercase(), bindings.clone(), capture);
         if self.seen.insert(key) {
-            self.name_signature.push((scope, resolution_sheet, gridcraft_formula::fold_name(bare), Some(definition.formula.clone())));
+            self.name_signature.push((scope, resolution_sheet, definition.name.to_ascii_lowercase(), Some(definition.formula.clone())));
             self.pending.push((resolution_sheet, definition.formula.clone(), bindings, capture));
         }
         false
@@ -509,13 +509,10 @@ impl Calc {
 
     /// Updates saved identities after an unchanged defined name is renamed.
     pub fn rename_spill_name(&mut self, before: &Workbook, after: &Workbook, old: &str, scope: Option<usize>, new: &str) {
-        let old_folded = gridcraft_formula::fold_name(old);
-        let new_folded = gridcraft_formula::fold_name(new);
-        if before.names.iter().any(|name| gridcraft_formula::same_name(&name.name, new)) {
-            return;
-        }
-        let Some(definition) = before.names.iter().find(|name| name.scope == scope && gridcraft_formula::same_name(&name.name, old)) else { return };
-        if !after.names.iter().any(|name| name.scope == scope && gridcraft_formula::same_name(&name.name, new) && name.formula == definition.formula)
+        let old_folded = old.to_ascii_lowercase();
+        let new_folded = new.to_ascii_lowercase();
+        let Some(definition) = before.names.iter().find(|name| name.scope == scope && name.name.eq_ignore_ascii_case(old)) else { return };
+        if !after.names.iter().any(|name| name.scope == scope && name.name.eq_ignore_ascii_case(new) && name.formula == definition.formula)
         {
             return;
         }
@@ -543,7 +540,17 @@ impl Calc {
                 .and_then(|cell| cell.formula.as_ref())
                 .and_then(|formula| external_spill_identity(after, sheet, formula))
             {
-                *identity = new_identity;
+                let mut expected = identity.name_signature.clone();
+                for (entry_scope, _, name, body) in &mut expected {
+                    if *entry_scope == scope && *name == old_folded && body.is_some() {
+                        *name = new_folded.clone();
+                    }
+                }
+                expected.sort();
+                expected.dedup();
+                if expected == new_identity.name_signature {
+                    *identity = new_identity;
+                }
             }
         }
     }
