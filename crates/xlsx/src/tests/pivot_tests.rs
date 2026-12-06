@@ -1040,3 +1040,17 @@ fn count_without_the_gridcraft_extension_reads_as_count() {
     assert_eq!(func(&marked("")), PivotFunc::Sum);
     assert_eq!(func(&marked(" subtotal=\"max\"")), PivotFunc::Max);
 }
+
+/// #5139: an automatically grouped date field keeps only `<fieldGroup par="…"/>`; its Years and
+/// Months levels are separate cache fields that point back to it. The date field reads as the
+/// plain dates level, without a "grouping is not supported" warning.
+#[test]
+fn automatically_grouped_date_field_reads_without_a_warning() {
+    let cache = r#"<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="worksheet"><worksheetSource ref="A1:B5"/></cacheSource><cacheFields count="4"><cacheField name="D" numFmtId="14"><sharedItems containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0" minDate="2024-01-05T00:00:00" maxDate="2025-03-02T00:00:00" count="2"><d v="2024-01-05T00:00:00"/><d v="2025-03-02T00:00:00"/></sharedItems><fieldGroup par="3"/></cacheField><cacheField name="V" numFmtId="0"><sharedItems containsSemiMixedTypes="0" containsString="0" containsNumber="1" containsInteger="1" minValue="1" maxValue="9"/></cacheField><cacheField name="Months (D)" numFmtId="0" databaseField="0"><fieldGroup base="0"><rangePr groupBy="months" startDate="2024-01-05T00:00:00" endDate="2025-03-02T00:00:00"/><groupItems count="14"><s v="&lt;1/5/2024"/><s v="Jan"/><s v="Feb"/><s v="Mar"/><s v="Apr"/><s v="May"/><s v="Jun"/><s v="Jul"/><s v="Aug"/><s v="Sep"/><s v="Oct"/><s v="Nov"/><s v="Dec"/><s v="&gt;3/2/2025"/></groupItems></fieldGroup></cacheField><cacheField name="Years (D)" numFmtId="0" databaseField="0"><fieldGroup base="0"><rangePr groupBy="years" startDate="2024-01-05T00:00:00" endDate="2025-03-02T00:00:00"/><groupItems count="4"><s v="&lt;1/5/2024"/><s v="2024"/><s v="2025"/><s v="&gt;3/2/2025"/></groupItems></fieldGroup></cacheField></cacheFields></pivotCacheDefinition>"#;
+    let table = r#"<pivotTableDefinition name="ByYear" cacheId="1"><location ref="$D$3:$E$6" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="4"><pivotField axis="axisRow" numFmtId="14" showAll="0"><items count="3"><item x="0"/><item x="1"/><item t="default"/></items></pivotField><pivotField dataField="1" showAll="0"/><pivotField axis="axisRow" showAll="0"><items count="15"><item sd="0" x="0"/><item sd="0" x="1"/><item sd="0" x="3"/><item t="default"/></items></pivotField><pivotField axis="axisRow" showAll="0"><items count="5"><item sd="0" x="0"/><item sd="0" x="1"/><item sd="0" x="2"/><item t="default"/></items></pivotField></pivotFields><rowFields count="3"><field x="3"/><field x="2"/><field x="0"/></rowFields><dataFields count="1"><dataField name="Sum of V" fld="1" baseField="0" baseItem="0"/></dataFields></pivotTableDefinition>"#;
+    let (wb, report) = read_xlsx(&with_pivot(table, Some(cache))).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.contains("grouping")), "{:?}", report.warnings);
+    let pt = &wb.sheet(0).unwrap().pivots[0];
+    let levels: Vec<(&str, PivotDateGroup)> = pt.rows.iter().map(|f| (f.source_col.as_str(), f.date_group)).collect();
+    assert_eq!(levels, [("D", PivotDateGroup::Years), ("D", PivotDateGroup::Months), ("D", PivotDateGroup::None)]);
+}
