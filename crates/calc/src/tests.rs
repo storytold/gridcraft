@@ -182,6 +182,27 @@ fn let_local_name_does_not_hide_external_workbook_name() {
 }
 
 #[test]
+fn replacing_external_formula_clears_old_saved_spill() {
+    let mut t = T::new();
+    let anchor = c("A1");
+    let range = RangeRef::parse("A1:B2").unwrap();
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(anchor, Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(Formula::new("='[Source.xlsx]Sheet1'!A1:A4"))), ..Cell::default() });
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.spill_ranges.insert(anchor, range);
+    sh.spill.insert(c("B1"), Value::Number(43.0));
+    t.calc.rebuild(&t.wb);
+
+    t.set("A1", "=IFERROR('[Other.xlsx]Sheet1'!A1,7)");
+
+    let sh = t.wb.sheet(0).unwrap();
+    assert!(!sh.spill_ranges.contains_key(&anchor));
+    assert!(!sh.spill.contains_key(&c("B1")));
+}
+
+#[test]
 fn arrays_that_spill_as_before_do_not_requeue_their_dependents() {
     // Two arrays that each read the other's spill area, and a formula reading both spills.
     let mut t = T::new();

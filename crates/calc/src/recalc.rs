@@ -165,6 +165,8 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    /// Formula text for external-reference spill anchors observed at the last graph rebuild.
+    external_spills: HashMap<Key, String>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -273,6 +275,7 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
+            external_spills: HashMap::default(),
         }
     }
 }
@@ -356,12 +359,19 @@ impl Calc {
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
         self.graph = Graph::default();
+        self.external_spills.clear();
         let mut circ = Vec::new();
         self.spill_errors.clear();
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
                 if cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
+                }
+                if let Some(formula) = cell.formula.as_ref()
+                    && sheet.spill_ranges.contains_key(&c)
+                    && formula_has_external_reference(wb, si, formula)
+                {
+                    self.external_spills.insert((si, c), formula.text.clone());
                 }
                 if let Some(f) = &cell.formula
                     && let Some((areas, dynamic)) = formula_precedents(wb, si, f)
@@ -518,8 +528,24 @@ impl Calc {
                     .and_then(|cell| cell.formula.as_ref())
                     .is_some_and(|formula| formula_has_external_reference(wb, k.0, formula)) =>
                 {
+                    let formula_text = wb
+                        .sheet(k.0)
+                        .and_then(|sh| sh.cell(k.1))
+                        .and_then(|cell| cell.formula.as_ref())
+                        .map(|formula| formula.text.as_str());
+                    let unchanged = formula_text.is_some_and(|text| self.external_spills.get(&k).is_some_and(|old| old == text));
+                    if !unchanged
+                        && let Some(sh) = wb.sheet_mut(k.0)
+                        && let Some(range) = sh.spill_ranges.remove(&k.1)
+                    {
+                        sh.clear_spill(range);
+                        cleared.push((k.0, range));
+                    }
                     self.graph.remove(k);
                     self.spill_errors.remove(&k);
+                    if !unchanged {
+                        self.external_spills.remove(&k);
+                    }
                 }
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
