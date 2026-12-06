@@ -548,18 +548,34 @@ fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value
     Ok(columns)
 }
 
+/// A report item's first line and how many lines it takes.
+type Block = (usize, usize);
+/// A label cell's value as a map key.
+type LabelKey = (u8, String);
+
 /// Where the report as last laid out on its sheet shows each row item among its siblings, keyed
 /// by item path. `lines` are the report's lines with the items in any order: the lines an item
 /// takes, and where its children start in them, don't depend on that order, so the sheet is read
 /// group by group, each label cell matched to the sibling it shows. A group the sheet doesn't
-/// show whole, and everything below it, is left out; so is a report with another number of lines.
-fn shown_ranks(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, lines: &[Line], label_col: &dyn Fn(usize) -> usize) -> HashMap<Vec<u32>, u32> {
+/// show whole or whose items don't each show a label of their own, and everything below it, is
+/// left out; so is a report that isn't as tall as `before` rows (report filters and headers) and
+/// the lines.
+fn shown_ranks(
+    wb: &Workbook,
+    pt: &PivotTable,
+    pivot_sheet: usize,
+    before: usize,
+    lines: &[Line],
+    label_col: &dyn Fn(usize) -> usize,
+) -> HashMap<Vec<u32>, u32> {
     let mut ranks = HashMap::new();
     let Some((r, sh)) = pt.last_range.zip(wb.sheet(pivot_sheet)) else { return ranks };
-    // The lines end the report: report filters and headers come before them.
-    let Some(base) = (u64::from(r.end.row) + 1).checked_sub(lines.len() as u64).filter(|b| *b >= u64::from(r.start.row)) else { return ranks };
+    if u64::from(r.height()) != (before + lines.len()) as u64 {
+        return ranks;
+    }
+    let base = u64::from(r.start.row) + before as u64;
     // Each item's first line and line count, and each group's items.
-    let mut blocks: HashMap<&[u32], (usize, usize)> = HashMap::new();
+    let mut blocks: HashMap<&[u32], Block> = HashMap::new();
     let mut groups: HashMap<&[u32], Vec<&[u32]>> = HashMap::new();
     for (i, line) in lines.iter().enumerate() {
         for d in 1..=line.path.len() {
@@ -574,18 +590,32 @@ fn shown_ranks(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, lines: &[Line
         }
     }
     let label = |line: usize, depth: usize| lines.get(line)?.labels.iter().find(|l| l.0 == label_col(depth)).map(|l| &l.1);
+    // A label cell's value as a map key: numbers by their bits, texts as they are.
+    let key = |v: &Value| match v {
+        Value::Number(n) => (0u8, n.to_bits().to_string()),
+        Value::Text(t) => (1, t.to_string()),
+        other => (2, format!("{other:?}")),
+    };
     // (group, how far its lines on the sheet are from where `lines` has them)
     let mut todo: Vec<(&[u32], i64)> = vec![(&[], 0)];
     while let Some((parent, shift)) = todo.pop() {
-        let Some(mut left) = groups.get(parent).cloned() else { continue };
+        let Some(group) = groups.get(parent) else { continue };
         let depth = parent.len();
-        let Some(first) = left.iter().filter_map(|p| blocks.get(p)).map(|b| b.0).min() else { continue };
+        // The group's items by the label each shows; two with one label can't be told apart.
+        let mut left: HashMap<LabelKey, (&[u32], Block)> = HashMap::new();
+        for path in group {
+            if let Some(block) = blocks.get(path)
+                && let Some(v) = label(block.0, depth)
+            {
+                left.insert(key(v), (path, *block));
+            }
+        }
+        let Some(first) = left.values().map(|(_, b)| b.0).min().filter(|_| left.len() == group.len()) else { continue };
         let mut at = first as i64 + shift;
         let mut found: Vec<(&[u32], i64)> = Vec::new();
         while !left.is_empty() {
             let cell = u32::try_from(base as i64 + at).ok().and_then(|row| sh.value_ref(CellRef::new(row, r.start.col + label_col(depth) as u32)));
-            let hit = left.iter().position(|p| blocks.get(p).is_some_and(|b| cell.is_some() && label(b.0, depth) == cell));
-            let Some((path, block)) = hit.map(|i| left.swap_remove(i)).and_then(|p| Some((p, blocks.get(p)?))) else { break };
+            let Some((path, block)) = cell.and_then(|v| left.remove(&key(v))) else { break };
             found.push((path, at - block.0 as i64));
             at += block.1 as i64;
         }
@@ -759,22 +789,6 @@ pub(super) fn compute_from(
     let by_value = row_sorts.iter().any(Option::is_some);
     let mut row_tree = build_tree(&row_paths, 0, &row_fields, &ctx.row_items, &ByValue { fields: row_sorts.clone(), value: &row_value, shown: None });
     let mut lines = lay(&row_tree);
-    // Items tied in a sort by value keep the order the report on the sheet shows (with Σ Values
-    // in Rows an item's lines repeat for each value field, and ties go by label).
-    if by_value && !on_rows {
-        // Compact layout shows every row field in the first column, the others each in its own.
-        let label_col = |depth: usize| if pt.layout == PivotLayout::Compact { 0 } else { depth };
-        let ranks = shown_ranks(wb, pt, pivot_sheet, &lines, &label_col);
-        if !ranks.is_empty() {
-            let shown = |path: &[u32]| ranks.get(path).copied();
-            row_tree = build_tree(&row_paths, 0, &row_fields, &ctx.row_items, &ByValue { fields: row_sorts, value: &row_value, shown: Some(&shown) });
-            lines = lay(&row_tree);
-        }
-    }
-    let mut siblings: HashMap<Vec<u32>, Vec<u32>> = HashMap::new();
-    collect_siblings(&row_tree, &mut Vec::new(), &mut siblings);
-    let level0: Vec<u32> = row_tree.iter().map(|n| n.item).collect();
-
     let mut specs: Vec<ColSpec> = Vec::new();
     if cols.is_empty() {
         specs.push(ColSpec { kind: ColKind::Leaf, path: vec![] });
@@ -861,6 +875,22 @@ pub(super) fn compute_from(
             show_values_row: pt.show_values_row,
         },
     )?;
+    // Items tied in a sort by value keep the order the report on the sheet shows (with Σ Values
+    // in Rows an item's lines repeat for each value field, and ties go by label).
+    if by_value && !on_rows {
+        // Compact layout shows every row field in the first column, the others each in its own.
+        let label_col = |depth: usize| if pt.layout == PivotLayout::Compact { 0 } else { depth };
+        let ranks = shown_ranks(wb, pt, pivot_sheet, g.rows.len(), &lines, &label_col);
+        if !ranks.is_empty() {
+            let shown = |path: &[u32]| ranks.get(path).copied();
+            row_tree = build_tree(&row_paths, 0, &row_fields, &ctx.row_items, &ByValue { fields: row_sorts, value: &row_value, shown: Some(&shown) });
+            lines = lay(&row_tree);
+        }
+    }
+    let mut siblings: HashMap<Vec<u32>, Vec<u32>> = HashMap::new();
+    collect_siblings(&row_tree, &mut Vec::new(), &mut siblings);
+    let level0: Vec<u32> = row_tree.iter().map(|n| n.item).collect();
+
     let val_name = |vi: usize| vals.get(vi).map(|(_, value)| value.name.clone()).unwrap_or_default();
 
     // ---- body

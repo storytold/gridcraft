@@ -653,6 +653,25 @@ fn a_tied_number_item_keeps_its_place_among_text_items() {
 }
 
 #[test]
+fn a_report_that_grew_does_not_read_its_header_as_a_tied_item() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Item", "N"], ["Z", 1], ["A", 1], ["Item", 1]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:B3", "rows": ["Item"], "values": ["N"]})).unwrap();
+    s.execute("pivot.layout", json!({"layout": "tabular"})).unwrap();
+    s.execute("pivot.sort", json!({"field": "Item", "order": "asc", "by": "Sum of N"})).unwrap();
+    // The header reads Item; the sheet shows Z above A.
+    let first = row_of(&s, "A", "A");
+    assert_eq!(text(&s, &format!("A{first}")), "Item");
+    lay_out(&mut s, 0, first, &["Z", "A"]);
+    // The source gains an item named like the header: the taller report keeps ties by label.
+    s.execute("pivot.changeSource", json!({"source": "Sheet1!A1:B4"})).unwrap();
+    assert_eq!([first, first + 1, first + 2].map(|r| text(&s, &format!("A{}", r + 1))), ["A", "Item", "Z"]);
+}
+
+#[test]
 fn sort_by_value_within_each_parent() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
