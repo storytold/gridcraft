@@ -95,17 +95,41 @@ pub(super) fn draw_cell_picture(pg: &mut Page, pics: &mut PicCache, at: (usize, 
     if w <= 0.0 || h <= 0.0 || data.len() > 16 * 1024 * 1024 {
         return;
     }
-    let Some((iw, ih)) = crate::io::image_size(data) else { return };
-    if iw == 0 || ih == 0 || iw > 8192 || ih > 8192 || u64::from(iw) * u64::from(ih) > 16_000_000 {
-        return;
-    }
     let (tw, th) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
     let room = pg.image_room();
     let Some(image) = pics.get(PicKey::Cell(at.0, at.1, tw, th), || decode_cell_picture(data, tw, th, room)) else { return };
     let (px, px_w, px_h) = &*image;
-    let fit = (w / iw as f32).min(h / ih as f32);
-    let (pw, ph) = (iw as f32 * fit, ih as f32 * fit);
+    // The thumbnail keeps the picture's aspect ratio, so it places the picture as well as the
+    // full-size dimensions would.
+    let fit = (w / *px_w as f32).min(h / *px_h as f32);
+    let (pw, ph) = (*px_w as f32 * fit, *px_h as f32 * fit);
     pg.image_rgba(Rect::new(x + pad + (w - pw) / 2.0, y + pad + (h - ph) / 2.0, pw, ph), px, [*px_w, *px_h]);
+}
+
+/// In-cell pictures: the same limits `insert.picture` accepts.
+pub(super) const CELL_PICTURE_LIMITS: craft_image_codecs::Limits = craft_image_codecs::Limits::new(8192, 8192, 16_000_000, 64 * 1024 * 1024);
+/// Floating pictures come from any opened file. 256 MiB holds a 60-megapixel 8-bit RGBA picture,
+/// but not a header declaring as many 16-bit pixels (twice that).
+pub(super) const FLOATING_PICTURE_LIMITS: craft_image_codecs::Limits = craft_image_codecs::Limits::new(16_384, 16_384, 60_000_000, 256 * 1024 * 1024);
+
+/// Decodes a picture within `limits`. `craft-image-codecs` reads the size with the decoder's own
+/// header reader and refuses a picture over the limits before its pixels are allocated, so a file
+/// whose header lies to a separate sniffer gains nothing. Pixels are kept as stored (EXIF
+/// orientation is not applied), as the sheet shows them.
+pub(super) fn decode_limited(data: &[u8], limits: craft_image_codecs::Limits) -> Option<image::DynamicImage> {
+    use craft_image_codecs::{ChannelLayout, SampleType};
+    let opts = craft_image_codecs::DecodeOptions { limits, keep_orientation: true };
+    let decoded = craft_image_codecs::decode_with(data, &opts).ok()?;
+    let (w, h) = decoded.dimensions();
+    // 8-bit grey and RGB(A) pixels are handed over as they are; anything else (16-bit, float,
+    // CMYK, Lab) is converted to 8-bit RGBA first.
+    Some(match (decoded.sample_type(), decoded.layout()) {
+        (SampleType::U8, ChannelLayout::Gray) => image::DynamicImage::ImageLuma8(image::ImageBuffer::from_raw(w, h, decoded.into_data())?),
+        (SampleType::U8, ChannelLayout::GrayA) => image::DynamicImage::ImageLumaA8(image::ImageBuffer::from_raw(w, h, decoded.into_data())?),
+        (SampleType::U8, ChannelLayout::Rgb) => image::DynamicImage::ImageRgb8(image::ImageBuffer::from_raw(w, h, decoded.into_data())?),
+        (SampleType::U8, ChannelLayout::Rgba) => image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(w, h, decoded.into_data())?),
+        _ => image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(w, h, decoded.to_rgba8())?),
+    })
 }
 
 /// Decodes a cell picture to RGBA scaled to fit `tw`×`th` pixels, unless the PDF has no `room`
@@ -114,13 +138,7 @@ fn decode_cell_picture(data: &[u8], tw: u32, th: u32, room: u64) -> Option<Decod
     if !fits(room, tw, th) {
         return None;
     }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(tw, th).to_rgba8();
+    let image = decode_limited(data, CELL_PICTURE_LIMITS)?.thumbnail(tw, th).into_rgba8();
     let (pw, ph) = (image.width(), image.height());
     Some((image.into_raw(), pw, ph))
 }
@@ -152,14 +170,16 @@ fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
 
 /// Decodes an embedded picture to RGBA, downscaled to at most `max_w`×`max_h` pixels, unless the
 /// PDF has no `room` left for it.
-fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decoded> {
+pub(super) fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decoded> {
+    // The sniffed size only refuses early a picture the PDF has no room for; the limits that
+    // admit it are checked by the decoder itself.
     let (w, h) = crate::io::image_size(data)?;
-    if w == 0 || h == 0 || w as u64 * h as u64 > 60_000_000 || !fits(room, w.min(max_w.max(1)), h.min(max_h.max(1))) {
+    if !fits(room, w.min(max_w.max(1)), h.min(max_h.max(1))) {
         return None;
     }
-    let img = image::load_from_memory(data).ok()?;
+    let img = decode_limited(data, FLOATING_PICTURE_LIMITS)?;
     let img = if img.width() > max_w.max(1) || img.height() > max_h.max(1) { img.thumbnail(max_w.max(1), max_h.max(1)) } else { img };
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (pw, ph) = (rgba.width(), rgba.height());
     Some((rgba.into_raw(), pw, ph))
 }

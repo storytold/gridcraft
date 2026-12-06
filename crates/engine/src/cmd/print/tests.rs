@@ -1320,30 +1320,37 @@ fn forge_png_size(png: &mut [u8], w: u32, h: u32) {
     png[ihdr + 17..ihdr + 21].copy_from_slice(&(!crc).to_be_bytes());
 }
 
-/// Print decodes pictures within the side, pixel and byte caps, and a sheet holding an oversized
+/// Print decodes pictures within the side, pixel and byte limits, and a sheet holding an oversized
 /// picture still prints without it.
 #[test]
 fn print_decodes_pictures_within_byte_limits() {
-    use super::objects::{DecodeCaps, FLOATING_PICTURE_CAPS, decode_image, decode_limited};
+    use super::objects::{FLOATING_PICTURE_LIMITS, decode_image, decode_limited};
+    use craft_image_codecs::Limits;
     // The byte limit counts the bit depth and channels the header declares, not just pixels:
     // 64×64 is 16 KiB as 8-bit RGBA but 32 KiB as 16-bit RGBA.
     let rgba8 = png_of(image::DynamicImage::ImageRgba8(image::RgbaImage::new(64, 64)));
     let rgba16 = png_of(image::DynamicImage::ImageRgba16(image::ImageBuffer::new(64, 64)));
-    let caps = DecodeCaps { max_side: 1024, max_pixels: 1_000_000, max_alloc: 24 * 1024 };
-    assert!(decode_limited(&rgba8, caps).is_some());
-    assert!(decode_limited(&rgba16, caps).is_none());
-    assert!(decode_limited(&rgba8, DecodeCaps { max_side: 32, ..caps }).is_none());
-    assert!(decode_limited(&rgba8, DecodeCaps { max_pixels: 64 * 64 - 1, ..caps }).is_none());
-    assert!(decode_limited(b"not a picture", caps).is_none());
+    let limits = Limits::new(1024, 1024, 1_000_000, 24 * 1024);
+    assert!(decode_limited(&rgba8, limits).is_some());
+    assert!(decode_limited(&rgba16, limits).is_none());
+    assert!(decode_limited(&rgba8, Limits { max_width: 32, ..limits }).is_none());
+    assert!(decode_limited(&rgba8, Limits { max_pixels: 64 * 64 - 1, ..limits }).is_none());
+    assert!(decode_limited(b"not a picture", limits).is_none());
+    // A header over the pixel or side limits, or declaring no pixels, is refused.
+    for (w, h) in [(1000, 1000), (0, 8), (8, 0), (2000, 1)] {
+        let mut forged = rgba8.clone();
+        forge_png_size(&mut forged, w, h);
+        assert!(decode_limited(&forged, limits).is_none(), "{w}×{h}");
+    }
 
-    // A header declaring 7000×7000 16-bit RGBA pixels (49 megapixels, under the pixel cap, but
+    // A header declaring 7000×7000 16-bit RGBA pixels (49 megapixels, under the pixel limit, but
     // about 392 MB) is refused from its header, before anything that size is allocated.
     let mut bomb = rgba16.clone();
     forge_png_size(&mut bomb, 7000, 7000);
     assert_eq!(image::ImageReader::with_format(std::io::Cursor::new(&bomb), image::ImageFormat::Png).into_dimensions().unwrap(), (7000, 7000));
-    assert!(decode_limited(&bomb, FLOATING_PICTURE_CAPS).is_none());
-    assert!(decode_image(&bomb, 100, 100).is_none());
-    assert!(decode_image(&rgba16, 100, 100).is_some_and(|(px, w, h)| (w, h) == (64, 64) && px.len() == 64 * 64 * 4));
+    assert!(decode_limited(&bomb, FLOATING_PICTURE_LIMITS).is_none());
+    assert!(decode_image(&bomb, 100, 100, u64::MAX).is_none());
+    assert!(decode_image(&rgba16, 100, 100, u64::MAX).is_some_and(|(px, w, h)| (w, h) == (64, 64) && px.len() == 64 * 64 * 4));
 
     // Printing a sheet holding such a picture leaves it out instead of failing.
     let mut s = s();
@@ -1362,26 +1369,6 @@ fn print_decodes_pictures_within_byte_limits() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "(Report) Tj"));
     assert!(!contains(&pdf, "/Subtype /Image"));
-}
-
-/// A PNG whose IHDR is over the side or pixel caps (or empty) is refused from IHDR, before the
-/// decoder's header probe reads the chunks after it.
-#[test]
-fn print_refuses_oversized_png_before_the_header_probe() {
-    use super::objects::{DecodeCaps, PROBES, decode_limited};
-    let probes = || PROBES.with(std::cell::Cell::get);
-    let png = png_of(image::DynamicImage::ImageRgba8(image::RgbaImage::new(8, 8)));
-    let caps = DecodeCaps { max_side: 1024, max_pixels: 10_000, max_alloc: 1024 * 1024 };
-    let before = probes();
-    assert!(decode_limited(&png, caps).is_some());
-    assert_eq!(probes(), before + 1);
-    // 1000×1000 is within the side cap (which the probe checks itself) but over the pixel cap.
-    for (w, h) in [(1000, 1000), (0, 8), (8, 0), (2000, 1)] {
-        let mut forged = png.clone();
-        forge_png_size(&mut forged, w, h);
-        assert!(decode_limited(&forged, caps).is_none(), "{w}×{h}");
-        assert_eq!(probes(), before + 1, "{w}×{h} reached the header probe");
-    }
 }
 
 #[test]
