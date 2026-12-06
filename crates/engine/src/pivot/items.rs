@@ -315,19 +315,18 @@ pub(super) struct Node {
 /// an other-axis path.
 pub(super) type ValueLookup<'a> = &'a dyn Fn(&[u32], &[u32], usize) -> Option<f64>;
 
-/// The sheet row where the report as last laid out shows an item label of the row field at a
-/// depth, the first one from `after` (its parent's row) on.
-pub(super) type ShownRow<'a> = &'a dyn Fn(&str, usize, u32) -> Option<u32>;
+/// Where the report as last laid out on the sheet shows the item at a path among its siblings.
+pub(super) type ShownRank<'a> = &'a dyn Fn(&[u32]) -> Option<u32>;
 
 pub(super) struct ByValue<'a> {
     pub(super) fields: Vec<Option<(usize, Vec<u32>)>>,
     pub(super) value: ValueLookup<'a>,
     /// Items with the same value keep the order the report on the sheet shows them in, as in
     /// Excel, whose order for ties can't be told from the file otherwise.
-    pub(super) shown: Option<ShownRow<'a>>,
+    pub(super) shown: Option<ShownRank<'a>>,
 }
 
-pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField], items: &[FieldItems], by_value: &ByValue, after: u32) -> Vec<Node> {
+pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField], items: &[FieldItems], by_value: &ByValue) -> Vec<Node> {
     let (Some(field), Some(fi)) = (fields.get(depth), items.get(depth)) else { return vec![] };
     let mut order: Vec<u32> = Vec::new();
     let mut groups: HashMap<u32, Vec<&[u32]>> = HashMap::new();
@@ -345,11 +344,10 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
         .into_iter()
         .map(|it| {
             let ps = groups.remove(&it).unwrap_or_default();
-            let key = vi.and_then(|(vi, other)| ps.first().and_then(|p| p.get(..=depth)).and_then(|p| (by_value.value)(p, other, *vi)));
-            // Found however this field sorts, so that its children look below it.
-            let shown = by_value.shown.and_then(|f| fi.get(it).and_then(|x| f(x.caption.as_deref().unwrap_or(&x.label), depth, after)));
-            let children = build_tree(&ps, depth + 1, fields, items, by_value, shown.unwrap_or(after));
-            (key, shown.filter(|_| vi.is_some()), Node { item: it, children })
+            let path = ps.first().and_then(|p| p.get(..=depth));
+            let key = vi.and_then(|(vi, other)| path.and_then(|p| (by_value.value)(p, other, *vi)));
+            let shown = by_value.shown.filter(|_| vi.is_some()).and_then(|f| path.and_then(f));
+            (key, shown, Node { item: it, children: build_tree(&ps, depth + 1, fields, items, by_value) })
         })
         .collect();
     let by_label = |a: &Node, b: &Node| match (fi.get(a.item), fi.get(b.item)) {

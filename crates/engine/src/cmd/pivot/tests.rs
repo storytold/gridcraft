@@ -605,6 +605,54 @@ fn a_column_item_named_like_a_tied_row_item_does_not_reorder_it() {
 }
 
 #[test]
+fn a_tied_group_is_not_taken_for_an_item_of_the_same_name_in_compact_layout() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Group", "Item", "N"], ["A", "C", 1], ["B", "X", 1], ["C", "Y", 1]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Group", "Item"], "values": ["N"]})).unwrap();
+    s.execute("pivot.sort", json!({"field": "Group", "order": "asc", "by": "Sum of N"})).unwrap();
+    // Group C shows below item C of group A, in the same column.
+    let a = row_of(&s, "A", "A");
+    let labels = |s: &Session| (a..a + 6).map(|r| text(s, &format!("A{}", r + 1))).collect::<Vec<_>>();
+    let shown = labels(&s);
+    assert_eq!(shown, ["A", "C", "B", "X", "C", "Y"]);
+    assert!(s.execute("pivot.showDetails", json!({"cell": format!("B{}", a + 2)})).is_ok());
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!(labels(&s), shown);
+}
+
+#[test]
+fn a_tied_number_item_keeps_its_place_among_text_items() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Item", "N"], [1, 1], ["A", 1], ["B", 1]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Item"], "values": ["N"]})).unwrap();
+    s.execute("pivot.sort", json!({"field": "Item", "order": "desc", "by": "Sum of N"})).unwrap();
+    // The sheet shows the number between the two texts.
+    let first = (3..10).find(|r| ["A", "B"].contains(&text(&s, &format!("A{r}")).as_str()) || val(&s, &format!("A{r}")) == Value::Number(1.0)).unwrap() - 1;
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        let sh = wb.sheet_mut(si).unwrap();
+        for (i, v) in [Value::text("B"), Value::Number(1.0), Value::text("A")].into_iter().enumerate() {
+            sh.set_value(CellRef::new(first + i as u32, 0), v);
+        }
+    }
+    let labels = |s: &Session| (first..first + 3).map(|r| val(s, &format!("A{}", r + 1))).collect::<Vec<_>>();
+    let shown = labels(&s);
+    assert!(s.execute("pivot.showDetails", json!({"cell": format!("B{}", first + 1)})).is_ok());
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!(labels(&s), shown);
+}
+
+#[test]
 fn sort_by_value_within_each_parent() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
