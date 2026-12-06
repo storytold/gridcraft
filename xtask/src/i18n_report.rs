@@ -239,9 +239,12 @@ fn external_translation_exists_with_chain(
 fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key: &str, templates: &BTreeSet<String>) -> bool {
     let dynamic_template = templates.contains(key) && key.contains('{') && !equation_message_keys().contains(key);
     let equation_template = equation_template_keys().contains(key);
-    let message = if equation_template { fill_template_with_sample(key) } else { key.to_owned() };
+    let message = key.to_owned();
     for (code, i18n, language) in chain {
-        if equation_template && !known_template_matches(i18n, *language, code, templates, &message) {
+        if equation_template {
+            if equation_template_translated(i18n, *language, key) {
+                return true;
+            }
             continue;
         }
         if !dynamic_template && let Some(exact) = i18n.get(*language, "", key) {
@@ -272,14 +275,21 @@ fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key:
     false
 }
 
-fn fill_template_with_sample(template: &str) -> String {
+fn equation_template_translated(i18n: &I18n, language: craft_i18n::Lang, template: &str) -> bool {
+    ["__gridcraft_report_probe_a_7f3c__", "__gridcraft_report_probe_b_9d2e__"].iter().all(|sample| {
+        let message = fill_template_with_sample(template, sample);
+        i18n.message_with(language, &message, &|_, _, value| Some(value.to_owned())) != message
+    })
+}
+
+fn fill_template_with_sample(template: &str, sample: &str) -> String {
     let mut filled = String::with_capacity(template.len());
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('{') {
         filled.push_str(before);
         match after.split_once('}').filter(|(name, _)| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')) {
             Some((_, tail)) => {
-                filled.push_str("sample");
+                filled.push_str(sample);
                 rest = tail;
             }
             None => {
@@ -811,6 +821,12 @@ pub(super) const INTERFACE: &[&str] = &[
         let fr = i18n.from_code("fr").unwrap();
         assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
 
+        static RENAMED_CAPTURE: &craft_i18n::Embedded = &[("fr", "", "@msg\tUndefined control sequence: {other}\tSéquence inconnue : {other}\n")];
+        let (i18n, problems) = I18n::new(RENAMED_CAPTURE, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+
         static FIXED: &craft_i18n::Embedded = &[("fr", "", "@msg\tUndefined control sequence: sample\tSéquence inconnue : sample\n")];
         let (i18n, problems) = I18n::new(FIXED, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -823,6 +839,18 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         assert!(!external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn equation_template_coverage_handles_backslashes_in_template_text() {
+        let template = r"Got function '{function}' with no arguments as \tag";
+        assert!(equation_template_keys().contains(template));
+        static CATALOG: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\tGot function '{function}' with no arguments as \\\\tag\tFonction '{function}' sans argument en \\\\tag\n")];
+        let (i18n, problems) = I18n::new(CATALOG, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let fr = i18n.from_code("fr").unwrap();
+        assert!(external_translation_exists_test(&i18n, fr, template, true, &diagnostic_template_keys()));
     }
 
     #[test]

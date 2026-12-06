@@ -335,7 +335,11 @@ impl Language {
         }
         let normalized = normalized_error(message);
         if let Some(detail) = normalized.strip_prefix("There's a problem with this formula: ")
-            && let Some(translated) = self.translation(detail).map(str::to_owned).or_else(|| error_templates::format_message(detail, self))
+            && let Some(translated) = self.translation(detail).map(str::to_owned).or_else(|| {
+                error_templates::format_message_with(detail, self, |value| {
+                    exact_external_translation(value).or_else(|| self.translation(value).map(str::to_owned))
+                })
+            })
         {
             let prefix = exact_external_translation("There's a problem with this formula:")
                 .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))

@@ -23,21 +23,36 @@ pub(super) const TEMPLATES: &[&str] = &[
 
 /// Matches an entire known message. Unknown messages remain untouched by the caller.
 pub(super) fn format_message(message: &str, language: super::Language) -> Option<String> {
+    format_message_with(message, language, |value| language.translation(value).map(str::to_owned))
+}
+
+/// Matches a legacy template while allowing its captures to use the external catalog too.
+pub(super) fn format_message_with(
+    message: &str,
+    language: super::Language,
+    translate_token: impl Fn(&str) -> Option<String> + Copy,
+) -> Option<String> {
     if let Some(detail) = message.strip_prefix("There's a problem with this formula: ") {
-        let detail = language.translation(detail).map(str::to_owned).or_else(|| translate_template(detail, language))?;
+        let detail = language.translation(detail).map(str::to_owned).or_else(|| translate_template(detail, language, translate_token))?;
         let prefix = language.translation("There's a problem with this formula:").unwrap_or("There's a problem with this formula:");
         return Some(format!("{prefix} {detail}"));
     }
-    translate_template(message, language)
+    translate_template(message, language, translate_token)
 }
 
 /// Tries translated templates in order and returns the first whole-message match.
-fn translate_template(message: &str, language: super::Language) -> Option<String> {
-    TEMPLATES.iter().find_map(|source| fill(message, source, language.translation(source)?, language))
+fn translate_template(message: &str, language: super::Language, translate_token: impl Fn(&str) -> Option<String> + Copy) -> Option<String> {
+    TEMPLATES.iter().find_map(|source| fill(message, source, language.translation(source)?, language, translate_token))
 }
 
 /// Resolves named slots once so braces inside a filename or sheet name stay literal.
-fn fill(message: &str, source: &str, translated: &str, language: super::Language) -> Option<String> {
+fn fill(
+    message: &str,
+    source: &str,
+    translated: &str,
+    language: super::Language,
+    translate_token: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     let values = super::unfill(source, message)?;
     if ambiguous(source, &values) {
         return None;
@@ -46,7 +61,7 @@ fn fill(message: &str, source: &str, translated: &str, language: super::Language
     let mut rendered = Vec::with_capacity(values.len());
     for (name, value) in &values {
         let value = match *name {
-            "token" => language.translation(value).unwrap_or(value).to_string(),
+            "token" => translate_token(value).unwrap_or_else(|| language.translation(value).unwrap_or(value).to_owned()),
             "function" => locale.function_name(value).to_string(),
             "signature" => {
                 let function = values.iter().find(|(key, _)| *key == "function")?.1;
@@ -81,7 +96,7 @@ mod tests {
         crate::i18n::set_test_catalog(&[]);
         assert_eq!(format_message("bad number `abc`", super::super::Language::En), None);
         assert_eq!(
-            fill("bad number `abc`", "bad number `{number}`", "Nombre incorrect : {number}", super::super::Language::Fr),
+            fill("bad number `abc`", "bad number `{number}`", "Nombre incorrect : {number}", super::super::Language::Fr, |_| None),
             Some("Nombre incorrect : abc".into())
         );
         crate::i18n::set_test_catalog(&[("invalid cell reference `{cell}` for `{key}`", "Неверная ссылка на ячейку `{cell}` в параметре `{key}`")]);
@@ -164,6 +179,22 @@ mod tests {
             |_| None,
         );
         assert_eq!(result, "There's a problem with this formula: Неожиданный элемент: end of formula");
+    }
+
+    #[test]
+    fn legacy_formula_template_uses_external_translation_for_captured_token() {
+        crate::i18n::set_test_catalog(&[("unexpected {token}", "Неожиданный элемент: {token}")]);
+        static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "\tend of formula\tконец формулы\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let message = "There's a problem with this formula: unexpected end of formula";
+        let translated = crate::i18n::Language::Ru.tr_error_with(
+            message,
+            |message| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, message),
+            |key| crate::i18n::external::exact_translation_in(&i18n, crate::i18n::Language::Ru, key),
+        );
+        assert_eq!(translated, "There's a problem with this formula: Неожиданный элемент: конец формулы");
+        crate::i18n::set_test_catalog(&[]);
     }
 
     #[test]
