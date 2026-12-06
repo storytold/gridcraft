@@ -314,6 +314,26 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     }
 }
 
+fn refresh_empty_pivots(wb: &mut Workbook) -> Vec<(usize, RangeRef)> {
+    // Some exports (including Google Sheets) store the report definition but leave the
+    // worksheet output empty. Populate it without replacing existing report cells.
+    let mut refreshed = Vec::new();
+    for si in 0..wb.sheets.len() {
+        let count = wb.sheet(si).map(|s| s.pivots.len()).unwrap_or(0);
+        for idx in 0..count {
+            let needs_refresh = wb.sheet(si).is_some_and(|s| {
+                s.pivots[idx].last_range.is_none_or(|r| {
+                    !s.cells.iter_range(r).any(|(_, c)| c.has_content()) && !s.spill_ranges.values().any(|spill| spill.intersects(&r))
+                })
+            });
+            if needs_refresh && let Ok(range) = crate::pivot::refresh(wb, si, idx, false) {
+                refreshed.push((si, range));
+            }
+        }
+    }
+    refreshed
+}
+
 /// A writer that only counts the bytes written to it.
 struct ByteCounter(usize);
 
@@ -335,14 +355,27 @@ impl DocState {
         let _ = gridcraft_model::PIVOT_INDEXER.set(pivot::index_cells);
         let mut calc = Calc::new();
         calc.recalc_all(&mut wb);
+        if !refresh_empty_pivots(&mut wb).is_empty() {
+            calc.recalc_all(&mut wb);
+        }
         Self::with_calc(wb, calc, path, title, trust)
     }
-    /// A workbook as its file saved it: the dependency graph is built but nothing is
-    /// evaluated, so every value is the one the file holds until an edit reaches it. `trust`
-    /// is as for [`DocState::new`].
-    pub fn from_saved(wb: Workbook, path: Option<String>, title: String, trust: Trust) -> DocState {
+    /// A workbook as its file saved it: the dependency graph is built and stored cell values are
+    /// kept as-is, except that PivotTables with blank output (such as unpopulated `refreshOnLoad`
+    /// exports) are refreshed from their sources and their formula dependents updated. `trust` is
+    /// as for [`DocState::new`].
+    pub fn from_saved(mut wb: Workbook, path: Option<String>, title: String, trust: Trust) -> DocState {
+        let _ = gridcraft_model::PIVOT_INDEXER.set(pivot::index_cells);
         let mut calc = Calc::new();
         calc.rebuild(&wb);
+        let refreshed = refresh_empty_pivots(&mut wb);
+        if !refreshed.is_empty() {
+            let changed: Vec<(usize, CellRef)> = refreshed.iter().flat_map(|(si, r)| r.iter().map(move |c| (*si, c))).collect();
+            let prev_mode = wb.calc.mode;
+            wb.calc.mode = gridcraft_model::CalcMode::Automatic;
+            calc.cells_changed(&mut wb, &changed);
+            wb.calc.mode = prev_mode;
+        }
         Self::with_calc(wb, calc, path, title, trust)
     }
     fn with_calc(mut wb: Workbook, calc: Calc, path: Option<String>, title: String, trust: Trust) -> DocState {
