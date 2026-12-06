@@ -30,7 +30,7 @@ cargo install --path apps/gridcraft-cli     # or: cargo run -p gridcraft-cli -- 
 | `run …` | see below |
 | `commands [--json] [--search X]` | `gridcraft-cli commands --search border` — every command with its parameter docs. |
 | `functions [--json] [--search X] [--category C]` | `gridcraft-cli functions --search lookup` |
-| `mcp [--connect PORT] [--in FILE \| --sample NAME]` | MCP server on stdio ([mcp.md](mcp.md)). |
+| `mcp [--headless] [--when-closed launch\|headless\|error] [--in FILE \| --sample NAME] [root options]` | MCP server on stdio: the open GridCraft window while AI agents may use it ([agents in the open window](mcp.md#agents-in-the-open-window)), otherwise a session without a window; `--headless`, `--in` and `--sample` always use one. Root options: `--automation-read-root DIR` and `--automation-write-root DIR`; each grants its direction of file access and an omitted one denies it, so without them nothing may be opened or saved ([folder access](mcp.md#restrict-file-access-to-a-folder)). `--connect PORT` (a `gridcraft --control` app) still works and is deprecated. |
 | `send <port> <method> [json]` | `gridcraft-cli send 7979 engine.execute '{"command":"home.bold","params":{"range":"A1:C1"}}'` — one control-channel request to a running app (`gridcraft --control 7979`). |
 | `version` | Prints `gridcraft-cli <version>`. |
 
