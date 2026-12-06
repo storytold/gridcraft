@@ -1679,7 +1679,7 @@ mod agent_input_frames {
         let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.unknown", json!({})), ("engine.commands", json!({}))]);
         assert!(replies[0].is_err(), "{replies:?}");
         assert!(app.commit_edit(1, 0, false, false));
-        app.grid.last_autosave = f64::MIN;
+        make_autosave_batch_due(&mut app);
         frame(&mut app, &ctx);
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own edit must still be autosaved");
     }
@@ -1710,8 +1710,14 @@ mod agent_input_frames {
         }
         assert!(app.editor.is_some(), "the person's draft is still open");
         assert!(app.commit_edit(1, 0, false, false));
-        app.grid.last_autosave = f64::MIN;
+        make_autosave_batch_due(&mut app);
         frame(&mut app, &ctx);
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
+    }
+
+    /// AutoSave's batch waits for more changes or its delay: let the delay pass.
+    fn make_autosave_batch_due(app: &mut SheetApp) {
+        let doc = app.session.active().unwrap().uid;
+        app.grid.autosave_batch = Some(crate::grid::AutosaveBatch { doc, base_revision: 0, since: f64::MIN });
     }
 }
