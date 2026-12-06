@@ -275,6 +275,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Automate" => "ავტომატიზაცია",
         "Table Design" => "ცხრილის დიზაინი",
         "Chart Design" => "დიაგრამის დიზაინი",
+        "Pareto" => "პარეტო",
+        "Cumulative %" => "კუმულაციური %",
         "Ready" => "მზადაა",
         "Enter" => "შეყვანა",
         "Edit" => "რედაქტირება",
