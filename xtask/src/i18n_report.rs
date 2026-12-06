@@ -385,6 +385,7 @@ fn diagnostic_template_keys() -> BTreeSet<String> {
     keys.insert("The workbook is protected and cannot be changed.".to_owned());
     keys.insert("a linked (not embedded) picture was skipped".to_owned());
     keys.insert("XLSB module sheets were skipped.".to_owned());
+    keys.insert("XLSB non-worksheet sheets were skipped.".to_owned());
     keys.insert("Invalid XLSB merged ranges were skipped.".to_owned());
     keys.insert("There's a problem with this formula:".to_owned());
     keys.insert("a histogram, waterfall, treemap… chart without its chart part was skipped".to_owned());
@@ -863,7 +864,7 @@ pub(super) const INTERFACE: &[&str] = &[
         static CATALOGS: &craft_i18n::Embedded = &[(
             "fr",
             "",
-            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\tThe workbook is protected and cannot be changed.\tLe classeur est protégé et ne peut pas être modifié.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tXLSB module sheets were skipped.\tLes feuilles de module XLSB ont été ignorées.\n@msg\tInvalid XLSB merged ranges were skipped.\tLes plages fusionnées XLSB invalides ont été ignorées.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n@msg\tarray rows must have the same length\tLes lignes du tableau doivent avoir la même longueur\n@msg\tformula is nested too deeply\tLa formule est trop imbriquée\n@msg\tinvalid 3-D reference\tRéférence 3D invalide\n@msg\ttoo many arguments\tTrop d'arguments\n",
+            "@msg\tThe formula is empty.\tLa formule est vide.\n@msg\tThe workbook is protected and cannot be changed.\tLe classeur est protégé et ne peut pas être modifié.\n@msg\ta linked (not embedded) picture was skipped\tUne image liée a été ignorée.\n@msg\tXLSB module sheets were skipped.\tLes feuilles de module XLSB ont été ignorées.\n@msg\tXLSB non-worksheet sheets were skipped.\tLes feuilles XLSB non-worksheet ont été ignorées.\n@msg\tInvalid XLSB merged ranges were skipped.\tLes plages fusionnées XLSB invalides ont été ignorées.\n@msg\tThere's a problem with this formula:\tProblème dans la formule :\n@msg\tarray rows must have the same length\tLes lignes du tableau doivent avoir la même longueur\n@msg\tformula is nested too deeply\tLa formule est trop imbriquée\n@msg\tinvalid 3-D reference\tRéférence 3D invalide\n@msg\ttoo many arguments\tTrop d'arguments\n",
         )];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
@@ -875,6 +876,8 @@ pub(super) const INTERFACE: &[&str] = &[
         assert!(external_translation_exists_test(&i18n, fr, "a linked (not embedded) picture was skipped", true, &diagnostics));
         assert!(diagnostics.contains("XLSB module sheets were skipped."));
         assert!(external_translation_exists_test(&i18n, fr, "XLSB module sheets were skipped.", true, &diagnostics));
+        assert!(diagnostics.contains("XLSB non-worksheet sheets were skipped."));
+        assert!(external_translation_exists_test(&i18n, fr, "XLSB non-worksheet sheets were skipped.", true, &diagnostics));
         assert!(diagnostics.contains("Invalid XLSB merged ranges were skipped."));
         assert!(external_translation_exists_test(&i18n, fr, "Invalid XLSB merged ranges were skipped.", true, &diagnostics));
         assert!(external_translation_exists_test(&i18n, fr, "There's a problem with this formula:", true, &diagnostics));

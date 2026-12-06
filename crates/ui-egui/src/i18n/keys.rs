@@ -983,6 +983,7 @@ pub(super) const INTERFACE: &[&str] = &[
     "Insert Copied Cells…",
     "Insert Cut Cells",
     "Insert Cut Cells works on whole rows or columns; cut whole rows or columns, or use Paste.",
+    "Insert Equation",
     "Insert Function",
     "Insert Function (⇧F3)",
     "Insert Function…",

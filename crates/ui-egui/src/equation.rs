@@ -594,7 +594,10 @@ mod tests {
     #[test]
     fn parse_errors_follow_the_interface_language() {
         use crate::i18n::Language;
-        assert_eq!(parse_error_text_with(Language::En, Some(3), "Missing }", None), "Error at character 3: Missing }");
+        assert_eq!(
+            parse_error_text_with(Language::En, Some(3), "Missing }", None),
+            Language::En.tr_fill("Error at character {position}: {message}", &[("position", "3"), ("message", "Missing }")])
+        );
         assert_eq!(parse_error_text_with(Language::En, None, "Empty {group}", None), "Empty {group}");
         let it = Language::It;
         // The message is filled in once: its own `{message}` stays as it is.
@@ -689,7 +692,7 @@ mod tests {
         for (src, english, template, values) in cases {
             let message = layout(src).err().unwrap_or_else(|| panic!("{src:?} lays out")).message;
             assert_eq!(&message, english, "{src:?}");
-            assert_eq!(parse_error_message_with(Language::En, &message, None), message, "English stays as RaTeX wrote it");
+            assert_eq!(parse_error_message_with_legacy(Language::En, &message, None), message, "English stays as RaTeX wrote it");
             let want = values.iter().fold(it.tr(template).to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value));
             assert_eq!(parse_error_message_with_legacy(it, &message, None), want, "{src:?}");
             assert_ne!(want, message, "{src:?} stays English in Italian");
@@ -717,7 +720,7 @@ mod tests {
             let message = fill(template, &values);
             let first = RATEX_TEMPLATES.iter().find(|t| unfill(t, &message).is_some());
             assert_eq!(first, Some(template), "{message:?}");
-            assert_eq!(parse_error_message_with(Language::En, &message, None), message);
+            assert_eq!(parse_error_message_with_legacy(Language::En, &message, None), message);
             for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
