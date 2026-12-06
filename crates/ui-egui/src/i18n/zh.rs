@@ -2374,6 +2374,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "The button changed while the question was open, so nothing ran. Press it again to see what it runs now." => {
             "问题打开期间按钮已更改，未运行任何操作。再次按下可查看它现在运行的内容。"
         }
+        "Default Accounting Currency" => "默认会计货币",
+        "Default Column Width for New Workbooks" => "新工作簿默认列宽",
+        "Default Zoom for New Workbooks" => "新工作簿默认缩放",
+        "Region" => "区域格式",
         _ => return None,
     })
 }

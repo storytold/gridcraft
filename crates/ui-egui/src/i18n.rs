@@ -305,7 +305,7 @@ impl Language {
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
     pub fn tr(self, text: &str) -> &str {
-        self.raw(text).unwrap_or_else(|| {
+        self.translated(text).unwrap_or_else(|| {
             #[cfg(not(target_arch = "wasm32"))]
             record_untranslated(self, text);
             text.rsplit_once('|').map_or(text, |(_, label)| label)
@@ -316,19 +316,28 @@ impl Language {
     /// same English label (Russian: the Insert tab is «Вставка», the Insert button «Вставить»), its
     /// catalog keys the tab `Tab|name`; every other language falls back to the plain label.
     pub fn tr_tab(self, tab: &str) -> &str {
-        self.raw(&format!("Tab|{tab}")).unwrap_or_else(|| self.tr(tab))
+        self.raw(&format!("Tab|{tab}")).or_else(|| self.raw(tab)).or_else(|| shared::translate(self, "Tab", tab)).unwrap_or(tab)
+    }
+
+    /// The translation of `text` in GridCraft's own catalog or else the shared one, if there is one.
+    fn translated(self, text: &str) -> Option<&str> {
+        self.raw(text).or_else(|| {
+            let (context, label) = text.rsplit_once('|').unwrap_or(("", text));
+            shared::translate(self, context, label)
+        })
     }
 
     /// Whether `text` may show in English: a catalog kept only in craft-i18n can be partial. Tests
     /// that require a translation skip these; a row that is there gets every check.
     #[cfg(test)]
     pub(crate) fn may_lack(self, text: &str) -> bool {
-        Self::INDIAN.contains(&self) && self.raw(text).is_none()
+        Self::INDIAN.contains(&self) && self.translated(text).is_none()
     }
 
-    /// The catalog translation of `text`, or `None`. `tr` adds the untranslated-label trace on
-    /// top; callers holding runtime data (an error message with a file name in it) use `raw`
-    /// directly so the trace stays a report of interface labels only.
+    /// The entry for `text` in GridCraft's own catalog, if this language has one. `tr` adds the
+    /// untranslated-label trace and shared-catalog lookup on top; callers holding runtime data
+    /// (an error message with a file name in it) use `raw` directly so the data stays out of the
+    /// trace and the returned string stays `'static`.
     fn raw(self, text: &str) -> Option<&'static str> {
         #[cfg(test)]
         if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
@@ -729,11 +738,11 @@ mod tests {
     fn every_catalog_has_distinct_diagram_and_decorative_text() {
         for language in Language::offered().into_iter().filter(|l| *l != Language::En) {
             let code = language.code();
-            let diagram = language.raw("Diagram");
+            let diagram = language.translated("Diagram");
             assert!(diagram.is_some() || language.may_lack("Diagram"), "{code}: Diagram");
-            assert!(language.raw("Decorative Text").is_some() || language.may_lack("Decorative Text"), "{code}: Decorative Text");
+            assert!(language.translated("Decorative Text").is_some() || language.may_lack("Decorative Text"), "{code}: Decorative Text");
             for chart in ["Chart", "Charts"] {
-                if let (Some(_), Some(chart_text)) = (diagram, language.raw(chart)) {
+                if let (Some(_), Some(chart_text)) = (diagram, language.translated(chart)) {
                     assert_ne!(diagram, Some(chart_text), "{code}: Diagram equals {chart}");
                 }
             }
@@ -755,9 +764,9 @@ mod tests {
     /// Ukrainian Chart uses the shared craft-i18n term, which is not the Diagram word.
     #[test]
     fn ukrainian_chart_uses_the_shared_term() {
-        assert_eq!(Language::Uk.raw("Chart"), Some("Діаграма"));
-        assert_eq!(Language::Uk.raw("Insert Chart"), Some("Вставити діаграму"));
-        assert_eq!(Language::Uk.raw("Diagram"), Some("Схема"));
+        assert_eq!(Language::Uk.translated("Chart"), Some("Діаграма"));
+        assert_eq!(Language::Uk.translated("Insert Chart"), Some("Вставити діаграму"));
+        assert_eq!(Language::Uk.translated("Diagram"), Some("Схема"));
     }
 
     /// Help tables are sorted and unique: lookups binary-search them.
@@ -843,7 +852,7 @@ mod tests {
             assert_eq!(Language::En.tr(key), key);
             for language in Language::offered().into_iter().filter(|l| *l != Language::En && !l.may_lack(key)) {
                 let code = language.code();
-                let shown = language.raw(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
             }
@@ -896,7 +905,7 @@ mod tests {
             assert_eq!(Language::En.tr(key), english);
             for language in Language::offered().into_iter().filter(|l| *l != Language::En && !l.may_lack(key)) {
                 let code = language.code();
-                let shown = language.raw(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('|'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_eq!(shown.contains("{letters}"), key.contains("{letters}"), "{code}: placeholder of {key:?}: {shown:?}");
             }
@@ -925,7 +934,7 @@ mod tests {
             assert_eq!(Language::En.tr(key), key);
             for language in Language::offered().into_iter().filter(|l| *l != Language::En && !l.may_lack(key)) {
                 let code = language.code();
-                let shown = language.raw(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
             }
@@ -1171,7 +1180,7 @@ mod tests {
             ("Type a command, e.g. freeze, chart, bold…", "freeze, chart, bold"),
         ] {
             for language in Language::INDIAN {
-                let Some(shown) = language.raw(label) else { continue };
+                let Some(shown) = language.translated(label) else { continue };
                 assert!(shown.contains(typed), "{language:?}: {shown:?} does not name {typed:?}");
             }
         }
@@ -1235,7 +1244,9 @@ mod tests {
                 missing.push(spec.label);
             }
             for segment in spec.menu {
-                if !NEUTRAL.contains(segment) && Language::Zh.tr(segment) == *segment {
+                // A menu segment may be context-keyed (`Context|Label`): compare against the
+                // label part, or a missing translation returning just `Label` would pass.
+                if !NEUTRAL.contains(segment) && Language::Zh.tr(segment) == label_of(segment) {
                     missing.push(segment);
                 }
             }

@@ -338,15 +338,39 @@ pub fn families() -> Vec<String> {
 /// show it (`思源黑体` for `Source Han Sans SC`), like a localized Excel's font box. Names a
 /// workbook can still use either spelling — every alias stays in [`Face::names`].
 pub fn families_in(zh_ui: bool) -> Vec<String> {
-    let mut out: Vec<String> = crate::ribbon::FONTS.iter().map(|s| s.to_string()).collect();
-    let Some(cat) = catalog_now() else { return out };
+    families_cached(zh_ui).to_vec()
+}
+
+/// The font list for `zh_ui`, built once and borrowed thereafter. The catalog is immutable once
+/// scanned, so a finished scan caches one list per interface language and every frame just borrows
+/// it — no per-frame walk of the catalog, allocation or sort. Before the scan finishes this is the
+/// plain standard set, and it switches to the full list on the next call once scanning completes.
+pub fn families_cached(zh_ui: bool) -> &'static [String] {
+    fn standard() -> &'static [String] {
+        static STANDARD: OnceLock<Vec<String>> = OnceLock::new();
+        STANDARD.get_or_init(|| crate::ribbon::FONTS.iter().map(|s| s.to_string()).collect())
+    }
+    if !scan_done() {
+        return standard();
+    }
+    static EN: OnceLock<Vec<String>> = OnceLock::new();
+    static ZH: OnceLock<Vec<String>> = OnceLock::new();
+    let slot = if zh_ui { &ZH } else { &EN };
+    slot.get_or_init(|| families_from(catalog_now().unwrap_or(&[]), crate::ribbon::FONTS, zh_ui))
+}
+
+/// The font-list entries built from `cat` and the standard set. Kept apart from [`families_in`]
+/// so the dedup can be tested without a real font scan.
+fn families_from(cat: &[Face], standard: &[&str], zh_ui: bool) -> Vec<String> {
+    let mut out: Vec<String> = standard.iter().map(|s| s.to_string()).collect();
     let mut seen: HashSet<String> = out.iter().map(|s| s.to_lowercase()).collect();
-    // Each installed family once, with a flag for "this is the family's localized (Chinese) name".
+    // Identity is the catalog family, never the localized display string. A family with a
+    // Chinese name must appear once, not once under its English standard name and again under
+    // its Chinese name; faces of one family with differing zh presence must collapse too.
     let mut families: Vec<(String, bool)> = Vec::new();
     for face in cat {
-        let name = display_name(face, zh_ui);
-        if seen.insert(name.to_lowercase()) {
-            families.push((name, zh_ui && !face.zh.is_empty()));
+        if seen.insert(face.family.to_lowercase()) {
+            families.push((display_name(face, zh_ui), zh_ui && !face.zh.is_empty()));
         }
     }
     // On a Chinese interface the localized families (思源黑体, 文泉驿微米黑, …) come right after
@@ -738,6 +762,28 @@ mod tests {
             italic: false,
         };
         assert_eq!(display_name(&plain, true), "Ubuntu");
+    }
+
+    #[test]
+    fn family_list_dedups_by_family_not_display_name() {
+        let face = |family: &str, zh: &str| Face {
+            family: family.into(),
+            names: vec![family.into()],
+            zh: zh.into(),
+            path: "f.ttf".into(),
+            index: 0,
+            weight: 400.0,
+            italic: false,
+        };
+        // A standard family that carries a Chinese name stays one entry, under its English
+        // standard name: the localized display string must not seed a second entry.
+        let cat = [face("Arial", "ARIAL 中文")];
+        assert_eq!(families_from(&cat, &["Arial"], true), vec!["Arial"]);
+        // Faces of one family, one with a zh name and one without, still collapse to one entry.
+        let cat = [face("Source Han Sans SC", "思源黑体"), face("Source Han Sans SC", "")];
+        let list = families_from(&cat, &[], true);
+        assert_eq!(list.iter().filter(|n| n.as_str() == "思源黑体").count(), 1);
+        assert_eq!(list.len(), 1);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
