@@ -133,12 +133,16 @@ fn expr_to_file(e: Expr) -> String {
         // Nor the `[@Col]` shorthand: files spell it `[[#This Row],[Col]]`, or Excel repairs
         // the file and drops the table. Carried as a name, which prints verbatim.
         Expr::Struct(st) => Expr::Name(gridcraft_formula::printer::struct_ref_file(&st)),
-        // Nor trim-reference operators: written as the equivalent `TRIMRANGE(range,n,n)`, which
-        // every Excel with trim references reads. (Excel's own file spelling of `A1:.E10` is
-        // not publicly documented; the `_xlfn._TRO_*` call forms are accepted on read.)
+        // Nor trim-reference operators: written as Excel writes them, `_xlfn._TRO_ALL`,
+        // `_xlfn._TRO_LEADING` or `_xlfn._TRO_TRAILING`, so a saved file reads back with
+        // the dot syntax intact. (The reader already maps those call forms back.)
         Expr::Unary(gridcraft_formula::UnOp::Trim(mode), x) => {
-            let code = Expr::Number(f64::from(mode.code()));
-            Expr::Call("_xlfn.TRIMRANGE".into(), vec![*x, code.clone(), code])
+            let name = match mode {
+                gridcraft_formula::TrimMode::Leading => "_xlfn._TRO_LEADING",
+                gridcraft_formula::TrimMode::Trailing => "_xlfn._TRO_TRAILING",
+                gridcraft_formula::TrimMode::All => "_xlfn._TRO_ALL",
+            };
+            Expr::Call(name.into(), vec![*x])
         }
         other => other,
     });
