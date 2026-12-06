@@ -181,13 +181,21 @@ impl SheetApp {
 
     /// Saves the active workbook's due batch. Returns whether it still waits for a cell or text
     /// box being edited, which is saved with the next batch once it is committed.
-    fn autosave_active_batch(&mut self) -> bool {
+    pub(crate) fn autosave_active_batch(&mut self) -> bool {
         if self.editor.is_some() || self.text_box_editor.is_some() {
             return true;
         }
-        // AutoSave never drops something on its own: it waits for a Save, which asks. Nor does it
-        // try a file the folders it would save within don't hold.
-        if self.hold_autosave_for_losses() || self.autosave_waits_for_scope() {
+        // AutoSave never drops something on its own: it waits for a Save, which asks.
+        if self.hold_autosave_for_losses() {
+            return false;
+        }
+        // Nor does it try a file the folders it would save within don't hold. An agent's change
+        // waits for the person's Save; a hold by this pass's confinement ends with the pass, so
+        // it is checked again soon, also in an app left idle.
+        if self.autosave_waits_for_scope() {
+            #[cfg(not(target_arch = "wasm32"))]
+            return !self.session.active().is_some_and(|d| self.agent_changed.contains_key(&d.uid));
+            #[cfg(target_arch = "wasm32")]
             return false;
         }
         if let Some(uid) = self.session.active().map(|d| d.uid) {

@@ -1446,8 +1446,12 @@ mod agent_autosave {
         // confined to the agent's folders, so the save still waits.
         app.synthetic.clear();
         app.synthetic_pending = false;
+        let roots = app.agent_input.clone();
         app.with_agent_input(|app| app.logic(&ctx));
         assert!(app.agent_input.is_none(), "the pass let the agent's input go");
+        // The hold ends with the pass: AutoSave asks to check again soon, also in an idle app.
+        let recheck = gridcraft_engine::file_access::confine(roots.as_ref(), || app.autosave_active_batch());
+        assert!(recheck, "a hold by the pass's confinement is checked again soon");
         assert_eq!(std::fs::read(&outside).unwrap(), saved, "the pass that empties the queue is still confined");
         assert!(app.ui.autosave && app.message.is_none(), "and AutoSave stays on");
         app.with_agent_input(|app| app.logic(&ctx));
