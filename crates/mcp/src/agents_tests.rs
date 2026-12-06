@@ -159,3 +159,59 @@ fn the_control_client_reaches_only_loopback() {
     }
     assert!(crate::agents::control_window("not a port").is_err());
 }
+
+#[test]
+fn remote_backend_over_tcp() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use craft_automation::security::{AuthStep, ServerHandshake};
+
+    let token = "1".repeat(64);
+    let server_token = token.clone();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let mut book = crate::Headless::new();
+        for id in 1..=4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let mut handshake = ServerHandshake::new();
+            for expected in [AuthStep::Challenged, AuthStep::Authenticated] {
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                let (reply, step) = handshake.reply(&line, &server_token);
+                assert_eq!(step, expected);
+                writeln!(stream, "{reply}").unwrap();
+                line.clear();
+            }
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["id"], json!(id));
+            let reply = match book.call(req["method"].as_str().unwrap(), req["params"].clone()) {
+                Ok(value) => json!({"id": id, "ok": true, "result": value}),
+                Err(error) => json!({"id": id, "ok": false, "error": error}),
+            };
+            writeln!(stream, "{reply}").unwrap();
+            // Each reply is followed by closing its socket. The next MCP call must still succeed.
+        }
+    });
+
+    use crate::call_tool;
+    let mut window = Window::new(port, token);
+    let response = call_tool(&mut window, "evaluate_formula", &json!({"formula": "=1+1"}));
+    assert!(!response.is_error, "{:?}", response.content);
+    let result: Value = serde_json::from_str(response.content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["result"], json!(2.0));
+    let response = call_tool(&mut window, "set_cell", &json!({"cell": "A1", "input": "7"}));
+    assert!(!response.is_error, "{:?}", response.content);
+    let response = call_tool(&mut window, "get_cell", &json!({"cell": "A1"}));
+    assert!(!response.is_error, "{:?}", response.content);
+    let result: Value = serde_json::from_str(response.content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["value"], json!(7.0));
+    let response = call_tool(&mut window, "execute_command", &json!({"command": "nope"}));
+    assert!(response.is_error);
+    assert!(response.content[0]["text"].as_str().unwrap().contains("unknown command"));
+    handle.join().unwrap();
+}
