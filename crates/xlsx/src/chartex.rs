@@ -174,6 +174,13 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             .join("\n");
         (!text.trim().is_empty()).then_some(text)
     };
+    let chartex_axes = root.and_then(|r| r.path(&["chart", "plotArea"]));
+    let minor_category_gridlines = chartex_axes
+        .and_then(|pa| pa.kids("axis").find(|a| a.child("catScaling").is_some()))
+        .is_some_and(|a| a.child("minorGridlines").is_some());
+    let minor_gridlines = chartex_axes
+        .and_then(|pa| pa.kids("axis").find(|a| a.child("valScaling").is_some()))
+        .is_some_and(|a| a.child("minorGridlines").is_some());
     Some(Chart {
         id: 0,
         kind,
@@ -184,8 +191,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         data_labels: dc.data_labels,
         data_table: None,
         gridlines: dc.gridlines,
-        minor_gridlines: false,
-        minor_category_gridlines: false,
+        minor_gridlines,
+        minor_category_gridlines,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
@@ -432,14 +439,29 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     };
     if let Some(gap) = gap {
         let _ =
-            write!(s, "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/></cx:axis>", esc_attr(gap), title(ch.x_title.as_deref()));
+            write!(
+                s,
+                "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}{}<cx:tickLabels/></cx:axis>",
+                esc_attr(gap),
+                title(ch.x_title.as_deref()),
+                if ch.minor_category_gridlines {
+                    format!("<cx:minorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:minorGridlines>")
+                } else {
+                    String::new()
+                }
+            );
         if ch.kind != ChartKind::Funnel {
             let _ = write!(
                 s,
-                "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/></cx:axis>",
+                "<cx:axis id=\"1\"><cx:valScaling/>{}{}{}<cx:tickLabels/></cx:axis>",
                 title(ch.y_title.as_deref()),
                 if ch.gridlines {
                     format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>")
+                } else {
+                    String::new()
+                },
+                if ch.minor_gridlines {
+                    format!("<cx:minorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:minorGridlines>")
                 } else {
                     String::new()
                 }
