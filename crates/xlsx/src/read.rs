@@ -63,6 +63,17 @@ pub struct Ctx<'a> {
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
+    /// Table file id → (table name, column file id → column header name), for resolving slicers.
+    pub file_tables: HashMap<u32, (String, HashMap<u32, String>)>,
+    /// Slicer cache name → (table file id, column file id, sourceName).
+    pub slicer_caches: HashMap<String, (Option<u32>, Option<u32>, String)>,
+    /// Current sheet's slicer definitions: slicer name → (cache name, caption, column count).
+    pub sheet_slicer_defs: HashMap<String, (String, String, u32)>,
+    /// Current sheet's drawing slicer frames: (slicer name, anchor).
+    pub sheet_slicer_frames: Vec<(String, gridcraft_model::Anchor)>,
+    /// Slicers to attach after all sheets and tables are read: (sheet index, cache name, caption, anchor, columns).
+    pub pending_slicers: Vec<(usize, String, String, gridcraft_model::Anchor, u32)>,
+    pub table_slicer_limit_warned: bool,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
 }
@@ -72,6 +83,9 @@ const MAX_SHEETS: usize = 4096;
 /// The most shared strings read from one workbook (as the XLS reader allows): each is an
 /// `Arc<str>` of its own, so a hundred million tiny `<si/>` would ask for gigabytes.
 const MAX_STRINGS: usize = 4_000_000;
+
+/// Bound retained table-slicer parts, caches and frames, as for PivotTable slicers.
+pub(crate) const MAX_TABLE_SLICERS: usize = 4096;
 
 /// Sheet names taken while reading, compared as `Workbook::sheet_index` compares them (ASCII case
 /// folded), with the next `(n)` suffix to try for each base, so renaming duplicates stays linear.
@@ -433,6 +447,12 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         known_function,
         python: Default::default(),
         chart_parts: vec![],
+        file_tables: Default::default(),
+        slicer_caches: Default::default(),
+        sheet_slicer_defs: Default::default(),
+        sheet_slicer_frames: Default::default(),
+        pending_slicers: Default::default(),
+        table_slicer_limit_warned: false,
         cells: 0,
     };
     let root_rels = cx.pkg.rels("")?;
@@ -464,6 +484,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             }
         }
     }
+    read_slicer_caches(&mut cx, &wb_rels)?;
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
     let view_el = selected_workbook_view(&wb_xml);
@@ -522,6 +543,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => {
                 cx.warn(format!("sheet \"{name}\" could not be read: {e}"));
                 cx.legacy_formulas.clear();
+                cx.sheet_slicer_frames.clear();
                 (Sheet::new(name.clone()), Default::default())
             }
         };
@@ -545,8 +567,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             _ => Visibility::Visible,
         };
         file_to_model.push(Some(wb.sheets.len()));
+        collect_sheet_slicers(&mut cx, wb.sheets.len());
         wb.sheets.push(Arc::new(sheet));
     }
+    attach_pending_slicers(&mut cx, &mut wb);
     if wb.sheets.is_empty() {
         cx.warn("the workbook has no worksheets; added an empty sheet");
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
@@ -694,4 +718,115 @@ pub fn parse_print_titles(text: &str) -> (TitleSpan, TitleSpan) {
         }
     }
     (rows, cols)
+}
+
+impl Ctx<'_> {
+    pub(crate) fn warn_table_slicer_limit(&mut self) {
+        if !std::mem::replace(&mut self.table_slicer_limit_warned, true) {
+            self.warn(format!("more than {MAX_TABLE_SLICERS} table slicer records; excess records were skipped"));
+        }
+    }
+}
+
+/// Reads workbook-level `slicerCache` parts and records their table/column mappings on `cx`.
+fn read_slicer_caches(cx: &mut Ctx<'_>, wb_rels: &[crate::package::Rel]) -> Result<(), IoError> {
+    for r in wb_rels.iter().filter(|r| !r.external && r.kind.eq_ignore_ascii_case("slicerCache")) {
+        if cx.slicer_caches.len() >= MAX_TABLE_SLICERS {
+            cx.warn_table_slicer_limit();
+            break;
+        }
+        if let Some(x) = cx.optional_xml(&r.target)?
+            && x.name == "slicerCacheDefinition"
+            && let Some(name) = x.attr("name").filter(|s| !s.is_empty())
+        {
+            let tsc = x.child("extLst").and_then(|el| el.kids("ext").find_map(|e| e.child("tableSlicerCache")));
+            let is_pivot_cache =
+                x.child("pivotTables").is_some() || x.child("data").is_some_and(|d| d.child("tabular").is_some() || d.child("olap").is_some());
+            if tsc.is_none() && is_pivot_cache {
+                continue;
+            }
+            let source_name = xml::decode_xstring(x.attr("sourceName").unwrap_or(""));
+            let table_id = tsc.and_then(|t| t.attr_u32("tableId"));
+            let col_id = tsc.and_then(|t| t.attr_u32("column"));
+            // A malformed ID is not an absent ID: do not let it enable name-based fallback.
+            if tsc.is_some_and(|t| (t.attr("tableId").is_some() && table_id.is_none()) || (t.attr("column").is_some() && col_id.is_none())) {
+                continue;
+            }
+            cx.slicer_caches.insert(name.to_string(), (table_id, col_id, source_name));
+        }
+    }
+    Ok(())
+}
+
+/// Matches drawing slicer graphicFrames on `sheet_idx` to worksheet slicer definitions and queues them for attachment.
+fn collect_sheet_slicers(cx: &mut Ctx<'_>, sheet_idx: usize) {
+    let frames = std::mem::take(&mut cx.sheet_slicer_frames);
+    let single_frame = frames.len() == 1;
+    for (sname, anchor) in frames {
+        let def = cx
+            .sheet_slicer_defs
+            .get(&sname)
+            .or_else(|| if single_frame && cx.sheet_slicer_defs.len() == 1 { cx.sheet_slicer_defs.values().next() } else { None });
+        if let Some((cache_name, caption, columns)) = def {
+            cx.pending_slicers.push((sheet_idx, cache_name.clone(), caption.clone(), anchor, *columns));
+        } else {
+            cx.warn(format!("slicer {sname:?} has no matching table slicer definition; skipped"));
+        }
+    }
+}
+
+/// Resolves queued slicers against loaded tables and attaches them to the sheet holding the frame.
+fn attach_pending_slicers(cx: &mut Ctx<'_>, wb: &mut Workbook) {
+    for (sheet_idx, cache_name, caption, anchor, columns) in std::mem::take(&mut cx.pending_slicers) {
+        let Some((table_id, col_id, source_name)) = cx.slicer_caches.get(&cache_name) else {
+            cx.warn(format!("slicer {caption:?} has no supported table slicer cache; skipped"));
+            continue;
+        };
+        let resolved = match table_id {
+            Some(id) => cx.file_tables.get(id).and_then(|(name, columns)| {
+                let (si, ti) = wb.table(name)?;
+                let table = wb.sheet(si)?.tables.get(ti)?;
+                let column = match col_id {
+                    Some(id) => columns.get(id)?.as_str(),
+                    None => source_name,
+                };
+                Some((si, table, table.column_index(column)?))
+            }),
+            // Column IDs are local to a table. Without a table ID an explicit column ID
+            // cannot identify a column; only a cache with neither ID can use the header alone.
+            None if col_id.is_none() && !source_name.is_empty() => wb
+                .sheets
+                .iter()
+                .enumerate()
+                .find_map(|(si, sh)| sh.tables.iter().find_map(|table| Some((si, table, table.column_index(source_name)?)))),
+            None => None,
+        };
+        let Some((table_sheet, table, column_idx)) = resolved else {
+            cx.warn(format!("slicer {caption:?} has no matching table column; skipped"));
+            continue;
+        };
+        let column = table.columns[column_idx].name.clone();
+        let selected = saved_table_column_selection(&wb.sheets[table_sheet], table, column_idx as u32);
+        let table = table.name.clone();
+        let id = cx.next_object_id();
+        let caption = if caption.is_empty() { column.clone() } else { caption };
+        Arc::make_mut(&mut wb.sheets[sheet_idx]).slicers.push(gridcraft_model::Slicer { id, table, column, caption, anchor, selected, columns });
+    }
+}
+
+/// Restores a table slicer's selected values from the resolved table column's saved AutoFilter.
+fn saved_table_column_selection(target_sheet: &Sheet, t: &gridcraft_model::Table, ci: u32) -> Option<Vec<String>> {
+    if let Some((_, gridcraft_model::FilterCriterion::Values { values, .. })) = t.filter.iter().find(|(col, _)| *col == ci) {
+        return Some(values.clone());
+    }
+    let af = target_sheet.autofilter.as_ref()?;
+    let abs_col = t.range.start.col + ci;
+    if abs_col < af.range.start.col || abs_col > af.range.end.col {
+        return None;
+    }
+    let off = abs_col - af.range.start.col;
+    af.criteria.iter().find_map(|(col, crit)| match crit {
+        gridcraft_model::FilterCriterion::Values { values, .. } if *col == off => Some(values.clone()),
+        _ => None,
+    })
 }

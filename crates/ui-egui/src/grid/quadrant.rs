@@ -237,8 +237,13 @@ fn paint_cells(
     outside: &[(CellRef, Rect, Look, Option<CfLook>)],
     merges: &[RangeRef],
 ) {
+    let ctx = q.painter.ctx();
+    let mut bold_faces = std::collections::HashMap::new();
+    let mut needs_emboldening = |name, italic| {
+        *bold_faces.entry((name, italic)).or_insert_with(|| crate::fonts::is_emboldened(name, italic) || !theme::has_bold_face(ctx, name, italic))
+    };
     for cell in looks.iter().chain(outside) {
-        paint_cell(q, cell, merges);
+        paint_cell(q, cell, merges, &mut needs_emboldening);
     }
 }
 
@@ -314,7 +319,12 @@ fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: 
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
 /// and clipping, while preserving cell decoration and merged-cell constraints.
-fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
+fn paint_cell<'a>(
+    q: &QuadrantPaint<'_>,
+    painted: &'a (CellRef, Rect, Look, Option<CfLook>),
+    merges: &[RangeRef],
+    needs_emboldening: &mut impl FnMut(&'a str, bool) -> bool,
+) {
     let (cell, rect, lk, cfl) = painted;
     let c = *cell;
     let p = q.painter;
@@ -353,7 +363,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let fam = theme::cell_family(&st.font.name, st.font.bold, st.font.italic);
     let font = FontId::new(size, fam);
     let slant = st.font.italic && crate::fonts::is_slanted(&st.font.name, st.font.bold);
-    let embolden = st.font.bold && crate::fonts::is_emboldened(&st.font.name, st.font.italic);
+    let embolden = st.font.bold && needs_emboldening(&st.font.name, st.font.italic);
     // How far the second impression of imitated bold sits from the first, by the size painted.
     let ppp = p.ctx().pixels_per_point();
     let bold_dx = |size: f32| if embolden { (size / 36.0).max(1.0 / ppp) } else { 0.0 };
@@ -508,7 +518,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let text_height = text_bottom - text_top;
     let y = cell_text_y(st.align.v, *rect, text_height, z) - text_top;
     let cp = p.with_clip_rect(clip.intersect(p.clip_rect()));
-    if rotated {
+    let deco_w = if rotated {
         let angle = -(st.align.rotation as f32).to_radians();
         // Upright (±90°) wrapped text wraps to the row height: lines then stack across the column.
         let galley = if st.align.wrap && st.align.rotation.abs() == 90 {
@@ -520,12 +530,15 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
         };
         let pos = rotated_text_pos(*rect, galley.size(), angle, halign, st.align.v, pad, indent);
         paint_rotated_galley(&cp, pos, galley, color, angle, bold_dx(font.size));
+        w
     } else {
-        paint_cell_galley(&cp, pos2(x, y), galley.clone(), color, bold_dx(font.size));
-    }
+        let dx = bold_dx(font.size);
+        paint_cell_galley(&cp, pos2(x, y), galley, color, dx);
+        w + dx
+    };
     paint_text_decorations(
         &cp,
-        TextDecoration { x, y: y + text_top, width: w, height: text_height, color, underline: st.font.underline, strike: st.font.strike },
+        TextDecoration { x, y: y + text_top, width: deco_w, height: text_height, color, underline: st.font.underline, strike: st.font.strike },
     );
 }
 
