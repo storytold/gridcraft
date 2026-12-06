@@ -42,9 +42,11 @@ struct ExternalSpillIdentity {
     name_signature: Vec<(Option<usize>, usize, String, Option<String>)>,
 }
 
+type ExternalNameKey = (Option<usize>, usize, String, Vec<String>, bool);
+
 struct ExternalReferenceTraversal<'a> {
     wb: &'a Workbook,
-    seen: HashSet<(Option<usize>, usize, String, Vec<String>, bool)>,
+    seen: HashSet<ExternalNameKey>,
     pending: Vec<(usize, String, Vec<String>, bool)>,
     name_signature: Vec<(Option<usize>, usize, String, Option<String>)>,
     remaining: usize,
@@ -934,29 +936,38 @@ impl Calc {
         }
     }
 
-    /// Updates the graph for cells whose content changed and recalculates what depends on them.
-    pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
-        let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
+    fn set_complex_value(wb: &mut Workbook, key: Key, cleared: &mut Vec<(usize, RangeRef)>) -> bool {
+        let Some(sheet) = wb.sheet_mut(key.0) else { return false };
+        if let Some(range) = sheet.spill_ranges.remove(&key.1) {
+            sheet.clear_spill(range);
+            cleared.push((key.0, range));
+        }
+        if let Some(cell) = sheet.cells.get_mut(key.1) {
+            cell.value = Value::Error(CellError::Calc);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn mark_pending_complex(&mut self, wb: &mut Workbook, changed: &[Key], cleared: &mut Vec<(usize, RangeRef)>) -> Vec<Key> {
         let mut complex_changed = Vec::new();
         if self.complex_pending {
             let edited: HashSet<Key> = changed.iter().copied().collect();
             for &key in &self.complex_formulas {
-                if edited.contains(&key) {
-                    continue;
-                }
-                if let Some(sheet) = wb.sheet_mut(key.0) {
-                    if let Some(range) = sheet.spill_ranges.remove(&key.1) {
-                        sheet.clear_spill(range);
-                        cleared.push((key.0, range));
-                    }
-                    if let Some(cell) = sheet.cells.get_mut(key.1) {
-                        cell.value = Value::Error(CellError::Calc);
-                        complex_changed.push(key);
-                    }
+                if !edited.contains(&key) && Self::set_complex_value(wb, key, cleared) {
+                    complex_changed.push(key);
                 }
             }
             self.complex_pending = false;
         }
+        complex_changed
+    }
+
+    /// Updates the graph for cells whose content changed and recalculates what depends on them.
+    pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
+        let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
+        let complex_changed = self.mark_pending_complex(wb, changed, &mut cleared);
         for &k in changed {
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
                 self.spill_errors.insert(k);
@@ -980,15 +991,7 @@ impl Calc {
                     self.graph.remove(k);
                     self.spill_errors.remove(&k);
                     self.complex_formulas.insert(k);
-                    if let Some(sh) = wb.sheet_mut(k.0) {
-                        if let Some(range) = sh.spill_ranges.remove(&k.1) {
-                            sh.clear_spill(range);
-                            cleared.push((k.0, range));
-                        }
-                        if let Some(cell) = sh.cells.get_mut(k.1) {
-                            cell.value = Value::Error(CellError::Calc);
-                        }
-                    }
+                    Self::set_complex_value(wb, k, &mut cleared);
                 }
                 Ok(None)
                     if wb
