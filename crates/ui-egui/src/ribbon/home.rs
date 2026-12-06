@@ -696,7 +696,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     if let ComboResult::Picked(value) = editable_combo(ui, &resp, "number", &current, &items, forced) {
         match value.as_str() {
             "__more" => app.open_dialog("formatCells", json!({"tab": "Number"})),
-            n => act(app, "home.numberFormat", json!({"format": n})),
+            n => act(app, "home.numberFormat", json!({"code": gridcraft_engine::cmd::format::format_code_for(n)})),
         }
     }
 }
