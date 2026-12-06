@@ -1277,8 +1277,14 @@ pub enum ShapeTextAnchor {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShapeFormat {
+    /// Write an explicit no-fill when `Shape::fill` is Auto.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_fill: bool,
     /// No outline (`a:ln/a:noFill`), whatever `Shape::line` says.
     pub no_line: bool,
+    /// Outline width in points. Absent for shapes with the existing default outline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_width_pt: Option<f64>,
     /// Text size in points (`a:rPr sz` / 100); `None` is the default size.
     pub font_size: Option<f32>,
     pub bold: bool,
@@ -1297,6 +1303,12 @@ pub struct ShapeFormat {
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,
+}
+
+impl ShapeFormat {
+    pub fn stroke_width_pt(&self) -> Option<f64> {
+        self.line_width_pt.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 1584.0))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

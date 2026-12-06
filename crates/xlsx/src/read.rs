@@ -29,6 +29,7 @@ pub struct Ctx<'a> {
     pub xf_map: Vec<StyleId>,
     pub dxfs: Vec<Style>,
     pub palette: Vec<u32>,
+    pub(crate) shape_outline_theme: Option<crate::drawing::OutlineTheme>,
     pub date_system: DateSystem,
     pub styles: StyleTable,
     /// Threaded-comment person id → display name.
@@ -304,6 +305,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         && let Some(x) = cx.optional_xml(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
+        cx.shape_outline_theme = crate::theme::read_outline_theme(&x, &wb.theme);
     }
     // Cell checkboxes live in the feature property bags, which styles refer to.
     let mut checkboxes = Vec::new();
@@ -417,6 +419,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         xf_map: vec![],
         dxfs: vec![],
         palette: crate::tables::INDEXED.to_vec(),
+        shape_outline_theme: None,
         date_system: DateSystem::D1900,
         styles: StyleTable::default(),
         persons: Default::default(),
