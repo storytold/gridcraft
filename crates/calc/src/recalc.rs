@@ -186,6 +186,7 @@ pub struct Calc {
     /// Formula text for external-reference spill anchors observed at the last graph rebuild.
     external_spills: HashMap<Key, ExternalSpillIdentity>,
     invalid_external_spills: HashSet<Key>,
+    local_spills: HashSet<Key>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -296,6 +297,7 @@ impl Default for Calc {
             spill_errors: SpillErrors::default(),
             external_spills: HashMap::default(),
             invalid_external_spills: HashSet::default(),
+            local_spills: HashSet::default(),
         }
     }
 }
@@ -398,6 +400,8 @@ impl Calc {
                             } else {
                                 self.invalid_external_spills.insert((si, c));
                             }
+                        } else if self.local_spills.contains(&(si, c)) {
+                            self.invalid_external_spills.insert((si, c));
                         } else if !self.invalid_external_spills.contains(&(si, c)) {
                             self.external_spills.insert((si, c), identity);
                         }
@@ -541,6 +545,17 @@ impl Calc {
         self.standing = Standing { held: true, keys: held, areas };
         self.run(wb, all, true);
         self.standing = Standing::default();
+        self.remember_local_spills(wb);
+    }
+
+    fn remember_local_spills(&mut self, wb: &Workbook) {
+        self.local_spills.clear();
+        for (si, sheet) in wb.sheets.iter().enumerate() {
+            self.local_spills.extend(sheet.spill_ranges.keys().filter_map(|anchor| {
+                let key = (si, *anchor);
+                self.graph.nodes.contains_key(&key).then_some(key)
+            }));
+        }
     }
 
     /// Updates the graph for cells whose content changed and recalculates what depends on them.
@@ -629,6 +644,7 @@ impl Calc {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
             self.run(wb, own, false);
+            self.remember_local_spills(wb);
             return;
         }
         let mut seeds: Vec<Key> = changed.to_vec();
@@ -702,6 +718,7 @@ impl Calc {
         let t1 = prof_now();
         let n = dirty.len();
         self.run(wb, dirty, false);
+        self.remember_local_spills(wb);
         if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
             eprintln!("recalc: {} seeds, closure {} cells {:.1} ms, run {:.1} ms", seeds.len(), n, t1 - t0, prof_now() - t1);
         }

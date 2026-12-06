@@ -276,6 +276,27 @@ fn changing_defined_name_body_invalidates_saved_external_spill() {
 }
 
 #[test]
+fn changing_local_defined_name_to_external_clears_previous_spill() {
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "DataAlias".into(),
+        scope: None,
+        formula: "SEQUENCE(1,2)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("A1"), Cell::formula(Formula::new("=DataAlias")));
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("B1"), Value::Number(2.0));
+
+    t.wb.names[0].formula = "'[Source.xlsx]Sheet1'!A1:B1".into();
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("B1"), Value::Empty);
+    assert!(!t.wb.sheet(0).unwrap().spill_ranges.contains_key(&c("A1")));
+}
+
+#[test]
 fn deep_defined_name_chain_beyond_previous_expansion_cap_is_detected() {
     let mut t = T::new();
     let mut last_name = String::new();
