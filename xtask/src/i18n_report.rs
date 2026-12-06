@@ -119,11 +119,28 @@ fn report_external(root: &Path, inventory: &BTreeSet<String>, argument_help: &BT
     if !problems.is_empty() {
         return Err(format!("invalid craft-i18n catalog rows:\n{}", problems.join("\n")));
     }
+    let message_catalogs: Vec<_> = locales
+        .iter()
+        .map(|(code, common, app)| {
+            let (catalog, problems) = I18n::from_owned(vec![(code.clone(), common.clone(), app.clone())], &[code.as_str()]);
+            if !problems.is_empty() {
+                return Err(format!("invalid craft-i18n catalog {code}: {}", problems.join("\n")));
+            }
+            let language = catalog.from_code(code).ok_or_else(|| format!("unsupported craft-i18n locale {code}"))?;
+            Ok((code.clone(), catalog, language))
+        })
+        .collect::<Result<_, String>>()?;
     let codes: Vec<_> = locales.into_iter().map(|(code, _, _)| code).collect();
-    Ok(render_external(&i18n, &codes, inventory, argument_help))
+    Ok(render_external(&i18n, &codes, &message_catalogs, inventory, argument_help))
 }
 
-fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>, argument_help: &BTreeSet<String>) -> String {
+fn render_external(
+    i18n: &I18n,
+    locales: &[String],
+    message_catalogs: &[(String, I18n, craft_i18n::Lang)],
+    inventory: &BTreeSet<String>,
+    argument_help: &BTreeSet<String>,
+) -> String {
     let diagnostics = diagnostic_template_keys();
     let mut out = format!(
         "i18n-report: {} GridCraft interface strings across {} craft-i18n catalogs; missing rows show in English (legacy Rust fallback is not counted)\n",
@@ -135,7 +152,9 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
             let _ = writeln!(out, "  {code}: not offered by craft-i18n");
             continue;
         };
-        let missing: Vec<_> = inventory.iter().filter(|key| !external_translation_exists(i18n, language, key, true, &diagnostics)).collect();
+        let message_chain = message_catalog_chain(code, message_catalogs);
+        let missing: Vec<_> =
+            inventory.iter().filter(|key| !external_translation_exists_with_chain(i18n, language, key, true, &diagnostics, &message_chain)).collect();
         let _ = writeln!(out, "  {code}: {} missing", missing.len());
         list(&mut out, missing.iter().map(|key| key.as_str()), missing.len());
     }
@@ -155,8 +174,48 @@ fn render_external(i18n: &I18n, locales: &[String], inventory: &BTreeSet<String>
     out
 }
 
+fn message_catalog_chain<'a>(code: &str, catalogs: &'a [(String, I18n, craft_i18n::Lang)]) -> Vec<(&'a str, &'a I18n, craft_i18n::Lang)> {
+    let mut codes = vec![code];
+    if let Some((parent, region)) = code.rsplit_once('-')
+        && ((region.len() == 2 && region.bytes().all(|byte| byte.is_ascii_alphabetic()))
+            || (region.len() == 3 && region.bytes().all(|byte| byte.is_ascii_digit())))
+        && catalogs.iter().any(|(catalog, _, _)| catalog.eq_ignore_ascii_case(parent))
+    {
+        codes.push(parent);
+    }
+    codes
+        .into_iter()
+        .filter_map(|code| {
+            catalogs.iter().find(|(catalog, _, _)| catalog.eq_ignore_ascii_case(code)).map(|(code, i18n, language)| (code.as_str(), i18n, *language))
+        })
+        .collect()
+}
+
 fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &str, include_messages: bool, diagnostics: &BTreeSet<String>) -> bool {
+    external_translation_exists_with_chain(i18n, language, key, include_messages, diagnostics, &[])
+}
+
+#[cfg(test)]
+fn external_translation_exists_test(
+    i18n: &I18n,
+    language: craft_i18n::Lang,
+    key: &str,
+    include_messages: bool,
+    diagnostics: &BTreeSet<String>,
+) -> bool {
+    external_translation_exists_with_chain(i18n, language, key, include_messages, diagnostics, &[("fr", i18n, language)])
+}
+
+fn external_translation_exists_with_chain(
+    i18n: &I18n,
+    language: craft_i18n::Lang,
+    key: &str,
+    include_messages: bool,
+    diagnostics: &BTreeSet<String>,
+    message_chain: &[(&str, &I18n, craft_i18n::Lang)],
+) -> bool {
     let uses_message_lookup = include_messages
+        && diagnostics.contains(key)
         && !matches!(
             key,
             "missing picture {target}"
@@ -169,7 +228,7 @@ fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &st
         return i18n.get(language, "", key).is_some() || i18n.message_exact(language, key).is_some();
     }
     if uses_message_lookup && diagnostics.contains(key) {
-        return i18n.get(language, "@msg", key).is_some() || i18n.message_exact(language, key).is_some() || i18n.message(language, key) != key;
+        return diagnostic_translation_exists(message_chain, key, diagnostics);
     }
     let (context, source) = key.rsplit_once('|').unwrap_or(("", key));
     i18n.get(language, context, source).is_some()
@@ -177,11 +236,53 @@ fn external_translation_exists(i18n: &I18n, language: craft_i18n::Lang, key: &st
         || (uses_message_lookup && context.is_empty() && (i18n.message_exact(language, source).is_some() || i18n.message(language, source) != source))
 }
 
+fn diagnostic_translation_exists(chain: &[(&str, &I18n, craft_i18n::Lang)], key: &str, templates: &BTreeSet<String>) -> bool {
+    for (code, i18n, language) in chain {
+        if i18n.get(*language, "", key).is_some() || i18n.message_exact(*language, key).is_some() {
+            return true;
+        }
+        let translated = i18n.message_with(*language, key, &|_, _, value| {
+            chain.iter().find_map(|(_, catalog, locale)| catalog.get(*locale, "", value).map(str::to_owned)).or_else(|| Some(value.to_owned()))
+        });
+        if translated != key {
+            return true;
+        }
+        if known_template_matches(i18n, *language, code, templates, key) {
+            return false;
+        }
+    }
+    false
+}
+
+fn known_template_matches(i18n: &I18n, language: craft_i18n::Lang, code: &str, templates: &BTreeSet<String>, key: &str) -> bool {
+    let rows = templates
+        .iter()
+        .filter(|template| i18n.get(language, "@msg", template).is_some())
+        .map(|template| format!("@msg\t{template}\t{template}\n"))
+        .collect::<String>();
+    if rows.is_empty() {
+        return false;
+    }
+    let (catalog, problems) = I18n::from_owned(vec![(code.to_owned(), String::new(), rows)], &[code]);
+    if !problems.is_empty() {
+        return false;
+    }
+    let Some(language) = catalog.from_code(code) else { return false };
+    let matched = std::cell::Cell::new(false);
+    catalog.message_with(language, key, &|_, _, value| {
+        matched.set(true);
+        Some(value.to_owned())
+    });
+    matched.get()
+}
+
 fn diagnostic_template_keys() -> BTreeSet<String> {
     let templates = include_str!("../../crates/ui-egui/src/i18n/error_templates.rs")
         .split_once("const TEMPLATES: &[&str] = &[")
         .and_then(|(_, source)| source.split_once("];").map(|(templates, _)| templates));
-    templates.map_or_else(BTreeSet::new, |source| literals(source).into_iter().map(|(key, _, _)| key).collect())
+    let mut keys: BTreeSet<String> = templates.map_or_else(BTreeSet::new, |source| literals(source).into_iter().map(|(key, _, _)| key).collect());
+    keys.insert("unexpected end of formula".to_owned());
+    keys
 }
 
 /// Per language: how many reference keys it lacks, then the first [`LIST_CAP`] of them.
@@ -384,12 +485,12 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let fr = i18n.from_code("fr").unwrap();
         let diagnostics = diagnostic_template_keys();
-        assert_eq!(diagnostics.len(), 18);
+        assert_eq!(diagnostics.len(), 19);
         assert_eq!(i18n.message_exact(fr, "missing `area` (rows|columns|values|filters)"), Some("Zone manquante".to_owned()));
-        assert!(external_translation_exists(&i18n, fr, "menu|Save", true, &diagnostics));
-        assert!(external_translation_exists(&i18n, fr, "missing `area` (rows|columns|values|filters)", true, &diagnostics));
-        assert!(!external_translation_exists(&i18n, fr, "missing picture {target}", true, &diagnostics));
-        assert!(external_translation_exists(&i18n, fr, "unexpected end of formula", true, &diagnostics));
+        assert!(external_translation_exists_test(&i18n, fr, "menu|Save", true, &diagnostics));
+        assert!(external_translation_exists_test(&i18n, fr, "missing `area` (rows|columns|values|filters)", true, &diagnostics));
+        assert!(!external_translation_exists_test(&i18n, fr, "missing picture {target}", true, &diagnostics));
+        assert!(external_translation_exists_test(&i18n, fr, "unexpected end of formula", true, &diagnostics));
 
         let plain_templates: &craft_i18n::Embedded = &[(
             "fr",
@@ -399,19 +500,36 @@ mod tests {
         let (plain_i18n, problems) = I18n::new(plain_templates, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         let fr = plain_i18n.from_code("fr").unwrap();
-        assert!(!external_translation_exists(&plain_i18n, fr, "bad number `{number}`", true, &diagnostics));
-        assert!(external_translation_exists(&plain_i18n, fr, "UI format {name}", true, &diagnostics));
-        assert!(external_translation_exists(&plain_i18n, fr, "Select a chart first.", true, &diagnostics));
+        assert!(external_translation_exists_test(&plain_i18n, fr, "bad number `{number}`", true, &diagnostics));
+        assert!(external_translation_exists_test(&plain_i18n, fr, "UI format {name}", true, &diagnostics));
+        assert!(external_translation_exists_test(&plain_i18n, fr, "Select a chart first.", true, &diagnostics));
+
+        let message_only_ui_template: &craft_i18n::Embedded = &[("fr", "", "@msg\tUI format {name}\tFormat {name}\n")];
+        let (message_only_i18n, problems) = I18n::new(message_only_ui_template, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(!external_translation_exists_test(
+            &message_only_i18n,
+            message_only_i18n.from_code("fr").unwrap(),
+            "UI format {name}",
+            true,
+            &diagnostics
+        ));
 
         let message_templates: &craft_i18n::Embedded = &[("fr", "", "@msg\tbad number `{number}`\tNombre erroné `{number}`\n")];
         let (message_i18n, problems) = I18n::new(message_templates, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
-        assert!(external_translation_exists(&message_i18n, message_i18n.from_code("fr").unwrap(), "bad number `{number}`", true, &diagnostics));
+        assert!(external_translation_exists_test(&message_i18n, message_i18n.from_code("fr").unwrap(), "bad number `{number}`", true, &diagnostics));
 
         let identity_template: &craft_i18n::Embedded = &[("fr", "", "@msg\tbad number `{number}`\tbad number `{number}`\n")];
         let (identity_i18n, problems) = I18n::new(identity_template, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
-        assert!(external_translation_exists(&identity_i18n, identity_i18n.from_code("fr").unwrap(), "bad number `{number}`", true, &diagnostics));
+        assert!(!external_translation_exists_test(
+            &identity_i18n,
+            identity_i18n.from_code("fr").unwrap(),
+            "bad number `{number}`",
+            true,
+            &diagnostics
+        ));
 
         let plain_catalog: &craft_i18n::Embedded = &[("fr", "", "\tmissing `area` (rows|columns|values|filters)\tZone simple\n")];
         let (plain_i18n, problems) = I18n::new(plain_catalog, &["fr"]);
@@ -505,16 +623,57 @@ pub(super) const INTERFACE: &[&str] = &[
     #[test]
     fn craft_catalog_report_checks_context_and_plain_rows() {
         static CATALOGS: &craft_i18n::Embedded =
-            &[("fr", "", "\tOpen\tOuvrir\nmenu\tSave\tEnregistrer\n@msg\tSave\tSauver message\n@msg\tBad {name}\tMauvais {name}\n")];
+            &[("fr", "", "\tOpen\tOuvrir\nmenu\tSave\tEnregistrer\n@msg\tSave\tSauver message\n\tBad {name}\tMauvais {name}\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        let (single, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let single_language = single.from_code("fr").unwrap();
+        let message_catalogs = vec![("fr".to_owned(), single, single_language)];
         let inventory = BTreeSet::from(["Open".into(), "dialog|Save".into(), "menu|Save".into(), "Bad {name}".into(), "Missing".into()]);
         let argument_help = BTreeSet::from(["Open".into(), "Save".into(), "Bad {name}".into(), "Missing help".into()]);
-        let report = render_external(&i18n, &["fr".into()], &inventory, &argument_help);
+        let report = render_external(&i18n, &["fr".into()], &message_catalogs, &inventory, &argument_help);
         assert!(report.starts_with("i18n-report: 5 GridCraft interface strings across 1 craft-i18n catalogs"), "{report}");
         assert!(report.contains("  fr: 2 missing\n      \"Missing\"\n      \"dialog|Save\"\n"), "{report}");
         assert!(report.contains("function argument help: 4 English keys"), "{report}");
-        assert!(report.contains("    fr: 3 missing\n      \"Bad {name}\"\n      \"Missing help\"\n      \"Save\"\n"), "{report}");
+        assert!(report.contains("    fr: 2 missing\n      \"Missing help\"\n      \"Save\"\n"), "{report}");
+    }
+
+    #[test]
+    fn regional_identity_message_template_shadows_parent_exact_message_in_report() {
+        static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tunexpected {token}\tunexpected {token}\n")];
+        static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tunexpected A\tInesperado A\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
+        assert!(!diagnostic_translation_exists(&chain, "unexpected A", &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn unrelated_regional_message_template_does_not_shadow_parent_exact_translation() {
+        static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tunexpected {other}\tunexpected {other}\n")];
+        static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tunexpected end of formula\tFim inesperado\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
+        assert!(diagnostic_translation_exists(&chain, "unexpected end of formula", &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn any_known_regional_identity_template_blocks_parent_fallback() {
+        static REGIONAL: &craft_i18n::Embedded =
+            &[("pt-br", "", "@msg\tunexpected {other}\tunexpected {other}\n@msg\tunexpected {token}\tunexpected {token}\n")];
+        static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tunexpected end of formula\tFim inesperado\n")];
+        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let (parent, problems) = I18n::new(PARENT, &["pt"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let chain = [("pt-br", &regional, regional.from_code("pt-br").unwrap()), ("pt", &parent, parent.from_code("pt").unwrap())];
+        assert!(!diagnostic_translation_exists(&chain, "unexpected end of formula", &diagnostic_template_keys()));
     }
 
     #[test]

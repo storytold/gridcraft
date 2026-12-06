@@ -329,10 +329,10 @@ impl Language {
             message.to_owned()
         };
 
-        if let Some(external) = exact_external_translation(&message) {
+        if let Some(external) = external_message(&message) {
             return external;
         }
-        if let Some(external) = external_message(&message) {
+        if let Some(external) = exact_external_translation(&message) {
             return external;
         }
         if let Some(detail) = message.strip_prefix("There's a problem with this formula: ")
