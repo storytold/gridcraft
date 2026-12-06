@@ -1,3 +1,5 @@
+use gridcraft_model::DrawingRef;
+
 use super::{
     Anchor, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Session, Shape, ShapeKind,
     Sparkline, SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok,
@@ -210,12 +212,22 @@ pub(super) fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// The outermost group an object command acts on, and the object it names: a grouped chart,
+/// picture or shape, or a group (`kind: "group"`). As in Excel, where clicking a member selects
+/// its group, moving or deleting a member moves or deletes the whole group.
+fn group_target(sh: &gridcraft_model::Sheet, o: ObjRef) -> Option<(u32, DrawingRef)> {
+    let r = DrawingRef::from_object(o)?;
+    let outer = sh.outer_group(r).or((o.kind == ObjKind::Group).then_some(o.id))?;
+    Some((outer, r))
+}
+
 /// The floating object a `{kind, id}` command names on the active sheet. Unknown kinds and
 /// objects are errors, so a stale id never succeeds silently.
 fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
     let id = u32_param(p, "id").ok_or_else(|| bad(cmd, "missing `id`"))?;
-    let kind =
-        str_param(p, "kind").and_then(ObjKind::parse).ok_or_else(|| bad(cmd, "kind must be chart, image, shape, slicer, equation or control"))?;
+    let kind = str_param(p, "kind")
+        .and_then(ObjKind::parse)
+        .ok_or_else(|| bad(cmd, "kind must be chart, image, shape, slicer, equation, control or group"))?;
     let d = s.doc()?;
     let sheet = d.wb.active_sheet();
     let o = ObjRef::new(kind, id);
@@ -227,12 +239,47 @@ fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
     Ok((sheet, o))
 }
 
+/// Deletes an object. A grouped chart, picture or shape deletes its whole group, as in Excel,
+/// unless `member` asks for that object (or nested group) alone, as the eraser does for a
+/// grouped ink stroke: the rest of its group stays grouped.
 pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, o) = object_param(s, p, "object.delete")?;
+    let member = bool_param(p, "member").unwrap_or(false);
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.remove_object(o);
+        let sh = cx.sheet_mut(sheet)?;
+        if let Some((gid, r)) = group_target(sh, o) {
+            if !member {
+                sh.delete_group(gid);
+                return Ok(json!({"deleted": o}));
+            }
+            sh.remove_from_group(r);
+            if let DrawingRef::Group(g) = r {
+                sh.delete_group(g);
+                return Ok(json!({"deleted": o}));
+            }
+        }
+        sh.remove_object(o);
         Ok(json!({"deleted": o}))
     })
+}
+
+/// Applies `object.move`'s `at`/`dx`/`dy`/`width`/`height` to an anchor.
+fn move_anchor(a: &mut Anchor, p: &Json, at: Option<CellRef>) {
+    if let Some(at) = at {
+        a.cell = at;
+    }
+    if let Some(v) = f64_param(p, "dx") {
+        a.dx = v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
+    }
+    if let Some(v) = f64_param(p, "dy") {
+        a.dy = v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
+    }
+    if let Some(v) = f64_param(p, "width") {
+        a.width = v.clamp(1.0, size_cap(a.width)) as f32;
+    }
+    if let Some(v) = f64_param(p, "height") {
+        a.height = v.clamp(0.0, size_cap(a.height)) as f32;
+    }
 }
 
 pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
@@ -249,24 +296,22 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     edit(s, |cx| {
-        let Some(a) = cx.sheet_mut(sheet)?.object_anchor_mut(o) else { return Err(bad("object.move", "no such object")) };
-        if let Some(at) = at {
-            a.cell = at;
+        let sh = cx.sheet_mut(sheet)?;
+        if let Some((gid, _)) = group_target(sh, o) {
+            if rotation.is_some() {
+                return Err(bad("object.move", "grouped objects do not support rotation"));
+            }
+            let Some(mut a) = sh.object_anchor(o) else { return Err(bad("object.move", "no such object")) };
+            let from = sh.anchor_rect(&a);
+            move_anchor(&mut a, p, at);
+            let to = sh.anchor_rect(&a);
+            sh.transform_group(gid, from, to);
+            return Ok(Json::Null);
         }
-        if let Some(v) = f64_param(p, "dx") {
-            a.dx = v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
-        }
-        if let Some(v) = f64_param(p, "dy") {
-            a.dy = v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32;
-        }
-        if let Some(v) = f64_param(p, "width") {
-            a.width = v.clamp(1.0, size_cap(a.width)) as f32;
-        }
-        if let Some(v) = f64_param(p, "height") {
-            a.height = v.clamp(0.0, size_cap(a.height)) as f32;
-        }
+        let Some(a) = sh.object_anchor_mut(o) else { return Err(bad("object.move", "no such object")) };
+        move_anchor(a, p, at);
         if let Some(r) = rotation
-            && let Some(shape) = cx.sheet_mut(sheet)?.shapes.iter_mut().find(|x| x.id == o.id)
+            && let Some(shape) = sh.shapes.iter_mut().find(|x| x.id == o.id)
         {
             shape.rotation = r.rem_euclid(360.0) as f32;
         }
@@ -276,12 +321,17 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Sets an object's anchor mode (Excel's "Move and size with cells" / "Move but don't size with
 /// cells" / "Don't move or size with cells"), so it follows — or ignores — its rows and columns
-/// when the sheet is sorted or edited structurally.
+/// when the sheet is sorted or edited structurally. A grouped object's group takes the mode.
 pub(super) fn set_anchor_mode(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, o) = object_param(s, p, "object.setAnchorMode")?;
     let mode = anchor_mode_param(p).ok_or_else(|| bad("object.setAnchorMode", "mode must be moveAndSize, moveOnly or absolute"))?;
     edit(s, |cx| {
-        let Some(a) = cx.sheet_mut(sheet)?.object_anchor_mut(o) else { return Err(bad("object.setAnchorMode", "no such object")) };
+        let sh = cx.sheet_mut(sheet)?;
+        if let Some((gid, _)) = group_target(sh, o) {
+            sh.set_group_anchor_mode(gid, mode);
+            return Ok(json!({"mode": anchor_mode_name(mode)}));
+        }
+        let Some(a) = sh.object_anchor_mut(o) else { return Err(bad("object.setAnchorMode", "no such object")) };
         a.mode = mode;
         Ok(json!({"mode": anchor_mode_name(mode)}))
     })
