@@ -236,6 +236,73 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
     compute_from(wb, pt, &src, None)
 }
 
+/// The style a PivotTable's look and custom style give the report cell `oc` in column `ci` of a
+/// `rk` row (`last_header`: the last of the header rows).
+fn report_style(lk: &output::Look, custom: Option<&gridcraft_model::CustomTableStyle>, rk: RowKind, last_header: bool, ci: usize, oc: &OutCell) -> Style {
+    let flag = match rk {
+        RowKind::Header => last_header,
+        RowKind::Filter => ci == 0,
+        _ => false,
+    };
+    let st = cell_style(lk, rk, oc, flag);
+    match custom {
+        Some(cs) => custom_cell_style(cs, rk, ci, st),
+        None => st,
+    }
+}
+
+/// Shows each PivotTable's style on a report a file brought: Excel keeps a style's formatting out
+/// of the cells and paints it when it shows the sheet, so the cells of a report it saved carry
+/// only their own formatting. The style goes under that formatting. A report whose size is not
+/// what its PivotTable computes is left as the file has it.
+pub fn style_loaded_reports(wb: &mut Workbook) {
+    for si in 0..wb.sheets.len() {
+        for idx in 0..wb.sheet(si).map_or(0, |s| s.pivots.len()) {
+            let Some((pt, area)) = wb.sheet(si).and_then(|s| s.pivots.get(idx)).and_then(|p| Some((p.clone(), p.last_range?))) else { continue };
+            let Ok(out) = compute(wb, &pt, si) else { continue };
+            if area.height() != out.height().max(1) || area.width() != out.width.max(1) {
+                continue;
+            }
+            let lk = look(&pt.style);
+            let custom = wb.custom_table_styles.iter().find(|s| s.pivot && s.name == pt.style).cloned();
+            let header_last = out.row_kinds.iter().rposition(|k| *k == RowKind::Header);
+            let plain = wb.styles.get(StyleId::default()).font.color;
+            let mut cache: HashMap<(StyleId, Style), StyleId> = HashMap::new();
+            let mut styled: Vec<(CellRef, StyleId)> = Vec::new();
+            for (ri, row) in out.grid.iter().enumerate() {
+                let rk = out.row_kinds.get(ri).copied().unwrap_or(RowKind::Blank);
+                if matches!(rk, RowKind::Blank | RowKind::Placeholder) {
+                    continue;
+                }
+                for (ci, oc) in row.iter().enumerate() {
+                    if rk == RowKind::Filter && oc.value.is_empty() {
+                        continue;
+                    }
+                    let c = CellRef::new(area.start.row + ri as u32, area.start.col + ci as u32);
+                    let own = wb.sheet(si).map_or(StyleId::default(), |s| s.style_id(c));
+                    let st = report_style(&lk, custom.as_ref(), rk, Some(ri) == header_last, ci, oc);
+                    let id = match cache.get(&(own, st.clone())) {
+                        Some(id) => *id,
+                        None => {
+                            let id = wb.styles.intern(output::under_cell(wb.styles.get(own), st.clone(), plain));
+                            cache.insert((own, st), id);
+                            id
+                        }
+                    };
+                    if id != own {
+                        styled.push((c, id));
+                    }
+                }
+            }
+            if let Some(sh) = wb.sheet_mut(si) {
+                for (c, id) in styled {
+                    sh.set_style(c, id);
+                }
+            }
+        }
+    }
+}
+
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
@@ -306,16 +373,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
             if rk == RowKind::Placeholder && oc.value.is_empty() {
                 continue;
             }
-            let flag = match rk {
-                RowKind::Header => Some(ri) == header_last,
-                RowKind::Filter => ci == 0,
-                _ => false,
-            };
-            let st = cell_style(&lk, rk, oc, flag);
-            let st = match &custom {
-                Some(cs) => custom_cell_style(cs, rk, ci, st),
-                None => st,
-            };
+            let st = report_style(&lk, custom.as_ref(), rk, Some(ri) == header_last, ci, oc);
             let id = match cache.get(&st) {
                 Some(id) => *id,
                 None => {

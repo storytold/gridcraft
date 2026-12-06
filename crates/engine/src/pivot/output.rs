@@ -536,6 +536,30 @@ fn lay_over(s: &mut Style, e: &Style) {
     }
 }
 
+/// A cell's own style with the report style `report` under it, as Excel shows a PivotTable style
+/// beneath a cell's formatting: the report's fill, font colour, borders, bold, italic, strike and
+/// underline show where the cell sets none. `plain`, the font colour of unformatted cells, sets
+/// none. The rest (number format, alignment, font face and size) stays the cell's.
+pub(super) fn under_cell(own: &Style, report: Style, plain: Color) -> Style {
+    let mut top = own.clone();
+    if top.font.color == plain {
+        top.font.color = Color::Auto;
+    }
+    let mut laid = report;
+    lay_over(&mut laid, &top);
+    let mut s = own.clone();
+    s.fill = laid.fill;
+    s.borders = laid.borders;
+    if laid.font.color != Color::Auto {
+        s.font.color = laid.font.color;
+    }
+    s.font.bold = laid.font.bold;
+    s.font.italic = laid.font.italic;
+    s.font.strike = laid.font.strike;
+    s.font.underline = laid.font.underline;
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

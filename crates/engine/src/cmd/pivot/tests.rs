@@ -507,6 +507,55 @@ fn refresh_after_source_edits() {
 }
 
 #[test]
+fn a_report_a_file_brought_shows_its_style_under_the_cells_own_formatting() {
+    use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, CustomTableStyle, Fill, Font, NumFmt, Style};
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"]})).unwrap();
+    let red = Fill::solid(Color::Rgb(0xFF0000));
+    let green = Fill::solid(Color::Rgb(0x00FF00));
+    let left = BorderLine { style: BorderStyle::Thin, color: Color::Rgb(0) };
+    let elements = vec![
+        ("wholeTable".into(), Style { borders: Borders { left, ..Borders::default() }, ..Style::default() }),
+        ("headerRow".into(), Style { fill: red, font: Font { bold: true, ..Font::default() }, ..Style::default() }),
+    ];
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        wb.custom_table_styles = vec![CustomTableStyle { name: "Ours".into(), pivot: true, elements }];
+    }
+    edit_pt(&mut s, |pt| pt.style = "Ours".into());
+    assert_eq!(text(&s, "A3"), "Row Labels");
+    // As Excel saves it: the style is not in the cells, which keep only their own formatting.
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let own_fill = wb.styles.intern(Style { fill: green, ..Style::default() });
+        let own_format = wb.styles.intern(Style { num_fmt: NumFmt::new("0.00"), ..Style::default() });
+        let si = wb.active_sheet();
+        let sh = wb.sheet_mut(si).unwrap();
+        let area = sh.pivots[0].last_range.unwrap();
+        for c in area.iter().collect::<Vec<_>>() {
+            sh.set_style(c, Default::default());
+        }
+        sh.set_style(CellRef::parse("A4").unwrap(), own_fill);
+        sh.set_style(CellRef::parse("B4").unwrap(), own_format);
+        crate::pivot::style_loaded_reports(wb);
+    }
+    let at = |a: &str| {
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(d.wb.active_sheet()).unwrap();
+        d.wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).clone()
+    };
+    assert_eq!(at("A3").fill, red);
+    assert!(at("A3").font.bold);
+    // The cell's own fill and number format stay, with the style's border under them.
+    assert_eq!(at("A4").fill, green);
+    assert_eq!(at("A4").borders.left, left);
+    assert_eq!(at("B4").num_fmt, NumFmt::new("0.00"));
+    assert_ne!(at("A5").fill, red);
+}
+
+#[test]
 fn a_custom_style_from_the_file_paints_the_refreshed_report() {
     use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, CustomTableStyle, Fill, Font, Style};
     let mut s = sales();
