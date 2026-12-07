@@ -3,7 +3,7 @@
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use gridcraft_engine::model::{ObjKind, ObjRef};
+use gridcraft_engine::model::{Bevel3d, ObjKind, ObjRef, Rotation3d, Shape3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D};
 
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
@@ -28,6 +28,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 "comments" => "Comments",
                 "watch" => "Watch Window",
                 "selection" => "Selection",
+                "formatChart" if app.selected_object.is_some_and(|o| o.kind == ObjKind::Shape) => "Format Shape",
                 "formatChart" => "Format Chart Area",
                 _ => "",
             };
@@ -167,8 +168,16 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
     }
 }
 
-/// Draws the chart format pane: title, type, legend, elements/axis titles, series colors, palettes/layouts and size.
+/// Draws the chart format pane: a selected WordArt/text shape's 3-D format, else title, type,
+/// legend, elements/axis titles, series colors, palettes/layouts and size.
 fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
+    if let Some(shape) = app.selected_object.filter(|o| o.kind == ObjKind::Shape).and_then(|o| {
+        app.session.active().and_then(|d| d.wb.active().and_then(|sh| sh.shapes.iter().find(|s| s.id == o.id).cloned()))
+    }) && matches!(shape.kind, gridcraft_engine::model::ShapeKind::WordArt | gridcraft_engine::model::ShapeKind::TextBox)
+    {
+        wordart_format_controls(app, ui, &shape);
+        return;
+    }
     let Some(id) = app.selected_chart() else {
         ui.label(egui::RichText::new("Select a chart to format it.").italics());
         return;
@@ -374,4 +383,203 @@ fn chart_slider(ui: &mut Ui, draft: egui::Id, value: u32, range: std::ops::Range
         ui.data_mut(|d| d.remove::<u32>(draft));
         None
     }
+}
+
+/// Format Shape ▸ 3-D Format for a selected WordArt/text shape. One edit is one `shape.set3D`.
+fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_engine::model::Shape) {
+    let id = shape.id;
+    let mut state = shape.format.three_d.clone();
+    let mut enabled = state.is_some();
+    let mut changed = false;
+    egui::CollapsingHeader::new("3-D Format").id_salt("shape_3d_format").default_open(true).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        if ui.checkbox(&mut enabled, "Enable 3-D").changed() {
+            state = enabled.then(Shape3d::default);
+            changed = true;
+        }
+        let Some(td) = state.as_mut() else {
+            ui.label(egui::RichText::new("Extrudes the text with the shape's bevel, material and lighting.").italics());
+            return;
+        };
+        let mut extrusion = td.format.extrusion_height.unwrap_or(0.0);
+        if ui.add(egui::DragValue::new(&mut extrusion).range(0.0..=400.0).suffix(" pt").prefix("Depth ")).changed() {
+            td.format.extrusion_height = Some(extrusion);
+            changed = true;
+        }
+        let mut format = td.format.clone();
+        let mut f_changed = bevel_controls(ui, "Top", &mut format.bevel_top);
+        f_changed |= bevel_controls(ui, "Bottom", &mut format.bevel_bottom);
+        ui.horizontal(|ui| {
+            ui.label("Material");
+            egui::ComboBox::from_id_salt(("wordart_3d_material", id)).selected_text(format.material.as_deref().unwrap_or("Automatic")).show_ui(
+                ui,
+                |ui| {
+                    if ui.selectable_label(format.material.is_none(), "Automatic").clicked() {
+                        format.material = None;
+                        f_changed = true;
+                    }
+                    for material in MATERIALS_3D {
+                        if ui.selectable_label(format.material.as_deref() == Some(material), *material).clicked() {
+                            format.material = Some((*material).to_string());
+                            f_changed = true;
+                        }
+                    }
+                },
+            );
+        });
+        if f_changed {
+            td.format = format;
+            changed = true;
+        }
+        let mut scene = td.scene.clone().unwrap_or_default();
+        let mut s_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Lighting");
+            egui::ComboBox::from_id_salt(("wordart_3d_rig", id)).selected_text(scene.light.rig.clone()).show_ui(ui, |ui| {
+                for rig in LIGHT_RIGS_3D {
+                    if ui.selectable_label(scene.light.rig == *rig, *rig).clicked() {
+                        scene.light.rig = (*rig).to_string();
+                        s_changed = true;
+                    }
+                }
+            });
+            egui::ComboBox::from_id_salt(("wordart_3d_direction", id)).selected_text(scene.light.direction.clone()).show_ui(ui, |ui| {
+                for direction in LIGHT_DIRECTIONS_3D {
+                    if ui.selectable_label(scene.light.direction == *direction, *direction).clicked() {
+                        scene.light.direction = (*direction).to_string();
+                        s_changed = true;
+                    }
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Camera");
+            egui::ComboBox::from_id_salt(("wordart_3d_camera", id)).selected_text(scene.camera.preset.clone()).show_ui(ui, |ui| {
+                for preset in CAMERA_PRESETS_3D {
+                    if ui.selectable_label(scene.camera.preset == *preset, *preset).clicked() {
+                        scene.camera.preset = (*preset).to_string();
+                        s_changed = true;
+                    }
+                }
+            });
+            let mut rotation = scene.camera.rotation.clone().unwrap_or_default();
+            let mut r_changed = false;
+            let mut x = rotation.x.round() as i32;
+            if ui.add(egui::DragValue::new(&mut x).range(-90..=90).suffix("° X")).changed() {
+                rotation.x = x as f32;
+                r_changed = true;
+            }
+            let mut y = rotation.y.round() as i32;
+            if ui.add(egui::DragValue::new(&mut y).range(-90..=90).suffix("° Y")).changed() {
+                rotation.y = y as f32;
+                r_changed = true;
+            }
+            let mut z = rotation.z.round() as i32;
+            if ui.add(egui::DragValue::new(&mut z).range(-90..=90).suffix("° Z")).changed() {
+                rotation.z = z as f32;
+                r_changed = true;
+            }
+            if r_changed {
+                scene.camera.rotation = Some(rotation);
+                s_changed = true;
+            }
+        });
+        if s_changed {
+            td.scene = Some(scene);
+            changed = true;
+        }
+    });
+    if changed {
+        let three_d = state.as_ref().map(|td| {
+            let mut params = json!({});
+            let mut format = json!({});
+            if let Some(b) = &td.format.bevel_top {
+                format["bevelTop"] = bevel_json(b);
+            }
+            if let Some(b) = &td.format.bevel_bottom {
+                format["bevelBottom"] = bevel_json(b);
+            }
+            if let Some(m) = &td.format.material {
+                format["material"] = json!(m);
+            }
+            if let Some(v) = td.format.extrusion_height {
+                format["extrusionHeight"] = json!(v);
+            }
+            if let Some(v) = td.format.contour_width {
+                format["contourWidth"] = json!(v);
+            }
+            if let Some(v) = td.format.z {
+                format["z"] = json!(v);
+            }
+            params["format"] = format;
+            if let Some(scene) = &td.scene {
+                let mut camera = json!({"preset": scene.camera.preset});
+                if let Some(r) = &scene.camera.rotation {
+                    camera["rotation"] = rotation_json(r);
+                }
+                let mut light = json!({"rig": scene.light.rig, "direction": scene.light.direction});
+                if let Some(r) = &scene.light.rotation {
+                    light["rotation"] = rotation_json(r);
+                }
+                params["scene"] = json!({"camera": camera, "light": light});
+            }
+            params
+        });
+        app.run_or_alert("shape.set3D", json!({"id": id, "threeD": three_d.unwrap_or(Json::Null)}));
+    }
+}
+
+/// A bevel's on/off checkbox and width/height fields; returns whether anything changed.
+fn bevel_controls(ui: &mut Ui, label: &str, slot: &mut Option<Bevel3d>) -> bool {
+    use gridcraft_engine::model::BevelPreset;
+    let mut changed = false;
+    let mut on = slot.is_some();
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut on, format!("Bevel {label}")).changed() {
+            *slot = on.then(Bevel3d::default);
+            changed = true;
+        }
+        if let Some(b) = slot {
+            let mut w = b.width;
+            let mut h = b.height;
+            if ui.add(egui::DragValue::new(&mut w).range(0.0..=1584.0).prefix("W ")).changed() {
+                b.width = w;
+                changed = true;
+            }
+            if ui.add(egui::DragValue::new(&mut h).range(0.0..=1584.0).prefix("H ")).changed() {
+                b.height = h;
+                changed = true;
+            }
+            egui::ComboBox::from_id_salt(("bevel_preset", label)).selected_text(b.preset.xml()).show_ui(ui, |ui| {
+                for preset in [
+                    BevelPreset::Circle,
+                    BevelPreset::RelaxedInset,
+                    BevelPreset::Cross,
+                    BevelPreset::CoolSlant,
+                    BevelPreset::Angle,
+                    BevelPreset::SoftRound,
+                    BevelPreset::Convex,
+                    BevelPreset::Slope,
+                    BevelPreset::Divot,
+                    BevelPreset::Riblet,
+                    BevelPreset::HardEdge,
+                    BevelPreset::ArtDeco,
+                ] {
+                    if ui.selectable_label(b.preset == preset, preset.xml()).clicked() {
+                        b.preset = preset;
+                        changed = true;
+                    }
+                }
+            });
+        }
+    });
+    changed
+}
+
+fn bevel_json(b: &Bevel3d) -> Json {
+    json!({"width": b.width, "height": b.height, "preset": b.preset.xml()})
+}
+
+fn rotation_json(r: &Rotation3d) -> Json {
+    json!({"x": r.x, "y": r.y, "z": r.z})
 }

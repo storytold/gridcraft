@@ -194,6 +194,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
         }
     }
+    pg.restore();
+    // Floating shapes are not clipped to the print block: Excel lets a WordArt's projected card
+    // and text run past the last used column instead of cutting them at the block edge.
+    pg.save();
+    pg.clip_rect(0.0, 0.0, pg.width(), pg.height());
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
         if !visible(r) {
@@ -221,6 +226,9 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         }
         draw_shape(pg, wb, shp, b, (x, y, w, h));
     }
+    pg.restore();
+    pg.save();
+    pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     for (chi, ch) in sh.charts.iter().enumerate() {
         let r = anchor_rect(sh, &ch.anchor);
         if !visible(r) {
@@ -307,6 +315,33 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             pg.polygon(&pts, fill, line);
         }
     }
+    // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
+    // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
+    // applied to the card outline here; the shared extruder has no projection of its own.
+    let text_box_frame = shp.format.tx_box == Some(true);
+    let card = shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
+    let mut card_front = None;
+    if let Some(td) = card {
+        let (shape, scene) = drawing_3d(td);
+        let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
+        let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).clamp(0.0, 200.0);
+        if depth > 0.0 {
+            let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
+            let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+            for q in &mut outline {
+                *q = turn(rotate_card(*q, [cx, cy], (rx, ry, rz)));
+            }
+            let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
+            let mesh = craft_drawingml::chart3d::render::extrude_outline(&outline64, f64::from(depth), Some(&shape), scene.as_ref(), [base[0], base[1], base[2], 255]);
+            for face in mesh.faces {
+                if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, .. } = face {
+                    let pts: Vec<[f32; 2]> = points.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
+                    pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
+                }
+            }
+            card_front = Some(base);
+        }
+    }
     if shp.text.is_empty() {
         return;
     }
@@ -318,13 +353,17 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let color = fm.text_color.and_then(|c| rgb_of(c, wb)).unwrap_or([0, 0, 0]);
     let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
     let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });
-    let lines = wrap_lines(&shp.text, font, size, (w - 4.0 * b.k).max(size), TextDirection::Auto);
+    let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * b.k).max(size) };
+    let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
     let block_h = lines.len().min(500) as f32 * size * 1.2;
     let mut yy = match anchor {
         ShapeTextAnchor::Top => y + 2.0 * b.k,
         ShapeTextAnchor::Middle => y + (h - block_h) / 2.0,
         ShapeTextAnchor::Bottom => y + h - 2.0 * b.k - block_h,
-    } + size * 0.8;
+    } + size * 0.95;
+    let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
+    let camera_pos = |p: [f32; 2]| camera.map_or(p, |r| rotate_card(p, [cx, cy], (r.x, r.y, r.z)));
+    let camera_angle = camera.map_or(0.0, |r| -f32::atan(f32::sin(r.x.to_radians()) * 0.35));
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
@@ -335,8 +374,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // WordArt's drop shadow: the line again, offset, in the shadow colour (under the text).
         if let Some(sc) = fm.text_shadow.and_then(|c| rgb_of(c, wb)) {
             let off = (size * 0.06).max(0.5);
-            let [sx, sy] = turn([lx + off, yy + off]);
-            pg.text_rotated_with_direction(Baseline { origin: Point::new(sx, sy), angle }, size, font, sc, &l.text, l.direction);
+            let [sx, sy] = turn(camera_pos([lx + off, yy + off]));
+            pg.text_rotated_with_direction(Baseline { origin: Point::new(sx, sy), angle: angle + camera_angle }, size, font, sc, &l.text, l.direction);
         }
         // WordArt's text outline, as on screen: the line in the outline colour, offset in eight
         // directions by half the outline width, under the filled text.
@@ -345,12 +384,66 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         {
             let d = (ow * b.scale / 2.0).clamp(0.25, 20.0);
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                let [ox, oy] = turn([lx + dx * d, yy + dy * d]);
-                pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle }, size, font, oc, &l.text, l.direction);
+                let [ox, oy] = turn(camera_pos([lx + dx * d, yy + dy * d]));
+                pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle: angle + camera_angle }, size, font, oc, &l.text, l.direction);
             }
         }
-        let [tx, ty] = turn([lx, yy]);
-        pg.text_rotated_with_direction(Baseline { origin: Point::new(tx, ty), angle }, size, font, color, &l.text, l.direction);
+        let [tx, ty] = turn(camera_pos([lx, yy]));
+        // A 3-D WordArt's letters are hollow: the front text is the card colour inside the
+        // outline the copies above drew, as Excel paints a:noFill run text.
+        let front = card_front.unwrap_or([0xFF, 0xFF, 0xFF]);
+        pg.text_rotated_with_direction(Baseline { origin: Point::new(tx, ty), angle: angle + camera_angle }, size, font, front, &l.text, l.direction);
         yy += size * 1.2;
     }
+}
+/// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
+/// camera turns away from (the shared extruder projects nothing itself).
+fn rotate_card([px, py]: [f32; 2], [cx, cy]: [f32; 2], (rx, ry, rz): (f32, f32, f32)) -> [f32; 2] {
+    if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
+        return [px, py];
+    }
+    let (_, cxr) = rx.to_radians().sin_cos();
+    let (_, cyr) = ry.to_radians().sin_cos();
+    let (sz, cz) = rz.to_radians().sin_cos();
+    let (sx, sy) = (px - cx, py - cy);
+    let (sx, sy) = (sx * cz - sy * sz, sx * sz + sy * cz);
+    let (sinx, siny) = (rx.to_radians().sin(), ry.to_radians().sin());
+    [cx + sx * cyr.abs().max(0.1) + sy * siny * 0.35, cy + sy * cxr.abs().max(0.1) - sx * sinx * 0.35]
+}
+
+/// The shape's `a:sp3d`/`a:scene3d` as the shared chart 3-D renderer's types.
+fn drawing_3d(td: &gridcraft_model::Shape3d) -> (craft_drawingml::chart3d::Shape3D, Option<craft_drawingml::chart3d::Scene3D>) {
+    let bevel = |b: &gridcraft_model::Bevel3d| craft_drawingml::chart3d::Bevel {
+        width: f64::from(b.width),
+        height: f64::from(b.height),
+        preset: b.preset.xml().to_string(),
+    };
+    let rotation = |r: &gridcraft_model::Rotation3d| craft_drawingml::chart3d::Rotation3D {
+        x: f64::from(r.x),
+        y: f64::from(r.y),
+        z: f64::from(r.z),
+    };
+    let shape = craft_drawingml::chart3d::Shape3D {
+        bevel_top: td.format.bevel_top.as_ref().map(bevel),
+        bevel_bottom: td.format.bevel_bottom.as_ref().map(bevel),
+        material: td.format.material.clone(),
+        extrusion_height: td.format.extrusion_height.map(f64::from),
+        contour_width: td.format.contour_width.map(f64::from),
+        z: td.format.z.map(f64::from),
+    };
+    let scene = td.scene.as_ref().map(|scene| craft_drawingml::chart3d::Scene3D {
+        camera: craft_drawingml::chart3d::Camera3D {
+            preset: scene.camera.preset.clone(),
+            fov: scene.camera.fov.map(f64::from),
+            zoom: scene.camera.zoom.map(f64::from),
+            rotation: scene.camera.rotation.as_ref().map(rotation),
+        },
+        light: craft_drawingml::chart3d::LightRig {
+            rig: scene.light.rig.clone(),
+            direction: scene.light.direction.clone(),
+            rotation: scene.light.rotation.as_ref().map(rotation),
+        },
+        backdrop: scene.backdrop.clone(),
+    });
+    (shape, scene)
 }

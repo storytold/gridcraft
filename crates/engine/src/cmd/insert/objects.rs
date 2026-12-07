@@ -1,7 +1,7 @@
 use super::{
-    Anchor, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Session, Shape, ShapeKind,
-    Sparkline, SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok,
-    size_cap, str_param, u32_param,
+    Anchor, Bevel3d, BevelPreset, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED,
+    Result, Rotation3d, Scene3d, Session, Shape, Shape3d, ShapeKind, Sp3d, Sparkline, SparklineKind, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
+    MATERIALS_3D, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok, size_cap, str_param, u32_param,
 };
 
 #[cfg(test)]
@@ -208,6 +208,135 @@ pub(super) fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
         shape.text = text.into();
         Ok(Json::Null)
     })
+}
+
+/// Sets or clears a shape's 3-D format (`a:sp3d`/`a:scene3d` on its `xdr:spPr`).
+pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
+    let id = u32_param(p, "id").ok_or_else(|| bad("shape.set3D", "missing `id`"))?;
+    let Some(three_d) = shape_three_d_param(p)? else { return Err(bad("shape.set3D", "missing `threeD`")) };
+    let sheet = s.doc()?.wb.active_sheet();
+    let d = s.doc()?;
+    if !d.wb.active().is_some_and(|sh| sh.shapes.iter().any(|shape| shape.id == id)) {
+        return Err(bad("shape.set3D", "no such shape"));
+    }
+    edit(s, |cx| {
+        let Some(shape) = cx.sheet_mut(sheet)?.shapes.iter_mut().find(|shape| shape.id == id) else {
+            return Err(bad("shape.set3D", "no such shape"));
+        };
+        shape.format.three_d = three_d;
+        Ok(json!({"shape": id}))
+    })
+}
+
+/// `threeD` for a shape: `{format?: {bevelTop?, bevelBottom?, material?, extrusionHeight?,
+/// contourWidth?, z?}, scene?: {camera?, light?}}`, or `null` to clear it.
+fn shape_three_d_param(p: &Json) -> Result<Option<Option<Shape3d>>> {
+    let Some(v) = p.get("threeD") else { return Ok(None) };
+    if v.is_null() {
+        return Ok(Some(None));
+    }
+    let o = shape_3d_object(v, "")?;
+    let mut shape = Shape3d::default();
+    if let Some(f) = o.get("format") {
+        shape.format = parse_sp3d(f)?;
+    }
+    if let Some(scene) = o.get("scene") {
+        shape.scene = Some(parse_scene(scene)?);
+    }
+    Ok(Some(Some(shape)))
+}
+
+fn shape_3d_object<'a>(v: &'a Json, what: &str) -> Result<&'a serde_json::Map<String, Json>> {
+    v.as_object().ok_or_else(|| bad("shape.set3D", format!("`threeD.{what}` must be an object")))
+}
+
+fn shape_3d_num(o: &serde_json::Map<String, Json>, key: &str) -> Result<Option<f64>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|n| n.is_finite()).map(Some).ok_or_else(|| bad("shape.set3D", format!("`{key}` must be a number"))),
+    }
+}
+
+fn shape_3d_text<'a>(o: &'a serde_json::Map<String, Json>, key: &str, what: &str) -> Result<Option<&'a str>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(s)) => Ok(Some(s)),
+        Some(_) => Err(bad("shape.set3D", format!("`threeD.{what}.{key}` must be a string"))),
+    }
+}
+
+fn shape_3d_choice<'a>(value: Option<&'a str>, allowed: &[&str], what: &str) -> Result<Option<&'a str>> {
+    match value {
+        None => Ok(None),
+        Some(v) if allowed.contains(&v) => Ok(Some(v)),
+        Some(v) => Err(bad("shape.set3D", format!("unknown {what} `{v}`"))),
+    }
+}
+
+fn parse_rotation(v: &Json) -> Result<Rotation3d> {
+    let o = shape_3d_object(v, "rotation")?;
+    let deg = |key: &str| -> Result<f32> { Ok(shape_3d_num(o, key)?.map_or(0.0, |n| n.clamp(-360.0, 360.0) as f32)) };
+    Ok(Rotation3d { x: deg("x")?, y: deg("y")?, z: deg("z")? })
+}
+
+fn parse_bevel(v: &Json) -> Result<Bevel3d> {
+    let o = shape_3d_object(v, "bevel")?;
+    let mut bevel = Bevel3d::default();
+    if let Some(w) = shape_3d_num(o, "width")? {
+        bevel.width = w.clamp(0.0, 1584.0) as f32;
+    }
+    if let Some(h) = shape_3d_num(o, "height")? {
+        bevel.height = h.clamp(0.0, 1584.0) as f32;
+    }
+    if let Some(p) = shape_3d_text(o, "preset", "bevel")? {
+        bevel.preset = BevelPreset::from_xml(p).ok_or_else(|| bad("shape.set3D", format!("unknown bevel preset `{p}`")))?;
+    }
+    Ok(bevel)
+}
+
+fn parse_sp3d(v: &Json) -> Result<Sp3d> {
+    let o = shape_3d_object(v, "format")?;
+    let mut format = Sp3d::default();
+    if let Some(b) = o.get("bevelTop") {
+        format.bevel_top = Some(parse_bevel(b)?);
+    }
+    if let Some(b) = o.get("bevelBottom") {
+        format.bevel_bottom = Some(parse_bevel(b)?);
+    }
+    format.material = shape_3d_choice(shape_3d_text(o, "material", "format")?, MATERIALS_3D, "material")?.map(str::to_string);
+    format.extrusion_height = shape_3d_num(o, "extrusionHeight")?.map(|n| n.clamp(0.0, 1584.0) as f32);
+    format.contour_width = shape_3d_num(o, "contourWidth")?.map(|n| n.clamp(0.0, 1584.0) as f32);
+    format.z = shape_3d_num(o, "z")?.map(|n| n.clamp(-1584.0, 1584.0) as f32);
+    Ok(format)
+}
+
+fn parse_scene(v: &Json) -> Result<Scene3d> {
+    let o = shape_3d_object(v, "scene")?;
+    let mut scene = Scene3d::default();
+    if let Some(c) = o.get("camera") {
+        let c = shape_3d_object(c, "scene.camera")?;
+        if let Some(p) = shape_3d_choice(shape_3d_text(c, "preset", "scene.camera")?, CAMERA_PRESETS_3D, "camera preset")? {
+            scene.camera.preset = p.to_string();
+        }
+        scene.camera.fov = shape_3d_num(c, "fov")?.map(|n| n.clamp(0.0, 180.0) as f32);
+        scene.camera.zoom = shape_3d_num(c, "zoom")?.map(|n| n.clamp(0.1, 10.0) as f32);
+        if let Some(r) = c.get("rotation") {
+            scene.camera.rotation = Some(parse_rotation(r)?);
+        }
+    }
+    if let Some(l) = o.get("light") {
+        let l = shape_3d_object(l, "scene.light")?;
+        if let Some(rig) = shape_3d_choice(shape_3d_text(l, "rig", "scene.light")?, LIGHT_RIGS_3D, "light rig")? {
+            scene.light.rig = rig.to_string();
+        }
+        if let Some(dir) = shape_3d_choice(shape_3d_text(l, "direction", "scene.light")?, LIGHT_DIRECTIONS_3D, "light direction")? {
+            scene.light.direction = dir.to_string();
+        }
+        if let Some(r) = l.get("rotation") {
+            scene.light.rotation = Some(parse_rotation(r)?);
+        }
+    }
+    Ok(scene)
 }
 
 /// The floating object a `{kind, id}` command names on the active sheet. Unknown kinds and

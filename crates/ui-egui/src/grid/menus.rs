@@ -434,6 +434,8 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             items.push(("Delete", "object.delete"));
             if kind == "chart" {
                 items.extend([("-", ""), ("Select Data…", "ui:selectData"), ("Format Chart Area…", "ui:formatChart")]);
+            } else if kind == "shape" {
+                items.extend([("-", ""), ("Format Shape…", "ui:formatShape")]);
             }
             let lang = crate::i18n::current(ui.ctx());
             for (label, action) in items {
@@ -445,7 +447,7 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     close = true;
                     match action {
                         "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
-                        "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
+                        "ui:formatChart" | "ui:formatShape" => app.grid.pane = Some("formatChart".into()),
                         "ui:editText" => app.open_dialog("formatControl", json!({"id": id, "textOnly": true})),
                         "ui:assignAction" => app.open_dialog("assignAction", json!({"id": id})),
                         "ui:formatControl" => app.open_dialog("formatControl", json!({"id": id})),

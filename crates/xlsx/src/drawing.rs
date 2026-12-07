@@ -16,6 +16,7 @@ use crate::IoError;
 use crate::read::Ctx;
 use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
+use gridcraft_model::{Bevel3d, BevelPreset, Camera3d, LightRig3d, Rotation3d, Scene3d, Shape3d, Sp3d};
 
 mod ink;
 
@@ -275,9 +276,12 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     // WordArt usually comes). `textNoShape` is the standard "no warp" value, so on an ordinary
     // shape (an ellipse, a filled rectangle) it, like any other warp, leaves the shape what its
     // geometry says.
+    let none_fill = sp.child("noFill").is_some() && ln.is_none_or(|l| l.child("solidFill").is_none());
+    // Excel's own WordArt (`AddTextEffect`) carries the 3-D format but no text warp; a 3-D text
+    // shape with no fill of its own is the same object, so it reads back as WordArt too.
     let word_art = prst == "rect"
-        && (tx_box || (sp.child("noFill").is_some() && ln.is_none_or(|l| l.child("solidFill").is_none())))
-        && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
+        && ((tx_box || none_fill) && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
+            || (none_fill && sp.child("sp3d").is_some()));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,
@@ -328,6 +332,8 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
     format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
+    format.three_d = read_shape_3d(sp);
+    format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr("txBox")).map(|v| v == "1");
     let rotation = sp
         .child("xfrm")
         .and_then(|x| x.attr("rot"))
@@ -355,6 +361,7 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
         _ => ShapeTextAlign::Left,
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
+    f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
     let rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"));
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
@@ -372,6 +379,153 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
         });
     }
     f
+}
+
+/// The EMU in a point, as XLSX stores 3-D lengths (bevel size, extrusion and contour width).
+const EMU_PER_PT: f64 = 12_700.0;
+
+/// A shape's 3-D format from its `xdr:spPr` (`a:scene3d`/`a:sp3d`), or `None` when it has none.
+fn read_shape_3d(sp: &El) -> Option<Shape3d> {
+    let scene = sp.child("scene3d");
+    let format = sp.child("sp3d");
+    if scene.is_none() && format.is_none() {
+        return None;
+    }
+    Some(Shape3d {
+        format: format.map(read_sp3d).unwrap_or_default(),
+        scene: scene.map(read_scene3d),
+    })
+}
+
+fn read_rotation(e: &El) -> Rotation3d {
+    let deg = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f32>().ok()).map_or(0.0, |v| v / 60_000.0);
+    Rotation3d { x: deg("lat"), y: deg("lon"), z: deg("rev") }
+}
+
+fn read_bevel(e: &El) -> Bevel3d {
+    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map_or(3.0, |v| (v / EMU_PER_PT) as f32);
+    Bevel3d { width: pt("w"), height: pt("h"), preset: e.attr("prst").and_then(BevelPreset::from_xml).unwrap_or_default() }
+}
+
+fn read_sp3d(e: &El) -> Sp3d {
+    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32);
+    Sp3d {
+        bevel_top: e.child("bevelT").map(read_bevel),
+        bevel_bottom: e.child("bevelB").map(read_bevel),
+        material: e.attr("prstMaterial").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string),
+        extrusion_height: pt("extrusionH"),
+        contour_width: pt("contourW"),
+        z: pt("z"),
+    }
+}
+
+fn read_camera(e: &El) -> Camera3d {
+    Camera3d {
+        preset: e.attr("prst").unwrap_or("orthographicFront").to_string(),
+        fov: e.attr("fov").and_then(|v| v.trim().parse::<f32>().ok()),
+        zoom: e.attr("zoom").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 1000.0),
+        rotation: e.child("rot").map(read_rotation),
+    }
+}
+
+fn read_light_rig(e: &El) -> LightRig3d {
+    LightRig3d {
+        rig: e.attr("rig").unwrap_or("threePt").to_string(),
+        direction: e.attr("dir").unwrap_or("t").to_string(),
+        rotation: e.child("rot").map(read_rotation),
+    }
+}
+
+fn read_scene3d(e: &El) -> Scene3d {
+    Scene3d {
+        camera: e.child("camera").map(read_camera).unwrap_or_default(),
+        light: e.child("lightRig").map(read_light_rig).unwrap_or_default(),
+        backdrop: e.child("backdrop").map(|_| "1".to_string()),
+    }
+}
+
+/// Writes `a:scene3d` then `a:sp3d` in schema order inside a shape's `a:spPr`.
+fn write_shape_3d(s: &mut String, td: &Shape3d) {
+    if let Some(scene) = &td.scene {
+        s.push_str(&scene3d_xml(scene));
+    }
+    s.push_str(&sp3d_xml(&td.format));
+}
+
+fn emu(v: f32) -> i64 {
+    (f64::from(v) * EMU_PER_PT).round() as i64
+}
+
+fn rotation_xml(r: &Rotation3d) -> String {
+    format!(
+        "<a:rot lat=\"{}\" lon=\"{}\" rev=\"{}\"/>",
+        (f64::from(r.x) * 60_000.0).round() as i64,
+        (f64::from(r.y) * 60_000.0).round() as i64,
+        (f64::from(r.z) * 60_000.0).round() as i64
+    )
+}
+
+fn bevel_xml(tag: &str, b: &Bevel3d) -> String {
+    format!("<a:{tag} w=\"{}\" h=\"{}\" prst=\"{}\"/>", emu(b.width), emu(b.height), b.preset.xml())
+}
+
+fn sp3d_xml(f: &Sp3d) -> String {
+    let mut attrs = String::new();
+    if let Some(v) = f.z.filter(|v| v.is_finite()) {
+        let _ = write!(attrs, " z=\"{}\"", emu(v));
+    }
+    if let Some(v) = f.extrusion_height.filter(|v| v.is_finite() && *v > 0.0) {
+        let _ = write!(attrs, " extrusionH=\"{}\"", emu(v));
+    }
+    if let Some(v) = f.contour_width.filter(|v| v.is_finite() && *v > 0.0) {
+        let _ = write!(attrs, " contourW=\"{}\"", emu(v));
+    }
+    if let Some(m) = f.material.as_deref().filter(|m| !m.is_empty()) {
+        let _ = write!(attrs, " prstMaterial=\"{}\"", esc(m));
+    }
+    let mut s = format!("<a:sp3d{attrs}>");
+    if let Some(b) = &f.bevel_top {
+        s.push_str(&bevel_xml("bevelT", b));
+    }
+    if let Some(b) = &f.bevel_bottom {
+        s.push_str(&bevel_xml("bevelB", b));
+    }
+    s.push_str("</a:sp3d>");
+    s
+}
+
+fn scene3d_xml(s: &Scene3d) -> String {
+    let mut x = String::from("<a:scene3d><a:camera");
+    if !s.camera.preset.is_empty() {
+        let _ = write!(x, " prst=\"{}\"", esc(&s.camera.preset));
+    }
+    if let Some(fov) = s.camera.fov {
+        let _ = write!(x, " fov=\"{}\"", fov);
+    }
+    if let Some(zoom) = s.camera.zoom {
+        let _ = write!(x, " zoom=\"{}\"", (f64::from(zoom) * 1000.0).round() as i64);
+    }
+    x.push('>');
+    if let Some(r) = &s.camera.rotation {
+        x.push_str(&rotation_xml(r));
+    }
+    x.push_str("</a:camera><a:lightRig");
+    if !s.light.rig.is_empty() {
+        let _ = write!(x, " rig=\"{}\"", esc(&s.light.rig));
+    }
+    if !s.light.direction.is_empty() {
+        let _ = write!(x, " dir=\"{}\"", esc(&s.light.direction));
+    }
+    x.push('>');
+    if let Some(r) = &s.light.rotation {
+        x.push_str(&rotation_xml(r));
+    }
+    x.push_str("</a:lightRig>");
+    if s.backdrop.is_some() {
+        x.push_str("<a:backdrop/>");
+    }
+    x.push_str("</a:scene3d>");
+    x
 }
 
 /// The `descr` prefix that carries an equation's LaTeX source, as
@@ -721,6 +875,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation => ("rect", true),
         ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
     };
+    let tx = match sh.format.tx_box { Some(v) => v, None => matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation) };
     let _ = write!(
         s,
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
@@ -730,6 +885,9 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     );
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
+    } else if sh.kind == ShapeKind::WordArt {
+        // An explicit noFill keeps Excel from giving a 3-D WordArt a card.
+        s.push_str("<a:noFill/>");
     }
     let line_c = srgb(&sh.line, theme);
     if sh.format.no_line {
@@ -747,10 +905,14 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         }
         s.push_str("</a:ln>");
     }
+    if let Some(td) = &sh.format.three_d {
+        write_shape_3d(s, td);
+    }
     s.push_str("</xdr:spPr>");
     // A WordArt with no text still writes its body, which carries the WordArt marker.
     if !sh.text.is_empty() || sh.kind == ShapeKind::WordArt {
         let f = &sh.format;
+        let wrap = if f.no_wrap { "none" } else { "square" };
         let anchor = match f.anchor {
             Some(ShapeTextAnchor::Top) => " anchor=\"t\"",
             Some(ShapeTextAnchor::Middle) => " anchor=\"ctr\"",
@@ -762,10 +924,10 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
             // Our WordArt marker: a (non-warping) text warp, which the reader maps back to WordArt.
             let _ = write!(
                 s,
-                "<xdr:txBody><a:bodyPr wrap=\"square\" rtlCol=\"0\"{anchor}><a:prstTxWarp prst=\"textNoShape\"><a:avLst/></a:prstTxWarp></a:bodyPr><a:lstStyle/>"
+                "<xdr:txBody><a:bodyPr wrap=\"{wrap}\" rtlCol=\"0\"{anchor}><a:prstTxWarp prst=\"textNoShape\"><a:avLst/></a:prstTxWarp></a:bodyPr><a:lstStyle/>"
             );
         } else {
-            let _ = write!(s, "<xdr:txBody><a:bodyPr wrap=\"square\" rtlCol=\"0\"{anchor}/><a:lstStyle/>");
+            let _ = write!(s, "<xdr:txBody><a:bodyPr wrap=\"{wrap}\" rtlCol=\"0\"{anchor}/><a:lstStyle/>");
         }
         let algn = match f.align {
             None => "",
@@ -775,7 +937,8 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         };
         let rtl = if f.rtl { " rtl=\"1\"" } else { "" };
         let ppr = if algn.is_empty() && rtl.is_empty() { String::new() } else { format!("<a:pPr{algn}{rtl}/>") };
-        let (rpr_attrs, rpr_body) = run_props(f, theme);
+        let wordart_3d = sh.kind == ShapeKind::WordArt && f.three_d.is_some();
+        let (rpr_attrs, rpr_body) = run_props(f, theme, wordart_3d);
         for line in sh.text.split('\n') {
             if line.is_empty() {
                 let _ = write!(s, "<a:p>{ppr}<a:endParaRPr lang=\"en-US\"{rpr_attrs}/></a:p>");
@@ -792,7 +955,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
 
 /// A text run's `a:rPr` attributes (size, bold, italic) and children in schema order (outline,
 /// fill, typeface).
-fn run_props(f: &ShapeFormat, theme: &Theme) -> (String, String) {
+fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, String) {
     let mut attrs = String::new();
     if let Some(sz) = f.font_size.filter(|v| v.is_finite()) {
         let _ = write!(attrs, " sz=\"{}\"", (sz.clamp(1.0, 4000.0) * 100.0).round() as u32);
@@ -804,13 +967,21 @@ fn run_props(f: &ShapeFormat, theme: &Theme) -> (String, String) {
         attrs.push_str(" i=\"1\"");
     }
     let mut body = String::new();
+    if wordart_3d && f.text_outline.is_none() {
+        // Excel draws WordArt's 3-D form from the text outline: without one the shape's
+        // `a:sp3d` has no letters to extrude and the text stays flat.
+        body.push_str("<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"1F3864\"/></a:solidFill></a:ln>");
+    }
     if let Some((c, w)) = &f.text_outline
         && let Some(c) = srgb(c, theme)
     {
         let emu = (w.clamp(0.0, 100.0) * 12700.0).round() as u32;
         let _ = write!(body, "<a:ln w=\"{emu}\"><a:solidFill>{c}</a:solidFill></a:ln>");
     }
-    if let Some(c) = f.text_color.as_ref().and_then(|c| srgb(c, theme)) {
+    if wordart_3d {
+        // WordArt's 3-D form is the extruded text outline; a solid text fill would hide it.
+        body.push_str("<a:noFill/>");
+    } else if let Some(c) = f.text_color.as_ref().and_then(|c| srgb(c, theme)) {
         let _ = write!(body, "<a:solidFill>{c}</a:solidFill>");
     }
     if let Some(c) = f.text_shadow.as_ref().and_then(|c| srgb(c, theme)) {

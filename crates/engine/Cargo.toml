@@ -24,6 +24,7 @@ gridcraft-xlsx = { workspace = true }
 craft-csv = { workspace = true }
 craft-gridcraft-format = { workspace = true }
 gridcraft-chart = { workspace = true }
+craft-drawingml = { workspace = true }
 gridcraft-pdf = { workspace = true }
 gridcraft-math = { workspace = true }
 image = { workspace = true }
