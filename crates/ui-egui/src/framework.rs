@@ -118,21 +118,27 @@ impl SheetApp {
         let commands_before = ui.ctx().output(|output| output.commands.len());
         self.framework_dialogs.run(ui);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(open) = &self.services.open_url
-            && let Some(prompt) = self.framework_dialogs.get::<craft_update::stack_dialogs::UpdatePromptDialog>()
-        {
-            let url = &prompt.release().html_url;
-            if take_startup_release_link(ui.ctx(), commands_before, url) && !self.synthetic_pending {
+        if let Some(open) = &self.services.open_url {
+            let releases_url = crate::updates_ui::result_releases_link(self);
+            let url = self
+                .framework_dialogs
+                .get::<craft_update::stack_dialogs::UpdatePromptDialog>()
+                .map(|prompt| prompt.release().html_url.as_str())
+                .or(releases_url.as_deref());
+            if let Some(url) = url
+                && take_update_dialog_link(ui.ctx(), commands_before, url)
+                && !self.synthetic_pending
+            {
                 open(url);
             }
         }
     }
 }
 
-/// The shared startup prompt emits an egui URL command, which the desktop eframe build does
-/// not handle. Take that release link only, leaving commands from earlier widgets in place.
+/// The shared update dialogs emit egui URL commands that desktop eframe leaves unhandled.
+/// Take the expected link from this pass, leaving earlier and unrelated commands in place.
 #[cfg(not(target_arch = "wasm32"))]
-fn take_startup_release_link(ctx: &egui::Context, commands_before: usize, url: &str) -> bool {
+fn take_update_dialog_link(ctx: &egui::Context, commands_before: usize, url: &str) -> bool {
     ctx.output_mut(|output| {
         let mut index = 0;
         let mut clicked = false;
