@@ -1283,6 +1283,7 @@ mod tests {
             legacy_formulas: vec![],
             pivot_charts: vec![],
             chart_budget: crate::chart::ChartReadBudget::new(),
+            chart_media: Default::default(),
         }
     }
 
