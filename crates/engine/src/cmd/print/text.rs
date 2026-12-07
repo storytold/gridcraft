@@ -159,6 +159,17 @@ fn text_direction(order: ReadingOrder) -> TextDirection {
     }
 }
 
+/// Indent in sheet pixels for a cell; centered alignments do not apply indent.
+pub(super) fn cell_indent(align: HAlign, indent: u8, value: &Value, indent_width: f32) -> f32 {
+    if matches!(align, HAlign::Center | HAlign::CenterAcross | HAlign::Distributed)
+        || (align == HAlign::General && matches!(value, Value::Bool(_) | Value::Error(_)))
+    {
+        0.0
+    } else {
+        f32::from(indent) * indent_width
+    }
+}
+
 /// The alignment a cell is laid out with before a right-to-left sheet is mirrored. Explicit Left
 /// and Right are swapped there, as in the grid, so they print on the side the user chose.
 fn text_align(align: HAlign, value: &Value, direction: TextDirection, right_to_left_sheet: bool) -> HAlign {
@@ -253,7 +264,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let mut size = st.font.size.clamp(1.0, 409.0) * b.scale;
     let font = font_for(st);
     let pad = PAD_PX * b.k;
-    let indent = f32::from(st.align.indent) * wb.indent_width() * b.k;
+    let indent = cell_indent(st.align.h, st.align.indent, &v, wb.indent_width()) * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
     let code = st.num_fmt.as_str();
     let formatted = crate::display::format(&v, code, wb);

@@ -1671,3 +1671,32 @@ fn print_range_grows_for_normal_font_indent() {
     assert_eq!(preview_range(None), "A1", "Calibri 11 indent fits inside 64 px column A");
     assert_eq!(preview_range(Some(("Arial", 10.0))), "A1:B1", "Arial 10 indent spills into column B");
 }
+
+#[test]
+fn print_centered_indented_cells_do_not_reserve_indent() {
+    let mut s = s();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+        normal.font.name = "Courier New".into();
+        normal.font.size = 10.0;
+        wb.styles = gridcraft_model::StyleTable::with_default(normal);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Courier New 10 gives 24 px/indent (48 px at indent=2). A 64 px column easily fits "1234"
+    // and "ABCD" centered, but would leave only 12 px if unused indent were reserved.
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 64})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1234"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "ABCD"})).unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A1:A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "num_fmt": "0", "align": {"h": "Center", "indent": 2}}}),
+    )
+    .unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!(pv["pageList"][0]["range"].as_str().unwrap(), "A1:A2", "centered indented text must not spill into column B");
+    let (pdf, pages) = pdf_of(&mut s, json!({}));
+    assert_eq!(pages, 1);
+    assert!(contains(&pdf, "(1234) Tj"), "centered indented number must print its digits instead of hashes");
+}
