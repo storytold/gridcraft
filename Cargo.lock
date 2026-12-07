@@ -3041,6 +3041,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "js-sys",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3057,6 +3058,7 @@ dependencies = [
  "gridcraft-calc",
  "gridcraft-chart",
  "gridcraft-core",
+ "gridcraft-dax",
  "gridcraft-formula",
  "gridcraft-functions",
  "gridcraft-math",
@@ -3179,6 +3181,7 @@ dependencies = [
  "egui_kittest",
  "epaint_default_fonts",
  "gridcraft-chart",
+ "gridcraft-dax",
  "gridcraft-engine",
  "gridcraft-xlsx",
  "image",

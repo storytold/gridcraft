@@ -187,6 +187,32 @@ fn bidirectional_filters_do_not_recurse() {
 }
 
 #[test]
+fn bidirectional_filters_do_not_recurse_on_the_row_scan_path() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Products".into(),
+        columns: vec![ModelColumn { name: "Region".into(), data_type: Some("String".into()) }],
+        rows: vec![vec![Scalar::String("East".into())], vec![Scalar::String("West".into())]],
+    });
+    // A NaN cell makes the model non-faithful, so the evaluator takes the row-scan path.
+    model.tables[1].columns.push(ModelColumn { name: "N".into(), data_type: Some("Double".into()) });
+    model.tables[1].rows.push(vec![Scalar::Decimal(f64::NAN)]);
+    model.relationships.push(Relationship {
+        from_table: "Sales".into(),
+        from_column: "Region".into(),
+        to_table: "Products".into(),
+        to_column: "Region".into(),
+        bidirectional: true,
+        inactive: false,
+    });
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("CALCULATE(SUM(Sales[Amount]), Products[Region] = \"East\")").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate(&bound).expect("bidirectional filter"), Scalar::Decimal(40.0));
+}
+
+#[test]
 fn relatedtable_returns_rows_from_the_many_side() {
     let mut model = DataModel {
         tables: vec![
