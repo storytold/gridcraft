@@ -3345,6 +3345,21 @@ fn opening_a_linked_workbook_keeps_scalar_results_and_warns_about_limitations() 
     assert_eq!(reopened.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"].as_f64(), Some(11.0));
 }
 
+#[test]
+fn newly_entered_external_formula_keeps_recalculating_after_calculate_now() {
+    let mut session = s();
+    session.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)"})).unwrap();
+    session.execute("formulas.calculateNow", json!({})).unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"].as_f64(), Some(2.0));
+
+    session.execute("edit.undo", json!({"steps": 2})).unwrap();
+    session.execute("edit.redo", json!({})).unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "3"})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"].as_f64(), Some(3.0));
+}
+
 /// The target of the linked workbook in a saved file.
 fn link_target(path: &std::path::Path) -> String {
     use std::io::Read;

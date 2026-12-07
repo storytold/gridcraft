@@ -133,6 +133,40 @@ fn newly_entered_external_scalar_is_evaluated_without_a_cached_result() {
 }
 
 #[test]
+fn newly_entered_external_scalar_recalculates_after_graph_rebuilds() {
+    let mut t = T::new();
+    t.set("A1", "1");
+    t.set("B1", "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)");
+    t.calc.recalc_all(&mut t.wb);
+    t.set("A1", "2");
+    assert_eq!(t.num("B1"), 2.0);
+
+    t.wb.calc.mode = gridcraft_model::CalcMode::Manual;
+    t.set("A1", "3");
+    assert_eq!(t.num("B1"), 2.0);
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 3.0);
+}
+
+#[test]
+fn rebuilding_restored_formulas_keeps_entered_and_saved_external_results_distinct() {
+    let mut t = T::new();
+    t.set("A1", "1");
+    t.set("B1", "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)");
+    let entered = t.wb.sheet(0).unwrap().cell(c("B1")).unwrap().clone();
+
+    let saved = Cell { value: Value::Number(42.0), formula: entered.formula.as_ref().map(|f| std::sync::Arc::new((**f).clone())), ..Cell::default() };
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), saved);
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 42.0);
+
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), entered);
+    t.calc.rebuild(&t.wb);
+    t.set("A1", "2");
+    assert_eq!(t.num("B1"), 2.0);
+}
+
+#[test]
 fn external_spill_is_not_mistaken_for_a_preserved_scalar() {
     let mut t = T::new();
     let mut formula = Formula::new("='[Source.xlsx]Sheet1'!A1:B1");

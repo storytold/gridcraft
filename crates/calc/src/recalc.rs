@@ -11,6 +11,8 @@
 //! (`PassHost::iterate_loops`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Weak};
 
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
@@ -64,6 +66,24 @@ pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
 
+// Identity distinguishes entered formulas from saved copies without retaining undo history.
+#[derive(Clone, Debug)]
+struct EnteredFormula(Weak<gridcraft_model::Formula>);
+
+impl PartialEq for EnteredFormula {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for EnteredFormula {}
+
+impl Hash for EnteredFormula {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::ptr::hash(self.0.as_ptr(), state);
+    }
+}
+
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
 pub struct Calc {
@@ -81,6 +101,9 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    /// Formulas entered in this session must calculate instead of retaining a saved cache.
+    entered_external: HashSet<EnteredFormula>,
+    entered_external_prune_at: usize,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -189,6 +212,8 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
+            entered_external: HashSet::default(),
+            entered_external_prune_at: 1024,
         }
     }
 }
@@ -269,8 +294,14 @@ impl Calc {
         now_serial()
     }
 
+    fn prune_entered_external(&mut self) {
+        self.entered_external.retain(|formula| formula.0.strong_count() > 0);
+        self.entered_external_prune_at = self.entered_external.len().saturating_mul(2).saturating_add(1024);
+    }
+
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
+        self.prune_entered_external();
         self.graph = Graph::default();
         let mut circ = Vec::new();
         self.spill_errors.clear();
@@ -280,7 +311,11 @@ impl Calc {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some(f) = &cell.formula
-                    && let Some((areas, dynamic)) = formula_precedents(wb, si, f)
+                    && let Some((areas, dynamic)) = if self.entered_external.contains(&EnteredFormula(Arc::downgrade(f))) {
+                        f.with_expr(|e| precedents(wb, si, e))
+                    } else {
+                        formula_precedents(wb, si, f)
+                    }
                 {
                     self.graph.insert((si, c), Node { areas, dynamic });
                     if cell.value == Value::Error(CellError::Circ) {
@@ -398,6 +433,12 @@ impl Calc {
             let precedent = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|cell| {
                 let formula = cell.formula.as_ref()?;
                 if cell.value.is_empty() && formula_has_external_reference(formula) {
+                    if self.entered_external.len() >= self.entered_external_prune_at {
+                        self.prune_entered_external();
+                    }
+                    self.entered_external.insert(EnteredFormula(Arc::downgrade(formula)));
+                }
+                if self.entered_external.contains(&EnteredFormula(Arc::downgrade(formula))) {
                     formula.with_expr(|expr| precedents(wb, k.0, expr))
                 } else {
                     formula_precedents(wb, k.0, formula)
