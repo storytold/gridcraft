@@ -699,8 +699,7 @@ mod tests {
     #[test]
     fn a_stroke_texture_past_the_item_ceiling_decodes_only_once() {
         let ctx = egui::Context::default();
-        let mut c = Cache::default();
-        c.strokes = Tier::new(MAX_SIDE, usize::MAX, 2);
+        let mut c = Cache { strokes: Tier::new(MAX_SIDE, usize::MAX, 2), ..Default::default() };
         advance(&ctx);
         let textures: Vec<InkTexture> = (0..6).map(|i| distinct(32, 32, i)).collect();
         let first: Vec<_> = textures.iter().map(|t| c.stroke(&ctx, t).map(|h| h.id())).collect();
@@ -720,8 +719,7 @@ mod tests {
     fn a_stroke_texture_past_the_byte_ceiling_decodes_only_once() {
         let ctx = egui::Context::default();
         let one = 32 * 32 * 4;
-        let mut c = Cache::default();
-        c.strokes = Tier::new(MAX_SIDE, one * 2, 64);
+        let mut c = Cache { strokes: Tier::new(MAX_SIDE, one * 2, 64), ..Default::default() };
         advance(&ctx);
         let textures: Vec<InkTexture> = (0..6).map(|i| distinct(32, 32, i)).collect();
         let first: Vec<_> = textures.iter().map(|t| c.stroke(&ctx, t).map(|h| h.id())).collect();
