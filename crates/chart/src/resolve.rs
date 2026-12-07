@@ -213,7 +213,10 @@ fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, see
     if calls_volatile(f) {
         return true;
     }
-    name_tokens(f).into_iter().any(|t| {
+    // `INDIRECT("Clock")` evaluates the defined name written in its text, so the names in a
+    // literal text argument are followed like the ones written directly.
+    let literals = indirect_literals(f);
+    name_tokens(f).into_iter().chain(literals.iter().flat_map(|l| name_tokens(l))).any(|t| {
         let Some((n, at)) = defined_name(wb, sheet, t) else { return false };
         // Followed already, or being followed (a cycle): a volatile call in it is found there.
         if seen.iter().any(|&(m, s)| std::ptr::eq(m, n) && s == at) {
@@ -225,6 +228,26 @@ fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, see
         seen.push((n, at));
         formula_volatile(wb, at, &n.formula, depth + 1, seen)
     })
+}
+
+/// The text of each `INDIRECT("...")` call in `f` whose first argument is a string literal, with
+/// its doubled quotes undone. Text that is built (`INDIRECT("Clo" & "ck")`) or read from a cell
+/// is not known before it is evaluated.
+fn indirect_literals(f: &str) -> Vec<String> {
+    const NAME: &str = "INDIRECT";
+    let up = f.to_ascii_uppercase();
+    up.match_indices(NAME)
+        .filter_map(|(i, _)| {
+            let before = up[..i].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.')) {
+                return None;
+            }
+            let args = up[i + NAME.len()..].trim_start().strip_prefix('(')?.trim_start();
+            let open = f.len() - args.len();
+            let end = args.starts_with('"').then(|| quoted_end(f, open, '"')).flatten()?;
+            Some(f[open + 1..end - 1].replace("\"\"", "\""))
+        })
+        .collect()
 }
 
 /// Whether formula text `f` calls one of the volatile functions by name.
@@ -242,7 +265,7 @@ fn calls_volatile(f: &str) -> bool {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '.' || c == '\\'
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?')
 }
 
 /// End of the identifier starting at byte `from` of `f`.

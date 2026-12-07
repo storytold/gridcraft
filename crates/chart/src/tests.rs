@@ -2113,6 +2113,35 @@ fn volatile_defined_names_are_followed() {
     assert!(has_volatile_series(&wb, 1, &with("=FreshClock")));
 }
 
+/// A defined name reached through `INDIRECT("Name")` or written with a `?` is followed too: a
+/// formula that calls a volatile name that way must not be taken for stable.
+#[test]
+fn volatile_names_are_followed_through_literal_indirect_and_question_marks() {
+    let name = |name: &str, formula: &str| gridcraft_model::DefinedName {
+        name: name.into(),
+        scope: None,
+        formula: formula.into(),
+        comment: String::new(),
+        hidden: false,
+    };
+    let mut wb = Workbook::new();
+    wb.names.push(name("Clock", "NOW()"));
+    wb.names.push(name("Today?", "TODAY()"));
+    wb.names.push(name("Rates", "Sheet1!$A$1:$A$3"));
+    let volatile = |f: &str| formula_is_volatile(&wb, 0, f);
+    assert!(volatile("=INDIRECT(\"Clock\")"));
+    assert!(volatile("=B2:M2*(indirect( \"Sheet1!Clock\" )>0)"));
+    assert!(volatile("=SUM(INDIRECT(\"Rates\"), INDIRECT(\"Clock\"))"));
+    assert!(volatile("=B2:M2*(Today?>0)"));
+    assert!(volatile("=INDIRECT(\"Today?\")"));
+    // A stable name, no name, text that is not an INDIRECT argument, and text built at run time.
+    assert!(!volatile("=INDIRECT(\"Rates\")"));
+    assert!(!volatile("=INDIRECT(\"B2:M2\")"));
+    assert!(!volatile("=IF(A1=\"Clock\",B2:M2,B3:M3)"));
+    assert!(!volatile("=MYINDIRECT(\"Clock\")"));
+    assert!(!volatile("=INDIRECT(A1)"));
+}
+
 /// Explicit Excel chart styles should affect default series colours,
 /// without changing the workbook theme.
 #[test]

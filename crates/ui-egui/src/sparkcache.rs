@@ -9,10 +9,13 @@
 //! The workbook is known to be unchanged the same way as in [`crate::chartcache`]: the cache holds
 //! a `Weak` to the document's workbook allocation, and every write to it goes through
 //! `Arc::make_mut` or a new `Arc`, which leaves that allocation behind while the `Weak` exists.
+//! The one exception, the active sheet, is view state that no sparkline reads: an entry is
+//! keyed on the sheet it belongs to.
 //!
-//! A source that calls `NOW`, `TODAY` or `RAND` (directly or through a defined name) is evaluated
-//! again on every frame, as before; the entry only remembers that it is volatile, so the formula
-//! is not scanned again until the workbook changes.
+//! A source that calls `NOW`, `TODAY` or `RAND` (directly, through a defined name, or through
+//! `INDIRECT` of a defined name written as text) is evaluated again on every frame, as before;
+//! the entry only remembers that it is volatile, so the formula is not scanned again until the
+//! workbook changes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -168,11 +171,21 @@ impl SparkCache {
         prims
     }
 
-    /// Drops least recently used entries until the caps hold.
+    /// Drops least recently used entries when a cap is passed, down to three quarters of the caps,
+    /// in one pass: a cache that is full would otherwise look at every entry on each insert.
     fn evict(&mut self) {
-        while self.entries > MAX_ENTRIES || self.bytes > MAX_BYTES {
-            let oldest = self.docs.iter().flat_map(|(uid, d)| d.sparks.iter().map(move |(k, e)| (e.used, *uid, *k))).min();
-            let Some((_, uid, key)) = oldest else { return };
+        if self.entries <= MAX_ENTRIES && self.bytes <= MAX_BYTES {
+            return;
+        }
+        #[cfg(test)]
+        tests::SCANNED.with(|n| n.set(n.get() + self.entries));
+        let mut by_age: Vec<(u64, u64, (usize, usize))> =
+            self.docs.iter().flat_map(|(uid, d)| d.sparks.iter().map(move |(k, e)| (e.used, *uid, *k))).collect();
+        by_age.sort_unstable();
+        for (_, uid, key) in by_age {
+            if self.entries <= MAX_ENTRIES / 4 * 3 && self.bytes <= MAX_BYTES / 4 * 3 {
+                break;
+            }
             if let Some(e) = self.docs.get_mut(&uid).and_then(|d| d.sparks.remove(&key)) {
                 self.entries = self.entries.saturating_sub(1);
                 self.bytes = self.bytes.saturating_sub(e.bytes);
@@ -213,6 +226,8 @@ pub(crate) mod tests {
         /// The cells of the sparklines evaluated and laid out on this thread, in order (a test
         /// runs on its own thread).
         pub(crate) static BUILT: RefCell<Vec<CellRef>> = const { RefCell::new(Vec::new()) };
+        /// The entries looked at by all evictions on this thread.
+        pub(super) static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     fn built() -> Vec<CellRef> {
@@ -226,7 +241,9 @@ pub(crate) mod tests {
     }
 
     /// Rows 2..=13 hold twelve values each in B:M (some negative, one gap, one formula); N holds
-    /// a sparkline of each kind, with and without markers, and one over a `TODAY()` source.
+    /// a sparkline of each kind, with and without markers, one over a `TODAY()` source and one
+    /// that reads the range the defined name `Clock` picks with `RANDBETWEEN` through a literal
+    /// `INDIRECT`.
     fn corpus() -> Session {
         let mut s = Session::new();
         s.new_workbook();
@@ -254,10 +271,21 @@ pub(crate) mod tests {
                 .unwrap();
         }
         s.execute("insert.sparkline", json!({"range": "B10:M10", "location": "N10", "type": "line"})).unwrap();
+        s.execute("insert.sparkline", json!({"range": "B11:M11", "location": "N11", "type": "column"})).unwrap();
         let d = s.active_mut().unwrap();
-        let sh = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
-        // A source that depends on the clock.
-        sh.sparklines.last_mut().unwrap().source = "=B10:M10*(TODAY()>0)".into();
+        let wb = Arc::make_mut(&mut d.wb);
+        wb.names.push(gridcraft_engine::model::DefinedName {
+            name: "Clock".into(),
+            scope: None,
+            formula: "OFFSET($B$11,0,0,1,RANDBETWEEN(1,12))".into(),
+            comment: String::new(),
+            hidden: false,
+        });
+        // Sources that change between evaluations, directly and through a name.
+        let sh = wb.sheet_mut(0).unwrap();
+        let n = sh.sparklines.len();
+        sh.sparklines[n - 2].source = "=B10:M10*(TODAY()>0)".into();
+        sh.sparklines[n - 1].source = "=INDIRECT(\"Clock\")".into();
         s
     }
 
@@ -267,7 +295,7 @@ pub(crate) mod tests {
         let d = s.doc().unwrap();
         let sh = d.wb.active().unwrap();
         let si = d.wb.active_sheet.get();
-        assert_eq!(sh.sparklines.len(), 9);
+        assert_eq!(sh.sparklines.len(), 10);
         let mut cache = SparkCache::default();
         let size = (64.0, 17.0);
         for (i, sp) in sh.sparklines.iter().enumerate() {
@@ -282,6 +310,9 @@ pub(crate) mod tests {
                 render(&d.wb, si, sp, size)
             });
             assert_eq!(&*second, &expect[..], "{:?} at {:?}: second use", sp.kind, sp.cell);
+        }
+        for sp in &sh.sparklines[8..] {
+            assert!(gridcraft_chart::formula_is_volatile(&d.wb, si, &sp.source), "{} is volatile", sp.source);
         }
         // Another cell size is laid out again, for that size.
         let sp = &sh.sparklines[0];
@@ -336,10 +367,42 @@ pub(crate) mod tests {
             cache.get(1, &w, (0, i), (10.0, 10.0), || false, rect_prim);
             cache.get(1, &w, (0, 0), (10.0, 10.0), || false, rect_prim);
         }
-        assert_eq!((cache.len(), cache.entries), (MAX_ENTRIES, MAX_ENTRIES));
+        assert!((MAX_ENTRIES / 4 * 3..=MAX_ENTRIES).contains(&cache.len()), "the cache was cut back: {}", cache.len());
+        assert_eq!(cache.len(), cache.entries);
         cache.get(1, &w, (0, 0), (10.0, 10.0), || false, || panic!("the busy sparkline is kept"));
+        cache.get(1, &w, (0, MAX_ENTRIES + 9), (10.0, 10.0), || false, || panic!("the newest sparkline is kept"));
+        let mut built = 0;
+        cache.get(
+            1,
+            &w,
+            (0, 1),
+            (10.0, 10.0),
+            || false,
+            || {
+                built += 1;
+                rect_prim()
+            },
+        );
+        assert_eq!(built, 1, "the oldest sparkline was dropped");
         cache.retain_docs(&[]);
         assert_eq!((cache.len(), cache.entries, cache.bytes), (0, 0, 0));
+    }
+
+    #[test]
+    fn painting_more_sparklines_than_fit_does_not_scan_the_cache_for_each_insert() {
+        let mut cache = SparkCache::default();
+        let w = Arc::new(Workbook::new());
+        let visible = MAX_ENTRIES + MAX_ENTRIES / 2;
+        SCANNED.with(|n| n.set(0));
+        for _ in 0..4 {
+            // The same order on every frame, as the grid paints.
+            for i in 0..visible {
+                cache.get(1, &w, (0, i), (10.0, 10.0), || false, rect_prim);
+            }
+        }
+        let scanned = SCANNED.with(std::cell::Cell::get);
+        assert!(scanned <= 8 * 4 * visible, "{scanned} entries looked at for {} inserts", 4 * visible);
+        assert!(cache.len() <= MAX_ENTRIES);
     }
 
     // --- frames ---
@@ -358,15 +421,14 @@ pub(crate) mod tests {
         h
     }
 
-    /// Runs `change`, lets four frames pass and returns how many times the stable sparklines and
-    /// the volatile one (N10) were laid out meanwhile.
-    fn built_after(h: &mut Harness, change: impl FnOnce(&mut Harness)) -> (Vec<CellRef>, usize) {
+    /// Runs `change`, lets four frames pass and returns the stable sparklines and the number of
+    /// times each volatile one (N10 and N11) were laid out meanwhile.
+    fn built_after(h: &mut Harness, change: impl FnOnce(&mut Harness)) -> (Vec<CellRef>, [usize; 2]) {
         let before = built().len();
         change(h);
         h.run_steps(4);
-        let volatile = CellRef::new(9, 13);
-        let (v, stable): (Vec<CellRef>, Vec<CellRef>) = built()[before..].iter().partition(|c| **c == volatile);
-        (stable, v.len())
+        let (volatile, stable): (Vec<CellRef>, Vec<CellRef>) = built()[before..].iter().partition(|c| c.row >= 9);
+        (stable, [9, 10].map(|r| volatile.iter().filter(|c| c.row == r).count()))
     }
 
     fn exec(h: &mut Harness, id: &str, params: serde_json::Value) {
@@ -378,7 +440,7 @@ pub(crate) mod tests {
         let mut h = harness(corpus());
         assert_eq!(built().iter().filter(|c| c.col == 13).count(), built().len(), "only column N holds sparklines");
         assert!(built().len() >= 9, "the sparklines were drawn");
-        // Idle frames, hover and wheel scrolling change no workbook: only TODAY() is evaluated again.
+        // Idle frames, hover and wheel scrolling change no workbook: only the volatile sources are evaluated again.
         let scroll_before = h.state().view().scroll;
         let (stable, volatile) = built_after(&mut h, |h| {
             for i in 0..10 {
@@ -396,7 +458,9 @@ pub(crate) mod tests {
         let scroll = h.state().view().scroll;
         assert!(scroll.x != scroll_before.x && scroll.y != scroll_before.y, "the sheet did scroll both ways");
         assert_eq!(stable, [], "no stable sparkline is laid out again");
-        assert!(volatile >= 14, "the TODAY() sparkline is laid out on each of 14 frames, got {volatile}");
+        for (cell, n) in ["N10 (TODAY())", "N11 (INDIRECT(\"Clock\"))"].iter().zip(volatile) {
+            assert!(n >= 14, "{cell} is laid out on each of 14 frames, got {n}");
+        }
         // An edit of one source cell changes the workbook: each sparkline is laid out once more.
         let (mut stable, _) = built_after(&mut h, |h| exec(h, "cell.set", json!({"cell": "C2", "input": "500"})));
         stable.sort();
@@ -405,7 +469,8 @@ pub(crate) mod tests {
         assert_eq!(stable, each, "each stable sparkline once after the edit");
         let (stable, _) = built_after(&mut h, |h| h.run_steps(5));
         assert_eq!(stable, [], "and then from the cache again");
-        // A new zoom is a new cell size, with the workbook unchanged.
+        // A new zoom writes the workbook (a new allocation), so every entry is built again; the
+        // cell size key is tested by the corpus test above.
         let (stable, _) = built_after(&mut h, |h| exec(h, "view.zoom", json!({"percent": 150})));
         assert_eq!(stable.len(), 8, "laid out for the new size");
     }
