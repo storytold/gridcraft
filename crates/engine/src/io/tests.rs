@@ -1003,18 +1003,47 @@ fn xlsx_keeps_locale_builtin_style_ids_until_a_number_format_edit() {
         assert_eq!(style_xml.matches("<numFmt ").count(), 1, "{style_xml}");
         assert!(style_xml.contains(r#"<numFmt numFmtId="164" formatCode="0.000&quot; kg&quot;"/>"#), "{style_xml}");
         assert!(sheet_xml.contains("<f>TODAY()</f>"), "{sheet_xml}");
+        saved
     };
-    assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
+    let _ = assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
 
     // Unrelated style and formula edits retain the imported number format.
     session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": {"font": {"bold": true}}})).unwrap();
     session.execute("cell.set", serde_json::json!({"cell": "B1", "input": "=TODAY()"})).unwrap();
-    assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
+    let _ = assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
 
-    // Both commands replace the retained ID, including an explicit choice of the display fallback.
-    session.execute("home.numberFormat", serde_json::json!({"range": "A1", "code": "0.00"})).unwrap();
+    // An unchanged number format carried in a whole style keeps its ID even when the
+    // active cell has another format. Edit the full style, as a caller of cell.get can.
+    session.execute("selection.set", serde_json::json!({"cell": "E1"})).unwrap();
+    let mut unchanged = session.execute("cell.get", serde_json::json!({"cell": "D1"})).unwrap()["style"].clone();
+    assert_eq!(unchanged["num_fmt"], "General");
+    assert_eq!(unchanged["xlsx_builtin_num_fmt"], 50);
+    unchanged["font"]["italic"] = serde_json::json!(true);
+    session.execute("home.formatCells", serde_json::json!({"range": "D1", "style": unchanged})).unwrap();
+
+    let mut changed = session.execute("cell.get", serde_json::json!({"cell": "A1"})).unwrap()["style"].clone();
+    assert_eq!(changed["xlsx_builtin_num_fmt"], 58);
+    changed["num_fmt"] = serde_json::json!("0.00");
+    session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": changed})).unwrap();
+    let saved = assert_saved_formats(&mut session, [2, 27, 36, 50, 14, 164]);
+
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", serde_json::json!({"name": "format-ids.xlsx", "base64": saved["base64"]})).unwrap();
+    let edited = reopened.execute("cell.get", serde_json::json!({"cell": "A1"})).unwrap();
+    assert_eq!(edited["style"]["num_fmt"], "0.00");
+    assert!(edited["style"].get("xlsx_builtin_num_fmt").is_none());
+    let kept = reopened.execute("cell.get", serde_json::json!({"cell": "D1"})).unwrap();
+    assert_eq!(kept["style"]["xlsx_builtin_num_fmt"], 50);
+    assert_eq!(kept["style"]["font"]["italic"], true);
+
+    // Direct code edits can still choose General, and explicit null clears the metadata.
+    session.execute("home.numberFormat", serde_json::json!({"range": "B1", "code": "0.00"})).unwrap();
     session.execute("home.formatCells", serde_json::json!({"range": "C1", "style": {"numFmt": "General"}})).unwrap();
-    assert_saved_formats(&mut session, [2, 27, 0, 50, 14, 164]);
+    session.execute("home.formatCells", serde_json::json!({"range": "D1", "style": {"num_fmt": "General", "xlsx_builtin_num_fmt": null}})).unwrap();
+    assert!(
+        session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": {"num_fmt": "0.00", "xlsx_builtin_num_fmt": "58"}})).is_err()
+    );
+    let _ = assert_saved_formats(&mut session, [2, 2, 0, 0, 14, 164]);
 }
 
 #[test]

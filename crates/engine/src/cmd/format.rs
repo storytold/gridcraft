@@ -543,11 +543,22 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
         return ok();
     };
-    // A code-only patch picks a new format. A whole style can instead carry its imported ID.
     if let Some(fields) = patch.as_object_mut()
-        && fields.contains_key("num_fmt")
+        && let Some(code) = fields.get("num_fmt")
     {
-        fields.entry("xlsx_builtin_num_fmt").or_insert(Json::Null);
+        let explicit_code = code.as_str().is_some_and(|code| code != "General");
+        // No ID is a deliberate code-only edit, even when picking General. On import,
+        // every retained locale built-in pairs with General, so that unchanged pair can
+        // travel in a whole style independently of the active cell or destination.
+        let id = fields.entry("xlsx_builtin_num_fmt").or_insert(Json::Null);
+        if explicit_code
+            && id
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .is_some_and(|id| NumFmt::default().with_xlsx_builtin_id(id).xlsx_builtin_id().is_some())
+        {
+            *id = Json::Null;
+        }
     }
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
