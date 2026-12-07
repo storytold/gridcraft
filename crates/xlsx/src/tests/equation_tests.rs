@@ -19,6 +19,7 @@ fn equation(id: u32, cell: &str, latex: &str, ink: Color) -> Shape {
         line: ink,
         text: latex.into(),
         format: Default::default(),
+        preset: None,
         math: Default::default(),
         rotation: 0.0,
     }
@@ -161,6 +162,7 @@ fn a_text_box_stays_a_text_box_and_hostile_sources_survive() {
         line: Color::Auto,
         text: "plain".into(),
         format: Default::default(),
+        preset: None,
         math: Default::default(),
         rotation: 0.0,
     });
