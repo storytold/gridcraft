@@ -8,8 +8,9 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::hash::{BuildHasher, RandomState};
 
 use gridcraft_core::{Array, CellError, Value, sort_compare};
 
@@ -114,7 +115,11 @@ fn push_key(v: &Value, out: &mut String) {
         Value::Text(t) => {
             out.push('t');
             if t.is_ascii() {
-                out.extend(t.chars().map(|c| c.to_ascii_lowercase()));
+                let start = out.len();
+                out.push_str(t);
+                if let Some(added) = out.get_mut(start..) {
+                    added.make_ascii_lowercase();
+                }
             } else {
                 out.push_str(&t.to_lowercase());
             }
@@ -131,15 +136,21 @@ fn push_key(v: &Value, out: &mut String) {
 
 fn row_key(r: &[Value]) -> String {
     let mut s = String::new();
-    let mut k = String::new();
+    row_key_into(r, &mut s, &mut String::new());
+    s
+}
+
+/// Writes the key of row `r` into `s` (cleared first); `k` is scratch space for one cell's key.
+/// Lets a caller that keys many rows reuse both buffers.
+fn row_key_into(r: &[Value], s: &mut String, k: &mut String) {
+    s.clear();
     for v in r {
         k.clear();
-        push_key(v, &mut k);
+        push_key(v, k);
         // Length prefix keeps the encoding unambiguous even when a text value contains the separator.
         let _ = write!(s, "{}:", k.len());
-        s.push_str(&k);
+        s.push_str(k);
     }
-    s
 }
 
 fn truthy(v: &Value) -> R<bool> {
@@ -279,30 +290,63 @@ fn sortby(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     Ok(Value::from(if by_rows { out } else { out.transpose() }))
 }
 
-fn unique(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let a = arr_ref(args, 0)?;
-    let by_col = opt_bool(args, 1, false)?;
-    let once = opt_bool(args, 2, false)?;
-    let base = if by_col { Cow::Owned(a.transpose()) } else { a };
+/// One set of equal rows of an array: the first row that has these values, how many rows do, and
+/// the key they share. `next` links groups whose keys have the same hash.
+struct RowGroup {
+    first: usize,
+    count: usize,
+    key: String,
+    next: Option<usize>,
+}
+
+/// Groups the rows of `base` by value, in the order their first rows appear. Each distinct row keeps
+/// its key once and no key is kept for the other rows, so memory follows the number of distinct rows
+/// even when long text repeats. Every row is hashed once; the table holds hashes, so growing it does
+/// not rehash the keys.
+fn unique_groups(base: &Array) -> Vec<RowGroup> {
     let row = |r: usize| {
         base.data
             .get(r * base.cols..(r + 1) * base.cols)
             .map_or_else(|| Cow::Owned((0..base.cols).map(|c| base.get(r, c).cloned().unwrap_or(Value::Empty)).collect()), Cow::Borrowed)
     };
-    let keys: Vec<String> = (0..base.rows).map(|r| row_key(&row(r))).collect();
-    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(keys.len());
-    for k in &keys {
-        *counts.entry(k).or_insert(0) += 1;
+    let hasher = RandomState::new();
+    let mut groups: Vec<RowGroup> = Vec::new();
+    let mut heads: HashMap<u64, usize> = HashMap::new();
+    let (mut key, mut cell) = (String::new(), String::new());
+    for r in 0..base.rows {
+        row_key_into(&row(r), &mut key, &mut cell);
+        let hash = hasher.hash_one(key.as_str());
+        let mut at = heads.get(&hash).copied();
+        let mut found = None;
+        while let Some(i) = at {
+            let Some(g) = groups.get(i) else { break };
+            if g.key == key {
+                found = Some(i);
+                break;
+            }
+            at = g.next;
+        }
+        if let Some(g) = found.and_then(|i| groups.get_mut(i)) {
+            g.count += 1;
+        } else {
+            let next = heads.insert(hash, groups.len());
+            groups.push(RowGroup { first: r, count: 1, key: key.clone(), next });
+        }
     }
-    let mut seen = HashSet::with_capacity(counts.len());
+    groups
+}
+
+fn unique(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+    let a = arr_ref(args, 0)?;
+    let by_col = opt_bool(args, 1, false)?;
+    let once = opt_bool(args, 2, false)?;
+    let base = if by_col { Cow::Owned(a.transpose()) } else { a };
+    let groups = unique_groups(&base);
     let mut kept = 0;
     let mut data = Vec::new();
-    for (r, k) in keys.iter().enumerate() {
-        if once && counts.get(k.as_str()).copied() != Some(1) {
-            continue;
-        }
-        if seen.insert(k.as_str()) {
-            push_row(&base, r, &mut data);
+    for g in &groups {
+        if !once || g.count == 1 {
+            push_row(&base, g.first, &mut data);
             kept += 1;
         }
     }
@@ -1228,6 +1272,7 @@ pub(crate) fn specs() -> Vec<FnSpec> {
 mod tests {
     use gridcraft_core::{CellError, Value};
 
+    use crate::util::as_array;
     use crate::util::testutil::*;
 
     fn grid() -> Value {
@@ -1377,12 +1422,65 @@ mod tests {
         }
     }
 
+    /// The key of a row, one entry per cell, written the plain way (no shared buffers, no packing).
+    fn cell_keys(r: &[Value]) -> Vec<String> {
+        r.iter().map(key_per_cell).collect()
+    }
+
+    /// Two rows get the same `row_key` exactly when their cells are equal one by one (case-insensitive
+    /// text, 0 and -0 alike). The byte layout of the key is not part of this.
     #[test]
-    fn row_key_matches_per_cell_keys() {
-        for r in mixed_grid().iter().chain([vec![tv("ÉTÉ ΟΔΟΣ"), tv("İx"), arr(vec![vec![tv("Q")], vec![nv(1.0)]])]].iter()) {
-            let want: String = r.iter().map(key_per_cell).map(|k| format!("{}:{k}", k.len())).collect();
-            assert_eq!(super::row_key(r), want);
+    fn row_key_equality_matches_per_cell_equality() {
+        let mut rows: Vec<Vec<Value>> = mixed_grid().into_iter().take(80).collect();
+        rows.extend([
+            vec![tv("ÉTÉ ΟΔΟΣ"), tv("İx"), arr(vec![vec![tv("Q")], vec![nv(1.0)]])],
+            vec![tv("été οδος"), tv("i\u{307}x"), tv("q")],
+            // A text that contains the length prefix and separator of a neighbouring cell.
+            vec![tv("a"), tv("b")],
+            vec![tv("1:ta"), tv("b")],
+            vec![tv("a1:tb")],
+            vec![tv("a"), Value::Empty],
+            vec![tv("a")],
+        ]);
+        let mut buf = (String::new(), String::new());
+        for x in &rows {
+            for y in &rows {
+                let (kx, ky) = (super::row_key(x), super::row_key(y));
+                assert_eq!(kx == ky, cell_keys(x) == cell_keys(y), "{x:?} vs {y:?}");
+                // The buffer-reusing form gives the same key as the allocating one.
+                super::row_key_into(x, &mut buf.0, &mut buf.1);
+                assert_eq!(buf.0, kx);
+            }
         }
+    }
+
+    /// UNIQUE keeps one key per distinct row, not one per input row: repeated long text does not
+    /// make memory grow with the number of rows, and counts and first rows are right.
+    #[test]
+    fn unique_keeps_keys_per_distinct_row() {
+        let long = "x".repeat(20_000);
+        let text = tv(&long);
+        let sample = |n: usize| arr((0..n).map(|i| vec![text.clone(), nv((i % 3) as f64)]).collect());
+        let retained = |v: &Value| {
+            let groups = super::unique_groups(&as_array(v));
+            let bytes = groups.iter().map(|g| g.key.len()).sum::<usize>();
+            (groups, bytes)
+        };
+        let (small, small_bytes) = retained(&sample(30));
+        let (big, big_bytes) = retained(&sample(3000));
+        assert_eq!(small.len(), 3);
+        assert_eq!(big.len(), 3);
+        assert_eq!(big_bytes, small_bytes, "key bytes must not grow with repeated rows");
+        assert!(big_bytes < 4 * long.len(), "3 distinct rows hold {big_bytes} key bytes");
+        for (i, g) in big.iter().enumerate() {
+            assert_eq!((g.first, g.count), (i, 1000), "group {i}");
+        }
+        // Through the function: first occurrences in input order, and EXACTLY_ONCE finds none.
+        let all = ev("UNIQUE", vec![rf(sample(3000))]);
+        assert_eq!(rows_of(&all), (0..3).map(|i| vec![tv(&long), nv(f64::from(i))]).collect::<Vec<_>>());
+        is_err(ev("UNIQUE", vec![rf(sample(3000)), b(false), b(true)]), CellError::Calc);
+        let once = ev("UNIQUE", vec![rf(sample(4)), b(false), b(true)]);
+        assert_eq!(rows_of(&once), vec![vec![tv(&long), nv(1.0)], vec![tv(&long), nv(2.0)]]);
     }
 
     /// SORT, SORTBY, UNIQUE and FILTER give what sorting, grouping and filtering copies of the
@@ -1415,11 +1513,11 @@ mod tests {
             for once in [false, true] {
                 let mut counts = std::collections::HashMap::new();
                 for r in &rows {
-                    *counts.entry(super::row_key(r)).or_insert(0) += 1;
+                    *counts.entry(cell_keys(r)).or_insert(0) += 1;
                 }
                 let mut seen = std::collections::HashSet::new();
                 let want: Vec<Vec<Value>> =
-                    rows.iter().filter(|r| (!once || counts[&super::row_key(r)] == 1) && seen.insert(super::row_key(r))).cloned().collect();
+                    rows.iter().filter(|r| (!once || counts[&cell_keys(r)] == 1) && seen.insert(cell_keys(r))).cloned().collect();
                 let got = ev("UNIQUE", vec![rf(input.clone()), b(by_col), b(once)]);
                 if want.is_empty() {
                     is_err(got, CellError::Calc);
