@@ -413,7 +413,7 @@ impl Default for Validation {
 // ---------------------------------------------------------------- comments, links
 
 /// A note (classic comment) or a threaded comment.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Comment {
     pub author: String,
     pub text: String,
@@ -426,10 +426,97 @@ pub struct Comment {
     /// read from the file (`dT`); empty when unknown, e.g. for comments made here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dates: Vec<String>,
+    /// XLSX identities for the root at index 0 and reply i at index i + 1. An absent entry has
+    /// no imported identity, e.g. a new reply made in GridCraft.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_entries: Vec<Option<ThreadEntry>>,
     /// Where the note's box sits and how big it is, as read from the file; `None` (a note made
     /// here, or a file without the shape) writes the default box next to the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_box: Option<NoteBox>,
+    #[serde(skip)]
+    pub uid: CommentUid,
+}
+
+/// Runtime identity for draft text and controls, stable across undo but not stored in the file.
+#[derive(Clone, Copy, Debug)]
+pub struct CommentUid(u64);
+
+impl Default for CommentUid {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl CommentUid {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl PartialEq for CommentUid {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+/// Comments at one cell. A legacy note stands alone; a threaded root can have sibling threads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellComments {
+    // Keep the old single-comment JSON fields at the cell's top level.
+    #[serde(flatten)]
+    pub primary: Comment,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_threads: Vec<Comment>,
+}
+
+impl From<Comment> for CellComments {
+    fn from(primary: Comment) -> Self {
+        Self { primary, additional_threads: vec![] }
+    }
+}
+
+impl CellComments {
+    pub fn iter(&self) -> impl Iterator<Item = &Comment> {
+        std::iter::once(&self.primary).chain(&self.additional_threads)
+    }
+
+    pub fn get(&self, index: usize) -> Option<&Comment> {
+        match index {
+            0 => Some(&self.primary),
+            n => self.additional_threads.get(n - 1),
+        }
+    }
+
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Comment> {
+        match index {
+            0 => Some(&mut self.primary),
+            n => self.additional_threads.get_mut(n - 1),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<ThreadPerson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadPerson {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
 }
 
 /// A note box's place and size, from the note's VML shape: Excel's `<x:Anchor>` with its corners

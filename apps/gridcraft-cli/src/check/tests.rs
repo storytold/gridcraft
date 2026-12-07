@@ -273,6 +273,27 @@ fn diff_detects_lost_features() {
 }
 
 #[test]
+fn fidelity_reports_a_lost_sibling_thread_even_when_the_cell_still_has_a_comment() {
+    use gridcraft_engine::model::{CellComments, Comment};
+
+    let mut original = Workbook::new();
+    let cell = at("A1");
+    original.sheet_mut(0).unwrap().comments.insert(
+        cell,
+        CellComments {
+            primary: Comment { text: "First thread".into(), threaded: true, ..Default::default() },
+            additional_threads: vec![Comment { text: "Another thread".into(), threaded: true, ..Default::default() }],
+        },
+    );
+    let mut changed = original.clone();
+    changed.sheet_mut(0).unwrap().comments.get_mut(&cell).unwrap().additional_threads.clear();
+
+    let categories = diff_workbooks(&original, &changed, &Options::default());
+    let comments = categories.iter().find(|c| c.name == "comments").unwrap();
+    assert_eq!(comments.examples, ["Sheet1: 2 → 1"]);
+}
+
+#[test]
 fn diff_detects_changed_cond_format_rule() {
     use gridcraft_engine::model::{CfRule, CfValueKind, Color, CondFormat};
     let bar = |gradient: bool, priority: u32| CondFormat {

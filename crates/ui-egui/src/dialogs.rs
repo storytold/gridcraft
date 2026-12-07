@@ -287,6 +287,27 @@ impl Dialog {
         }
     }
 
+    fn show_comments(app: &mut SheetApp) {
+        app.grid.pane = None;
+        app.run_or_alert("review.showComments", json!({"on": true}));
+    }
+
+    fn comment_form(app: &mut SheetApp, threaded: bool) -> Option<Self> {
+        let comments = app.session.active().and_then(|d| d.wb.active().and_then(|s| s.comments.get(&d.selection.active)));
+        if comments.is_some_and(|cs| !cs.additional_threads.is_empty()) {
+            Self::show_comments(app);
+            return None;
+        }
+        let existing = comments.map(|cs| cs.primary.text.as_str()).unwrap_or_default();
+        Some(Self::form(
+            if threaded { "comment" } else { "note" },
+            if threaded { "New Comment" } else { "New Note" },
+            if threaded { "review.newComment" } else { "review.newNote" },
+            vec![Field::Text { key: "text", label: if threaded { "Start a conversation:" } else { "Note:" } }],
+            json!({"text": existing}),
+        ))
+    }
+
     /// Opens the named dialog with defaults from the active workbook, including a cell's stored hyperlink.
     /// The save the Save Workbook question holds back.
     pub(crate) fn pending_save(&self) -> Option<crate::state::PendingSave> {
@@ -587,21 +608,7 @@ impl Dialog {
                 ],
                 json!({"direction": if p("direction") == "rows" { "rows" } else { "columns" }, "type": "linear", "dateUnit": "day", "step": 1}),
             ),
-            "comment" => {
-                let threaded = p("threaded").as_bool().unwrap_or(true);
-                let existing = app
-                    .session
-                    .active()
-                    .and_then(|d| d.wb.active().and_then(|s| s.comments.get(&d.selection.active).map(|c| c.text.clone())))
-                    .unwrap_or_default();
-                Dialog::form(
-                    if threaded { "comment" } else { "note" },
-                    if threaded { "New Comment" } else { "New Note" },
-                    if threaded { "review.newComment" } else { "review.newNote" },
-                    vec![Text { key: "text", label: if threaded { "Start a conversation:" } else { "Note:" } }],
-                    json!({"text": existing}),
-                )
-            }
+            "comment" => Self::comment_form(app, p("threaded").as_bool().unwrap_or(true))?,
             // Asks before a web or e-mail link leaves the workbook. OK opens it through
             // `Session::open_confirmed_link` (which refuses anything but http, https and mailto),
             // not a command: `link.open` refuses web addresses for programmatic callers, and a
@@ -1169,8 +1176,7 @@ impl Dialog {
             "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
             "start" => Dialog::custom("start", "GridCraft", json!({})),
             "comments" => {
-                app.grid.pane = None;
-                app.run_or_alert("review.showComments", json!({"on": true}));
+                Self::show_comments(app);
                 return None;
             }
             "watch" | "selectionPane" | "formatChart" => {

@@ -1125,7 +1125,7 @@ fn a_linked_paste_carries_the_files_trust_whatever_it_pastes() {
         let sh = sheet(&s);
         assert!(sh.cell(b1).is_none(), "a linked paste of {what} writes no cell");
         if what == "comments" {
-            assert_eq!(sh.comments.get(&b1).map(|c| c.text.as_str()), Some("theirs"));
+            assert_eq!(sh.comments.get(&b1).map(|c| c.primary.text.as_str()), Some("theirs"));
         } else {
             assert_eq!(sh.cols.get(&1).and_then(|c| c.size), Some(123.0));
         }

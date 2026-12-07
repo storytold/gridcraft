@@ -1,6 +1,8 @@
 //! Read-only commands for agents: inspect the workbook, read ranges, cell details.
 
 use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_model::{Comment, NoteBox};
+use serde::Serialize;
 use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param_on, cmd, has_doc, str_param, target_range, target_sheet};
@@ -9,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "document.inspect", "Inspect Workbook", [], None, "{} → sheets, selection, names, tables, charts, dirty, trust (local|fromFile), history", has_doc, inspect),
         cmd!(query "sheet.read", "Read Range", [], None, "{range?: \"A1:D10\" (default: used range), sheet?, formulas?: bool, formatted?: bool} → rows of values", has_doc, read),
-        cmd!(query "cell.get", "Get Cell", [], None, "{cell?, sheet?} → value, formula, display text, style, comment, link, python {code, output, typeName, preview, stale}", has_doc, cell_get),
+        cmd!(query "cell.get", "Get Cell", [], None, "{cell?, sheet?} → value, formula, display text, style, comment (primary), comments (all entries in zero-based thread index order), link, python {code, output, typeName, preview, stale}", has_doc, cell_get),
         cmd!(query "selection.stats", "Selection Statistics", [], None, "{} → count, sum, average, min, max", has_doc, sel_stats),
         cmd!(query "history.list", "Undo History", [], None, "{} → undo/redo labels, grouping (an undo group is open)", has_doc, history),
         cmd!(query "app.commands", "List Commands", [], None, "{search?} → ids, labels, params", always, list_commands),
@@ -116,6 +118,36 @@ fn read(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"range": r.a1(), "sheet": sh.name, "values": rows}))
 }
 
+/// The original `cell.get` comment fields, separate from the model's XLSX round-trip data.
+#[derive(Serialize)]
+struct CommentView<'a> {
+    author: &'a str,
+    text: &'a str,
+    replies: &'a [(String, String)],
+    threaded: bool,
+    resolved: bool,
+    visible: bool,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    dates: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note_box: Option<&'a NoteBox>,
+}
+
+impl<'a> From<&'a Comment> for CommentView<'a> {
+    fn from(comment: &'a Comment) -> Self {
+        Self {
+            author: &comment.author,
+            text: &comment.text,
+            replies: &comment.replies,
+            threaded: comment.threaded,
+            resolved: comment.resolved,
+            visible: comment.visible,
+            dates: &comment.dates,
+            note_box: comment.note_box.as_ref(),
+        }
+    }
+}
+
 fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
@@ -123,7 +155,8 @@ fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
     let c = cell_param_on(s, p, "cell", sheet)?.unwrap_or(d.selection.active);
     let cell = sh.cell(c);
     let style = d.wb.styles.get(sh.style_id(c));
-    Ok(json!({
+    let comments = sh.comments.get(&c);
+    let mut result = json!({
         "cell": c.a1(),
         "value": value_json(&sh.value(c)),
         "type": if sh.cell_pictures.contains_key(&c) { "picture" } else { match sh.value(c) { Value::Empty => "empty", Value::Number(_) => "number", Value::Text(_) => "text", Value::Bool(_) => "boolean", Value::Error(_) => "error", Value::Array(_) => "array" } },
@@ -135,7 +168,7 @@ fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
         "spill": sh.spill_ranges.get(&c).map(|r| r.a1()),
         "style": style,
         "merge": sh.merge_at(c).map(|m| m.a1()),
-        "comment": sh.comments.get(&c),
+        "comment": comments.map(|cs| CommentView::from(&cs.primary)),
         "hyperlink": crate::links::cell_link(&d.wb, sheet, c),
         "python": cell.and_then(|x| x.py.as_deref()).map(|py| json!({
             "code": py.code,
@@ -144,7 +177,9 @@ fn cell_get(s: &mut Session, p: &Json) -> Result<Json> {
             "preview": py.output.as_ref().map(|o| o.preview.as_str()),
             "stale": py.stale,
         })),
-    }))
+    });
+    result["comments"] = Json::Array(comments.into_iter().flat_map(|cs| cs.iter()).map(|c| json!(CommentView::from(c))).collect());
+    Ok(result)
 }
 
 fn sel_stats(s: &mut Session, _: &Json) -> Result<Json> {

@@ -37,6 +37,7 @@ mod sheet_data_pin;
 mod sheet_names;
 mod smooth_roundtrip;
 mod tablefilter;
+mod threaded_comments;
 mod trendline_roundtrip;
 mod xls_dv_tests;
 mod xls_style_tests;

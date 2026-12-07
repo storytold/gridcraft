@@ -624,14 +624,21 @@ fn paint_borders(q: &mut QuadrantPaint<'_>, looks: &[(CellRef, Rect, Look, Optio
             paint_border(p, [rect.left_bottom(), rect.right_top()], b.diag_up.style, col32(b.diag_up.color, wb, Color32::BLACK));
         }
         // Comment / note indicator.
-        if let Some(cm) = sh.comments.get(c) {
-            let tri_col = if cm.threaded { Color32::from_rgb(0x88, 0x55, 0xC8) } else { Color32::from_rgb(0xD0, 0x2E, 0x2E) };
-            let s = 6.0 * z.max(0.7);
-            p.add(egui::Shape::convex_polygon(
-                vec![rect.right_top(), pos2(rect.right(), rect.top() + s), pos2(rect.right() - s, rect.top())],
-                tri_col,
-                Stroke::NONE,
-            ));
+        if let Some(cs) = sh.comments.get(c) {
+            let threaded = cs.iter().any(|cm| cm.threaded);
+            let note = cs.iter().any(|cm| !cm.threaded);
+            let size = (6.0 * z.max(0.7)).min(rect.width() / if threaded && note { 2.0 } else { 1.0 });
+            let mut x = rect.right();
+            for (show, color) in [(threaded, Color32::from_rgb(0x88, 0x55, 0xC8)), (note, Color32::from_rgb(0xD0, 0x2E, 0x2E))] {
+                if show {
+                    p.add(egui::Shape::convex_polygon(
+                        vec![pos2(x, rect.top()), pos2(x, rect.top() + size), pos2(x - size, rect.top())],
+                        color,
+                        Stroke::NONE,
+                    ));
+                    x -= size;
+                }
+            }
         }
         // Background error checking: a number stored as text gets Excel's green corner (#1994).
         if !sh.show_formulas && sh.cell(*c).and_then(gridcraft_engine::cmd::formulas::number_stored_as_text).is_some() {

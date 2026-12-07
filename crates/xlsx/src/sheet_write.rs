@@ -196,7 +196,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
-    let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
+    let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
 
     if !tables.is_empty() {
@@ -391,13 +391,7 @@ fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
     }
 }
 
-fn write_sheet_notes_frag(
-    sheet: &Sheet,
-    si: usize,
-    kept: &crate::passthrough::SheetKept<'_>,
-    rels: &mut Rels,
-    out: &mut Out,
-) -> (Option<String>, String) {
+fn write_sheet_notes_frag(sheet: &Sheet, kept: &crate::passthrough::SheetKept<'_>, rels: &mut Rels, out: &mut Out) -> (Option<String>, String) {
     let mut controls = String::new();
     let legacy_rid = if !sheet.comments.is_empty() || !sheet.controls.is_empty() {
         let shapes = (sheet.comments.len() as u64).saturating_add(sheet.controls.len() as u64);
@@ -416,10 +410,10 @@ fn write_sheet_notes_frag(
         if !sheet.comments.is_empty() {
             out.comments += 1;
             let n = out.comments;
-            let ids = thread_ids(sheet, si);
+            let ids = thread_ids(sheet, &mut out.threaded);
             out.part(&format!("xl/comments{n}.xml"), Some(CT_COMMENTS), comments_xml(sheet, &ids).into_bytes());
             if !ids.is_empty() {
-                let x = threaded_xml(sheet, &ids, &mut out.persons);
+                let x = threaded_xml(sheet, &ids, &mut out.threaded);
                 out.part(&format!("xl/threadedComments/threadedComment{n}.xml"), Some(CT_THREADED_COMMENTS), x.into_bytes());
                 rels.add_uri(REL_THREADED_COMMENT, &format!("../threadedComments/threadedComment{n}.xml"));
             }

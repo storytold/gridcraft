@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::*;
 
+use crate::threaded::{ThreadedOut, guid_key};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Writer};
@@ -376,28 +378,41 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter:
     s
 }
 
-/// Ids of the threaded comments of sheet `si`: the thread's id, then one per reply. GUID-shaped
-/// and deterministic; they only need to be unique within the file.
-pub(super) fn thread_ids(sheet: &Sheet, si: usize) -> BTreeMap<CellRef, Vec<String>> {
-    let mut seq: u64 = 0;
-    let mut ids = BTreeMap::new();
-    for (cell, c) in sheet.comments.iter().filter(|(_, c)| c.threaded) {
-        let v: Vec<String> = (0..=c.replies.len())
-            .map(|_| {
-                seq += 1;
-                format!("{{{:08X}-0000-4000-8001-{:012X}}}", si as u64 & 0xFFFF_FFFF, seq & 0xFFFF_FFFF_FFFF)
-            })
-            .collect();
-        ids.insert(*cell, v);
-    }
-    ids
+/// Per cell, one list per thread, beginning with that root's ID and followed by its replies.
+type ThreadIds<'a> = BTreeMap<CellRef, Vec<Vec<Cow<'a, str>>>>;
+
+pub(super) fn thread_ids<'a>(sheet: &'a Sheet, out: &mut ThreadedOut) -> ThreadIds<'a> {
+    sheet
+        .comments
+        .iter()
+        .filter(|(_, c)| c.primary.threaded)
+        .map(|(&cell, comments)| {
+            let threads = comments
+                .iter()
+                .map(|c| {
+                    (0..=c.replies.len())
+                        .map(|i| {
+                            let imported = c.thread_entries.get(i).and_then(Option::as_ref).and_then(|e| e.id.as_deref());
+                            out.comment_id(imported)
+                        })
+                        .collect()
+                })
+                .collect();
+            (cell, threads)
+        })
+        .collect()
 }
 
-pub(super) fn comments_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>) -> String {
-    // A threaded comment's legacy note is authored by `tc={thread id}`.
-    let author_of = |cell: &CellRef, c: &gridcraft_model::Comment| match ids.get(cell).and_then(|v| v.first()) {
+fn fallback_id<'a>(ids: &'a ThreadIds<'_>, cell: &CellRef) -> Option<&'a str> {
+    ids.get(cell)?.first()?.first().map(Cow::as_ref)
+}
+
+pub(super) fn comments_xml(sheet: &Sheet, ids: &ThreadIds<'_>) -> String {
+    // XLSX allows one legacy note per cell. Link it to the first root; include every thread in
+    // its text so older readers of the fallback can still see the whole discussion.
+    let author_of = |cell, c: &gridcraft_model::CellComments| match fallback_id(ids, cell) {
         Some(id) => format!("tc={id}"),
-        None => c.author.clone(),
+        None => c.primary.author.clone(),
     };
     let mut authors: Vec<String> = vec![];
     for (cell, c) in &sheet.comments {
@@ -420,12 +435,17 @@ pub(super) fn comments_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>) 
     for (cell, c) in &sheet.comments {
         let a = author_of(cell, c);
         let aid = authors.iter().position(|x| *x == a).unwrap_or(0);
-        let mut text = c.text.clone();
-        // Threaded replies are kept as text lines.
-        for (who, reply) in &c.replies {
+        let mut text = c.primary.text.clone();
+        for (who, reply) in &c.primary.replies {
             let _ = write!(text, "\n{who}: {reply}");
         }
-        let link = match ids.get(cell).and_then(|v| v.first()) {
+        for sibling in &c.additional_threads {
+            let _ = write!(text, "\n\n{}: {}", sibling.author, sibling.text);
+            for (who, reply) in &sibling.replies {
+                let _ = write!(text, "\n{who}: {reply}");
+            }
+        }
+        let link = match fallback_id(ids, cell) {
             Some(id) => format!(" shapeId=\"0\" xr:uid=\"{id}\""),
             None => String::new(),
         };
@@ -455,40 +475,56 @@ fn iso_datetime(d: &str) -> bool {
         && b.get(19..).is_some_and(|rest| rest.iter().all(|c| c.is_ascii_digit() || b".:+-Z".contains(c)))
 }
 
-/// `xl/threadedComments/threadedCommentN.xml`: each thread, then its replies (`parentId`).
-pub(super) fn threaded_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>, persons: &mut Vec<String>) -> String {
-    let mut person = |name: &str| {
-        let i = persons.iter().position(|p| p == name).unwrap_or_else(|| {
-            persons.push(name.to_string());
-            persons.len() - 1
-        });
-        crate::write::person_guid(i)
-    };
+/// `xl/threadedComments/threadedCommentN.xml`: each root, then the replies which belong to it.
+pub(super) fn threaded_xml(sheet: &Sheet, ids: &ThreadIds<'_>, out: &mut ThreadedOut) -> String {
     let mut s = format!("{XML_DECL}<ThreadedComments xmlns=\"{NS_THREADED}\" xmlns:x=\"{NS_MAIN}\">");
-    for (cell, id) in ids {
-        let Some(c) = sheet.comments.get(cell) else { continue };
-        let entries = std::iter::once((&c.author, &c.text)).chain(c.replies.iter().map(|(a, t)| (a, t)));
-        for (k, ((author, text), own)) in entries.zip(id).enumerate() {
-            let date = match c.dates.get(k).filter(|d| iso_datetime(d)) {
-                Some(d) => format!(" dT=\"{}\"", esc_attr(d)),
-                None => String::new(),
-            };
-            let tail = match (k, id.first()) {
-                (0, _) if c.resolved => " done=\"1\"".to_string(),
-                (0, _) | (_, None) => String::new(),
-                (_, Some(parent)) => format!(" parentId=\"{parent}\""),
-            };
-            let _ = write!(
-                s,
-                "<threadedComment ref=\"{}\"{date} personId=\"{}\" id=\"{own}\"{tail}><text>{}</text></threadedComment>",
-                cell.a1(),
-                person(author),
-                esc(text)
-            );
+    for (cell, ids) in ids {
+        let Some(comments) = sheet.comments.get(cell) else { continue };
+        let cell = cell.a1();
+        for (thread, ids) in comments.iter().zip(ids) {
+            write_thread(&mut s, &cell, thread, ids, out);
         }
     }
     s.push_str("</ThreadedComments>");
     s
+}
+
+fn write_thread(xml: &mut String, cell: &str, c: &gridcraft_model::Comment, ids: &[Cow<'_, str>], out: &mut ThreadedOut) {
+    let Some(root_id) = ids.first() else { return };
+    let iterations = std::iter::once((&c.author, &c.text)).chain(c.replies.iter().map(|(a, t)| (a, t)));
+    let by_id: HashMap<_, _> = c
+        .thread_entries
+        .iter()
+        .zip(ids)
+        .filter_map(|(entry, new)| {
+            let old = entry.as_ref()?.id.as_deref()?;
+            Some((guid_key(old)?, (old, new.as_ref())))
+        })
+        .collect();
+    for (i, ((author, text), own)) in iterations.zip(ids).enumerate() {
+        let entry = c.thread_entries.get(i).and_then(Option::as_ref);
+        let person = out.person_id(author, entry.and_then(|e| e.person.as_ref()));
+        let _ = write!(xml, "<threadedComment ref=\"{cell}\" personId=\"{person}\" id=\"{own}\"");
+        if let Some(date) = c.dates.get(i).filter(|d| iso_datetime(d)) {
+            let _ = write!(xml, " dT=\"{}\"", esc_attr(date));
+        }
+        let imported_done = entry.and_then(|e| e.done);
+        let done = if i == 0 { imported_done.or(c.resolved.then_some(true)).map(|_| c.resolved) } else { imported_done };
+        if let Some(done) = done {
+            let _ = write!(xml, " done=\"{}\"", u8::from(done));
+        }
+        if i != 0 {
+            let parent = entry
+                .and_then(|e| e.parent_id.as_deref())
+                .and_then(|parent| {
+                    let &(old, new) = by_id.get(&guid_key(parent)?)?;
+                    Some(if old == new { parent } else { new })
+                })
+                .unwrap_or(root_id);
+            let _ = write!(xml, " parentId=\"{parent}\"");
+        }
+        let _ = write!(xml, "><text>{}</text></threadedComment>", esc(&encode_xstring(text)));
+    }
 }
 
 /// A protection password hash as attributes, each name preceded by `prefix` (see
@@ -546,7 +582,8 @@ pub(super) fn vml_xml(sheet: &Sheet, idmap: &str, base: u64, controls: &str) -> 
     let mut s = format!(
         "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"{idmap}\"/></o:shapelayout><v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>"
     );
-    for (i, (cell, c)) in sheet.comments.iter().enumerate() {
+    for (i, (cell, comments)) in sheet.comments.iter().enumerate() {
+        let c = &comments.primary;
         let id = base + 1 + i as u64;
         let vis = if c.visible { "visible" } else { "hidden" };
         let (anchor, (w, h)) = note_anchor(*cell, c.note_box.as_ref());

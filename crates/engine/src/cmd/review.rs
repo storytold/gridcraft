@@ -77,7 +77,7 @@ fn comment_cells(s: &Session) -> Vec<(usize, CellRef)> {
         .enumerate()
         .filter(|(_, sh)| sh.visibility == Visibility::Visible)
         // `CellRef` orders by row, then column: reading order.
-        .flat_map(|(i, sh)| sh.comments.iter().filter(|(_, c)| c.threaded).map(move |(at, _)| (i, *at)))
+        .flat_map(|(i, sh)| sh.comments.iter().filter(|(_, cs)| cs.iter().any(|c| c.threaded)).map(move |(at, _)| (i, *at)))
         .collect()
 }
 
@@ -113,15 +113,23 @@ fn step_comment(s: &mut Session, forward: bool) -> Result<Json> {
 /// Review › Notes › Convert to Comments: every note in the workbook becomes a threaded comment
 /// with the same author and text.
 fn convert_notes(s: &mut Session, _: &Json) -> Result<Json> {
-    let sheets: Vec<usize> =
-        s.doc()?.wb.sheets.iter().enumerate().filter(|(_, sh)| sh.comments.values().any(|c| !c.threaded)).map(|(i, _)| i).collect();
+    let sheets: Vec<usize> = s
+        .doc()?
+        .wb
+        .sheets
+        .iter()
+        .enumerate()
+        .filter(|(_, sh)| sh.comments.values().flat_map(|cs| cs.iter()).any(|c| !c.threaded))
+        .map(|(i, _)| i)
+        .collect();
     if sheets.is_empty() {
         return Ok(json!({"converted": 0}));
     }
     edit(s, |cx| {
         let mut n = 0usize;
         for i in &sheets {
-            for c in cx.sheet_mut(*i)?.comments.values_mut().filter(|c| !c.threaded) {
+            let comments = cx.sheet_mut(*i)?.comments.values_mut().flat_map(|cs| std::iter::once(&mut cs.primary).chain(&mut cs.additional_threads));
+            for c in comments.filter(|c| !c.threaded) {
                 c.threaded = true;
                 c.visible = false;
                 n += 1;
@@ -540,14 +548,14 @@ mod tests {
         let r = s.execute("review.convertToComments", json!({})).unwrap();
         assert_eq!(r["converted"], 2);
         let wb = &s.doc().unwrap().wb;
-        let a2 = &wb.sheets[0].comments[&CellRef::parse("A2").unwrap()];
-        let d4 = &wb.sheets[1].comments[&CellRef::parse("D4").unwrap()];
+        let a2 = &wb.sheets[0].comments[&CellRef::parse("A2").unwrap()].primary;
+        let d4 = &wb.sheets[1].comments[&CellRef::parse("D4").unwrap()].primary;
         assert!(a2.threaded && d4.threaded && !d4.visible);
         assert_eq!((a2.author.as_str(), a2.text.as_str(), d4.author.as_str(), d4.text.as_str()), ("Bob", "note", "Cy", "second"));
         // Nothing left to convert; one undo restores the notes.
         assert_eq!(s.execute("review.convertToComments", json!({})).unwrap()["converted"], 0);
         s.execute("edit.undo", json!({})).unwrap();
-        assert!(!s.doc().unwrap().wb.sheets[0].comments[&CellRef::parse("A2").unwrap()].threaded);
+        assert!(!s.doc().unwrap().wb.sheets[0].comments[&CellRef::parse("A2").unwrap()].primary.threaded);
     }
 
     #[test]

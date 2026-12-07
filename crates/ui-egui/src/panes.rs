@@ -52,61 +52,158 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     });
 }
 
-/// Lists comments and replies, links each to its cell, and runs delete/resolve/reopen/reply commands.
+#[derive(Clone, Default)]
+struct CommentDrafts {
+    reply: String,
+    edit: Option<String>,
+}
+
+enum CommentAction {
+    Select,
+    Edit(String),
+    Reply(String),
+    Resolve(bool),
+    Delete,
+}
+
+/// Lists every root and its replies. A selector is positional only when submitting a command;
+/// widgets and drafts follow the root itself if a sibling is removed or undone.
 fn comments(app: &mut SheetApp, ui: &mut Ui) {
     let Some(d) = app.session.active() else { return };
     let Some(sh) = d.wb.active() else { return };
-    let list: Vec<(String, gridcraft_engine::model::Comment)> = sh.comments.iter().map(|(c, m)| (c.a1(), m.clone())).collect();
-    if list.is_empty() {
-        ui.label(egui::RichText::new("No comments on this sheet yet. Select a cell and choose New Comment.").italics());
+    let lang = crate::i18n::current(ui.ctx());
+    if sh.comments.is_empty() {
+        ui.label(egui::RichText::new(lang.tr("No comments on this sheet yet. Select a cell and choose New Comment.")).italics());
+        return;
     }
-    let t = crate::theme::Tokens::get(ui.ctx());
-    for (cell, c) in list {
-        egui::Frame::NONE
-            .fill(if c.resolved { t.window } else { t.menu_bg })
-            .corner_radius(6.0)
-            .inner_margin(8.0)
-            .stroke(egui::Stroke::new(1.0, t.separator))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    if ui.link(egui::RichText::new(&cell).strong()).clicked() {
-                        let _ = app.run("selection.set", json!({"cell": cell}));
-                        app.grid.ensure_visible = true;
-                    }
-                    ui.label(egui::RichText::new(&c.author).color(t.text_dim));
-                    if c.resolved {
-                        ui.label(egui::RichText::new("Resolved").small().color(t.accent));
-                    }
-                });
-                ui.label(&c.text);
-                for (a, txt) in &c.replies {
-                    ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
-                }
-                let key = egui::Id::unique(("reply", &cell));
-                let mut draft: String = ui.ctx().data_mut(|m| m.get_temp(key)).unwrap_or_default();
-                // Buttons first, right to left, so the reply field gets exactly the width they leave:
-                // a field sized by a guess wider than the row pushes the resizable pane wider every frame.
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Delete").clicked() {
-                            app.run_or_alert("review.deleteComment", json!({"cell": cell}));
+    let t = Tokens::get(ui.ctx());
+    let mut action = None;
+    for (&cell, cs) in &sh.comments {
+        let label = cell.a1();
+        for (thread, c) in cs.iter().enumerate() {
+            let root = c.thread_entries.first().and_then(Option::as_ref).and_then(|e| e.id.as_deref());
+            let key = egui::Id::unique(("comment_card", d.uid, sh.uid.get(), cell, root, c.uid.get()));
+            let mut drafts = ui.data_mut(|m| m.remove_temp::<CommentDrafts>(key)).unwrap_or_default();
+            let mut submit = |what| action = Some((key, cell, thread, c.threaded, what));
+            ui.push_id(key, |ui| {
+                egui::Frame::NONE
+                    .fill(if c.resolved { t.window } else { t.menu_bg })
+                    .corner_radius(6.0)
+                    .inner_margin(8.0)
+                    .stroke(egui::Stroke::new(1.0, t.separator))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(egui::RichText::new(&label).strong()).clicked() {
+                                submit(CommentAction::Select);
+                            }
+                            ui.label(egui::RichText::new(&c.author).color(t.text_dim));
+                            if !c.threaded {
+                                ui.label(egui::RichText::new(lang.tr("Note")).small());
+                            }
+                            if c.resolved {
+                                ui.label(egui::RichText::new(lang.tr("Resolved")).small().color(t.accent));
+                            }
+                        });
+
+                        let mut focus_edit = false;
+                        ui.horizontal_wrapped(|ui| {
+                            if drafts.edit.is_none() && ui.small_button(lang.tr("Edit")).clicked() {
+                                drafts.edit = Some(c.text.clone());
+                                focus_edit = true;
+                            }
+                            if ui.small_button(lang.tr(if c.resolved { "Reopen" } else { "Resolve" })).clicked() {
+                                submit(CommentAction::Resolve(!c.resolved));
+                            }
+                            if ui.small_button(lang.tr("Delete")).clicked() {
+                                submit(CommentAction::Delete);
+                            }
+                        });
+                        if let Some(text) = drafts.edit.as_mut() {
+                            let label = ui.label(lang.tr("Comment text"));
+                            let r = ui
+                                .add(egui::TextEdit::multiline(text).id(key.with("edit")).desired_rows(2).desired_width(ui.available_width()))
+                                .labelled_by(label.id);
+                            if focus_edit {
+                                r.request_focus();
+                            }
+                            if ui
+                                .horizontal_wrapped(|ui| {
+                                    if ui.small_button(lang.tr("Save")).clicked() {
+                                        submit(CommentAction::Edit(text.clone()));
+                                    }
+                                    ui.small_button(lang.tr("Cancel")).clicked()
+                                })
+                                .inner
+                            {
+                                drafts.edit = None;
+                            }
+                        } else {
+                            ui.label(&c.text);
                         }
-                        if ui.small_button(if c.resolved { "Reopen" } else { "Resolve" }).clicked() {
-                            app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !c.resolved}));
+                        for (a, txt) in &c.replies {
+                            ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
                         }
-                        let send = ui.small_button("Send").clicked();
-                        let r = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("Reply…").desired_width(ui.available_width()));
-                        if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || send) && !draft.is_empty() {
-                            app.run_or_alert("review.replyComment", json!({"cell": cell, "text": draft}));
-                            draft.clear();
-                        }
+
+                        ui.horizontal(|ui| {
+                            let label = ui.label(lang.tr("Reply"));
+                            // Size the field after the button, so it cannot push the pane wider.
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let send = ui.small_button(lang.tr("Send")).clicked();
+                                let r = ui
+                                    .add(egui::TextEdit::singleline(&mut drafts.reply).id(key.with("reply")).desired_width(ui.available_width()))
+                                    .labelled_by(label.id);
+                                if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || send) && !drafts.reply.is_empty() {
+                                    submit(CommentAction::Reply(drafts.reply.clone()));
+                                }
+                            });
+                        });
                     });
-                });
-                ui.ctx().data_mut(|m| m.insert_temp(key, draft));
             });
-        ui.add_space(6.0);
+            if drafts.edit.is_some() || !drafts.reply.is_empty() {
+                ui.data_mut(|m| m.insert_temp(key, drafts));
+            }
+            ui.add_space(6.0);
+        }
     }
+
+    // Dispatch after rendering so comments can be borrowed rather than copied every frame.
+    let Some((key, cell, thread, threaded, action)) = action else { return };
+    let cell = cell.a1();
+    let (command, params) = match &action {
+        CommentAction::Select => {
+            if app.run("selection.set", json!({"cell": cell})).is_ok() {
+                app.grid.ensure_visible = true;
+            }
+            return;
+        }
+        CommentAction::Edit(text) => {
+            (if threaded { "review.newComment" } else { "review.newNote" }, json!({"cell": cell, "thread": thread, "text": text}))
+        }
+        CommentAction::Reply(text) => ("review.replyComment", json!({"cell": cell, "thread": thread, "text": text})),
+        CommentAction::Resolve(resolved) => ("review.resolveComment", json!({"cell": cell, "thread": thread, "resolved": resolved})),
+        CommentAction::Delete => ("review.deleteComment", json!({"cell": cell, "thread": thread})),
+    };
+    if let Err(error) = app.run(command, params) {
+        app.alert(error);
+        return;
+    }
+    ui.data_mut(|m| match action {
+        CommentAction::Delete => m.remove::<CommentDrafts>(key),
+        CommentAction::Edit(_) | CommentAction::Reply(_) => {
+            if let Some(mut drafts) = m.remove_temp::<CommentDrafts>(key) {
+                if matches!(action, CommentAction::Edit(_)) {
+                    drafts.edit = None;
+                } else {
+                    drafts.reply.clear();
+                }
+                if drafts.edit.is_some() || !drafts.reply.is_empty() {
+                    m.insert_temp(key, drafts);
+                }
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Adds the active cell, lists watch values and formulas, and removes watched entries.

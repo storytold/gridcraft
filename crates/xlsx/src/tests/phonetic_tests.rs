@@ -172,7 +172,7 @@ fn comments_and_inline_strings_still_ignore_phonetic_runs() {
     let (wb, _) = read_xlsx(&bytes).unwrap();
     let sheet = wb.sheet(0).unwrap();
     assert_eq!(sheet.value(at("A1")), Value::text("inline"));
-    assert_eq!(sheet.comments.get(&at("A1")).map(|c| c.text.as_str()), Some("メモ"));
+    assert_eq!(sheet.comments.get(&at("A1")).map(|c| c.primary.text.as_str()), Some("メモ"));
     // Neither path has a shared string table entry to key phonetic data by.
     assert!(wb.phonetics.is_empty());
 }

@@ -5211,18 +5211,170 @@ fn editing_a_note_or_a_comment_keeps_its_thread() {
     s.execute("review.newNote", json!({"cell": "A1", "text": "changed"})).unwrap();
     let d = s.doc().unwrap();
     let sh = d.wb.active().unwrap();
-    let thread = &sh.comments[&CellRef::parse("B2").unwrap()];
+    let thread = &sh.comments[&CellRef::parse("B2").unwrap()].primary;
     assert_eq!((thread.author.as_str(), thread.text.as_str()), ("Ada", "edited"));
     assert_eq!(thread.replies, vec![("Bob".to_string(), "reply".to_string())]);
     assert!(thread.resolved && thread.threaded);
-    let note = &sh.comments[&CellRef::parse("A1").unwrap()];
+    let note = &sh.comments[&CellRef::parse("A1").unwrap()].primary;
     assert_eq!((note.author.as_str(), note.text.as_str()), ("Ada", "changed"));
     assert!(note.visible && !note.threaded);
     // A note written over a comment replaces it.
     s.execute("review.newNote", json!({"cell": "B2", "text": "plain"})).unwrap();
     let d = s.doc().unwrap();
-    let replaced = &d.wb.active().unwrap().comments[&CellRef::parse("B2").unwrap()];
+    let replaced = &d.wb.active().unwrap().comments[&CellRef::parse("B2").unwrap()].primary;
     assert!(!replaced.threaded && replaced.replies.is_empty());
+}
+
+fn seed_sibling_comments(s: &mut Session) -> gridcraft_model::CellComments {
+    use gridcraft_model::{CellComments, Comment, ThreadEntry, ThreadPerson};
+
+    let person = ThreadPerson { id: "author-id".into(), user_id: Some("author-user".into()), provider_id: Some("provider".into()) };
+    let comments = CellComments {
+        primary: Comment {
+            text: "First root".into(),
+            threaded: true,
+            thread_entries: vec![Some(ThreadEntry { id: Some("first-root-id".into()), person: Some(person.clone()), ..Default::default() })],
+            ..Default::default()
+        },
+        additional_threads: vec![
+            Comment {
+                author: "Example Author".into(),
+                text: "Second root".into(),
+                threaded: true,
+                replies: vec![("Example Reply Author".into(), "Original reply".into())],
+                dates: vec!["2026-01-02T00:00:00Z".into(), "2026-01-02T01:00:00Z".into()],
+                thread_entries: vec![
+                    Some(ThreadEntry { id: Some("second-root-id".into()), person: Some(person.clone()), ..Default::default() }),
+                    Some(ThreadEntry {
+                        id: Some("reply-id".into()),
+                        parent_id: Some("second-root-id".into()),
+                        person: Some(person),
+                        done: Some(false),
+                    }),
+                ],
+                ..Default::default()
+            },
+            Comment { text: "Third root".into(), threaded: true, ..Default::default() },
+        ],
+    };
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().comments.insert(CellRef::parse("C2").unwrap(), comments.clone());
+    comments
+}
+
+fn sibling_comments(s: &Session) -> &gridcraft_model::CellComments {
+    &s.doc().unwrap().wb.active().unwrap().comments[&CellRef::parse("C2").unwrap()]
+}
+
+#[test]
+fn cell_get_preserves_the_public_comment_shape_and_excludes_xlsx_identities() {
+    let mut s = s();
+    seed_sibling_comments(&mut s);
+    let queried = s.execute("cell.get", json!({"cell": "C2"})).unwrap();
+    let expected = json!([
+        {"author": "", "text": "First root", "replies": [], "threaded": true, "resolved": false, "visible": false},
+        {
+            "author": "Example Author", "text": "Second root", "replies": [["Example Reply Author", "Original reply"]],
+            "threaded": true, "resolved": false, "visible": false, "dates": ["2026-01-02T00:00:00Z", "2026-01-02T01:00:00Z"]
+        },
+        {"author": "", "text": "Third root", "replies": [], "threaded": true, "resolved": false, "visible": false}
+    ]);
+    assert_eq!(queried["comment"], expected[0]);
+    assert_eq!(queried["comments"], expected);
+
+    let note_box = gridcraft_model::NoteBox {
+        from: gridcraft_model::NoteCorner { col: 1, ..Default::default() },
+        to: gridcraft_model::NoteCorner { col: 3, row: 4, ..Default::default() },
+        size_pt: Some((120.0, 80.0)),
+    };
+    let note = gridcraft_model::Comment { author: "Note writer".into(), text: "A note".into(), note_box: Some(note_box), ..Default::default() };
+    let wb = &mut s.doc_mut().unwrap().wb;
+    std::sync::Arc::make_mut(wb).sheet_mut(0).unwrap().comments.insert(CellRef::parse("B2").unwrap(), note.into());
+    let queried = s.execute("cell.get", json!({"cell": "B2"})).unwrap();
+    assert_eq!(queried["comment"]["note_box"], json!(note_box));
+    assert_eq!(queried["comments"], json!([queried["comment"]]));
+
+    let empty = s.execute("cell.get", json!({"cell": "D2"})).unwrap();
+    assert_eq!(empty.get("comment"), Some(&json!(null)));
+    assert_eq!(empty["comments"], json!([]));
+}
+
+#[test]
+fn editing_replying_and_resolving_target_only_the_selected_sibling_and_undo() {
+    let mut s = s();
+    let original = seed_sibling_comments(&mut s);
+
+    s.execute("review.newComment", json!({"cell": "C2", "thread": 1, "text": "Edited root"})).unwrap();
+    let mut edited = original.clone();
+    edited.additional_threads[0].text = "Edited root".into();
+    assert_eq!(sibling_comments(&s), &edited);
+
+    s.execute("review.newComment", json!({"cell": "C2", "thread": 1, "text": "Edited root", "author": "New Author"})).unwrap();
+    let mut reauthored = edited.clone();
+    reauthored.additional_threads[0].author = "New Author".into();
+    reauthored.additional_threads[0].thread_entries[0].as_mut().unwrap().person = None;
+    assert_eq!(sibling_comments(&s), &reauthored, "renaming detaches only the root person, not the root ID or reply metadata");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sibling_comments(&s), &edited);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sibling_comments(&s), &original);
+
+    s.execute("review.replyComment", json!({"cell": "C2", "thread": 1, "text": "New reply", "author": "Another Author"})).unwrap();
+    let mut replied = original.clone();
+    replied.additional_threads[0].replies.push(("Another Author".into(), "New reply".into()));
+    assert_eq!(sibling_comments(&s), &replied);
+
+    s.execute("review.resolveComment", json!({"cell": "C2", "thread": 1})).unwrap();
+    let mut resolved = replied.clone();
+    resolved.additional_threads[0].resolved = true;
+    assert_eq!(sibling_comments(&s), &resolved);
+    s.execute("review.resolveComment", json!({"cell": "C2", "thread": 1, "resolved": false})).unwrap();
+    assert_eq!(sibling_comments(&s), &replied);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sibling_comments(&s), &resolved);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sibling_comments(&s), &replied);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sibling_comments(&s), &original);
+}
+
+#[test]
+fn deleting_either_root_preserves_remaining_siblings_and_undo_restores_the_order() {
+    let mut s = s();
+    let original = seed_sibling_comments(&mut s);
+    for deleted in [1, 0] {
+        s.execute("review.deleteComment", json!({"cell": "C2", "thread": deleted})).unwrap();
+        let remaining = original.iter().enumerate().filter_map(|(i, c)| (i != deleted).then_some(c)).collect::<Vec<_>>();
+        assert_eq!(sibling_comments(&s).iter().collect::<Vec<_>>(), remaining);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(sibling_comments(&s), &original);
+    }
+}
+
+#[test]
+fn ambiguous_comment_commands_are_atomic_and_only_clear_comments_clears_all_roots() {
+    let mut s = s();
+    s.execute("review.newNote", json!({"cell": "B2", "text": "A note"})).unwrap();
+    let original = seed_sibling_comments(&mut s);
+    for (cmd, params) in [
+        ("review.newNote", json!({"cell": "C2", "text": "replacement"})),
+        ("review.newComment", json!({"cell": "C2", "text": "replacement"})),
+        ("review.newNote", json!({"cell": "C2", "thread": 0, "text": "replacement"})),
+        ("review.replyComment", json!({"cell": "C2", "text": "reply"})),
+        ("review.resolveComment", json!({"cell": "C2"})),
+        ("review.resolveComment", json!({"cell": "C2", "thread": 3})),
+        ("review.deleteComment", json!({"cell": "B2", "thread": -1})),
+        ("review.deleteComment", json!({"range": "B2:C2", "thread": 0})),
+        ("review.deleteComment", json!({"range": "B2:C2"})),
+    ] {
+        assert!(s.execute(cmd, params).is_err(), "{cmd} must not guess a root");
+    }
+    assert_eq!(sibling_comments(&s), &original);
+    assert_eq!(s.execute("cell.get", json!({"cell": "B2"})).unwrap()["comment"]["text"], "A note");
+    s.execute("edit.clearComments", json!({"range": "B2:C2"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().comments.is_empty());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sibling_comments(&s), &original);
+    assert_eq!(s.execute("cell.get", json!({"cell": "B2"})).unwrap()["comment"]["text"], "A note");
 }
 
 /// A cut moves the block's notes, hyperlinks and merged areas with it. The source's cells and
@@ -5319,7 +5471,7 @@ fn sort_and_remove_duplicates_move_the_rows_notes_and_links() {
     let notes_and_links = |s: &Session| {
         let sh = s.doc().unwrap().wb.active().unwrap().clone();
         let cells = ["B2", "B3", "B4", "B5"].map(|c| CellRef::parse(c).unwrap());
-        (cells.map(|c| sh.comments.get(&c).map(|m| m.text.clone())), cells.map(|c| sh.hyperlinks.get(&c).map(|h| h.target.clone())))
+        (cells.map(|c| sh.comments.get(&c).map(|m| m.primary.text.clone())), cells.map(|c| sh.hyperlinks.get(&c).map(|h| h.target.clone())))
     };
 
     // Sort ascending with unique keys d,a,e,b,c: the order becomes a(2), b(4), c(5), d(1), e(3).
@@ -5340,6 +5492,21 @@ fn sort_and_remove_duplicates_move_the_rows_notes_and_links() {
     assert_eq!(v(&s, "A3"), Value::text("c"));
     let (notes, _) = notes_and_links(&s);
     assert!(notes.iter().all(Option::is_none), "a note on a removed row goes with it: {notes:?}");
+}
+
+#[test]
+fn sort_moves_all_sibling_threads_with_their_cell_and_undo_restores_them() {
+    let mut s = s();
+    let comments = seed_sibling_comments(&mut s);
+    s.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "1"})).unwrap();
+
+    s.execute("data.sort", json!({"range": "A1:C2", "header": false, "keys": [{"column": "A"}]})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.comments.get(&CellRef::parse("C1").unwrap()), Some(&comments));
+    assert!(!sh.comments.contains_key(&CellRef::parse("C2").unwrap()));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sibling_comments(&s), &comments);
 }
 
 /// Insert › Link sorts a target as Excel's dialog does: a sheet reference, a defined name or `#…` is
@@ -6506,17 +6673,8 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
     s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     for r in 2..=2001u32 {
-        let note = gridcraft_model::Comment {
-            author: "a".into(),
-            text: format!("note {r}"),
-            replies: vec![],
-            threaded: false,
-            resolved: false,
-            visible: false,
-            dates: vec![],
-            note_box: None,
-        };
-        sh.comments.insert(CellRef::new(r - 1, 0), note);
+        let note = gridcraft_model::Comment { author: "a".into(), text: format!("note {r}"), ..Default::default() };
+        sh.comments.insert(CellRef::new(r - 1, 0), note.into());
     }
     sh.merges.push(gridcraft_core::RangeRef::new(CellRef::new(3, 1), CellRef::new(3, 2)));
     sh.merges.push(gridcraft_core::RangeRef::new(CellRef::new(2, 1), CellRef::new(2, 2)));
@@ -6526,7 +6684,7 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
     s.execute("edit.copy", json!({"range": "A1:C2001"})).unwrap();
     s.execute("edit.paste", json!({"at": "H1"})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
-    let note = |row: u32| sh.comments.get(&CellRef::new(row - 1, 7)).map(|c| c.text.clone());
+    let note = |row: u32| sh.comments.get(&CellRef::new(row - 1, 7)).map(|c| c.primary.text.clone());
     assert_eq!(note(1), None);
     assert_eq!(note(2).as_deref(), Some("note 2"));
     assert_eq!(note(3).as_deref(), Some("note 4"));

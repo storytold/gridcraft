@@ -72,6 +72,10 @@ fn pivot_count(s: &Sheet) -> usize {
     s.pivots.len() + kept
 }
 
+fn comment_count(s: &Sheet) -> usize {
+    s.comments.values().map(|c| 1 + c.additional_threads.len()).sum()
+}
+
 fn diff_count(d: &mut Diffs, sheet: &str, a: usize, b: usize) {
     if a != b {
         d.push(|| format!("{sheet}: {a} → {b}"));
@@ -159,7 +163,7 @@ pub fn diff_workbooks(a: &Workbook, b: &Workbook, opts: &Options) -> Vec<Categor
         if ca != cb {
             charts.push(|| format!("{name}: {ca:?} → {cb:?}"));
         }
-        diff_count(&mut comments, &name, sa.comments.len(), sb.comments.len());
+        diff_count(&mut comments, &name, comment_count(sa), comment_count(sb));
         diff_count(&mut hyperlinks, &name, sa.hyperlinks.len(), sb.hyperlinks.len());
         diff_count(&mut pivots, &name, pivot_count(sa), pivot_count(sb));
     }

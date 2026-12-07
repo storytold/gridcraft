@@ -1,3 +1,4 @@
+use gridcraft_model::{ThreadEntry, ThreadPerson};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -80,16 +81,15 @@ pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut 
         {
             text = rest.strip_prefix('\n').unwrap_or(rest).to_string();
         }
-        sheet
-            .comments
-            .insert(cell, Comment { author, text, replies: vec![], threaded: false, resolved: false, visible: false, dates: vec![], note_box: None });
+        sheet.comments.insert(cell, Comment { author, text, ..Default::default() }.into());
     }
 }
 
 pub(super) fn apply_craft_note_shapes(shapes: &[craft_xlsx::NoteShape], sheet: &mut Sheet) {
     for s in shapes {
         let cell = CellRef::new(s.at.row, s.at.col);
-        let Some(c) = sheet.comments.get_mut(&cell) else { continue };
+        let Some(comments) = sheet.comments.get_mut(&cell) else { continue };
+        let c = &mut comments.primary;
         if s.visible && !c.threaded {
             c.visible = true;
         }
@@ -239,41 +239,82 @@ fn is_query_table_root(text: &str) -> bool {
 }
 
 pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
-    let mut by_id: HashMap<String, CellRef> = HashMap::new();
-    let mut replies: Vec<(String, String, String, String)> = vec![];
+    fn key(id: &str) -> Result<u128, &str> {
+        crate::threaded::guid_key(id).ok_or(id)
+    }
+    let mut children = HashMap::<_, Vec<&El>>::new();
     for t in x.kids("threadedComment") {
-        let Some(cell) = t.attr("ref").and_then(CellRef::parse) else { continue };
-        let author = t.attr("personId").and_then(|p| cx.persons.get(p)).cloned().unwrap_or_default();
-        let text = t.child("text").map(|e| e.text.clone()).unwrap_or_default();
-        let date = t.attr("dT").unwrap_or("").to_string();
-        match t.attr("parentId") {
-            Some(p) => replies.push((p.to_string(), author, text, date)),
-            None => {
-                if let Some(id) = t.attr("id") {
-                    by_id.insert(id.to_string(), cell);
+        if let Some(parent) = t.attr("parentId") {
+            children.entry(key(parent)).or_default().push(t);
+        }
+    }
+    for root in x.kids("threadedComment").filter(|t| t.attr("parentId").is_none()) {
+        let Some(cell) = root.attr("ref").and_then(CellRef::parse) else { continue };
+        let (author, text, entry) = threaded_entry(cx, root);
+        let mut thread = Comment { author, text, threaded: true, resolved: entry.done.unwrap_or_default(), ..Default::default() };
+        push_thread_date(&mut thread, root, 0);
+        // Walk links from this root, not XML order: a reply can precede or itself parent another
+        // reply. Consume each child list once. Orphans and cycles stay detached.
+        let mut frontier = std::collections::VecDeque::new();
+        frontier.extend(root.attr("id").and_then(|id| children.remove(&key(id))).into_iter().flatten());
+        thread.thread_entries.push(Some(entry));
+        while let Some(reply) = frontier.pop_front() {
+            if reply.attr("ref").is_some_and(|r| CellRef::parse(r) != Some(cell)) {
+                continue;
+            }
+            let (author, text, entry) = threaded_entry(cx, reply);
+            thread.replies.push((author, text));
+            let at = thread.replies.len();
+            push_thread_date(&mut thread, reply, at);
+            thread.thread_entries.push(Some(entry));
+            frontier.extend(reply.attr("id").and_then(|id| children.remove(&key(id))).into_iter().flatten());
+        }
+
+        match sheet.comments.entry(cell) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(thread.into());
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let comments = slot.get_mut();
+                if comments.primary.threaded {
+                    comments.additional_threads.push(thread);
+                } else {
+                    // Excel stores a legacy fallback note for this cell as well.
+                    comments.primary = thread;
                 }
-                let dates = if date.is_empty() { vec![] } else { vec![date] };
-                sheet.comments.insert(
-                    cell,
-                    Comment { author, text, replies: vec![], threaded: true, resolved: t.flag("done", false), visible: false, dates, note_box: None },
-                );
             }
         }
     }
-    // Replies in file order; ones whose thread is missing are dropped.
-    for (parent, author, text, date) in replies {
-        if let Some(c) = by_id.get(&parent)
-            && let Some(cm) = sheet.comments.get_mut(c)
-        {
-            if !date.is_empty() {
-                // `dates[0]` is the thread, `dates[i + 1]` reply i; unknown dates stay empty.
-                let at = cm.replies.len() + 1;
-                if cm.dates.len() < at {
-                    cm.dates.resize(at, String::new());
-                }
-                cm.dates.push(date);
+}
+
+fn threaded_entry(cx: &Ctx<'_>, node: &El) -> (String, String, ThreadEntry) {
+    let (author, person) = node.attr("personId").and_then(|id| Some((id, crate::threaded::guid_key(id)?))).map_or_else(
+        || (String::new(), None),
+        |(id, key)| {
+            let (author, mut person) =
+                cx.persons.get(&key).cloned().unwrap_or_else(|| (String::new(), ThreadPerson { id: id.into(), user_id: None, provider_id: None }));
+            if person.id != id {
+                person.id = id.into();
             }
-            cm.replies.push((author, text));
-        }
+            (author, Some(person))
+        },
+    );
+    let text = node.child("text").map(|e| xml::decode_xstring(&e.text)).unwrap_or_default();
+    (
+        author,
+        text,
+        ThreadEntry {
+            id: node.attr("id").map(str::to_owned),
+            parent_id: node.attr("parentId").map(str::to_owned),
+            person,
+            done: node.attr_bool("done"),
+        },
+    )
+}
+
+fn push_thread_date(thread: &mut Comment, node: &El, at: usize) {
+    if let Some(date) = node.attr("dT").filter(|s| !s.is_empty()) {
+        thread.dates.resize(at, String::new());
+        thread.dates.push(date.to_owned());
     }
 }
