@@ -167,6 +167,101 @@ fn dragging_the_formula_display_selects_text_for_delete_and_cut() {
     }
 }
 
+fn formula_display_position(h: &Harness, shown: &str, index: usize) -> egui::Pos2 {
+    let field = layout(h).field;
+    let paint = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if field.contains(text.pos) && text.galley.text() == shown => Some(text),
+            _ => None,
+        })
+        .expect("the formula bar displays the expected text before editing");
+    paint.pos + paint.galley.pos_from_cursor(egui::text::CCursor::new(index)).center().to_vec2()
+}
+
+fn drag_formula_display(h: &mut Harness, start: egui::Pos2, end: egui::Pos2, touch: bool) {
+    use egui::{PointerButton, TouchDeviceId, TouchId, TouchPhase};
+    let button = PointerButton::Primary;
+    for (phase, pos) in [(TouchPhase::Start, start), (TouchPhase::Move, end), (TouchPhase::End, end)] {
+        let events = &mut h.input_mut().events;
+        if touch {
+            events.push(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(0), phase, pos, force: None });
+        }
+        match phase {
+            TouchPhase::Start => {
+                events.push(Event::PointerMoved(pos));
+                events.push(Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE });
+            }
+            TouchPhase::Move => events.push(Event::PointerMoved(pos)),
+            TouchPhase::End => {
+                events.push(Event::PointerButton { pos, button, pressed: false, modifiers: Modifiers::NONE });
+                if touch {
+                    events.push(Event::PointerGone);
+                }
+            }
+            TouchPhase::Cancel => {}
+        }
+        h.run_steps(2);
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn mouse_drag_selects_unicode_formula_display_text_after_touch() {
+    let original = "\u{e9}\u{e9}caf\u{e9}\u{dc}berZZZZ";
+    let mut session = blank();
+    session.execute("cell.set", json!({"cell": "A1", "input": original})).unwrap();
+    let mut h = harness(session);
+    let (anchor, caret) = (2, 10);
+    let start = formula_display_position(&h, original, anchor);
+    let end = formula_display_position(&h, original, caret);
+
+    drag_formula_display(&mut h, start, end, true);
+    assert!(h.ctx.input(|i| i.has_touch_screen() && !i.any_touches()));
+    assert!(h.state().editor.is_none(), "a finger drag leaves the displayed text in place");
+
+    let start = formula_display_position(&h, original, anchor);
+    let end = formula_display_position(&h, original, caret);
+    drag_formula_display(&mut h, start, end, false);
+    let editor = h.state().editor.as_ref().expect("a mouse drag must open the formula bar after a touch");
+    assert!(editor.from_formula_bar && !editor.python);
+    assert_eq!((editor.anchor, editor.caret), (anchor, caret), "the selection uses character indices");
+    assert_eq!(h.ctx.memory(|mem| mem.focused()), Some(egui::Id::unique("gridcraft.formula_bar")));
+    h.check_accessibility();
+
+    h.input_mut().events.extend(key(Key::Delete, Modifiers::NONE));
+    h.step();
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "\u{e9}\u{e9}ZZZZ");
+}
+
+#[test]
+fn dragging_a_legacy_array_formula_can_cut_text_without_its_display_brace() {
+    let draft = "=LEN(\"\u{e9}\u{e9}\")+7";
+    let shown = format!("{{{draft}}}");
+    let mut session = blank();
+    session.execute("cell.set", json!({"cell": "A1", "input": draft, "array": true})).unwrap();
+    let mut h = harness(session);
+    let anchor = draft.chars().position(|ch| ch == '+').unwrap();
+    let start = formula_display_position(&h, &shown, anchor + 1);
+    let end = formula_display_position(&h, &shown, shown.chars().count());
+    drag_formula_display(&mut h, start, end, false);
+    let editor = h.state().editor.as_ref().expect("dragging displayed array text opens the formula bar");
+    assert!(editor.from_formula_bar && !editor.python);
+    assert_eq!(editor.text, draft);
+    assert_eq!((editor.anchor, editor.caret), (anchor, draft.chars().count()));
+    h.check_accessibility();
+
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(h.output().platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == "+7")));
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "=LEN(\"\u{e9}\u{e9}\")");
+    let cell = h.state().session.active().unwrap().wb.active().unwrap().cell(CellRef::new(0, 0)).unwrap();
+    assert!(cell.formula.as_ref().unwrap().array.is_some());
+    assert_eq!(cell.input_text(), draft);
+}
+
 #[test]
 fn enter_that_closes_a_message_box_adds_no_line_to_the_entry() {
     // A message box over the editor (a data validation alert) takes Enter to close. The bar's

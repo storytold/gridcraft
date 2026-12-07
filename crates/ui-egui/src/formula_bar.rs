@@ -166,11 +166,16 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                     egui::ScrollArea::vertical().id_salt(id.with(("view", shown))).max_height(inner.height()).auto_shrink([false, true]).show(
                         &mut child,
                         |ui| {
-                            let response = ui.add(egui::Label::new(galley.clone()).sense(Sense::click()));
+                            // egui's selectable labels stop adding drag sense after any touch.
+                            // A current finger gesture still belongs to the surrounding scroll area.
+                            let touch = ui.input(|i| i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })));
+                            let draggable = !read_only && !python && !touch;
+                            let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
+                            let response = ui.add(egui::Label::new(galley.clone()).sense(sense));
                             if !read_only && response.clicked() {
                                 app.begin_edit(None, true);
-                            } else if !read_only && !python {
-                                edit_dragged_formula_text(app, &response, &galley);
+                            } else if draggable {
+                                edit_dragged_formula_text(app, ui.layout(), &response, &galley);
                             }
                         },
                     );
@@ -324,12 +329,26 @@ fn active_input(app: &SheetApp) -> String {
     String::new()
 }
 
+fn formula_display_origin(layout: &egui::Layout, response_rect: Rect, galley: &egui::Galley) -> egui::Pos2 {
+    // A pre-laid egui Label paints within the exact allocated rect, not its hit rect.
+    // Galley cursor coordinates are relative to the left, center or right alignment anchor.
+    let rect = layout.align_size_within_rect(galley.size(), response_rect);
+    pos2(galley.job.halign.align_size_within_range(0.0, rect.x_range()).min, rect.top())
+}
+
+fn displayed_selection(shown: &str, legacy_array: bool, anchor: usize, caret: usize) -> Option<(&str, usize, usize)> {
+    let (text, prefix) = if legacy_array { (shown.strip_prefix('{')?.strip_suffix('}')?, 1) } else { (shown, 0) };
+    let len = text.chars().count();
+    let to_editor = |index: usize| index.saturating_sub(prefix).min(len);
+    let (anchor, caret) = (to_editor(anchor), to_editor(caret));
+    (anchor != caret).then_some((text, anchor, caret))
+}
+
 /// Hand a selection made on the formula display to the editor before keyboard editing.
-fn edit_dragged_formula_text(app: &mut SheetApp, response: &egui::Response, galley: &egui::Galley) {
+fn edit_dragged_formula_text(app: &mut SheetApp, layout: &egui::Layout, response: &egui::Response, galley: &egui::Galley) {
     let button = egui::PointerButton::Primary;
     let key = response.id.with("formula_drag_anchor");
-    // Match the origin used by the label for this galley, including its alignment.
-    let origin = pos2(galley.job.halign.align_size_within_range(0.0, response.rect.x_range()).min, response.rect.top());
+    let origin = formula_display_origin(layout, response.rect, galley);
     let cursor = |pos: egui::Pos2| usize::from(galley.cursor_from_pos(pos - origin).index);
     if response.drag_started_by(button)
         && let Some(press) = response.ctx.input(|i| i.pointer.press_origin())
@@ -341,12 +360,14 @@ fn edit_dragged_formula_text(app: &mut SheetApp, response: &egui::Response, gall
         && let Some(anchor) = response.ctx.data_mut(|data| data.remove_temp::<usize>(key))
         && let Some(end) = response.interact_pointer_pos()
     {
-        let caret = cursor(end);
-        if anchor == caret {
-            return;
-        }
+        let legacy_array = app.session.active().is_some_and(|d| {
+            let Some(sheet) = d.wb.active() else { return false };
+            let at = sheet.merge_at(d.selection.active).map_or(d.selection.active, |m| m.start);
+            sheet.cell(at).and_then(|c| c.formula.as_ref()).is_some_and(|f| f.array.is_some())
+        });
+        let Some((text, anchor, caret)) = displayed_selection(galley.text(), legacy_array, anchor, cursor(end)) else { return };
         app.begin_edit(None, true);
-        if let Some(editor) = app.editor.as_mut().filter(|ed| ed.text == galley.text()) {
+        if let Some(editor) = app.editor.as_mut().filter(|ed| ed.text == text) {
             editor.caret = caret;
             editor.select_from = Some(anchor);
         }
@@ -1196,6 +1217,49 @@ mod tests {
         let mut out = ctx.run_ui(press(Key::A), |ui| ui.input_mut(|i| dismiss_completion(i, &mut completion)));
         out.textures_delta.clear();
         assert!(completion.is_some());
+    }
+
+    #[test]
+    fn formula_display_cursor_uses_the_painted_alignment_origin() {
+        use egui::{Align, Color32, FontId, Shape, text::CCursor};
+
+        let text = "Wide formula text";
+        for align in [Align::LEFT, Align::Center, Align::RIGHT] {
+            let ctx = egui::Context::default();
+            let mut laid_out = None;
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.with_layout(egui::Layout::top_down(Align::Center).with_cross_justify(true), |ui| {
+                    let mut job = egui::text::LayoutJob::simple(text.into(), FontId::default(), Color32::WHITE, f32::INFINITY);
+                    job.halign = align;
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let response = ui.add(egui::Label::new(galley.clone()));
+                    laid_out = Some((formula_display_origin(ui.layout(), response.rect, &galley), galley));
+                });
+            });
+            let (origin, galley) = laid_out.unwrap();
+            let painted = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(shape) if shape.galley.text() == text => Some(shape.pos),
+                    _ => None,
+                })
+                .expect("the label paints the pre-laid galley");
+            assert!((origin - painted).length() < 0.01, "{align:?}");
+            for index in [0, 5, text.chars().count()] {
+                let point = painted + galley.pos_from_cursor(CCursor::new(index)).center().to_vec2();
+                assert_eq!(usize::from(galley.cursor_from_pos(point - origin).index), index, "{align:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn formula_display_selection_ignores_empty_and_brace_only_ranges() {
+        assert_eq!(displayed_selection("Aé", false, 1, 1), None);
+        assert_eq!(displayed_selection("{=é}", true, 0, 1), None);
+        assert_eq!(displayed_selection("{=é}", true, 3, 4), None);
+        assert_eq!(displayed_selection("{=é}", true, 4, 0), Some(("=é", 2, 0)));
+        assert_eq!(displayed_selection("{=é}", false, 0, 1), Some(("{=é}", 0, 1)));
     }
 
     #[test]
