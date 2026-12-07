@@ -810,6 +810,7 @@ fn arrays_do_not_spill_in_tables() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     t.set("C4", "=SEQUENCE(2)");
     t.set("E1", "=SEQUENCE(4)");
@@ -839,6 +840,7 @@ fn one_value_array_in_a_table_is_not_a_spill() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     };
     let mut t = T::new();
     t.wb.sheet_mut(0).unwrap().tables.push(table("B3:C6"));
@@ -1569,6 +1571,7 @@ fn subtotal_skips_filtered_rows() {
             totals_label: None,
             formula: None,
             unique_name: None,
+            query_field_id: None,
             xml: None,
         }],
         style: String::new(),
@@ -1580,6 +1583,7 @@ fn subtotal_skips_filtered_rows() {
         filter: crit(),
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     sh.autofilter = Some(AutoFilter { range: gridcraft_core::RangeRef::parse("C1:C7").unwrap(), criteria: crit() });
     // Rows 3 and 5 are filtered out; row 9 (outside both filters) is hidden by hand.
@@ -2495,6 +2499,21 @@ fn blank_lookup_values_match_excel_windows_observation() {
         t.set(at, f);
         assert_eq!(t.get(at), want, "{f}");
     }
+}
+
+#[test]
+fn written_blank_lookup_argument_is_numeric_zero() {
+    // #4044: `XMATCH(, array)` writes a blank argument, which Excel reads as numeric zero. Only a
+    // reference to a blank cell (B1 here) is a blank lookup value.
+    let mut t = T::new();
+    t.set("A1", "=XMATCH(,{0,1,3})");
+    t.set("A2", "=XMATCH(B1,{0,1,3})");
+    t.set("A3", "=XLOOKUP(,{0,1,3},{10,20,30})");
+    t.set("A4", "=XLOOKUP(B1,{0,1,3},{10,20,30},\"none\")");
+    assert_eq!(t.get("A1"), Value::Number(1.0));
+    assert_eq!(t.get("A2"), Value::Error(CellError::NA));
+    assert_eq!(t.get("A3"), Value::Number(10.0));
+    assert_eq!(t.get("A4"), Value::from("none"));
 }
 
 #[test]
