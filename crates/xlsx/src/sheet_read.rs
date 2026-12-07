@@ -593,6 +593,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         }
         sheet.print.page_order = ps.page_order.as_deref().and_then(PageOrder::parse).unwrap_or_default();
         sheet.print.first_page_number = if ps.use_first_page_number.unwrap_or(false) { ps.first_page_number } else { None };
+        sheet.print.black_and_white = ps.black_and_white;
         let dimensions = ps
             .paper_width
             .as_deref()

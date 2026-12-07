@@ -308,6 +308,7 @@ fn sample() -> Workbook {
         footer: "&C&F".into(),
         row_breaks: vec![15, 30],
         col_breaks: vec![4],
+        black_and_white: Some(true),
         different_first: true,
         different_odd_even: true,
         first_header: "&CCover".into(),
