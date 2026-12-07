@@ -10,7 +10,7 @@ use gridcraft_model::Cell;
 use serde_json::{Value as Json, json};
 
 use crate::cmd::cmd;
-use crate::cmd::{CommandSpec, bad, cell_param, edit, has_doc, ok, str_param};
+use crate::cmd::{CommandSpec, bad, cell_param, edit, has_doc, str_param};
 use crate::vision::VisionTask;
 use crate::{EngineError, Result, Session, io};
 
