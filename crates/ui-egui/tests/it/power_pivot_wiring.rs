@@ -1,8 +1,8 @@
 //! Power Pivot window wiring: every command the window offers runs through its `dataModel.*`
 //! engine command, and the window's controls reflect the engine's real state.
 
-use egui::Key;
 use egui::accesskit::Role;
+use egui::{Event, Key};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_ui_egui::SheetApp;
@@ -22,14 +22,18 @@ const MODEL: &str = r#"{
     "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
 }"#;
 
-fn open() -> Harness {
+fn open_with(model: &str) -> Harness {
     let mut session = Session::new();
     session.new_workbook();
-    session.run("dataModel.load", json!({"json": MODEL})).expect("load model");
+    session.run("dataModel.load", json!({"json": model})).expect("load model");
     let mut h = crate::support::harness(session, 4);
     h.state_mut().open_dialog("powerPivot", json!({}));
     h.run_steps(3);
     h
+}
+
+fn open() -> Harness {
+    open_with(MODEL)
 }
 
 fn values(h: &Harness) -> Json {
@@ -87,6 +91,14 @@ fn enter_formula(h: &mut Harness, formula: &str) {
     h.run_steps(3);
 }
 
+/// Types into the focused field, one character per frame.
+fn type_text(h: &mut Harness, text: &str) {
+    for c in text.chars() {
+        h.input_mut().events.push(Event::Text(c.to_string()));
+        h.run_steps(1);
+    }
+}
+
 #[test]
 fn formatting_group_formats_the_selected_measure_through_the_engine() {
     let mut h = open();
@@ -99,6 +111,7 @@ fn formatting_group_formats_the_selected_measure_through_the_engine() {
         let model = values(&h)["model"].clone();
         assert_eq!(model["measures"][0]["format"], json!("$#,##0.00"));
         assert_eq!(values(&h)["error"], json!(""));
+        assert_eq!(values(&h)["formatInput"], json!("$#,##0.00"), "the format field shows what the measure now carries");
     }
 
     // The format field is the text input holding the field's value (the formula bar's holds a DAX
@@ -113,10 +126,12 @@ fn formatting_group_formats_the_selected_measure_through_the_engine() {
 
     assert!(click(&mut h, "Increase Decimal"), "increase decimals is live");
     assert_eq!(values(&h)["model"]["measures"][0]["format"], json!("0.00"));
+    assert_eq!(values(&h)["formatInput"], json!("0.00"), "the format field follows the decimals buttons too");
     assert!(click(&mut h, "Decrease Decimal"), "decrease decimals is live");
     assert_eq!(values(&h)["model"]["measures"][0]["format"], json!("0.0"));
     assert!(click(&mut h, "Percent format"));
     assert_eq!(values(&h)["model"]["measures"][0]["format"], json!("0.00%"));
+    assert_eq!(values(&h)["formatInput"], json!("0.00%"), "the format field shows the preset the engine stored");
 
     // The formatted value is what the formula bar shows.
     set_value(&mut h, "implicitMeasure", json!(""));
@@ -260,4 +275,76 @@ fn date_table_and_sort_by_column_wire_relationships_and_validation() {
     let measures = values(&h)["model"]["measures"].as_array().cloned().unwrap_or_default();
     let added = measures.iter().find(|measure| measure["name"] == json!("Sum of Amount")).expect("AutoSum added a measure");
     assert_eq!(added["formula"], json!("SUM(Sales[Amount])"));
+}
+
+/// The window opens on the session's own view state: the toggles it was left on and the rows
+/// `dataModel.view` returns, hidden columns, filters and sort included.
+#[test]
+fn the_window_opens_on_the_sessions_view_state_and_rows() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.run("dataModel.load", json!({"json": MODEL})).expect("load model");
+    session.run("dataModel.setShowHidden", json!({"show": true})).expect("show hidden");
+    session.run("dataModel.setFilter", json!({"table": "Sales", "column": "Region", "values": ["West"]})).expect("filter");
+    let mut h = crate::support::harness(session, 4);
+    h.state_mut().open_dialog("powerPivot", json!({}));
+    h.run_steps(3);
+
+    let v = values(&h);
+    assert_eq!(v["showHidden"], json!(true), "the window opens on the session's toggle");
+    assert_eq!(v["showImplicit"], json!(false));
+    let data = v["tableData"].clone();
+    assert_eq!(data["columns"], json!(["Region", "Amount", "Secret"]), "the hidden column the session shows is in the grid: {data}");
+    assert_eq!(data["text_rows"], json!([["West", "30", "y"]]), "the grid has its rows from the first frame: {data}");
+    assert_eq!(data["filters"], json!([{"column": "Region", "values": ["West"]}]), "the session's filter is in force");
+    assert!(seen(&h, "West"), "the filtered row is painted");
+}
+
+/// `columnIndex` is a model index everywhere in the window, so a hidden column before the selected
+/// one shifts the display position but never the stored index.
+#[test]
+fn the_selected_column_index_is_a_model_index() {
+    let model = r#"{
+        "tables": [{"name":"T","columns":[{"name":"Key","data_type":"String","hidden":true},{"name":"Label","data_type":"String"}],
+                    "rows":[["k1","a"],["k2","b"]]}],
+        "relationships": [],
+        "measures": []
+    }"#;
+    let mut h = open_with(model);
+    {
+        let v = values(&h);
+        assert_eq!(v["tableData"]["columns"], json!(["Label"]), "the hidden column is out of the grid");
+        assert_eq!(v["tableData"]["column_indexes"], json!([1]));
+        assert_eq!(v["column"], json!("Label"), "the window opens on the first displayed column");
+        assert_eq!(v["columnIndex"], json!(1), "…and on its model index");
+    }
+    assert!(click(&mut h, "Label"), "select the displayed column");
+    assert_eq!(values(&h)["columnIndex"], json!(1), "a clicked header stores the model index, not the display position");
+}
+
+/// On a native host the Open Model box is a filesystem path, so a typed path is read from disk
+/// rather than handed to the JSON parser.
+#[test]
+fn a_typed_model_path_stays_a_path_on_a_native_host() {
+    let mut h = open();
+    assert!(click(&mut h, "File"), "the window's File tab");
+    assert!(click(&mut h, "Existing Connections"), "the File tab opens the model dialog");
+
+    let typed = "C:\\models\\model.json";
+    set_value(&mut h, "path", json!(typed));
+    let field = h.query_all_by_role(Role::TextInput).find(|node| node.value().as_deref() == Some(typed)).expect("the model path field").rect();
+    h.query_all_by_role(Role::TextInput).find(|node| node.rect() == field).expect("the model path field").focus();
+    h.run_steps(1);
+    type_text(&mut h, "x");
+    h.run_steps(2);
+    {
+        let v = values(&h);
+        assert!(v.get("modelJson").is_none(), "a typed path is not model JSON: {v}");
+        assert_eq!(v["path"], json!(format!("{typed}x")), "the edit stays a path");
+    }
+
+    assert!(click(&mut h, "Load"), "the dialog's Load runs dataModel.load");
+    let error = values(&h)["error"].as_str().unwrap_or_default().to_string();
+    assert!(error.contains("can't read"), "the path is read from disk, not parsed as JSON: {error}");
+    assert!(!error.contains("invalid model JSON"), "{error}");
 }

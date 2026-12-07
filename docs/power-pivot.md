@@ -23,6 +23,9 @@ the workbook has no such part.
   values, so they can be driven from the control channel.
 - The header shows whether a model is loaded and the table/measure counts; the File pane also
   lists the relationship count.
+- Opening the window reads the session's own view state: the Show Hidden and Show Implicit
+  Measures toggles keep the values they had, and the first table's rows come from
+  `dataModel.view`, so its hidden columns, filters and sort are in force from the first frame.
 
 ## Home ribbon
 
@@ -71,8 +74,9 @@ Edit. The Data View/Diagram canvas stays visible below this ribbon.
 - **Relationships — Create Relationship…** and **Manage Relationships** both work (see dialogs).
 - **Table Properties** opens the read-only properties dialog.
 - **Mark as Date Table** works (`dataModel.markDateTable`, `dataModel.unmarkDateTable`): it validates
-  that the chosen column holds contiguous, unique dates before it stores the mark on the model.
-  **Date Table**, **Undo** and **Redo** stay disabled; model edits commit immediately.
+  that the chosen column holds contiguous, unique dates before it stores the mark on the model. A
+  stored value with a time of day rejects the command, whether it arrives as a serial or as ISO
+  text. **Date Table**, **Undo** and **Redo** stay disabled; model edits commit immediately.
 
 ## Advanced ribbon
 
@@ -97,7 +101,9 @@ Groups: Perspectives, Show Implicit Measures, Summarize By, Reporting Properties
 - **Grid**: row-number gutter, column headers with filter menus, striped rows, both scroll
   directions, and a green **Add Column** header that opens Add Measure. A header filter menu lists
   up to 50 distinct values plus **All** and **Clear Filter**; it filters only the displayed rows.
-  At most 200 rows are shown, with a count when more remain.
+  At most 200 rows are shown, with a count when more remain. A date column paints as ISO text
+  (`2024-01-01`, with ` HH:MM:SS` when the value carries a time of day), which is also the text a
+  filter lists and **Find** matches; `rows` keeps the exact serial.
 - **Calculation Area** (toggleable): a Name / Formula / Format grid of measures. **Add Measure**
   opens the measure dialog, **Update** edits the selected measure, and **Delete** calls
   `dataModel.deleteMeasure` immediately. The format column shows the status `format` (or
@@ -139,8 +145,9 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
   measure and relationship commands still commit immediately.
 - **Open Model / Existing Connections**: **Browse…** picks the model JSON (the browser has no
   filesystem, so the picker's bytes go straight to `dataModel.load` as `json`; native hosts pass
-  the chosen path), or paste the JSON and press **Load**. A typed filesystem path is treated as
-  JSON text, so use **Browse…** for a file. Errors stay in the dialog.
+  the chosen path), or type into the box and press **Load**. On a native host the box is a
+  filesystem path and **Load** reads it from disk (JSON pasted into it is still detected); in the
+  browser the box holds the model JSON itself. Errors stay in the dialog.
 
 ## Engine command contract
 
@@ -205,8 +212,13 @@ window without that slice does not register them.
   model before storing it, so a failure leaves the model untouched. Names match
   case-insensitively; stored status uses the model's spelling.
 - `addMeasure` requires `name` and a non-blank `formula`. `updateMeasure` requires `name`; an
-  absent `format` leaves it unchanged, while `format: null` clears it. `deleteMeasure` requires
+  absent `format` leaves it unchanged, while `format: null` clears it. A `format` that is not a
+  string or `null` is a type error, as it is for `setFormat`. `deleteMeasure` requires
   `name`. `deleteRelationship` identifies a relationship by its four endpoints.
+- `pivot` takes `rows` (required) and `columns` (optional) as arrays of `Table[Column]` strings; a
+  non-string entry rejects the command rather than pivoting on the fields that happened to be
+  strings. `setShowHidden` and `setShowImplicitMeasures` need a loaded model, like every other
+  model or view-state command.
 - `setFormat` applies at most one of `format`, `preset` and `decimals`, in that precedence order:
   `decimals` is ignored when the same call supplies `format` or `preset`. `decimals` is a change in
   decimal places (−10 to 10), not an absolute count, applied to the measure's current format

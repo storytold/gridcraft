@@ -153,6 +153,29 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
 }
 
 #[test]
+fn a_date_column_paints_and_filters_as_iso_text() {
+    // Serial 45292 is 2024-01-01; the second column carries a time of day.
+    let model = r#"{
+        "tables": [{"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"},{"name":"Stamp","data_type":"DateTime"}],
+                    "rows":[[{"$dateTime":45292},{"$dateTime":45292.5}],[{"$dateTime":45293},{"$dateTime":45293.75}]]}],
+        "relationships": [],
+        "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model})).expect("load");
+    let view = rows_of(&mut s, json!({"table": "Calendar"}));
+    assert_eq!(view["text_rows"][0], json!(["2024-01-01", "2024-01-01 12:00:00"]), "a date paints as a date, not as its serial: {view}");
+    assert_eq!(view["text_rows"][1], json!(["2024-01-02", "2024-01-02 18:00:00"]));
+    // The serial itself stays exact in `rows`.
+    assert_eq!(view["rows"][0][0], json!({"$dateTime": 45292.0}));
+
+    // Filter values are the painted text, so the ISO date the grid shows is the value a filter keeps.
+    s.execute("dataModel.setFilter", json!({"table": "Calendar", "column": "Date", "values": ["2024-01-02"]})).expect("date filter");
+    let filtered = rows_of(&mut s, json!({"table": "Calendar"}));
+    assert_eq!(row_numbers(&filtered), vec![1], "{filtered}");
+}
+
+#[test]
 fn loading_a_model_resets_the_view_state() {
     let mut s = load();
     s.execute("dataModel.sortTable", json!({"table": "Sales", "column": "Amount", "descending": true})).expect("sort");

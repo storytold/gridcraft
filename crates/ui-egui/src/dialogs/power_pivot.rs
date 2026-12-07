@@ -280,6 +280,10 @@ fn power_pivot_functions_panel(ctx: &egui::Context, d: &mut Dialog) {
 /// and the Data View starts on the first table's rows and first column.
 pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
     let status = app.session.run("dataModel.status", json!({})).unwrap_or(Json::Null);
+    // The window's visibility toggles are session view state, so an already-set toggle stays set.
+    let view_state = status.get("view").cloned().unwrap_or(Json::Null);
+    let show_hidden = view_state.get("show_hidden").and_then(Json::as_bool).unwrap_or(false);
+    let show_implicit = view_state.get("show_implicit_measures").and_then(Json::as_bool).unwrap_or(false);
     let mut dialog = Dialog::custom(
         "powerPivot",
         "Power Pivot",
@@ -296,8 +300,8 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
             "filterValue": "",
             "calcArea": true,
             "calcMode": "Automatic",
-            "showHidden": false,
-            "showImplicit": false,
+            "showHidden": show_hidden,
+            "showImplicit": show_implicit,
             "resultKind": "",
             "resultText": "",
             "error": "",
@@ -322,16 +326,18 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
         }),
     );
     // Excel's Data View shows the selected table's rows; status only carries counts, so fetch the
-    // first table as a table expression and select its first column.
+    // first table through `dataModel.view` — the same query the grid reads, so hidden columns,
+    // filters and the sort are in force from the first frame.
     let Some(table) = status.get("tables").and_then(Json::as_array).and_then(|tables| tables.first()) else { return dialog };
-    if let Some(column) =
-        table.get("columns").and_then(Json::as_array).and_then(|columns| columns.first()).and_then(|column| column.get("name")).and_then(Json::as_str)
-    {
-        dialog.values.insert("column".into(), json!(column));
-    }
     if let Some(table_name) = table.get("name").and_then(Json::as_str) {
         dialog.values.insert("newMeasureTable".into(), json!(table_name));
-        if let Ok(data) = app.session.run("dataModel.evaluate", json!({"formula": table_name, "table": true})) {
+        if let Ok(data) = app.session.run("dataModel.view", json!({"table": table_name, "show_hidden": show_hidden})) {
+            // The grid's columns are the displayed ones, so select the first of those, by its
+            // model index: `columnIndex` is a model index everywhere else in the window.
+            let first = data.get("columns").and_then(Json::as_array).and_then(|columns| columns.first()).and_then(Json::as_str).unwrap_or("");
+            let index = data.get("column_indexes").and_then(Json::as_array).and_then(|indexes| indexes.first()).and_then(Json::as_u64).unwrap_or(0);
+            dialog.values.insert("column".into(), json!(first));
+            dialog.values.insert("columnIndex".into(), json!(index));
             dialog.values.insert("tableData".into(), data);
         }
     }
@@ -577,6 +583,15 @@ fn power_pivot_run_and_refresh(app: &mut SheetApp, d: &mut Dialog, id: &str, par
     }
 }
 
+/// Runs `dataModel.setFormat` for the ribbon's format controls and leaves the format field holding
+/// what the measure carries now, so the field never shows a format the engine no longer has.
+fn power_pivot_set_measure_format(app: &mut SheetApp, d: &mut Dialog, params: Json) {
+    if power_pivot_run(app, d, "dataModel.setFormat", params) {
+        let format = power_pivot_selected_measure(d).and_then(|measure| measure.get("format").and_then(Json::as_str).map(str::to_string));
+        d.values.insert("formatInput".into(), json!(format.unwrap_or_default()));
+    }
+}
+
 /// The model's name for the table tab the Data View shows.
 fn power_pivot_current_table(d: &Dialog) -> String {
     let model = d.values.get("model").cloned().unwrap_or(Json::Null);
@@ -813,25 +828,25 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 ui.horizontal(|ui| {
                     let name = measure_name.clone();
                     if power_pivot_icon_action(ui, Icon::Currency, true, "Currency format", "Format the selected measure as currency").clicked() {
-                        power_pivot_run(app, d, "dataModel.setFormat", json!({"name": name, "preset": "currency"}));
+                        power_pivot_set_measure_format(app, d, json!({"name": name, "preset": "currency"}));
                     }
                     let name = measure_name.clone();
                     if power_pivot_icon_action(ui, Icon::Percent, true, "Percent format", "Format the selected measure as a percentage").clicked() {
-                        power_pivot_run(app, d, "dataModel.setFormat", json!({"name": name, "preset": "percent"}));
+                        power_pivot_set_measure_format(app, d, json!({"name": name, "preset": "percent"}));
                     }
                     let name = measure_name.clone();
                     if power_pivot_icon_action(ui, Icon::Comma, true, "Comma format", "Format the selected measure with a thousands separator")
                         .clicked()
                     {
-                        power_pivot_run(app, d, "dataModel.setFormat", json!({"name": name, "preset": "comma"}));
+                        power_pivot_set_measure_format(app, d, json!({"name": name, "preset": "comma"}));
                     }
                     let name = measure_name.clone();
                     if power_pivot_icon_action(ui, Icon::DecInc, true, "Increase Decimal", "One more decimal place").clicked() {
-                        power_pivot_run(app, d, "dataModel.setFormat", json!({"name": name, "decimals": 1}));
+                        power_pivot_set_measure_format(app, d, json!({"name": name, "decimals": 1}));
                     }
                     let name = measure_name.clone();
                     if power_pivot_icon_action(ui, Icon::DecDec, true, "Decrease Decimal", "One fewer decimal place").clicked() {
-                        power_pivot_run(app, d, "dataModel.setFormat", json!({"name": name, "decimals": -1}));
+                        power_pivot_set_measure_format(app, d, json!({"name": name, "decimals": -1}));
                     }
                 });
             } else {
@@ -1407,7 +1422,10 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     }
     if let Some(index) = select_column {
         let name = columns[index].clone();
-        d.values.insert("columnIndex".into(), json!(index));
+        // `columns` are the displayed columns, so translate the clicked position back to the model
+        // index `columnIndex` means everywhere else in the window.
+        let model_index = column_indexes.get(index).copied().unwrap_or(index as u64);
+        d.values.insert("columnIndex".into(), json!(model_index));
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("implicitMeasure".into(), json!(""));
@@ -2223,8 +2241,16 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     if changed {
         // An edited box is the model source now, so the picked file name no longer describes it.
         d.values.remove("modelName");
-        d.values.remove("path");
-        d.values.insert("modelJson".into(), json!(path));
+        if web {
+            // The browser has no filesystem, so the box holds the model JSON itself.
+            d.values.remove("path");
+            d.values.insert("modelJson".into(), json!(path));
+        } else {
+            // A native host reads the box as a filesystem path; `power_pivot_load` still detects
+            // JSON pasted into it. Sending it as `modelJson` would parse the path as JSON instead.
+            d.values.remove("modelJson");
+            d.values.insert("path".into(), json!(path));
+        }
     }
     ui.label(
         egui::RichText::new("The Data View loads this file with dataModel.load. Model edits stay in the session, not the workbook.")

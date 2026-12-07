@@ -333,7 +333,8 @@ fn filters_json(filters: &[ColumnFilter]) -> Json {
 }
 
 /// A model value as the Data View paints it and as a filter compares it: blank for BLANK, Excel
-/// booleans, no trailing `.0`, and Currency as its decimal amount rather than its scaled integer.
+/// booleans, no trailing `.0`, Currency as its decimal amount rather than its scaled integer, and
+/// a date as the ISO text [`date_text`] writes rather than its serial number.
 fn scalar_text(value: &Scalar) -> String {
     match value {
         Scalar::Blank => String::new(),
@@ -341,9 +342,28 @@ fn scalar_text(value: &Scalar) -> String {
         Scalar::Integer(value) => value.to_string(),
         Scalar::Currency(value) => number_text(*value as f64 / 10_000.0),
         Scalar::Decimal(value) => number_text(*value),
-        Scalar::DateTime(value) => number_text(*value),
+        Scalar::DateTime(value) => date_text(*value),
         Scalar::String(value) => value.clone(),
     }
+}
+
+/// A `DateTime` serial as the Data View paints it: ISO `YYYY-MM-DD`, with ` HH:MM:SS` when the
+/// serial carries a time of day. This is the text a filter lists and a search matches, so a date
+/// column is findable as `2024-01-01` rather than as its serial. A serial outside the calendar
+/// keeps its number text.
+fn date_text(serial: f64) -> String {
+    let Some(parsed) = datetime_from_serial(DateSystem::D1900, serial) else { return number_text(serial) };
+    let date = format!("{:04}-{:02}-{:02}", parsed.year, parsed.month, parsed.day);
+    if parsed.hour == 0 && parsed.minute == 0 && parsed.second == 0 && parsed.milli == 0 {
+        date
+    } else {
+        format!("{date} {:02}:{:02}:{:02}", parsed.hour, parsed.minute, parsed.second)
+    }
+}
+
+/// Whether a serial is a whole day, with the tolerance the date-table contiguity check uses.
+fn is_midnight(serial: f64) -> bool {
+    (serial - serial.floor()).abs() <= 1e-9
 }
 
 /// A number the way the Data View prints it: integers without `.0`, everything else as Rust's
@@ -789,20 +809,31 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"value": value_json(&value), "display": display_scalar(&value, None)}))
 }
 
+/// The `rows` / `columns` field list of `dataModel.pivot`: an array of `Table[Column]` strings.
+/// `None` for an absent or `null` key. A non-string entry is a type error, so a mixed array can
+/// never pivot on a shorter field list than the caller asked for.
+fn pivot_field_list(p: &Json, cmd: &str, key: &str) -> Result<Option<Vec<String>>> {
+    match p.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                item.as_str().map(str::to_string).ok_or_else(|| bad(cmd, format!("`{key}[{index}]` must be a `Table[Column]` string")))
+            })
+            .collect::<Result<Vec<String>>>()
+            .map(Some),
+        Some(_) => Err(bad(cmd, format!("`{key}` must be an array of `Table[Column]` strings"))),
+    }
+}
+
 fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
-    let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
-    let measure = p.get("measure").and_then(Json::as_str).ok_or_else(|| EngineError::Other("dataModel.pivot needs `measure`".into()))?;
-    let rows: Vec<String> = p
-        .get("rows")
-        .and_then(Json::as_array)
-        .map(|rows| rows.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .ok_or_else(|| EngineError::Other("dataModel.pivot needs `rows`".into()))?;
+    const CMD: &str = "dataModel.pivot";
+    let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
+    let measure = p.get("measure").and_then(Json::as_str).ok_or_else(|| bad(CMD, "dataModel.pivot needs `measure`"))?;
+    let rows = pivot_field_list(p, CMD, "rows")?.ok_or_else(|| bad(CMD, "dataModel.pivot needs `rows`"))?;
     let fields = pivot_fields(model, &rows).map_err(|error| EngineError::Other(error.to_string()))?;
-    let columns: Vec<String> = p
-        .get("columns")
-        .and_then(Json::as_array)
-        .map(|columns| columns.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
+    let columns = pivot_field_list(p, CMD, "columns")?.unwrap_or_default();
     let column_fields = pivot_fields(model, &columns).map_err(|error| EngineError::Other(error.to_string()))?;
     let table = pivot_cross(model, measure, &fields, &column_fields).map_err(|error| EngineError::Other(error.to_string()))?;
     let mut out = table_json(&table);
@@ -854,6 +885,26 @@ fn required_str<'a>(p: &'a Json, cmd: &str, key: &str) -> Result<&'a str> {
 /// An optional string parameter; absent and JSON `null` both mean "none".
 fn optional_string(p: &Json, key: &str) -> Option<String> {
     p.get(key).and_then(Json::as_str).map(str::to_string)
+}
+
+/// The `format` parameter of `dataModel.addMeasure` / `dataModel.updateMeasure`: a format code, or
+/// JSON `null` for none. A non-string value is a type error, exactly as `dataModel.setFormat`
+/// treats it, so a stray number can never silently clear or skip a measure's format.
+fn measure_format(p: &Json, cmd: &str) -> Result<Option<String>> {
+    match p.get("format") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(text)) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            if text.chars().count() > MAX_FORMAT_LEN {
+                return Err(bad(cmd, format!("a format code holds at most {MAX_FORMAT_LEN} characters")));
+            }
+            Ok(Some(text.to_string()))
+        }
+        Some(_) => Err(bad(cmd, "`format` must be a format code or null")),
+    }
 }
 
 /// The model's own spelling of a table name (names match case-insensitively).
@@ -944,13 +995,7 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
         None => None,
     };
     let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{name}`: {error}")))?;
-    model.measures.push(Measure {
-        name: name.to_string(),
-        formula: formula.to_string(),
-        table,
-        format: optional_string(p, "format"),
-        expr: Some(expr),
-    });
+    model.measures.push(Measure { name: name.to_string(), formula: formula.to_string(), table, format: measure_format(p, CMD)?, expr: Some(expr) });
     commit(s, CMD, model)
 }
 
@@ -980,7 +1025,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
         model.measures[index].expr = Some(expr);
     }
     if p.get("format").is_some() {
-        model.measures[index].format = optional_string(p, "format");
+        model.measures[index].format = measure_format(p, CMD)?;
     }
     commit(s, CMD, model)
 }
@@ -1369,6 +1414,10 @@ fn relationship_candidates(model: &DataModel, table: usize, by_table: usize) -> 
 fn set_show_hidden(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setShowHidden";
     let show = p.get("show").and_then(Json::as_bool).ok_or_else(|| bad(CMD, "`show` is required (true or false)"))?;
+    // The spec greys the toggle out with no model; a direct run must refuse it like its siblings.
+    if s.dax_model.is_none() {
+        return Err(bad(CMD, "no data model loaded"));
+    }
     s.dax_view.show_hidden = show;
     status(s, &Json::Null)
 }
@@ -1376,6 +1425,9 @@ fn set_show_hidden(s: &mut Session, p: &Json) -> Result<Json> {
 fn set_show_implicit_measures(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setShowImplicitMeasures";
     let show = p.get("show").and_then(Json::as_bool).ok_or_else(|| bad(CMD, "`show` is required (true or false)"))?;
+    if s.dax_model.is_none() {
+        return Err(bad(CMD, "no data model loaded"));
+    }
     s.dax_view.show_implicit_measures = show;
     status(s, &Json::Null)
 }
@@ -1521,7 +1573,21 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     for (row, values) in rows.iter().enumerate() {
         let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
         match value {
-            Scalar::DateTime(serial) if serial.is_finite() => serials.push((serial, row)),
+            Scalar::DateTime(serial) if serial.is_finite() => {
+                // A stored serial may carry a time of day, which the ISO text path already
+                // rejects; a date table's key is midnight-to-midnight dates only.
+                if !is_midnight(serial) {
+                    return Err(bad(
+                        CMD,
+                        format!(
+                            "row {} of `{table}[{column}]` holds `{}`, which carries a time of day; a date table needs dates only",
+                            row + 1,
+                            date_text(serial)
+                        ),
+                    ));
+                }
+                serials.push((serial, row));
+            }
             Scalar::String(text) => match iso_date_serial(&text) {
                 Some(serial) => serials.push((serial, row)),
                 None => return Err(bad(CMD, format!("row {} of `{table}[{column}]` holds `{text}`, which is not a date", row + 1))),
@@ -1656,6 +1722,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A field list is the list the caller asked for: a non-string entry rejects the command
+    /// rather than pivoting on the fields that happened to be strings.
+    #[test]
+    fn pivot_rejects_a_non_string_field_entry() {
+        let (path, dir) = fixture("pivot-field-list");
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]", 3]})).expect_err("a number is no field");
+        assert!(error.to_string().contains("`rows[1]`"), "{error}");
+        let error =
+            s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": 3})).expect_err("columns is a list");
+        assert!(error.to_string().contains("`columns`"), "{error}");
+        assert!(
+            s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": [1]})).is_err(),
+            "an all-invalid list is an error, not a grand total"
+        );
+        // The valid lists still pivot.
+        let pivot = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": []})).expect("pivot");
+        assert_eq!(pivot["rows"][0][0], "East");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn missing_model_and_bad_formula_report_errors() {
         let mut s = Session::new();
@@ -1741,6 +1829,9 @@ mod tests {
         assert!(s.execute("dataModel.addMeasure", json!({"name": "Bad", "formula": "SUM("})).is_err(), "unparsable formula");
         assert!(s.execute("dataModel.addMeasure", json!({"formula": "1"})).is_err(), "`name` is required");
         assert!(s.execute("dataModel.addMeasure", json!({"name": "Bad", "formula": "  "})).is_err(), "a blank formula is required too");
+        let error =
+            s.execute("dataModel.addMeasure", json!({"name": "Bad Format", "formula": "1", "format": 3})).expect_err("a number is no format code");
+        assert!(error.to_string().contains("`format`"), "{error}");
         assert_eq!(
             s.execute("dataModel.status", json!({})).expect("status")["measures"].as_array().expect("measures").len(),
             2,
@@ -1768,6 +1859,15 @@ mod tests {
         );
         let status = s.execute("dataModel.updateMeasure", json!({"name": "Triple Sales", "format": null})).expect("clear format");
         assert!(measure(&status, "Triple Sales")["format"].is_null(), "`format: null` clears the format");
+
+        // A non-string format is a type error, as `dataModel.setFormat` treats it, so it can never
+        // clear the format an update did not mean to touch.
+        s.execute("dataModel.updateMeasure", json!({"name": "Triple Sales", "format": "0.00"})).expect("set a format");
+        let error = s.execute("dataModel.updateMeasure", json!({"name": "Triple Sales", "format": 3})).expect_err("a number is no format code");
+        assert!(error.to_string().contains("`format`"), "{error}");
+        let status = s.execute("dataModel.status", json!({})).expect("status");
+        assert_eq!(measure(&status, "Triple Sales")["format"], "0.00", "the rejected update kept the format");
+        s.execute("dataModel.updateMeasure", json!({"name": "Triple Sales", "format": null})).expect("clear format again");
 
         let status = s.execute("dataModel.deleteMeasure", json!({"name": "triple sales"})).expect("delete");
         assert_eq!(status["measures"].as_array().expect("measures").len(), 1);

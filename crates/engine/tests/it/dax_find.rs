@@ -73,6 +73,24 @@ fn match_case_and_scope_narrow_the_search() {
 }
 
 #[test]
+fn find_matches_a_date_as_its_iso_text() {
+    // Serial 45292 is 2024-01-01 and 45292.5 the same day at noon.
+    let model = r#"{
+        "tables": [{"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],
+                    "rows":[[{"$dateTime":45292}],[{"$dateTime":45292.5}],[{"$dateTime":45293}]]}],
+        "relationships": [],
+        "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model})).expect("load");
+    let result = find(&mut s, json!({"query": "2024-01-01"}));
+    assert_eq!(places(&result), vec![("Calendar".into(), "Date".into(), 0), ("Calendar".into(), "Date".into(), 1)], "{result}");
+    assert_eq!(result["matches"][0]["value"], json!("2024-01-01"), "a match reports the text the grid paints");
+    assert_eq!(result["matches"][1]["value"], json!("2024-01-01 12:00:00"));
+    assert!(find(&mut s, json!({"query": "45292"}))["matches"].as_array().expect("matches").is_empty(), "the serial is not what a date column shows");
+}
+
+#[test]
 fn find_rejects_bad_parameters() {
     let mut s = load();
     assert!(s.execute("dataModel.find", json!({})).is_err(), "`query` is required");

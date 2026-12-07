@@ -195,6 +195,30 @@ fn mark_and_unmark_a_date_table_after_proving_the_column() {
     assert!(error.to_string().contains("unmark"), "{error}");
     s.execute("dataModel.unmarkDateTable", json!({"table": "Calendar"})).expect("unmark");
     s.execute("dataModel.setColumnType", json!({"table": "Calendar", "column": "Date", "data_type": "String"})).expect("now allowed");
+
+    // A stored serial with a time of day is not a date table key either, whatever the string path
+    // already rejected: 45292 is 2024-01-01, 45292.5 the same day at noon.
+    let times = r#"{
+        "tables": [{"name":"Times","columns":[{"name":"Stamp","data_type":"DateTime"}],
+                    "rows":[[{"$dateTime":45292.5}],[{"$dateTime":45293.5}]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut timed = Session::new();
+    timed.execute("dataModel.load", json!({"json": times})).expect("load");
+    let error = timed.execute("dataModel.markDateTable", json!({"table": "Times", "column": "Stamp"})).expect_err("noon is not a date");
+    assert!(error.to_string().contains("time of day"), "{error}");
+    assert!(table(&current(&mut timed), "Times")["date_column"].is_null(), "the rejected mark stored nothing");
+
+    // Whole-day serials still mark.
+    let dates = r#"{
+        "tables": [{"name":"Dates","columns":[{"name":"Stamp","data_type":"DateTime"}],
+                    "rows":[[{"$dateTime":45292}],[{"$dateTime":45293}]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut whole = Session::new();
+    whole.execute("dataModel.load", json!({"json": dates})).expect("load");
+    let status = whole.execute("dataModel.markDateTable", json!({"table": "Dates", "column": "Stamp"})).expect("midnight dates mark");
+    assert_eq!(table(&status, "Dates")["date_column"], json!("Stamp"));
 }
 
 #[test]
@@ -240,5 +264,16 @@ fn the_metadata_commands_are_disabled_without_a_model() {
         "dataModel.setFormat",
     ] {
         assert!(s.commands().iter().any(|command| command.id == id && !command.enabled), "{id} is greyed out until a model loads");
+    }
+    // A direct run bypasses the enabled check, so the view toggles refuse it as their siblings do
+    // rather than storing a setting for a model that is not there.
+    let mut s = Session::new();
+    for id in ["dataModel.setShowHidden", "dataModel.setShowImplicitMeasures"] {
+        let error = s.execute(id, json!({"show": true})).expect_err("no model, no view setting");
+        assert!(error.to_string().contains("no data model loaded"), "{id}: {error}");
+    }
+    s.execute("dataModel.load", json!({"json": MODEL})).expect("load");
+    for id in ["dataModel.setShowHidden", "dataModel.setShowImplicitMeasures"] {
+        assert_eq!(s.execute(id, json!({"show": true})).expect("with a model the toggle runs")["loaded"], json!(true), "{id}");
     }
 }
