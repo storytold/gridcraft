@@ -173,9 +173,11 @@ fn find_table(s: &Session, p: &Json) -> Result<(usize, usize)> {
 /// table's last cell adding a row; where the row goes when a total row or data is in the way is
 /// our own choice. With a total row the new row goes above it. Cells under the table, in its
 /// columns, move down one row when the row below isn't free, as Insert Cells' "Shift cells down"
-/// over the table's columns does, with the same refusals. The new row takes the formats,
-/// calculated-column formulas and validation of the row above, as a table grown by typing below
-/// it does. Returns the new row's range.
+/// over the table's columns does, with the same refusals, and refused too when that would move
+/// only part of a multi-cell array formula. A new row that was hidden is shown, as Unhide Rows
+/// would: it is where the person types next. The new row takes the formats, calculated-column
+/// formulas and validation of the row above, as a table grown by typing below it does. Returns
+/// the new row's range.
 pub(super) fn table_add_row(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
     // As a table growing from data typed below it, never on a protected sheet: the new row's
@@ -206,6 +208,14 @@ pub(super) fn table_add_row(s: &mut Session, p: &Json) -> Result<Json> {
         if sh.cells.iter_range(doomed).any(|(_, x)| x.has_content()) {
             return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
         }
+        // The commit doesn't check arrays when cells shift, so an array the shift would move
+        // only in part is refused here; one wholly in the table's columns below moves intact.
+        let moved = RangeRef::new(CellRef::new(row, range.start.col), CellRef::new(MAX_ROWS - 1, range.end.col));
+        let whole = |a: &RangeRef| a.start.row >= row && a.start.col >= range.start.col && a.end.col <= range.end.col;
+        if sh.cells.iter().filter_map(|(_, x)| x.formula.as_ref().and_then(|f| f.array)).any(|a| !a.is_single() && a.intersects(&moved) && !whole(&a))
+        {
+            return Err(EngineError::Other("You can't change part of an array.".into()));
+        }
     }
     edit(s, |cx| {
         if !free {
@@ -219,6 +229,19 @@ pub(super) fn table_add_row(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if !totals && let Some(t) = cx.sheet_mut(si)?.tables.get_mut(ti) {
             t.range.end.row = row;
+        }
+        let shown = match cx.sheet_mut(si)?.rows.get_mut(&row) {
+            Some(line) if line.hidden => {
+                line.hidden = false;
+                if line.size == Some(0.0) {
+                    line.size = None;
+                }
+                true
+            }
+            _ => false,
+        };
+        if shown {
+            cx.structural = true; // SUBTOTAL(10x) depends on hidden rows
         }
         let before = RangeRef::new(range.start, CellRef::new(last, range.end.col));
         crate::tables::fill_new_rows(cx, si, (before, header, columns), row);

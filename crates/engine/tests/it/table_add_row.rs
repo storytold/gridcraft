@@ -122,3 +122,48 @@ fn a_protected_sheet_refuses_the_new_row() {
     assert!(s.execute("table.addRow", json!({"table": "Table1"})).is_err());
     assert_eq!(table_range(&s), before);
 }
+
+/// The multi-cell array formula whose formula cell is `a1`, if one is.
+fn array_at(s: &Session, a1: &str) -> Option<RangeRef> {
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    sh.cell(CellRef::parse(a1).unwrap()).and_then(|c| c.formula.as_ref()).and_then(|f| f.array).filter(|a| !a.is_single())
+}
+
+#[test]
+fn an_array_formula_partly_under_the_table_refuses_the_new_row() {
+    // C4:D5 straddles the table's last column: shifting C down would split it.
+    let mut s = session_with(|s| {
+        s.execute("selection.set", json!({"range": "C4:D5"})).unwrap();
+        s.execute("cell.set", json!({"input": "=1", "array": true})).unwrap();
+    });
+    let before = table_range(&s);
+    let e = s.execute("table.addRow", json!({"table": "Table1"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!(table_range(&s), before, "nothing changes");
+    assert_eq!(array_at(&s, "C4"), RangeRef::parse("C4:D5"));
+}
+
+#[test]
+fn an_array_formula_wholly_under_the_table_moves_down_with_it() {
+    let mut s = session_with(|s| {
+        s.execute("range.setValues", json!({"range": "A4", "values": [["under"]]})).unwrap();
+        s.execute("selection.set", json!({"range": "A5:B6"})).unwrap();
+        s.execute("cell.set", json!({"input": "=1", "array": true})).unwrap();
+    });
+    s.execute("table.addRow", json!({"table": "Table1"})).unwrap();
+    assert_eq!(table_range(&s), RangeRef::parse("A1:C4").unwrap());
+    assert_eq!(array_at(&s, "A6"), RangeRef::parse("A6:B7"), "the array moved down whole");
+    assert_eq!(array_at(&s, "A5"), None);
+}
+
+#[test]
+fn a_hidden_row_below_the_table_is_shown_as_the_new_row() {
+    let mut s = session();
+    s.execute("home.hideRows", json!({"rows": "4:4"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3));
+    s.execute("table.addRow", json!({"table": "Table1"})).unwrap();
+    assert_eq!(table_range(&s).end.row, 3, "the table took in row 4");
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "the new row is visible");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "Undo hides it again");
+}

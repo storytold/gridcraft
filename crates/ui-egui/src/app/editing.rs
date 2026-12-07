@@ -483,6 +483,10 @@ impl SheetApp {
         let shown: Vec<u32> = (t.range.start.col..=t.range.end.col).filter(|&c| !sh.is_col_hidden(c)).collect();
         let (Some(&first), Some(&last)) = (shown.first(), shown.last()) else { return false };
         let data_end = if t.totals_row { t.range.end.row.saturating_sub(1) } else { t.range.end.row };
+        // The total row moves as outside a table, both ways.
+        if at.row > data_end {
+            return false;
+        }
         let target = if back {
             if at.col > first {
                 return false;
@@ -492,7 +496,7 @@ impl SheetApp {
                 None => return false,
             }
         } else {
-            if at.col < last || at.row > data_end {
+            if at.col < last {
                 return false;
             }
             match (at.row + 1..=data_end).find(|&r| !sh.is_row_hidden(r)) {
@@ -726,6 +730,9 @@ mod table_tab_tests {
         go(&mut app, "C4");
         app.move_after_enter(0, 1);
         assert_eq!((table_end(&app), active(&app)), ("C4".into(), "D4".into()), "Tab in the total row leaves the table");
+        go(&mut app, "A4");
+        app.move_after_enter(0, -1);
+        assert_eq!(active(&app), "A4", "Shift+Tab in the total row moves as outside a table (nowhere left of A), not up into the data");
         go(&mut app, "C3");
         app.move_after_enter(0, 1);
         assert_eq!(table_end(&app), "C5", "the last data row's Tab adds a row above the totals");
