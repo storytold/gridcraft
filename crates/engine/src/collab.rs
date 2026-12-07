@@ -423,13 +423,15 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         notices: vec![],
         typing: false,
     };
+    // A transport that died can't announce the room: only clear the history once it did, so a
+    // failed join leaves the person's undo and redo where they were.
+    announce(&mut room_obj).map_err(EngineError::Other)?;
     // A room's undo is the person's own: the workbook's history starts here.
     if let Some(d) = s.docs.iter_mut().find(|d| d.uid == doc) {
         d.undo.clear();
         d.redo.clear();
         d.struct_log.clear();
     }
-    announce(&mut room_obj).map_err(EngineError::Other)?;
     let out = json!({"room": room, "clientId": client_id, "mode": mode, "state": if room_obj.joining { "joining" } else { "connecting" }, "encrypted": encrypted});
     s.collab.rooms.push(room_obj);
     send_awareness(s, true);
@@ -461,16 +463,29 @@ fn seal(r: &Room, method: &str, bytes: &[u8]) -> std::result::Result<String, Col
 
 fn unseal(r: &mut Room, method: &str, text: &str) -> std::result::Result<Vec<u8>, CollabError> {
     let data = gridcraft_collab::b64_decode(text)?;
-    match &r.key {
-        Some(k) => crypto::decrypt(k, &r.room, method, &data).inspect_err(|_| {
-            r.decrypt_failures += 1;
-            if r.decrypt_failures >= WRONG_KEY_AFTER {
-                r.message = Some("Wrong room key?".into());
-                if r.decrypt_failures == WRONG_KEY_AFTER {
-                    r.notices.push("Wrong room key?".into());
+    match r.key.clone() {
+        Some(k) => match crypto::decrypt(&k, &r.room, method, &data) {
+            Ok(plain) => {
+                // A correct message clears a key warning left by earlier stray ones.
+                if r.decrypt_failures > 0 {
+                    r.decrypt_failures = 0;
+                    if r.message.as_deref() == Some("Wrong room key?") {
+                        r.message = None;
+                    }
                 }
+                Ok(plain)
             }
-        }),
+            Err(e) => {
+                r.decrypt_failures += 1;
+                if r.decrypt_failures >= WRONG_KEY_AFTER {
+                    r.message = Some("Wrong room key?".into());
+                    if r.decrypt_failures == WRONG_KEY_AFTER {
+                        r.notices.push("Wrong room key?".into());
+                    }
+                }
+                Err(e)
+            }
+        },
         None => Ok(data),
     }
 }
@@ -892,6 +907,15 @@ impl Session {
         let mut out: Vec<Json> = std::mem::take(&mut self.collab.answers);
         out.extend(self.collab.rooms.iter().flat_map(|r| std::mem::take(&mut *r.outbox.borrow_mut())));
         out
+    }
+
+    /// Whether a room has a document update waiting for its transport: an edit made since the
+    /// last poll, which the room's `modified` flag (set by the server) hasn't heard of yet.
+    pub fn collab_has_pending_update(&self) -> bool {
+        fn update(m: &Json) -> bool {
+            matches!(m.get("method").and_then(Json::as_str), Some("collab/update" | "collab/sync2"))
+        }
+        self.collab.answers.iter().any(update) || self.collab.rooms.iter().any(|r| r.outbox.borrow().iter().any(update))
     }
 
     /// The co-editing room of the active workbook.

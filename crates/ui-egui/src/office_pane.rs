@@ -480,6 +480,10 @@ fn close(app: &mut SheetApp, i: usize) {
     if app.office.shown.as_deref() == Some(pane.key.as_str()) {
         app.office.shown = None;
     }
+    // Panes after the closed one shift left: the selected index has to follow what was showing.
+    if i < app.office.current {
+        app.office.current -= 1;
+    }
     app.office.current = app.office.current.min(app.office.open.len().saturating_sub(1));
 }
 

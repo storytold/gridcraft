@@ -136,15 +136,29 @@ impl Ctx {
     /// Queues setting a property; the new value is known at once.
     pub fn set(&mut self, path: &[Json], prop: &str, value: Json) {
         let at = self.queue.len();
+        let mut renamed_to = None;
         if prop == "name"
             && let Some(old) = renamed_table(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
         {
             self.note_rename(&old, new);
+            // The object is known by its new name from now on: move the properties loaded under
+            // the old one, so a proxy obtained before the rename keeps reading them.
+            let mut new_path = path.to_vec();
+            if let Some(args) = new_path.last_mut().and_then(|last| last.get_mut("a")).and_then(Json::as_array_mut)
+                && let Some(first) = args.get_mut(0)
+            {
+                *first = json!(new);
+            }
+            if let Some(cached) = self.cache.remove(&key(path)) {
+                self.cache.entry(key(&new_path)).or_default().extend(cached);
+            }
+            renamed_to = Some(new_path);
         }
+        let cache_path = renamed_to.as_deref().unwrap_or(path);
         self.queue.push(json!({"op": "set", "path": path, "prop": prop, "value": value.clone()}));
-        self.sets.push((at, path.to_vec(), prop.to_string()));
-        self.cache.entry(key(path)).or_default().insert(prop.to_string(), value);
+        self.sets.push((at, cache_path.to_vec(), prop.to_string()));
+        self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
 
     /// Records `old` → `new`, chaining a rename of a name already renamed.
@@ -226,13 +240,28 @@ impl Ctx {
                 // The host rolled the batch back: what the assignments queued speculatively (and
                 // what earlier loads had confirmed) is no longer what the workbook holds. Newer
                 // queued writes are not affected; they apply (or roll back) with their own sync.
-                for (_, path, _) in &pending.sets {
-                    self.cache.remove(&key(path));
+                for (_, path, prop) in &pending.sets {
+                    // A later set to the same path and property (queued while this sync was in
+                    // flight) owns the cached value now.
+                    if self.sets.iter().any(|(_, p, pr)| p == path && pr == prop) {
+                        continue;
+                    }
+                    let k = key(path);
+                    let empty = self.cache.get_mut(&k).is_some_and(|m| {
+                        m.remove(prop);
+                        m.is_empty()
+                    });
+                    if empty {
+                        self.cache.remove(&k);
+                    }
                 }
                 return Err(e);
             }
         };
         for (i, path) in pending.loads {
+            // A rename may have happened since the load was queued: its object's current path is
+            // where the properties belong now.
+            let path = if self.renames.is_empty() { path } else { self.with_current_names(&path) };
             let Some(Json::Object(props)) = results.get(i) else { continue };
             // A load result queued before an assignment of the same property must not overwrite
             // it: the assignment is newer. One queued after the assignment does.
@@ -387,6 +416,36 @@ mod tests {
         let error = c.apply(pending, &json!({"results": [null]})).unwrap_err();
         assert_eq!(error.code, "GeneralException");
         assert!(error.message.contains("1 results for 2 actions"), "{}", error.message);
+    }
+
+    #[test]
+    fn renaming_a_table_moves_its_cached_properties() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.load(&sales, &["name".into(), "values".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"name": "Sales", "values": [[1]]}]})).unwrap();
+        c.set(&sales, "name", json!("Revenue"));
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        assert_eq!(c.get(&revenue, "name"), Some(&json!("Revenue")));
+        assert_eq!(c.get(&revenue, "values"), Some(&json!([[1]])), "properties loaded before the rename follow the table");
+        assert!(c.get(&sales, "values").is_none(), "nothing stays under the old name");
+        // The queued action still renames what the host knows, before any later action uses the new name.
+        let (actions, _) = c.take();
+        assert_eq!(actions[0]["path"], json!(sales));
+    }
+
+    #[test]
+    fn a_failed_sync_keeps_a_newer_queued_write() {
+        let mut c = Ctx::new();
+        let r = range();
+        c.set(&r, "values", json!([[1]]));
+        let (_, pending) = c.take();
+        // Queued while the sync was in flight, so it is not part of the batch that failed.
+        c.set(&r, "values", json!([[2]]));
+        c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "the host failed"}})).unwrap_err();
+        assert_eq!(c.get(&r, "values"), Some(&json!([[2]])), "the newer write is still known");
     }
 
     #[test]

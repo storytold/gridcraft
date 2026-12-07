@@ -192,7 +192,9 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
             // The hosting page's Close (craft-live: Nextcloud shows no close button).
             let host_close = app.services.close.is_some();
             let close_w = if host_close { 28.0 + gap } else { 0.0 };
-            let free = rect.right() - 8.0 - close_w - share_w - gap - chat_w - left_end - gap - title_min;
+            // The right-to-left layout reserves the window controls first: they are not free space.
+            let controls_w = if app.window_controls { 3.0 * CONTROL_W } else { 0.0 };
+            let free = rect.right() - 8.0 - controls_w - close_w - share_w - gap - chat_w - left_end - gap - title_min;
             let plan = plan_title_right(free, gap, people);
             let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if app.window_controls {

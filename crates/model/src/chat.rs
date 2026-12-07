@@ -131,9 +131,6 @@ impl ChatMessage {
 /// two start alike): `@` at the start or after a character that isn't a letter or digit, the
 /// name in any case, then no letter or digit.
 pub fn mention_spans(text: &str, names: &[&str]) -> Vec<(usize, usize)> {
-    let lower = text.to_lowercase();
-    // Lower-casing that changes the length (a few scripts) would move the offsets: compare as is.
-    let hay = if lower.len() == text.len() { lower.as_str() } else { text };
     let mut sorted: Vec<String> = names.iter().map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
     sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let mut out = Vec::new();
@@ -141,11 +138,13 @@ pub fn mention_spans(text: &str, names: &[&str]) -> Vec<(usize, usize)> {
         if text.get(..at).and_then(|b| b.chars().next_back()).is_some_and(char::is_alphanumeric) {
             continue;
         }
-        let Some(rest) = hay.get(at + 1..) else { continue };
+        let Some(rest) = text.get(at + 1..) else { continue };
         for n in &sorted {
-            if rest.starts_with(n.as_str()) {
-                let end = at + 1 + n.len();
-                if hay.get(end..).and_then(|r| r.chars().next()).is_none_or(|c| !c.is_alphanumeric()) {
+            // Compare character by character: lower-casing the whole text first would shift the
+            // offsets in the few scripts where a character's lowercase form has another length.
+            if let Some(len) = lowercased_prefix(rest, n) {
+                let end = at + 1 + len;
+                if text.get(end..).and_then(|r| r.chars().next()).is_none_or(|c| !c.is_alphanumeric()) {
                     out.push((at, end));
                     break;
                 }
@@ -153,6 +152,26 @@ pub fn mention_spans(text: &str, names: &[&str]) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// The byte length of the prefix of `hay` whose per-character lowercase forms spell `needle`
+/// (`needle` is already lowercased), if there is one.
+fn lowercased_prefix(hay: &str, needle: &str) -> Option<usize> {
+    let mut matched = 0;
+    for (i, ch) in hay.char_indices() {
+        for lower in ch.to_lowercase() {
+            let mut buf = [0; 4];
+            let lower: &str = lower.encode_utf8(&mut buf);
+            if !needle[matched..].starts_with(lower) {
+                return None;
+            }
+            matched += lower.len();
+        }
+        if matched == needle.len() {
+            return Some(i + ch.len_utf8());
+        }
+    }
+    None
 }
 
 /// A workbook's chat.
@@ -451,6 +470,9 @@ mod tests {
         assert!(c.messages[0].mentions("ann lee") && c.messages[0].mentions("Bob"));
         assert!(!c.messages[0].mentions("Ann Leeds") && !c.messages[0].mentions("bo"));
         assert!(!msg("dddddddd", "a", "mail me at x@bob.org").mentions("bob"));
+        // A character whose lowercase form is longer must not stop case-insensitive mentions.
+        assert!(msg("dddddddd", "a", "İİ @Bob").mentions("bob"));
+        assert_eq!(mention_spans("İİ @Bob", &["bob"]), vec![(5, 9)]);
         c.messages[1].reply_to = Some("aaaaaaaa".into());
         c.messages[2].deleted = true;
         c.messages[2].text = None;

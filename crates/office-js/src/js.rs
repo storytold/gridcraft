@@ -18,6 +18,9 @@ type SyncTransport = Rc<dyn Fn(String) -> String>;
 thread_local! {
     static TRANSPORT: RefCell<Option<SyncTransport>> = const { RefCell::new(None) };
     static WAITING: RefCell<HashMap<u64, Function>> = RefCell::new(HashMap::new());
+    /// Each waiting request's timeout: the JS timer and the closure it runs, so a normal answer
+    /// clears both instead of leaking one closure per request.
+    static TIMERS: RefCell<HashMap<u64, (JsValue, Closure<dyn FnMut()>)>> = RefCell::new(HashMap::new());
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
     static SETTINGS: RefCell<Map<String, Json>> = RefCell::new(Map::new());
     /// The workbook the settings were loaded from: a save for another workbook would replace
@@ -103,17 +106,27 @@ async fn send(actions: Vec<Json>) -> Result<Json, OfficeError> {
                 let timeout = json!({"error": {"code": "GeneralException", "message": "GridCraft didn't answer the request in time; the page can retry the read, but it must not repeat a write."}});
                 let _ = resolve.call1(&JsValue::UNDEFINED, &timeout.to_string().into());
             }
+            // The timer has fired: it is gone from the map, and its closure can't safely be
+            // dropped while it runs. A timed-out request is already an error; keep the closure.
+            if let Some((_, callback)) = TIMERS.with(|t| t.borrow_mut().remove(&id)) {
+                callback.forget();
+            }
         });
-        let _ = Reflect::get(&js_sys::global(), &"setTimeout".into())
+        let timer = Reflect::get(&js_sys::global(), &"setTimeout".into())
             .ok()
             .and_then(|f| f.dyn_into::<Function>().ok())
             .and_then(|f| f.call2(&JsValue::UNDEFINED, &lost.as_ref().unchecked_ref(), &JsValue::from_f64(f64::from(REQUEST_TIMEOUT_MS))).ok());
-        lost.forget();
+        match timer {
+            Some(timer) => TIMERS.with(|t| t.borrow_mut().insert(id, (timer, lost))),
+            // No timer: nothing will run it, so let it go now.
+            None => drop(lost),
+        };
     });
     post.call1(&host, &request.into()).map_err(|_| {
         // The request never reached the host: take the resolver back, so neither a retry of
         // this call nor a late answer can keep the promise waiting.
         WAITING.with(|w| w.borrow_mut().remove(&id));
+        clear_timeout(id);
         OfficeError::new("GeneralException", "GridCraft didn't take the request")
     })?;
     let reply = JsFuture::from(answer).await.map_err(|_| OfficeError::new("GeneralException", "the request was dropped"))?;
@@ -127,8 +140,18 @@ fn reply(text: String) {
     if let Some(id) = id
         && let Some(resolve) = WAITING.with(|w| w.borrow_mut().remove(&id))
     {
+        clear_timeout(id);
         let _ = resolve.call1(&JsValue::UNDEFINED, &text.into());
     }
+}
+
+/// Forgets a request's timeout: clears the JS timer and drops the closure it would have run.
+fn clear_timeout(id: u64) {
+    let Some((timer, callback)) = TIMERS.with(|t| t.borrow_mut().remove(&id)) else { return };
+    if let Some(clear) = Reflect::get(&js_sys::global(), &"clearTimeout".into()).ok().and_then(|f| f.dyn_into::<Function>().ok()) {
+        let _ = clear.call1(&JsValue::UNDEFINED, &timer);
+    }
+    drop(callback);
 }
 
 // ---------------------------------------------------------------- proxies

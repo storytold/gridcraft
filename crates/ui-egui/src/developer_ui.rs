@@ -60,15 +60,54 @@ pub struct ButtonsWindow {
     pub error: Option<String>,
 }
 
+/// One code module: its name, kind, the editor's text for it, and whether that text is unsaved.
+#[derive(Default)]
+pub struct Module {
+    pub name: String,
+    pub kind: String,
+    pub source: String,
+    pub dirty: bool,
+}
+
 #[derive(Default)]
 pub struct Editor {
-    /// (name, kind, source)
-    pub modules: Vec<(String, String, String)>,
+    pub modules: Vec<Module>,
     pub current: usize,
     pub text: String,
+    /// Whether `text` holds edits not yet saved to the workbook.
     pub dirty: bool,
     pub error: Option<String>,
     pub new_module: String,
+}
+
+impl Editor {
+    /// Shows module `i`, leaving the current module's text (and whether it is unsaved) with it.
+    fn select(&mut self, i: usize) {
+        if i == self.current || i >= self.modules.len() {
+            return;
+        }
+        if let Some(m) = self.modules.get_mut(self.current) {
+            m.source = self.text.clone();
+            m.dirty = self.dirty;
+        }
+        self.current = i;
+        let m = &self.modules[i];
+        self.text = m.source.clone();
+        self.dirty = m.dirty;
+    }
+
+    /// Adds a module already saved into the workbook and shows it, keeping the previous module's
+    /// unsaved text with that module instead of dropping it or marking the new one dirty.
+    fn insert_module(&mut self, name: String, source: String) {
+        if let Some(m) = self.modules.get_mut(self.current) {
+            m.source = self.text.clone();
+            m.dirty = self.dirty;
+        }
+        self.current = self.modules.len();
+        self.text = source.clone();
+        self.dirty = false;
+        self.modules.push(Module { name, kind: "standard".into(), source, dirty: false });
+    }
 }
 
 /// Whether the Developer tab shows: an add-in that runs macros is loaded.
@@ -373,7 +412,7 @@ pub fn open_editor(app: &mut SheetApp, module: Option<&str>) {
                 .flatten()
                 .map(|m| {
                     let s = |k: &str| m.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-                    (s("name"), s("kind"), s("source"))
+                    Module { name: s("name"), kind: s("kind"), source: s("source"), dirty: false }
                 })
                 .collect();
         }
@@ -381,9 +420,9 @@ pub fn open_editor(app: &mut SheetApp, module: Option<&str>) {
     }
     app.after_engine();
     if let Some(m) = module {
-        e.current = e.modules.iter().position(|(n, _, _)| n == m).unwrap_or(0);
+        e.current = e.modules.iter().position(|module| module.name == m).unwrap_or(0);
     }
-    e.text = e.modules.get(e.current).map(|(_, _, s)| s.clone()).unwrap_or_default();
+    e.text = e.modules.get(e.current).map(|module| module.source.clone()).unwrap_or_default();
     app.dev.editor = Some(e);
 }
 
@@ -470,13 +509,7 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
                 let valid = !name.is_empty()
                     && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                     && !name.chars().next().is_some_and(|c| c.is_ascii_digit());
-                if ui
-                    .add_enabled(
-                        valid && !w.list.iter().any(|m| m.get("procedure").and_then(Json::as_str) == Some(name.as_str())),
-                        egui::Button::new("Create"),
-                    )
-                    .clicked()
-                {
+                if ui.add_enabled(valid && !macro_name_taken(&w.list, &name), egui::Button::new("Create")).clicked() {
                     // A new Sub at the end of Module1, opened in the editor.
                     edit = Some(create_macro(app, &name, &mut w.error));
                 }
@@ -500,6 +533,11 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
     if open && !close {
         app.dev.macros = Some(w);
     }
+}
+
+/// Whether a procedure of this name already exists: VBA names are case-insensitive.
+fn macro_name_taken(list: &[Json], name: &str) -> bool {
+    list.iter().any(|m| m.get("procedure").and_then(Json::as_str).is_some_and(|p| p.eq_ignore_ascii_case(name)))
 }
 
 /// Adds `Sub name()` to Module1 (made when missing); the module's name.
@@ -538,11 +576,12 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                     .on_hover_text("Saves the module into the workbook (save the workbook as .xlsm to keep it)")
                     .clicked()
                 {
-                    let name = e.modules.get(e.current).map(|(n, _, _)| n.clone()).unwrap_or_else(|| "Module1".into());
+                    let name = e.modules.get(e.current).map(|module| module.name.clone()).unwrap_or_else(|| "Module1".into());
                     match app.session.run("developer.saveModule", json!({"name": name, "source": e.text})) {
                         Ok(_) => {
                             if let Some(m) = e.modules.get_mut(e.current) {
-                                m.2 = e.text.clone();
+                                m.source = e.text.clone();
+                                m.dirty = false;
                             }
                             e.dirty = false;
                             e.error = None;
@@ -555,31 +594,28 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 ui.separator();
                 ui.add(egui::TextEdit::singleline(&mut e.new_module).hint_text("Module2").desired_width(120.0));
-                let valid = !e.new_module.trim().is_empty() && !e.modules.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(e.new_module.trim()));
+                let valid = !e.new_module.trim().is_empty() && !e.modules.iter().any(|m| m.name.eq_ignore_ascii_case(e.new_module.trim()));
                 if ui.add_enabled(valid, egui::Button::new("Insert Module")).clicked() {
                     let name = e.new_module.trim().to_string();
                     let source = format!("Attribute VB_Name = \"{name}\"\r\n");
                     match app.session.run("developer.saveModule", json!({"name": name, "source": source})) {
                         Ok(_) => {
-                            e.modules.push((name, "standard".into(), source.clone()));
-                            e.current = e.modules.len() - 1;
-                            e.text = source;
-                            e.dirty = false;
+                            e.insert_module(name, source);
                             e.new_module.clear();
                         }
                         Err(err) => e.error = Some(err),
                     }
                 }
-                let standard = e.modules.get(e.current).is_some_and(|(_, k, _)| k == "standard");
+                let standard = e.modules.get(e.current).is_some_and(|m| m.kind == "standard");
                 if ui.add_enabled(standard, egui::Button::new("Remove Module")).clicked()
-                    && let Some((name, _, _)) = e.modules.get(e.current).cloned()
+                    && let Some(name) = e.modules.get(e.current).map(|m| m.name.clone())
                 {
                     match app.session.run("developer.deleteModule", json!({"name": name})) {
                         Ok(_) => {
                             e.modules.remove(e.current);
                             e.current = 0;
-                            e.text = e.modules.first().map(|(_, _, s)| s.clone()).unwrap_or_default();
-                            e.dirty = false;
+                            e.text = e.modules.first().map(|m| m.source.clone()).unwrap_or_default();
+                            e.dirty = e.modules.first().is_some_and(|m| m.dirty);
                         }
                         Err(err) => e.error = Some(err),
                     }
@@ -600,23 +636,15 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.weak("No code yet: Insert Module.");
                     }
                     let mut pick = None;
-                    for (i, (name, kind, _)) in e.modules.iter().enumerate() {
-                        let label = if kind == "standard" { name.clone() } else { format!("{name} ({kind})") };
+                    for (i, m) in e.modules.iter().enumerate() {
+                        let label = if m.kind == "standard" { m.name.clone() } else { format!("{} ({})", m.name, m.kind) };
                         if ui.selectable_label(i == e.current, label).clicked() {
                             pick = Some(i);
                         }
                     }
-                    if let Some(i) = pick
-                        && i != e.current
-                    {
-                        if let Some(m) = e.modules.get_mut(e.current)
-                            && e.dirty
-                        {
-                            // Unsaved text stays with its module until saved or closed.
-                            m.2 = e.text.clone();
-                        }
-                        e.current = i;
-                        e.text = e.modules.get(i).map(|(_, _, s)| s.clone()).unwrap_or_default();
+                    if let Some(i) = pick {
+                        // Unsaved text (and its Save state) stays with its module.
+                        e.select(i);
                     }
                 });
                 ui.separator();
@@ -668,5 +696,61 @@ fn security_window(app: &mut SheetApp, ctx: &egui::Context) {
         });
     if !open {
         app.dev.security = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        Editor {
+            modules: vec![
+                Module { name: "Module1".into(), kind: "standard".into(), source: "Sub A()\r\nEnd Sub".into(), dirty: false },
+                Module { name: "Module2".into(), kind: "standard".into(), source: "Sub B()\r\nEnd Sub".into(), dirty: false },
+            ],
+            text: "Sub A()\r\nEnd Sub".into(),
+            ..Editor::default()
+        }
+    }
+
+    #[test]
+    fn unsaved_text_and_its_save_state_stay_with_each_module() {
+        let mut e = editor();
+        e.text = "Sub A()\r\n' edited\r\nEnd Sub".into();
+        e.dirty = true;
+        e.select(1);
+        assert_eq!(e.text, "Sub B()\r\nEnd Sub");
+        assert!(!e.dirty, "the second module has no edits of its own");
+        e.text = "Sub B()\r\n' edited\r\nEnd Sub".into();
+        e.dirty = true;
+        e.select(0);
+        assert_eq!(e.text, "Sub A()\r\n' edited\r\nEnd Sub");
+        assert!(e.dirty, "returning to the first module keeps Save enabled");
+        assert_eq!(e.modules[1].source, "Sub B()\r\n' edited\r\nEnd Sub");
+    }
+
+    #[test]
+    fn inserting_a_module_keeps_the_previous_modules_edits() {
+        let mut e = editor();
+        e.text = "Sub A()\r\n' edited\r\nEnd Sub".into();
+        e.dirty = true;
+        e.insert_module("Module3".into(), "Attribute VB_Name = \"Module3\"\r\n".into());
+        assert_eq!(e.current, 2);
+        assert_eq!(e.text, "Attribute VB_Name = \"Module3\"\r\n");
+        assert!(!e.dirty);
+        assert_eq!(e.modules[0].source, "Sub A()\r\n' edited\r\nEnd Sub");
+        assert!(e.modules[0].dirty);
+        e.select(0);
+        assert_eq!(e.text, "Sub A()\r\n' edited\r\nEnd Sub");
+        assert!(e.dirty);
+    }
+
+    #[test]
+    fn a_procedure_name_is_taken_in_any_case() {
+        let list = vec![json!({"procedure": "Foo", "name": "Foo"})];
+        assert!(macro_name_taken(&list, "foo"));
+        assert!(macro_name_taken(&list, "FOO"));
+        assert!(!macro_name_taken(&list, "foobar"));
     }
 }

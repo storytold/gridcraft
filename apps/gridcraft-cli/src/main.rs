@@ -160,6 +160,12 @@ fn take_plugins(args: Vec<String>) -> Result<(Vec<String>, Vec<std::path::PathBu
     let (mut rest, mut dirs): (Vec<String>, Vec<std::path::PathBuf>) = (Vec::new(), Vec::new());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
+        // `--` ends global options: the rest belongs to the program sandbox-check runs.
+        if a == "--" {
+            rest.push(a);
+            rest.extend(it);
+            break;
+        }
         if a == "--plugin" {
             let dir = it.next().ok_or("--plugin needs a folder")?;
             dirs.push(dir.into());
@@ -776,6 +782,15 @@ mod tests {
             parse_command(r#"{"command":"home.insertSheet","params":{"name":"R"}}"#).unwrap(),
             Some(("home.insertSheet".into(), json!({"name": "R"})))
         );
+    }
+
+    #[test]
+    fn plugin_options_stop_at_the_end_of_global_options() {
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let args: Vec<String> = ["--plugin", &dir, "--", "prog", "--plugin", "not-a-folder"].iter().map(|s| s.to_string()).collect();
+        let (rest, dirs) = take_plugins(args).unwrap();
+        assert_eq!(dirs, [std::path::PathBuf::from(&dir)]);
+        assert_eq!(rest, ["--", "prog", "--plugin", "not-a-folder"], "the program's own --plugin is not consumed");
     }
 
     /// Root parsing is independent of the filesystem and never starts a server.

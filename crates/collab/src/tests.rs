@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Cell, Formula, LineInfo, Sheet, StyleId, Workbook};
+use gridcraft_model::{Cell, CellPicture, Formula, LineInfo, Sheet, StyleId, Workbook};
 
 use crate::{Axis, CollabError, Replica, StructOp, fingerprint};
 
@@ -303,6 +303,16 @@ fn converge(n: usize, seed: u64, steps: usize) {
     let mut late = Peer { rep: Replica::new(999), wb: Arc::new(Workbook::new()), inbox: vec![] };
     late.receive(&peers[0].rep.full_state());
     assert!(f0 == fingerprint(&late.wb), "seed {seed}: a newcomer differs:\n{}", line_diff(&f0, &fingerprint(&late.wb)));
+}
+
+#[test]
+fn the_fingerprint_notices_cell_pictures() {
+    let mut wb = Workbook::new();
+    let before = fingerprint(&wb);
+    Arc::make_mut(&mut wb.sheets[0])
+        .cell_pictures
+        .insert(CellRef::new(0, 0), Arc::new(CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: String::new() }));
+    assert_ne!(fingerprint(&wb), before, "a picture over a cell is a difference between peers");
 }
 
 #[test]

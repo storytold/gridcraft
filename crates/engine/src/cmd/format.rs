@@ -735,11 +735,62 @@ pub fn format_code_for(name: &str) -> &str {
 }
 
 fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
+    if let Some(formats) = p.get("formats") {
+        return number_formats(s, p, formats);
+    }
     let code = str_param(p, "code")
         .map(str::to_string)
         .or_else(|| str_param(p, "format").map(|f| format_code_for(f).to_string()))
         .ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?;
     set_fmt(s, p, &code)
+}
+
+/// Per-cell number formats (Office.js assigns a grid of codes): one edit for every cell instead of
+/// a command per cell. `range` is the grid's bounding range; `formats` has its shape.
+fn number_formats(s: &mut Session, p: &Json, formats: &Json) -> Result<Json> {
+    let sheet = target_sheet(s, p)?;
+    let r = target_ranges(s, p)?.first().copied().unwrap_or_default();
+    let rows = formats.as_array().ok_or_else(|| bad("home.numberFormat", "`formats` must be rows of format codes"))?;
+    if rows.len() != r.height() as usize {
+        return Err(bad("home.numberFormat", format!("`formats` needs {} rows, the range's height", r.height())));
+    }
+    let guarded = s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.protection.is_some());
+    if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.protection.as_ref().is_some_and(|pr| !pr.format_cells)) {
+        return Err(EngineError::Other("The cell or chart you're trying to change is on a protected sheet.".into()));
+    }
+    edit(s, |cx| {
+        const FLAG_GUARD: &str = "You can't change cell protection on a protected sheet. Unprotect it first.";
+        macro_rules! guard_flags {
+            ($old:expr, $new:expr) => {
+                if guarded && cx.wb.styles.get($old).protection != cx.wb.styles.get($new).protection {
+                    return Err(EngineError::Other(FLAG_GUARD.into()));
+                }
+            };
+        }
+        let mut cache: std::collections::HashMap<(StyleId, String), StyleId> = std::collections::HashMap::new();
+        let fit = r.height() <= 100_000;
+        for (dr, row) in rows.iter().enumerate() {
+            let codes = row.as_array().ok_or_else(|| bad("home.numberFormat", "`formats` must be rows of format codes"))?;
+            if codes.len() != r.width() as usize {
+                return Err(bad("home.numberFormat", format!("`formats` needs {} columns, the range's width", r.width())));
+            }
+            if fit {
+                cx.fit_rows.push((sheet, r.start.row + dr as u32));
+            }
+            for (dc, code) in codes.iter().enumerate() {
+                let code = code.as_str().ok_or_else(|| bad("home.numberFormat", "number formats are text"))?;
+                let cell = CellRef::new(r.start.row + dr as u32, r.start.col + dc as u32);
+                let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(cell)).unwrap_or_default();
+                let new = *cache.entry((st, code.to_string())).or_insert_with(|| cx.wb.styles.derive(st, |style| style.num_fmt = NumFmt::new(code)));
+                if new != st {
+                    guard_flags!(st, new);
+                    cx.sheet_mut(sheet)?.set_style(cell, new);
+                }
+            }
+        }
+        Ok(Json::Null)
+    })?;
+    widen_for_numbers(s, p)
 }
 
 /// How many stored cells [`widen_for_numbers`] looks at in one command.

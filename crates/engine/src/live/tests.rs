@@ -781,6 +781,36 @@ fn closing_saves_first_then_tells_the_shell() {
 }
 
 #[test]
+fn closing_saves_an_edit_that_has_not_been_polled_yet() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    assert_ne!(w.c(ada).live.modified(), Some(true), "the room starts saved");
+    // An edit that lives in the engine's outbox for now: the server's modified flag is stale.
+    w.set(ada, "A9", "just typed");
+    assert!(w.c(ada).s.collab_has_pending_update(), "the edit awaits its transport");
+    let c = w.c(ada);
+    c.live.close(&mut c.s, true);
+    w.settle();
+    assert_eq!(w.room.uploads.len(), 1, "the pending edit is sent and saved before closing");
+    assert_eq!(w.c(ada).live.phase(), Phase::Closed);
+}
+
+#[test]
+fn a_query_for_awareness_is_answered_with_ours() {
+    let mut c = LiveClient::new(config("ada", "edit", false));
+    c.link = Link::Open;
+    c.conn = 7;
+    c.awareness = Some(vec![1, 2, 3]);
+    c.on_frame(&mut Session::new(), 7, &Frame::QueryAwareness.encode());
+    assert!(
+        c.actions.iter().any(|a| matches!(a, Action::Send { frame, .. } if *frame == Frame::Awareness(vec![1, 2, 3]).encode())),
+        "{:?}",
+        c.actions
+    );
+}
+
+#[test]
 fn closing_the_workbook_closes_the_document_in_nextcloud() {
     let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
     let ada = w.add(config("ada", "edit", true));

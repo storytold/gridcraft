@@ -76,6 +76,34 @@ fn a_sync_writes_and_reads_ranges_as_one_undo_step() {
 }
 
 #[test]
+fn an_array_number_format_is_one_command_and_one_undo_step() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-000000000005", "ReadWriteDocument");
+    let mut s = session();
+    let undo = s.active().unwrap().undo.len();
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": range("Sheet1", "A1:B2"), "prop": "numberFormat",
+             "value": [["0.00", "0%"], ["General", "#,##0"]]},
+            {"op": "load", "path": range("Sheet1", "A1:B2"), "props": ["numberFormat"]},
+        ]),
+    );
+    assert_eq!(out["results"][1]["numberFormat"], json!([["0.00", "0%"], ["General", "#,##0"]]), "{out}");
+    assert_eq!(s.active().unwrap().undo.len(), undo + 1, "the whole grid is one undo step");
+    let bad = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": range("Sheet1", "A1:B2"), "prop": "numberFormat", "value": [["0.00"]]}
+        ]),
+    );
+    assert_eq!(bad["error"]["code"], "InvalidArgument");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
 fn a_failing_action_changes_nothing_and_names_itself() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-000000000002", "ReadWriteDocument");

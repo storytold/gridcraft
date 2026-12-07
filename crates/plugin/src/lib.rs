@@ -421,10 +421,19 @@ impl Manifest {
 
 // ---------------------------------------------------------------- plugins
 
+/// A running process. Its connection is locked only for a request or a shutdown, never together
+/// with the plugin's state lock: `status()` and `stop()` don't wait for the plugin's answer.
+struct Running {
+    conn: Mutex<Connection>,
+    generation: u64,
+    /// Set when the plugin is stopped; a waiting request gives up instead of timing out.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
 enum State {
     /// Not started yet, or stopped after a failure (started again on the next call).
     Idle,
-    Running(Connection),
+    Running(Arc<Running>),
     /// Failed too often; not started again until the plugin is reloaded.
     Failed(String),
 }
@@ -434,6 +443,8 @@ pub struct Plugin {
     pub manifest: Manifest,
     pub dir: PathBuf,
     state: Mutex<(State, u32)>,
+    /// Serializes process starts, so two callers can't launch two processes.
+    starting: Mutex<()>,
     /// Results of non-volatile functions by name, arguments and calling workbook: the value, and
     /// whether it holds explicit blanks.
     cache: Mutex<HashMap<String, (Value, bool)>>,
@@ -471,6 +482,7 @@ impl Plugin {
         Plugin {
             manifest,
             state: Mutex::new((State::Idle, 0)),
+            starting: Mutex::new(()),
             cache: Mutex::new(HashMap::new()),
             enabled: std::sync::atomic::AtomicBool::new(true),
             source: install::read_source(&dir),
@@ -570,57 +582,73 @@ impl Plugin {
     }
 
     fn request_inner(&self, method: &str, params: Json, timeout: Duration, host: &mut HostHandler<'_>) -> Result<Json, String> {
+        let running = self.connection()?;
+        let result = lock(&running.conn).request_with(method, params, timeout, host);
+        self.finish_request(&running, result)
+    }
+
+    /// Records a request's outcome. A fatal failure stops the process; no state lock is held while
+    /// the request itself ran.
+    fn finish_request(&self, running: &Arc<Running>, result: Result<Json, RequestError>) -> Result<Json, String> {
+        let e = match result {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        if !e.fatal {
+            return Err(e.message);
+        }
+        let was_failed = self.failed();
+        {
+            let mut guard = lock(&self.state);
+            let (state, failures) = &mut *guard;
+            // Only this process's outcome counts: a stop, unload or replacement moved the state on.
+            if matches!(state, State::Running(cur) if Arc::ptr_eq(cur, running)) {
+                *failures += 1;
+                log::warn!("plugin {}: {} (failure {failures} of {MAX_FAILURES})", self.manifest.id, e.message);
+                *state = if *failures >= MAX_FAILURES {
+                    self.mark_failed();
+                    State::Failed(format!("stopped after {failures} failures: {}", e.message))
+                } else {
+                    State::Idle
+                };
+                *lock(&self.notifier) = None;
+            }
+        }
+        shutdown_running(running);
+        if self.failed() != was_failed {
+            refresh();
+        }
+        Err(e.message)
+    }
+
+    /// The running process, starting it (and the ones it requires) when needed. Neither the state
+    /// lock nor the start lock is held across the `initialize` request.
+    fn connection(&self) -> Result<Arc<Running>, String> {
         if self.manifest.office.is_some() {
             return Err(format!("{} is an Office add-in: it runs in its task pane", self.manifest.id));
         }
-        let mut guard = lock(&self.state);
-        // Checked under the lock: turning off stores the flag, then stops the process under it.
-        if !self.enabled() {
-            return Err(format!("plugin {} is turned off", self.manifest.id));
-        }
         self.check_blocked()?;
-        let (state, failures) = &mut *guard;
-        if let State::Failed(why) = state {
-            return Err(why.clone());
+        if let Some(r) = self.current_running() {
+            return Ok(r);
         }
-        if !matches!(state, State::Running(_)) {
-            match self.start(failures) {
-                Ok(conn) => {
-                    *lock(&self.notifier) = conn.sender();
-                    *state = State::Running(conn);
-                }
-                Err(e) => {
-                    if *failures >= MAX_FAILURES {
-                        *state = State::Failed(format!("stopped after {failures} failures: {e}"));
-                        self.mark_failed();
-                    }
-                    return Err(e);
-                }
+        self.start_requirements()?;
+        let _starting = lock(&self.starting);
+        if let Some(r) = self.current_running() {
+            return Ok(r);
+        }
+        {
+            let guard = lock(&self.state);
+            // Checked under the lock: turning off stores the flag, then stops the process under it.
+            if !self.enabled() {
+                return Err(format!("plugin {} is turned off", self.manifest.id));
+            }
+            if let State::Failed(why) = &guard.0 {
+                return Err(why.clone());
             }
         }
-        let State::Running(conn) = state else { return Err("plugin not running".into()) };
-        match conn.request_with(method, params, timeout, host) {
-            Ok(v) => Ok(v),
-            Err(e) if e.fatal => {
-                // The connection is gone or out of step: stop the process and start afresh next time.
-                *failures += 1;
-                log::warn!("plugin {}: {} (failure {failures} of {MAX_FAILURES})", self.manifest.id, e.message);
-                *state =
-                    if *failures >= MAX_FAILURES { State::Failed(format!("stopped after {failures} failures: {}", e.message)) } else { State::Idle };
-                if *failures >= MAX_FAILURES {
-                    self.mark_failed();
-                }
-                *lock(&self.notifier) = None;
-                Err(e.message)
-            }
-            Err(e) => Err(e.message),
-        }
-    }
-
-    /// Starts the process and sends `initialize`. A failure counts.
-    fn start(&self, failures: &mut u32) -> Result<Connection, String> {
         let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let mut conn = Connection::start(&self.manifest, &self.dir, generation)?;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut conn = Connection::start(&self.manifest, &self.dir, generation, cancel.clone())?;
         let mut host_info =
             json!({"id": HOST_ID, "name": "GridCraft", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "features": FEATURES});
         let language = host_language();
@@ -643,52 +671,48 @@ impl Plugin {
             })).collect::<Vec<_>>(),
         });
         if let Err(e) = conn.request("initialize", init, INIT_TIMEOUT) {
-            *failures += 1;
+            let was_failed = self.failed();
+            {
+                let mut guard = lock(&self.state);
+                let (state, failures) = &mut *guard;
+                *failures += 1;
+                if *failures >= MAX_FAILURES {
+                    *state = State::Failed(format!("stopped after {failures} failures: {}", e.message));
+                    self.mark_failed();
+                }
+            }
+            if self.failed() != was_failed {
+                refresh();
+            }
             return Err(e.message);
         }
-        Ok(conn)
+        let notifier = conn.sender();
+        let running = Arc::new(Running { conn: Mutex::new(conn), generation, cancel });
+        {
+            let mut guard = lock(&self.state);
+            if !self.enabled() || matches!(guard.0, State::Failed(_)) {
+                drop(guard);
+                shutdown_running(&running);
+                return Err(format!("plugin {} was stopped while starting", self.manifest.id));
+            }
+            *lock(&self.notifier) = notifier;
+            guard.0 = State::Running(running.clone());
+        }
+        Ok(running)
+    }
+
+    /// The process, when one is running.
+    fn current_running(&self) -> Option<Arc<Running>> {
+        match &lock(&self.state).0 {
+            State::Running(r) => Some(r.clone()),
+            _ => None,
+        }
     }
 
     /// Starts the process when it isn't running (protocol 2: a transport runs while it's in a
     /// room, not only during calls).
     pub fn ensure_running(&self) -> Result<(), String> {
-        if self.manifest.office.is_some() {
-            return Err(format!("{} is an Office add-in: it runs in its task pane", self.manifest.id));
-        }
-        self.check_blocked()?;
-        self.start_requirements()?;
-        let was_failed = self.failed();
-        let r = self.ensure_running_inner();
-        if self.failed() != was_failed {
-            refresh();
-        }
-        r
-    }
-
-    fn ensure_running_inner(&self) -> Result<(), String> {
-        let mut guard = lock(&self.state);
-        if !self.enabled() {
-            return Err(format!("plugin {} is turned off", self.manifest.id));
-        }
-        let (state, failures) = &mut *guard;
-        match state {
-            State::Running(_) => Ok(()),
-            State::Failed(why) => Err(why.clone()),
-            State::Idle => match self.start(failures) {
-                Ok(conn) => {
-                    *lock(&self.notifier) = conn.sender();
-                    *state = State::Running(conn);
-                    Ok(())
-                }
-                Err(e) => {
-                    if *failures >= MAX_FAILURES {
-                        *state = State::Failed(format!("stopped after {failures} failures: {e}"));
-                        self.mark_failed();
-                    }
-                    Err(e)
-                }
-            },
-        }
+        self.connection().map(|_| ())
     }
 
     /// Sends a notification (protocol 2), without waiting for a request in progress.
@@ -718,18 +742,22 @@ impl Plugin {
     }
 
     fn count_failure_inner(&self, why: &str) {
-        let mut guard = lock(&self.state);
-        let (state, failures) = &mut *guard;
-        *failures += 1;
-        log::warn!("plugin {}: {why} (failure {failures} of {MAX_FAILURES})", self.manifest.id);
-        if *failures >= MAX_FAILURES {
-            self.mark_failed();
-            if let State::Running(conn) = std::mem::replace(state, State::Failed(format!("stopped after {failures} failures: {why}"))) {
-                conn.shutdown();
-            } else {
-                *state = State::Failed(format!("stopped after {failures} failures: {why}"));
+        let mut stopped = None;
+        {
+            let mut guard = lock(&self.state);
+            let (state, failures) = &mut *guard;
+            *failures += 1;
+            log::warn!("plugin {}: {why} (failure {failures} of {MAX_FAILURES})", self.manifest.id);
+            if *failures >= MAX_FAILURES {
+                self.mark_failed();
+                if let State::Running(r) = std::mem::replace(state, State::Failed(format!("stopped after {failures} failures: {why}"))) {
+                    stopped = Some(r);
+                }
+                *lock(&self.notifier) = None;
             }
-            *lock(&self.notifier) = None;
+        }
+        if let Some(r) = stopped {
+            shutdown_running(&r);
         }
     }
 
@@ -737,30 +765,35 @@ impl Plugin {
     /// connection a replacement replaced) is told apart by it.
     pub fn running_generation(&self) -> Option<u64> {
         match &lock(&self.state).0 {
-            State::Running(c) => Some(c.generation()),
+            State::Running(r) => Some(r.generation),
             _ => None,
         }
     }
 
     /// The process exited on its own: it's started again on next use.
     pub fn exited(&self) {
-        let mut guard = lock(&self.state);
-        if matches!(guard.0, State::Running(_)) {
-            guard.0 = State::Idle;
+        let old = {
+            let mut guard = lock(&self.state);
+            *lock(&self.notifier) = None;
+            if matches!(guard.0, State::Running(_)) { std::mem::replace(&mut guard.0, State::Idle) } else { State::Idle }
+        };
+        if let State::Running(r) = old {
+            shutdown_running(&r);
         }
-        *lock(&self.notifier) = None;
     }
 
     /// Stops the plugin and marks it failed (it flooded the app, say) until it is reloaded.
     pub fn fail(&self, why: &str) {
         let was_failed = self.failed();
-        {
+        let old = {
             let mut guard = lock(&self.state);
-            if let State::Running(conn) = std::mem::replace(&mut guard.0, State::Failed(why.to_string())) {
-                conn.shutdown();
-            }
+            let old = std::mem::replace(&mut guard.0, State::Failed(why.to_string()));
             self.mark_failed();
             *lock(&self.notifier) = None;
+            old
+        };
+        if let State::Running(r) = old {
+            shutdown_running(&r);
         }
         log::warn!("plugin {}: {why}", self.manifest.id);
         if !was_failed {
@@ -848,7 +881,6 @@ impl Plugin {
             match self.state.try_lock() {
                 Ok(g) if !matches!(g.0, State::Running(_)) => "loaded",
                 Err(std::sync::TryLockError::Poisoned(g)) if !matches!(g.get_ref().0, State::Running(_)) => "loaded",
-                // Busy in a request: running.
                 _ => "running",
             }
         }
@@ -890,11 +922,23 @@ impl Plugin {
     }
 
     fn stop(&self) {
-        let mut guard = lock(&self.state);
-        *lock(&self.notifier) = None;
-        if let State::Running(conn) = std::mem::replace(&mut guard.0, State::Idle) {
-            conn.shutdown();
+        let old = {
+            let mut guard = lock(&self.state);
+            *lock(&self.notifier) = None;
+            std::mem::replace(&mut guard.0, State::Idle)
+        };
+        if let State::Running(r) = old {
+            shutdown_running(&r);
         }
+    }
+}
+
+/// Stops a running process: an in-flight request gives up at once instead of waiting for its
+/// timeout. Never called while the state lock is held.
+fn shutdown_running(running: &Running) {
+    running.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut conn) = running.conn.try_lock() {
+        conn.shutdown();
     }
 }
 
@@ -1099,11 +1143,15 @@ pub fn refresh() -> requires::Resolution {
         if blocked {
             lock(&p.cache).clear();
             // Not while it's answering (this may run from inside one of its requests).
-            if let Ok(mut guard) = p.state.try_lock() {
-                *lock(&p.notifier) = None;
-                if let State::Running(conn) = std::mem::replace(&mut guard.0, State::Idle) {
-                    conn.shutdown();
+            let old = match p.state.try_lock() {
+                Ok(mut guard) => {
+                    *lock(&p.notifier) = None;
+                    Some(std::mem::replace(&mut guard.0, State::Idle))
                 }
+                Err(_) => None,
+            };
+            if let Some(State::Running(r)) = old {
+                shutdown_running(&r);
             }
         }
     }
@@ -1216,9 +1264,12 @@ pub fn set_enabled(id: &str, on: bool) -> Result<bool, String> {
             return Err(format!("can't turn {id} on: function {} is now provided by something else", f.name));
         }
         // A plugin that failed too often gets a fresh start.
-        *lock(&plugin.state) = (State::Idle, 0);
+        let old = std::mem::replace(&mut *lock(&plugin.state), (State::Idle, 0));
         plugin.failed.store(false, std::sync::atomic::Ordering::Relaxed);
         plugin.enabled.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let State::Running(r) = old.0 {
+            shutdown_running(&r);
+        }
     } else {
         plugin.enabled.store(false, std::sync::atomic::Ordering::Relaxed);
         plugin.stop();

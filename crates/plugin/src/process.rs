@@ -3,6 +3,8 @@
 //! or never answers costs a timeout, never a hung app. Standard error goes to the log.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use serde_json::Value as Json;
@@ -78,7 +80,7 @@ mod web {
         pub fn generation(&self) -> u64 {
             0
         }
-        pub fn start(_m: &Manifest, _dir: &Path, _generation: u64) -> Result<Connection, String> {
+        pub fn start(_m: &Manifest, _dir: &Path, _generation: u64, _cancel: Arc<AtomicBool>) -> Result<Connection, String> {
             Err("plugins need the desktop app or the CLI".into())
         }
         pub fn request(&mut self, _method: &str, _params: Json, _timeout: Duration) -> Result<Json, RequestError> {
@@ -87,7 +89,7 @@ mod web {
         pub fn request_with(&mut self, _method: &str, _params: Json, _timeout: Duration, _host: &mut HostHandler<'_>) -> Result<Json, RequestError> {
             Err(RequestError::fatal("plugins need the desktop app or the CLI"))
         }
-        pub fn shutdown(self) {}
+        pub fn shutdown(&mut self) {}
         pub fn notify(&self, _method: &str, _params: Json) -> Result<(), String> {
             Err("plugins need the desktop app or the CLI".into())
         }
@@ -102,7 +104,7 @@ mod web {
 mod native {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
     use std::time::Instant;
 
@@ -110,7 +112,7 @@ mod native {
 
     use serde_json::json;
 
-    use super::{Duration, HostError, HostHandler, Json, Manifest, Notifier, Path, RequestError};
+    use super::{Arc, AtomicBool, Duration, HostError, HostHandler, Json, Manifest, Notifier, Path, RequestError};
 
     /// Longest line read from a plugin (a large array result fits).
     const MAX_LINE: u64 = 64 << 20;
@@ -134,6 +136,9 @@ mod native {
         /// A request of the app's is waiting for its answer: the plugin's own requests go to it
         /// (protocol 1.1 `host/…`), not to the push queue.
         in_request: std::sync::Arc<AtomicBool>,
+        /// Set when the plugin is stopped: a waiting request gives up instead of running to its
+        /// timeout, so stopping never waits for the plugin's answer.
+        cancel: Arc<AtomicBool>,
     }
 
     impl Connection {
@@ -142,7 +147,7 @@ mod native {
             self.generation
         }
 
-        pub fn start(m: &Manifest, dir: &Path, generation: u64) -> Result<Connection, String> {
+        pub fn start(m: &Manifest, dir: &Path, generation: u64, cancel: Arc<AtomicBool>) -> Result<Connection, String> {
             let program =
                 if m.run.command.contains('/') || m.run.command.contains('\\') { dir.join(&m.run.command) } else { m.run.command.clone().into() };
             let mut child = Command::new(&program)
@@ -274,7 +279,7 @@ mod native {
                 let _ = child.wait();
                 return Err("can't start the plugin's I/O threads".into());
             }
-            Ok(Connection { id, generation, stderr_tail, child, to_plugin, from_plugin, next_id: 1, in_request })
+            Ok(Connection { id, generation, stderr_tail, child, to_plugin, from_plugin, next_id: 1, in_request, cancel })
         }
 
         pub fn request(&mut self, method: &str, params: Json, timeout: Duration) -> Result<Json, RequestError> {
@@ -325,13 +330,19 @@ mod native {
             let mut idle = overall;
             loop {
                 let left = overall.min(idle).saturating_duration_since(Instant::now());
-                let msg = match self.from_plugin.recv_timeout(left) {
+                // Wait in short slices, so a stop is noticed without waiting for the timeout.
+                let wait = left.min(Duration::from_millis(25));
+                let msg = match self.from_plugin.recv_timeout(wait) {
                     Ok(Ok(msg)) => msg,
                     Ok(Err(e)) => return Err(RequestError::fatal(self.with_stderr(e))),
-                    Err(RecvTimeoutError::Timeout) => {
+                    Err(RecvTimeoutError::Timeout) if self.cancel.load(Ordering::Relaxed) => {
+                        return Err(RequestError::fatal("the plugin was stopped"));
+                    }
+                    Err(RecvTimeoutError::Timeout) if wait >= left => {
                         let what = if Instant::now() >= overall { "took longer than" } else { "went silent for" };
                         return Err(RequestError::fatal(format!("{method} {what} {} ms", timeout.as_millis())));
                     }
+                    Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return Err(RequestError::fatal("the plugin exited")),
                 };
                 if let Some(call) = msg.get("method").and_then(Json::as_str) {
@@ -373,7 +384,7 @@ mod native {
         }
 
         /// Asks the plugin to exit, then makes sure it has.
-        pub fn shutdown(mut self) {
+        pub fn shutdown(&mut self) {
             let _ = self.to_plugin.try_send(b"{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}\n".to_vec());
             let deadline = Instant::now() + Duration::from_millis(500);
             while Instant::now() < deadline {

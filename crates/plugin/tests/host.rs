@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use gridcraft_core::{CellError, Value};
 use serde_json::{Value as Json, json};
@@ -73,6 +74,41 @@ fn hangs_and_crashes_cost_an_error_value_and_restart_the_process() {
     gridcraft_plugin::unload("org.gridcraft.example");
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(dir2);
+}
+
+#[test]
+fn status_and_stop_do_not_wait_for_a_running_request() {
+    let _g = serial();
+    let dir = std::env::temp_dir().join(format!("gridcraft-plugin-test-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridcraft-example-plugin")).arg("--manifest").output().unwrap();
+    let mut manifest: Json = serde_json::from_slice(&out.stdout).unwrap();
+    for f in manifest["functions"].as_array_mut().unwrap() {
+        if f["name"] == "EXAMPLE.SLEEP" {
+            f["timeoutMs"] = json!(5_000);
+        }
+    }
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    let p = gridcraft_plugin::load(&dir).unwrap();
+    let sleep = gridcraft_calc::external::get("EXAMPLE.SLEEP").unwrap();
+    let call = std::thread::spawn(move || sleep.call(&[Value::number(5_000.0)]));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while p.status() != "running" && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(p.status(), "running");
+    // The request is in flight for five seconds; neither call may wait for it.
+    let t = Instant::now();
+    assert_eq!(p.status(), "running");
+    assert!(t.elapsed() < Duration::from_millis(200), "status waited for the plugin's answer");
+    let t = Instant::now();
+    gridcraft_plugin::set_enabled("org.gridcraft.example", false).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(1), "stop waited for the plugin's answer");
+    assert_eq!(p.status(), "off");
+    assert_eq!(call.join().unwrap(), Value::Error(CellError::Value), "the stopped request fails instead of hanging");
+    assert!(gridcraft_plugin::unload("org.gridcraft.example"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

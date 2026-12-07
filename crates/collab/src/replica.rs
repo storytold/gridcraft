@@ -1985,7 +1985,12 @@ pub fn fingerprint(wb: &Workbook) -> String {
             };
         }
         sheet_fields!(s);
-        out.push_str(&format!("  comments {:?}\n  links {:?}\n", a1_pairs(&sh.comments), a1_pairs(&sh.hyperlinks)));
+        out.push_str(&format!(
+            "  comments {:?}\n  links {:?}\n  pictures {:?}\n",
+            a1_pairs(&sh.comments),
+            a1_pairs(&sh.hyperlinks),
+            a1_pairs(&sh.cell_pictures)
+        ));
     }
     out
 }

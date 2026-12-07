@@ -100,8 +100,9 @@ fn https_origin(url: &str) -> Option<String> {
     if authority.is_empty() || authority.contains(char::is_whitespace) {
         return None;
     }
-    // `https://host:443` and `https://host` are the same origin.
-    let authority = authority.strip_suffix(":443").unwrap_or(authority);
+    // `https://host:443` and `https://host` are the same origin, and hosts are case-insensitive
+    // while the manifest may write `Addin.Example` where web-view navigations give `addin.example`.
+    let authority = authority.strip_suffix(":443").unwrap_or(authority).to_ascii_lowercase();
     Some(format!("https://{authority}"))
 }
 
@@ -161,9 +162,13 @@ impl Host {
                     .with_url(view.url.clone())
                     .with_bounds(bounds)
                     .with_visible(view.visible)
-                    // Links that open a new window go to the browser, never a second web view.
+                    // Links that open a new window go to the browser, never a second web view —
+                    // and only https, like a cross-origin navigation, so a script can't hand the
+                    // system a `file:` or custom-app URL.
                     .with_new_window_req_handler(|url, _features| {
-                        crate::open_with_system(&url);
+                        if url.starts_with("https://") {
+                            crate::open_with_system(&url);
+                        }
                         wry::NewWindowResponse::Deny
                     })
                     // The pane stays on the add-in's own origin. A cross-origin navigation is
@@ -366,6 +371,9 @@ mod tests {
     #[test]
     fn only_https_urls_have_a_pane_origin() {
         assert_eq!(super::https_origin("https://a.example:8443/x"), Some("https://a.example:8443".into()));
+        // Host case is not part of an origin: the manifest's spelling matches the web view's.
+        assert_eq!(super::https_origin("https://Addin.Example/TaskPane.html"), Some("https://addin.example".into()));
+        assert!(super::allowed_navigation("https://addin.example", "https://ADDIN.example/next"));
         assert_eq!(super::https_origin("http://a.example/x"), None);
         assert_eq!(super::https_origin("https:///x"), None);
         assert_eq!(super::https_origin("about:blank"), None);

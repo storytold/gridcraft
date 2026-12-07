@@ -775,14 +775,10 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
                     run(s, "home.numberFormat", json!({"range": address(s, *i, *r), "format": code}))?;
                 }
                 Json::Array(_) => {
-                    let rows = grid(*r, value)?;
-                    for (dr, row) in rows.as_array().into_iter().flatten().enumerate() {
-                        for (dc, code) in row.as_array().into_iter().flatten().enumerate() {
-                            let code = code.as_str().ok_or_else(|| invalid("number formats are text"))?;
-                            let cell = shifted(*r, dr as i64, dc as i64, 1, 1)?;
-                            run(s, "home.numberFormat", json!({"range": address(s, *i, cell), "format": code}))?;
-                        }
-                    }
+                    // One command for the whole grid: a per-cell command on a large range would
+                    // issue up to a million commands (and undo entries) on one sync.
+                    let codes = grid(*r, value)?;
+                    run(s, "home.numberFormat", json!({"range": address(s, *i, *r), "formats": codes}))?;
                 }
                 _ => return Err(invalid("numberFormat is text, or rows of text")),
             }

@@ -450,6 +450,8 @@ pub struct LiveClient {
     /// An upload is in flight.
     uploading: bool,
     peers: Vec<Json>,
+    /// The last awareness update sent to the room, to answer a newcomer's QueryAwareness.
+    awareness: Option<Vec<u8>>,
     /// Closing tells the shell (the person closed, not the shell).
     close_tells_shell: bool,
     close_deadline: Option<u64>,
@@ -491,6 +493,7 @@ impl LiveClient {
             save_asked: false,
             uploading: false,
             peers: Vec::new(),
+            awareness: None,
             close_tells_shell: false,
             close_deadline: None,
             dropped: 0,
@@ -793,7 +796,13 @@ impl LiveClient {
             Frame::Update(u) => self.incoming.push(rpc("collab/update", json!({"room": room, "update": b64(&u)}))),
             Frame::Awareness(a) => self.incoming.push(rpc("collab/awareness", json!({"room": room, "update": b64(&a)}))),
             Frame::Denied(why) => self.notice("error", format!("craft-live refused: {why}")),
-            Frame::QueryAwareness => {}
+            Frame::QueryAwareness => {
+                // A new peer collects everyone's awareness; answer with ours instead of leaving
+                // our presence, cursor and selection invisible until the next renewal.
+                if let Some(a) = self.awareness.clone() {
+                    self.send(&Frame::Awareness(a));
+                }
+            }
             Frame::Control(v) => self.on_control(s, &v),
         }
     }
@@ -1055,7 +1064,7 @@ impl LiveClient {
         self.close_tells_shell |= tell_shell;
         match self.phase {
             Phase::Closing => {}
-            Phase::Live if self.modified == Some(true) && !self.cfg.view_only && self.link == Link::Open => {
+            Phase::Live if (self.modified == Some(true) || s.collab_has_pending_update()) && !self.cfg.view_only && self.link == Link::Open => {
                 self.phase = Phase::Closing;
                 self.close_deadline = Some(self.now.saturating_add(CLOSE_SAVE_MS));
                 self.control(json!({"type": "saveNow"}));
@@ -1110,7 +1119,11 @@ impl LiveClient {
                 "collab/sync1" => bytes("stateVector").map(Frame::Sync1),
                 "collab/sync2" => bytes("update").map(Frame::Sync2),
                 "collab/update" => bytes("update").map(Frame::Update),
-                "collab/awareness" => bytes("update").map(Frame::Awareness),
+                "collab/awareness" => bytes("update").map(|u| {
+                    // Keep it: a peer that joins later asks for everyone's awareness.
+                    self.awareness = Some(u.clone());
+                    Frame::Awareness(u)
+                }),
                 _ => None,
             };
             if let Some(f) = frame {
