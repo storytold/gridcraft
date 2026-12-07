@@ -184,7 +184,7 @@ fn a_default_chart_writes_no_media_or_chart_rels() {
 }
 
 #[test]
-fn two_charts_sharing_bytes_write_distinct_media_parts() {
+fn two_charts_sharing_bytes_write_one_media_part() {
     let fill = picture();
     let mut first = chart();
     first.format.chart_area = ChartSurface { picture: Some(fill.clone()), ..Default::default() };
@@ -194,10 +194,10 @@ fn two_charts_sharing_bytes_write_distinct_media_parts() {
 
     let bytes = write_xlsx(&workbook(vec![first, second])).unwrap();
     let media: Vec<String> = names(&bytes).into_iter().filter(|n| n.starts_with("xl/media/")).collect();
-    assert_eq!(media.len(), 2, "{media:?}");
+    assert_eq!(media.len(), 1, "{media:?}");
     let first_rels = text(&bytes, "xl/charts/_rels/chart1.xml.rels");
     let second_rels = text(&bytes, "xl/charts/_rels/chart2.xml.rels");
-    assert_ne!(first_rels, second_rels);
+    assert_eq!(first_rels, second_rels, "both charts point at the same media part");
     assert!(media.iter().any(|name| first_rels.contains(name.rsplit('/').next().unwrap())));
     assert!(media.iter().any(|name| second_rels.contains(name.rsplit('/').next().unwrap())));
 
@@ -266,7 +266,7 @@ fn charts_pointing_at_one_media_part_share_the_payload() {
             .expect("an image relationship")
     };
     let (target1, target2) = (image_target(1), image_target(2));
-    assert_ne!(target1, target2, "the writer gives each chart its own part");
+    assert_eq!(target1, target2, "the writer shares one media part for identical bytes");
 
     // Point the second chart at the first chart's media part, as a foreign workbook can.
     let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
