@@ -320,7 +320,14 @@ fn sample() -> Workbook {
         excluded: false,
         first_page_number: Some(7),
     };
-    s.sparklines.push(Sparkline { cell: at("J2"), source: "B2:B3".into(), kind: SparklineKind::WinLoss, color: Color::Rgb(0x112233), markers: true });
+    s.sparklines.push(Sparkline {
+        cell: at("J2"),
+        source: "B2:B3".into(),
+        kind: SparklineKind::WinLoss,
+        color: Color::Rgb(0x112233),
+        markers: true,
+        group: None,
+    });
     s.tables.push(Table {
         id: 1,
         name: "Sales Table".into(),
@@ -1156,7 +1163,14 @@ fn cross_sheet_rules_are_written_in_the_x14_extension() {
     for (i, (rule, stop_if_true)) in rules.into_iter().enumerate() {
         s.cond_formats.push(CondFormat { ranges: vec![rr("E1:E20")], rule, priority: i as u32 + 1, stop_if_true });
     }
-    s.sparklines.push(Sparkline { cell: at("J2"), source: "B2:B3".into(), kind: SparklineKind::Line, color: Color::Auto, markers: false });
+    s.sparklines.push(Sparkline {
+        cell: at("J2"),
+        source: "B2:B3".into(),
+        kind: SparklineKind::Line,
+        color: Color::Auto,
+        markers: false,
+        group: None,
+    });
     let bytes = write_xlsx(&wb).unwrap();
     let (xml, _) = sheet1_xml(&bytes);
     let (main, ext) = xml.split_once("<extLst>").unwrap();
@@ -1920,7 +1934,14 @@ fn solid_data_bar_survives_with_sparklines_and_gradient_neighbours() {
     for (i, (gradient, range, max)) in rules.into_iter().enumerate() {
         s.cond_formats.push(CondFormat { ranges: vec![rr(range)], rule: bar(gradient, max), priority: i as u32 + 1, stop_if_true: false });
     }
-    s.sparklines.push(Sparkline { cell: at("F1"), source: "A1:C1".into(), kind: SparklineKind::Line, color: Color::Rgb(0x376092), markers: false });
+    s.sparklines.push(Sparkline {
+        cell: at("F1"),
+        source: "A1:C1".into(),
+        kind: SparklineKind::Line,
+        color: Color::Rgb(0x376092),
+        markers: false,
+        group: None,
+    });
     let bytes = write_xlsx(&wb).unwrap();
     // x14 cfvo values are `xm:f` children; a `val` attribute there is not valid x14.
     let (xml, _) = sheet1_xml(&bytes);

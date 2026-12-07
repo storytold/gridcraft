@@ -55,6 +55,59 @@ fn ext_lst(xml: &str) -> &str {
 }
 
 #[test]
+fn sparkline_group_members_and_display_settings_survive_xlsx_save() {
+    // Handwritten x14 extension using MS-XLSX CT_SparklineGroup.
+    let grouped = r#"minAxisType="group" maxAxisType="group" displayEmptyCellsAs="gap" markers="1""#;
+    let zero = r#"type="column" displayEmptyCellsAs="zero" displayHidden="0""#;
+    let hidden = r#"minAxisType="custom" manualMin="-2.5" maxAxisType="custom" manualMax="12" displayHidden="1""#;
+    let default = r#"displayEmptyCellsAs="gap""#;
+    let groups = [(grouped, &[2, 3][..]), (grouped, &[4][..]), (zero, &[5][..]), (hidden, &[6][..]), (default, &[7][..])];
+    let mut nodes = String::new();
+    use std::fmt::Write as _;
+    for (attrs, rows) in groups {
+        write!(nodes, r#"<x14:sparklineGroup {attrs}><x14:colorSeries rgb="FF376092"/><x14:sparklines>"#).unwrap();
+        for row in rows {
+            write!(nodes, "<x14:sparkline><xm:f>Data!A{row}:D{row}</xm:f><xm:sqref>E{row}</xm:sqref></x14:sparkline>").unwrap();
+        }
+        nodes.push_str("</x14:sparklines></x14:sparklineGroup>");
+    }
+    let body = format!(
+        r#"<cols><col min="2" max="2" hidden="1"/></cols><sheetData><row r="2"><c r="A2"><f>1+2</f><v>3</v></c></row></sheetData>
+           <extLst><ext uri="{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}" xmlns:x14="{NS_X14}"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">{nodes}</x14:sparklineGroups></ext></extLst>"#
+    );
+    let (wb, _) = read_xlsx(&super::minimal(&body, &[], "", "")).unwrap();
+    let saved = write_xlsx(&wb).unwrap();
+    let xml = part(&saved, "xl/worksheets/sheet1.xml");
+    let root = crate::xml::parse(xml.as_bytes()).unwrap();
+    let saved_groups: Vec<_> = root.path(&["extLst", "ext", "sparklineGroups"]).unwrap().kids("sparklineGroup").collect();
+    assert_eq!(saved_groups.len(), groups.len(), "{xml}");
+    let sorted_attrs = |node: &crate::xml::El| {
+        let mut attrs = node.attrs.clone();
+        attrs.sort_unstable();
+        attrs
+    };
+    for (i, (expected, rows)) in groups.into_iter().enumerate() {
+        let group = saved_groups[i];
+        let parsed = crate::xml::parse(format!("<sparklineGroup {expected}/>").as_bytes()).unwrap();
+        assert_eq!(sorted_attrs(group), sorted_attrs(&parsed));
+        assert_eq!(group.child("colorSeries").unwrap().attr("rgb"), Some("FF376092"));
+        let points: Vec<_> = group.child("sparklines").unwrap().kids("sparkline").collect();
+        assert_eq!(points.len(), rows.len());
+        for (point, row) in points.into_iter().zip(rows) {
+            assert_eq!(point.child("sqref").unwrap().text, format!("E{row}"));
+            assert_eq!(point.child("f").unwrap().text, format!("Data!A{row}:D{row}"));
+        }
+    }
+    let (back, _) = read_xlsx(&saved).unwrap();
+    let sheet = back.sheet(0).unwrap();
+    assert_eq!(sheet.sparklines, wb.sheet(0).unwrap().sparklines);
+    assert!(sheet.is_col_hidden(1));
+    let cell = gridcraft_core::CellRef::new(1, 0);
+    assert_eq!(sheet.cell(cell).unwrap().formula.as_ref().unwrap().text, "1+2");
+    assert_eq!(sheet.value(cell), gridcraft_core::Value::number(3.0));
+}
+
+#[test]
 fn self_contained_extensions_survive_saves_in_source_order() {
     let (wb, report) = read_xlsx(&package()).unwrap();
     let w = report.warnings.iter().find(|w| w.starts_with("the workbook:")).unwrap_or_else(|| panic!("{:?}", report.warnings));
