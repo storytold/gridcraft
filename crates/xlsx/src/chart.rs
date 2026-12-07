@@ -2228,7 +2228,7 @@ impl PictureSink for ChartMedia<'_> {
             return Some(rid.clone());
         }
         self.out.default_type(ext, crate::drawing::image_content_type(ext));
-        let file = self.out.unique_image_part(ext, &picture.data);
+        let file = self.out.image_part(ext, &picture.data);
         let rid = self.rels.add("image", &format!("../media/{file}"));
         self.written.insert(key, rid.clone());
         Some(rid)

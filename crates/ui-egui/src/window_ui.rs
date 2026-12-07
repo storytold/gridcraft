@@ -102,6 +102,12 @@ impl SheetApp {
     /// in (a window never seen before starts fresh). A closed window's state is dropped.
     pub fn follow_active_window(&mut self) {
         let active = self.session.active_window();
+        // The chart-element selection and its bounds are keyed by workbook and window: publish
+        // this frame's scope before anything reads or writes them.
+        let scope = (self.session.active().map(|d| d.uid).unwrap_or(0), active.unwrap_or(0));
+        if let Some(ctx) = self.chart_context.clone() {
+            crate::chartview::set_element_scope(&ctx, scope);
+        }
         // A window hidden while parked (from another window's View › Hide) isn't drawn either:
         // its waiting key tip request goes, as it does for a window hidden as it is left.
         let session = &self.session;

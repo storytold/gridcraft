@@ -192,9 +192,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some(fallback)))
             };
             format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
-            format.horizontal_gridline = role_axis(true)
-                .and_then(|axis| axis.child("majorGridlines"))
-                .map(|grid| {
+            // The same stroke read as the value axis, applied to the category axis: the writer
+            // emits `vertical_gridline` into the category majorGridlines.
+            let grid_stroke = |axis: Option<&El>| -> Option<gridcraft_model::ChartStroke> {
+                axis.and_then(|axis| axis.child("majorGridlines")).map(|grid| {
                     let sp = grid.child("spPr");
                     let mut surface = crate::chart::read_surface(sp);
                     if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
@@ -206,10 +207,11 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     if surface.border_width == Some(0.75) {
                         surface.border_width = None;
                     }
-                    surface
+                    gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width }
                 })
-                .map(|surface| gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width })
-                .unwrap_or_else(|| format.horizontal_gridline.clone());
+            };
+            format.vertical_gridline = grid_stroke(role_axis(false)).unwrap_or_else(|| format.vertical_gridline.clone());
+            format.horizontal_gridline = grid_stroke(role_axis(true)).unwrap_or_else(|| format.horizontal_gridline.clone());
             let native_series: Vec<&El> = plot
                 .path(&["plotAreaRegion"])
                 .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
@@ -294,22 +296,28 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             options.separator = Some(separator.text.clone());
         }
         crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
-        // Native text properties belong to the chart-wide role, exactly as in the classic part:
-        // copying them into the options would mask role edits (Home ▸ Font) after a reopen.
+        // The native txPr is the effective style (role merged with its options override). Only
+        // import it when the stored pair does not already reproduce it, so clearing an override
+        // later does not stick a stale override into the role.
         let native_text = crate::chart::text_props_from_part(dl);
-        crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
+        let mut effective = format.text.get("data_labels").cloned().unwrap_or_default();
+        crate::chart::merge_text_props(&mut effective, &options.text);
+        if native_text != effective {
+            crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
+        }
         if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
             options.text.effects = Default::default();
         }
         format.data_label_options = (!options.is_default()).then_some(options);
     }
     crate::chart::sanitize_chart_format(&mut format);
-    // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
-    // emitted; the parsed chart's default would otherwise turn them on after every save.
+    // Pick the value axis the same way `role_axis(true)` does, so a category axis with id 1
+    // cannot win the visibility read while the stroke reader reads the value axis.
     let gridlines = match root.and_then(|r| r.path(&["chart", "plotArea"])) {
         Some(plot) => plot
             .kids("axis")
-            .find(|axis| axis.child("valScaling").is_some() || axis.attr("id") == Some("1"))
+            .find(|axis| axis.child("valScaling").is_some())
+            .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some("1")))
             .is_some_and(|axis| axis.child("majorGridlines").is_some()),
         None => dc.gridlines,
     };
@@ -672,29 +680,33 @@ fn data_labels_xml(ch: &Chart) -> String {
         let _ = write!(s, " pos=\"{position}\"");
     }
     s.push('>');
-    match options {
-        Some(options) => {
-            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
-                let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
-            }
-            s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
-            let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
-            crate::chart::merge_text_props(&mut merged, &options.text);
-            if crate::chart::text_has_props(&merged) {
-                s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
-            }
-            let _ = write!(
-                s,
-                "<cx:visibility seriesName=\"{}\" categoryName=\"{}\" value=\"{}\"/>",
-                u8::from(options.show_series_name),
-                u8::from(options.show_category_name),
-                u8::from(options.show_value)
-            );
-            if let Some(separator) = &options.separator {
-                let _ = write!(s, "<cx:separator>{}</cx:separator>", esc(separator));
-            }
+    if let Some(options) = options {
+        if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+            let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
         }
-        None => s.push_str("<cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/>"),
+        s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
+    }
+    // Role-only text properties are written whether or not options exist.
+    let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+    if let Some(options) = options {
+        crate::chart::merge_text_props(&mut merged, &options.text);
+    }
+    if crate::chart::text_has_props(&merged) {
+        s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
+    }
+    if let Some(options) = options {
+        let _ = write!(
+            s,
+            "<cx:visibility seriesName=\"{}\" categoryName=\"{}\" value=\"{}\"/>",
+            u8::from(options.show_series_name),
+            u8::from(options.show_category_name),
+            u8::from(options.show_value)
+        );
+        if let Some(separator) = &options.separator {
+            let _ = write!(s, "<cx:separator>{}</cx:separator>", esc(separator));
+        }
+    } else {
+        s.push_str("<cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/>");
     }
     s.push_str("</cx:dataLabels>");
     s

@@ -86,7 +86,7 @@ pub(crate) fn set_fill(format: &mut ChartFormat, element: ChartElement, color: [
     match element {
         ChartElement::ChartArea => format.chart_area.fill = Some(color),
         ChartElement::PlotArea => format.plot_area.fill = Some(color),
-        ChartElement::Series(i) => format.series.entry(i).or_default().fill_color = Some(color),
+        ChartElement::Series(i) if i < 256 => format.series.entry(i).or_default().fill_color = Some(color),
         _ => return false,
     }
     true
@@ -103,7 +103,7 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
             format.plot_area.border = Some(color);
             format.plot_area.border_width.get_or_insert(1.0);
         }
-        ChartElement::Series(i) => {
+        ChartElement::Series(i) if i < 256 => {
             let series = format.series.entry(i).or_default();
             series.line_color = Some(color);
             series.line_width.get_or_insert(2.25);
@@ -139,7 +139,7 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement) -> boo
             format.plot_area.border = None;
             format.plot_area.border_width = Some(0.0);
         }
-        ChartElement::Series(i) => {
+        ChartElement::Series(i) if i < 256 => {
             let series = format.series.entry(i).or_default();
             series.no_line = true;
             series.line_color = None;

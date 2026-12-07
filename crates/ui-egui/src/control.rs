@@ -110,8 +110,14 @@ fn run(app: &mut SheetApp, id: &str, params: Json) -> Result<Json, String> {
 /// window afterwards unless the command itself switched windows.
 fn run_in(app: &mut SheetApp, target: gridcraft_engine::Target, id: &str, params: Json) -> Result<Json, String> {
     let guard = app.session.enter_target(target).map_err(|e| e.to_string())?;
+    // The command runs against the target window: bring its UI state (selection, chart element,
+    // pane) in front first, or per-window commands such as `ui.selectionPane` and the Home font
+    // routing read the window the request came from instead of the target.
+    app.follow_active_window();
     let r = run(app, id, params);
     app.session.leave_target(guard);
+    // ...and the original window's state comes back with the target.
+    app.follow_active_window();
     r
 }
 

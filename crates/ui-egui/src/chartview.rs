@@ -69,17 +69,53 @@ impl ChartElement {
     }
 }
 
+/// The (workbook, window) pair the chart-element selection and its bounds are scoped to: two
+/// windows on one sheet, or two workbooks that both contain chart `1`, keep their own choices.
+/// Published by `SheetApp::follow_active_window`; `(0, 0)` outside the app (tests).
+fn element_scope(ctx: &egui::Context) -> (u64, u64) {
+    ctx.data_mut(|d| d.get_temp(egui::Id::unique("chart_element_scope"))).unwrap_or_default()
+}
+
+/// Publishes the workbook/window scope the element storage is keyed under this frame.
+pub(crate) fn set_element_scope(ctx: &egui::Context, scope: (u64, u64)) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("chart_element_scope"), scope));
+}
+
+/// The element-selection key for `id` in the current workbook and window.
+pub(crate) fn element_id(ctx: &egui::Context, id: u32) -> egui::Id {
+    let (wb, window) = element_scope(ctx);
+    egui::Id::unique(("chart_element", wb, window, id))
+}
+
+/// The cached-bounds key, scoped with the element selection it belongs to.
+pub(crate) fn bounds_id(ctx: &egui::Context, id: u32) -> egui::Id {
+    let (wb, window) = element_scope(ctx);
+    egui::Id::unique(("chart_element_bounds", wb, window, id))
+}
+
+/// Drops an element selection and its bounds: a chart inserted over a deleted one may reuse
+/// the id, and must not inherit the previous chart's selection.
+pub(crate) fn clear_element(ctx: &egui::Context, id: u32) {
+    let (element, bounds) = (element_id(ctx, id), bounds_id(ctx, id));
+    ctx.data_mut(|d| {
+        d.remove::<ChartElement>(element);
+        d.remove::<(ChartElement, Rect)>(bounds);
+    });
+}
+
 /// Reads transient chart-element selection without changing the worksheet's data selection.
 pub(crate) fn selected_element(ctx: &egui::Context, id: u32) -> ChartElement {
-    ctx.data_mut(|d| d.get_temp(egui::Id::unique(("chart_element", id)))).unwrap_or_default()
+    let key = element_id(ctx, id);
+    ctx.data_mut(|d| d.get_temp(key)).unwrap_or_default()
 }
 
 /// Changes the selected group and invalidates geometry cached for the previous group.
 pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement) {
+    let (key, bounds_key) = (element_id(ctx, id), bounds_id(ctx, id));
     if selected_element(ctx, id) != element {
-        ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", id))));
+        ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(bounds_key));
     }
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element", id)), element));
+    ctx.data_mut(|d| d.insert_temp(key, element));
 }
 
 /// The colours series `i` is drawn with: its palette colour plus any explicit formatting overrides.
@@ -251,7 +287,8 @@ fn refresh_element_bounds(
     previous: Rect,
 ) -> Rect {
     let bounds = element_bounds(painter, chart, data, drawing, element, previous);
-    painter.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
+    let key = bounds_id(painter.ctx(), chart.id);
+    painter.ctx().data_mut(|d| d.insert_temp(key, (element, bounds)));
     bounds
 }
 
@@ -264,7 +301,7 @@ fn selected_element_bounds(
     drawing: &Drawing,
 ) -> Option<(ChartElement, Rect)> {
     let element = selected_element(painter.ctx(), chart.id);
-    let id = egui::Id::unique(("chart_element_bounds", chart.id));
+    let id = bounds_id(painter.ctx(), chart.id);
     let cached = painter
         .ctx()
         .data_mut(|d| d.get_temp::<(ChartElement, Rect)>(id))
@@ -334,10 +371,11 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             _ => Rect::NOTHING,
         };
+        let bounds_key = bounds_id(ui.ctx(), chart.id);
         let remember = |element| {
             let bounds = element_bounds(ui.painter(), chart, &data, &drawing, element, bounds);
             select_element(ui.ctx(), chart.id, element);
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
+            ui.ctx().data_mut(|d| d.insert_temp(bounds_key, (element, bounds)));
             element
         };
         // Whether the point landed on this primitive: the arms below test that before yielding a
@@ -409,25 +447,30 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             Prim::Line { pts, color, .. } if near(pts) => {
                 hit = true;
-                if *color == [0xD9, 0xD9, 0xD9, 0xFF]
-                    || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color))
-                {
-                    return remember(ChartElement::Gridlines);
-                }
-                if *color == [0xBF, 0xBF, 0xBF, 0xFF]
-                    || [
-                        chart.format.x_axis.line.color,
-                        chart.format.y_axis.line.color,
-                        chart.format.x_axis.tick_line.color,
-                        chart.format.y_axis.tick_line.color,
-                    ]
-                    .contains(&Some(*color))
-                {
-                    return remember(if pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs()) {
-                        ChartElement::XAxis
-                    } else {
-                        ChartElement::YAxis
-                    });
+                // Ownership wins first: a series' own line selects the series even when it
+                // shares a colour with the gridlines or an axis. The colour match below serves
+                // only lines no series owns (gridlines, axes, unbracketed decorations).
+                if drawing.owner(index).is_none() {
+                    if *color == [0xD9, 0xD9, 0xD9, 0xFF]
+                        || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color))
+                    {
+                        return remember(ChartElement::Gridlines);
+                    }
+                    if *color == [0xBF, 0xBF, 0xBF, 0xFF]
+                        || [
+                            chart.format.x_axis.line.color,
+                            chart.format.y_axis.line.color,
+                            chart.format.x_axis.tick_line.color,
+                            chart.format.y_axis.tick_line.color,
+                        ]
+                        .contains(&Some(*color))
+                    {
+                        return remember(if pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs()) {
+                            ChartElement::XAxis
+                        } else {
+                            ChartElement::YAxis
+                        });
+                    }
                 }
                 Some(*color)
             }
@@ -862,16 +905,24 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     VAlign::Bottom => 1.0,
                 };
                 let anchor = pt(*x, *y);
-                if *rotation == 0.0 {
-                    p.galley(pos2(anchor.x - sz.x * ax, anchor.y - sz.y * ay), galley, rgba(*color));
+                // Rotate about the anchor: offset the galley origin by the rotated alignment.
+                let top_left = if *rotation == 0.0 {
+                    pos2(anchor.x - sz.x * ax, anchor.y - sz.y * ay)
                 } else {
-                    // Rotate about the anchor: offset the galley origin by the rotated alignment.
                     let (s, c) = rotation.sin_cos();
                     let off = vec2(-sz.x * ax, -sz.y * ay);
-                    let rot = vec2(off.x * c - off.y * s, off.x * s + off.y * c);
-                    let mut shape = egui::epaint::TextShape::new(anchor + rot, galley, rgba(*color));
-                    shape.angle = *rotation;
-                    p.add(shape);
+                    anchor + vec2(off.x * c - off.y * s, off.x * s + off.y * c)
+                };
+                // Inner shadow, soft edge, reflection and blur are painted from the glyph mask.
+                // The module returns false (drawing nothing) when none of them apply.
+                if !crate::chart_text_fx::paint(p, &galley, top_left, top_left, *rotation, rgba(*color), format, z) {
+                    if *rotation == 0.0 {
+                        p.galley(top_left, galley, rgba(*color));
+                    } else {
+                        let mut shape = egui::epaint::TextShape::new(top_left, galley, rgba(*color));
+                        shape.angle = *rotation;
+                        p.add(shape);
+                    }
                 }
             }
         }
@@ -970,6 +1021,14 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             } else {
                 p.add(PathShape::line(pts, stroke));
             }
+        }
+        // An imported line with an arrow end is `kind: Arrow` with the Line preset: the preset
+        // draws the shaft, so the head must still be drawn on its far end.
+        if sp.kind == ShapeKind::Arrow {
+            let d = (r.right_bottom() - r.left_top()).normalized();
+            let n = vec2(-d.y, d.x);
+            let tip = r.right_bottom();
+            p.add(PathShape::convex_polygon(vec![tip, tip - d * 10.0 + n * 5.0, tip - d * 10.0 - n * 5.0], line, Stroke::NONE));
         }
         return true;
     }
@@ -1674,7 +1733,8 @@ mod selection_tests {
             let before = element_bounds(ui.painter(), &chart, &data, &render(&chart), ChartElement::Legend, Rect::NOTHING);
             assert!(before.is_finite());
             select_element(&ctx, chart.id, ChartElement::Legend);
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (ChartElement::Legend, before)));
+            let key = bounds_id(&ctx, chart.id);
+            ctx.data_mut(|d| d.insert_temp(key, (ChartElement::Legend, before)));
             chart.format.legend_overlay = true;
             chart.format.legend_position = Some([0.2, 0.25]);
             let prims = render(&chart);
@@ -1682,7 +1742,7 @@ mod selection_tests {
             assert!(after.is_finite());
             assert!((after.center() - before.center()).length() > 20.0);
             assert_eq!(selected_element(&ctx, chart.id), ChartElement::Legend);
-            assert_eq!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).unwrap().1, after);
+            assert_eq!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(key)).unwrap().1, after);
         });
         output.textures_delta.clear();
     }
@@ -1709,14 +1769,12 @@ mod selection_tests {
                 &EguiMeasure { painter: ui.painter(), z: 1.0 },
             );
             select_element(&ctx, chart.id, ChartElement::Legend);
-            assert!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).is_none());
+            let key = bounds_id(&ctx, chart.id);
+            assert!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(key)).is_none());
             let (selected, bounds) = selected_element_bounds(ui.painter(), chart, &data, &drawing).unwrap();
             assert_eq!(selected, ChartElement::Legend);
             assert!(bounds.is_finite());
-            assert_eq!(
-                ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).unwrap(),
-                (selected, bounds)
-            );
+            assert_eq!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(key)).unwrap(), (selected, bounds));
         });
         output.textures_delta.clear();
     }

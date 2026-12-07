@@ -1737,7 +1737,7 @@ fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
         }
         if let Some(glow) = effects.glow.as_mut() {
             changed |= chart_effect_color(ui, "Glow Color", &mut glow.color);
-            changed |= chart_effect_percent(ui, "Glow Transparency (%)", &mut glow.alpha);
+            changed |= chart_effect_transparency(ui, "Glow Transparency (%)", &mut glow.alpha);
             changed |= chart_number_f32(ui, "Glow Size (0–150 pt)", &mut glow.radius);
         }
     });
@@ -1782,8 +1782,8 @@ fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
             }
         });
         if let Some(reflection) = effects.reflection.as_mut() {
-            changed |= chart_effect_percent(ui, "Reflection Start Transparency (%)", &mut reflection.start_alpha);
-            changed |= chart_effect_percent(ui, "Reflection End Transparency (%)", &mut reflection.end_alpha);
+            changed |= chart_effect_transparency(ui, "Reflection Start Transparency (%)", &mut reflection.start_alpha);
+            changed |= chart_effect_transparency(ui, "Reflection End Transparency (%)", &mut reflection.end_alpha);
             changed |= chart_number_f32(ui, "Reflection Size (%)", &mut reflection.size_y);
             changed |= chart_number_f32(ui, "Reflection Horizontal Size (%)", &mut reflection.size_x);
             changed |= chart_number_f32(ui, "Reflection Distance (pt)", &mut reflection.distance);
@@ -2063,7 +2063,7 @@ fn chart_shadow_controls(ui: &mut Ui, label: &str, inner: bool, value: &mut Opti
             let color = format!("{label} Color");
             changed |= chart_effect_color(ui, &color, &mut shadow.color);
             let transparency = format!("{label} Transparency (%)");
-            changed |= chart_effect_percent(ui, &transparency, &mut shadow.alpha);
+            changed |= chart_effect_transparency(ui, &transparency, &mut shadow.alpha);
             let blur = format!("{label} Blur (0–150 pt)");
             changed |= chart_number_f32(ui, &blur, &mut shadow.blur);
             let distance = format!("{label} Distance (0–200 pt)");
@@ -2137,6 +2137,18 @@ fn chart_effect_percent(ui: &mut Ui, label: &str, value: &mut Option<u8>) -> boo
     let mut n = value.map(f64::from);
     if chart_number(ui, label, &mut n) {
         *value = n.map(|v| v.round().clamp(0.0, 100.0) as u8);
+        true
+    } else {
+        false
+    }
+}
+
+/// An effect's transparency shown as `100 - opacity`, stored as the opacity the renderer and
+/// the XLSX writer both read: entering 100 makes the effect fully opaque, 0 fully transparent.
+fn chart_effect_transparency(ui: &mut Ui, label: &str, opacity: &mut Option<u8>) -> bool {
+    let mut transparency = opacity.map(|value| f64::from(100 - value.min(100)));
+    if chart_number(ui, label, &mut transparency) {
+        *opacity = transparency.map(|value| 100 - value.round().clamp(0.0, 100.0) as u8);
         true
     } else {
         false
@@ -2419,26 +2431,31 @@ fn chart_picture_controls(
     changed
 }
 
-/// Left, top, right and bottom crop insets in percent; all zero means no crop.
+/// Left, top, right and bottom crop insets in percent; all zero means no crop. The model
+/// stores the crop as the source rectangle the renderer reads — `[left, top, right, bottom]`
+/// bounds in percent of the picture — so the insets convert on the way in and out, and a zero
+/// inset on every side is the full picture (`None`), never a zero-area rectangle.
 fn chart_picture_crop(ui: &mut Ui, rect: &mut Option<[f32; 4]>) -> bool {
-    let mut crop = rect.map(|rect| rect.map(|value| value.clamp(0.0, 100.0))).unwrap_or([0.0; 4]);
+    let source = rect.map(|r| r.map(|v| v.clamp(0.0, 100.0))).unwrap_or([0.0, 0.0, 100.0, 100.0]);
+    let mut insets = [source[0], source[1], (100.0 - source[2]).max(0.0), (100.0 - source[3]).max(0.0)];
     let mut changed = false;
     for (index, label) in ["Left", "Top", "Right", "Bottom"].into_iter().enumerate() {
-        let mut value = Some(crop[index]);
+        let mut value = Some(insets[index]);
         if chart_number_f32(ui, &format!("Crop {label} (%)"), &mut value) {
             let mut value = value.unwrap_or(0.0).clamp(0.0, 100.0);
-            // Opposite insets are the source rectangle's two edges: a pair that meets or crosses
-            // leaves no source area, so the edited edge keeps a sliver of the picture.
+            // The four insets are independent, but opposing insets must leave a sliver of the
+            // picture visible: left + right and top + bottom stay under 100.
             value = match index {
-                0 | 1 => value.clamp(0.0, (crop[index + 2] - 1.0).max(0.0)),
-                _ => value.clamp((crop[index - 2] + 1.0).min(100.0), 100.0),
+                0 | 1 => value.min((99.0 - insets[index + 2]).max(0.0)),
+                _ => value.min((99.0 - insets[index - 2]).max(0.0)),
             };
-            crop[index] = value;
+            insets[index] = value;
             changed = true;
         }
     }
     if changed {
-        *rect = (crop != [0.0; 4]).then_some(crop);
+        let crop = [insets[0], insets[1], 100.0 - insets[2], 100.0 - insets[3]];
+        *rect = (crop != [0.0, 0.0, 100.0, 100.0]).then_some(crop);
     }
     changed
 }
