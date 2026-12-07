@@ -52,8 +52,9 @@ fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
     } else if let Some(path) = str_param(p, "path") {
         io::read_file(path)?
     } else {
-        s.ui_requests.push(crate::UiRequest::Dialog("fromPicture".into(), json!({})));
-        return ok();
+        // Menu-style invocation (the ribbon) passes `source` and the UI asks for the picture;
+        // a direct command call without image bytes must not open a picker for automation.
+        return Err(bad(CMD, "pass `base64` or `path`, or use the From Picture menu"));
     };
     if bytes.is_empty() {
         return Err(bad(CMD, "the image is empty"));
@@ -457,5 +458,13 @@ mod tests {
         let explicit = preview(r#"{"rows":[["Item",""],["Pens","4"]]}"#);
         assert_eq!(ragged["rows"], explicit["rows"]);
         assert_eq!(ragged["header"], explicit["header"], "padding must not change the header decision");
+    }
+
+    #[test]
+    fn an_empty_command_call_errors_without_opening_a_picker() {
+        let mut s = session(Ok(TABLE.into()));
+        let error = s.execute("data.fromPicture", json!({})).expect_err("empty command");
+        assert!(error.to_string().contains("base64"), "{error}");
+        assert!(s.ui_requests.is_empty(), "only a menu invocation may open a dialog");
     }
 }
