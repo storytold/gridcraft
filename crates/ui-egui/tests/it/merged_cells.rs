@@ -101,6 +101,10 @@ fn f2_and_double_click_edit_the_existing_merged_content() {
 }
 
 fn paint_merge_without_fill() -> Harness {
+    paint_merge_without_fill_at(100)
+}
+
+fn paint_merge_without_fill_at(zoom: u32) -> Harness {
     let mut session = Session::new();
     session.new_workbook();
     session.execute("home.mergeCells", json!({"range": "B2:C2"})).unwrap();
@@ -112,15 +116,17 @@ fn paint_merge_without_fill() -> Harness {
         },
         crate::common::app(session),
     );
+    if zoom != 100 {
+        h.state_mut().run("view.zoom", json!({"percent": zoom})).unwrap();
+    }
     h.run_steps(4);
     h
 }
 
-/// A merge with no fill blanks its internal gridlines with white, but that rectangle must end
-/// where the gridlines around the merge begin: it must not cover the line below it (#3876).
-#[test]
-fn unfilled_merge_keeps_the_gridline_at_its_bottom_edge() {
-    let h = paint_merge_without_fill();
+/// Checks the unfilled merge's white blanking rectangle against the gridlines around it and
+/// returns the merge's rectangle: it must start where the top and left lines end, stop where the
+/// bottom and right lines begin, and still cover the internal line between the columns (#3876).
+fn assert_merge_blanking(h: &Harness) -> egui::Rect {
     let app = h.state();
     let sheet = app.session.active().unwrap().wb.active().unwrap();
     let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
@@ -131,8 +137,7 @@ fn unfilled_merge_keeps_the_gridline_at_its_bottom_edge() {
     let line_y = geo.y(sheet, 2).round() - 0.5;
     let right_line_x = geo.x_end(sheet, 2).round() - 0.5;
 
-    let gridline = h
-        .output()
+    h.output()
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
@@ -142,7 +147,7 @@ fn unfilled_merge_keeps_the_gridline_at_its_bottom_edge() {
                     && points[0].x <= merge_rect.left()
                     && points[1].x >= merge_rect.right() =>
             {
-                Some(points[0].y)
+                Some(())
             }
             _ => None,
         })
@@ -159,8 +164,8 @@ fn unfilled_merge_keeps_the_gridline_at_its_bottom_edge() {
         .expect("the unfilled merge must paint its white blanking rectangle");
 
     assert!(
-        white.max.y <= gridline - 0.5 + 0.01,
-        "the merge's white fill must end where the bottom gridline begins, not cover it: fill ends at {}, gridline centre at {gridline}",
+        white.max.y <= line_y - 0.5 + 0.01,
+        "the merge's white fill must end where the bottom gridline begins, not cover it: fill ends at {}, gridline centre at {line_y}",
         white.max.y
     );
     assert!(
@@ -168,11 +173,33 @@ fn unfilled_merge_keeps_the_gridline_at_its_bottom_edge() {
         "the merge's white fill must end where the right gridline begins, not cover it: fill ends at {}, gridline centre at {right_line_x}",
         white.max.x
     );
-    assert_eq!(white.min, merge_rect.min, "the fill must start at the merge's top-left corner so no stubs of its internal gridlines show");
+    let edge = egui::pos2(merge_rect.min.x.round(), merge_rect.min.y.round());
+    assert_eq!(white.min, edge, "the fill must start where the top and left gridlines end, so it covers neither them nor the internal lines");
 
     // The line between the merge's columns stays hidden.
     let internal_x = geo.x(sheet, 2).round() - 0.5;
     assert!(white.contains(egui::pos2(internal_x, merge_rect.center().y)), "the merge must still cover the gridline between its columns");
+
+    merge_rect
+}
+
+/// A merge with no fill blanks its internal gridlines with white, but that rectangle must end
+/// where the gridlines around the merge begin: it must not cover the line below it (#3876).
+#[test]
+fn unfilled_merge_keeps_the_gridline_at_its_bottom_edge() {
+    assert_merge_blanking(&paint_merge_without_fill());
+}
+
+/// At a fractional zoom the merge's corner falls between pixels: the blanking must still start at
+/// the rounded end of the top and left gridlines, as it does at 100%, or it covers half of them.
+#[test]
+fn unfilled_merge_keeps_the_gridlines_at_a_fractional_zoom() {
+    let merge_rect = assert_merge_blanking(&paint_merge_without_fill_at(133));
+    assert_ne!(
+        merge_rect.min,
+        egui::pos2(merge_rect.min.x.round(), merge_rect.min.y.round()),
+        "the 133% zoom must put the merge's corner off the pixel grid for this test to mean anything"
+    );
 }
 
 #[test]
