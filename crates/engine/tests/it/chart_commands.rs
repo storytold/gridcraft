@@ -163,6 +163,9 @@ fn invalid_chart_format_reports_the_command_that_was_called() {
             json!({"y_axis":{"minimum":30,"maximum":20}}),
             json!({"horizontal_gridline":{"width":21}}),
             json!({"series":{"0":{"marker":"bogus"}}}),
+            // Nested label texts reach the same renderer as the role texts.
+            json!({"data_label_options":{"text":{"size":-10}}}),
+            json!({"data_label_options":{"points":{"3":{"text":{"size":999}}}}}),
         ] {
             let error = s.execute(command, json!({"range":"A1:E6","format":format})).unwrap_err();
             assert!(matches!(error, gridcraft_engine::EngineError::BadParams { cmd, .. } if cmd == command));

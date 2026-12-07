@@ -7,7 +7,7 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use egui::epaint::{PathShape, PathStroke, Vertex};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 use gridcraft_chart::{Drawing, HAlign, LinearTextGradient, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
 
@@ -281,6 +281,39 @@ fn selected_element_bounds(
 }
 
 /// Hit test the primitives actually painted, including point markers, bars, lines and labels.
+/// Whether a picture primitive answers a click at `p`: inside its box, and — when the painter
+/// masks it to a clip polygon — inside that polygon too, since the rest of the box is left
+/// unpainted. A degenerate clip masks nothing, so it is ignored like the painter does.
+fn image_hit(bounds: Rect, clip: Option<&[[f32; 2]]>, p: Vec2) -> bool {
+    if !bounds.contains(p.to_pos2()) {
+        return false;
+    }
+    let Some(pts) = clip.filter(|pts| pts.len() >= 3) else { return true };
+    let mut inside = false;
+    for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)).take(pts.len()) {
+        if (a[1] > p.y) != (b[1] > p.y) && p.x < (b[0] - a[0]) * (p.y - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Whether `p` lies inside the wedge `[a0, a1]` of the ring `r_inner..r_outer` centred at
+/// `(cx, cy)`. The renderer measures angles from 12 o'clock, clockwise; `a1` may run past a full
+/// turn. The doughnut hole (`r < r_inner`) and the space outside the ring answer no.
+fn wedge_contains(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, a1: f32, p: Vec2) -> bool {
+    let d = p - vec2(cx, cy);
+    let r = d.length();
+    if !(r_inner..=r_outer).contains(&r) {
+        return false;
+    }
+    let start = a0.rem_euclid(std::f32::consts::TAU);
+    let end = start + (a1 - a0);
+    // atan2(y, x) is from 3 o'clock; shift to 12 o'clock by swapping into atan2(x, -y).
+    let angle = d.x.atan2(-d.y).rem_euclid(std::f32::consts::TAU);
+    angle >= start && angle <= end || angle + std::f32::consts::TAU <= end
+}
+
 pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcraft_engine::model::Chart, rect: Rect, point: Pos2) -> ChartElement {
     let z = rect.width() / chart.anchor.width.max(1.0);
     let data = gridcraft_chart::resolve(wb, si, chart);
@@ -401,11 +434,20 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             // A picture-filled bar is an image rather than a coloured rect: it selects through the
             // series that drew it. A background picture has no owner, so it stays the chart area's.
-            Prim::Image { .. } if bounds.contains(p.to_pos2()) => {
+            Prim::Image { clip, .. } if image_hit(bounds, clip.as_deref(), p) => {
                 if let Some(i) = drawing.owner(index) {
                     return remember(ChartElement::Series(i));
                 }
                 None
+            }
+            // A plain pie or doughnut slice is a wedge; the doughnut hole and the outside of the
+            // ring answer to nothing so the click falls through to the chart area.
+            Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, .. } if wedge_contains(*cx, *cy, *r_outer, *r_inner, *a0, *a1, p) => {
+                hit = true;
+                if let Some(i) = drawing.owner(index) {
+                    return remember(ChartElement::Series(i));
+                }
+                if fill[3] == 0 { None } else { Some(*fill) }
             }
             Prim::Line { pts, color, .. } if near(pts) => {
                 hit = true;
@@ -1694,6 +1736,37 @@ mod selection_tests {
         assert_eq!(merge_tiles(vec![a, b, far]), [a.union(b), far], "one box per tiled shape");
         assert_eq!(merge_tiles(vec![a]), [a]);
         assert!(merge_tiles(vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_click_lands_inside_a_pie_wedge_only() {
+        use super::wedge_contains;
+        let tau = std::f32::consts::TAU;
+        // A quarter wedge from 12 o'clock clockwise: (cx, cy) is the pie centre.
+        assert!(wedge_contains(100.0, 100.0, 80.0, 0.0, 0.0, tau / 4.0, vec2(140.0, 60.0)), "inside the quarter");
+        assert!(!wedge_contains(100.0, 100.0, 80.0, 0.0, 0.0, tau / 4.0, vec2(60.0, 60.0)), "the next quarter is not hit");
+        assert!(!wedge_contains(100.0, 100.0, 80.0, 0.0, 0.0, tau / 4.0, vec2(150.0, 150.0)), "inside the radius but the wrong quarter is not hit");
+        // A doughnut hole answers nothing.
+        assert!(!wedge_contains(100.0, 100.0, 80.0, 30.0, 0.0, tau / 4.0, vec2(110.0, 95.0)), "the hole is not hit");
+        assert!(wedge_contains(100.0, 100.0, 80.0, 30.0, 0.0, tau / 4.0, vec2(100.0, 35.0)), "the ring itself is hit");
+        // A wedge whose start is past a full turn still answers inside its own angles.
+        assert!(wedge_contains(100.0, 100.0, 80.0, 0.0, tau + tau / 4.0, tau + tau / 2.0, vec2(140.0, 140.0)), "the second quarter");
+        assert!(!wedge_contains(100.0, 100.0, 80.0, 0.0, tau + tau / 4.0, tau + tau / 2.0, vec2(140.0, 60.0)), "not the first quarter");
+    }
+
+    #[test]
+    fn a_clipped_picture_only_answers_inside_its_clip() {
+        use super::image_hit;
+        let bounds = Rect::from_min_size(pos2(10.0, 20.0), vec2(40.0, 30.0));
+        assert!(image_hit(bounds, None, vec2(30.0, 30.0)), "an unclipped picture answers inside its box");
+        assert!(!image_hit(bounds, None, vec2(100.0, 100.0)), "or not outside it");
+        // The clip is a triangle covering the box's lower left; the painter leaves the rest bare.
+        let tri: Vec<[f32; 2]> = vec![[10.0, 20.0], [10.0, 50.0], [40.0, 50.0]];
+        assert!(image_hit(bounds, Some(&tri), vec2(15.0, 45.0)), "inside the clip polygon");
+        assert!(!image_hit(bounds, Some(&tri), vec2(45.0, 25.0)), "the unclipped corner of the box does not answer");
+        assert!(!image_hit(bounds, Some(&tri), vec2(100.0, 100.0)), "nor the outside");
+        // A degenerate clip masks nothing, matching the painter.
+        assert!(image_hit(bounds, Some(&[[10.0, 20.0], [10.0, 20.0]]), vec2(30.0, 30.0)));
     }
 
     #[test]

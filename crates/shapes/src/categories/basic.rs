@@ -25,6 +25,9 @@ fn open(points: Vec<[f32; 2]>) -> Path {
 }
 
 fn clamp_paths(mut paths: Vec<Path>, w: f32, h: f32) -> Vec<Path> {
+    // A stored negative size would make `clamp(0.0, w)` panic (min > max); clamp the bounds
+    // themselves so legacy invalid geometry degrades to a zero-sized shape instead.
+    let (w, h) = (w.max(0.0), h.max(0.0));
     for path in &mut paths {
         for point in &mut path.points {
             point[0] = point[0].clamp(0.0, w);
@@ -681,6 +684,20 @@ mod tests {
                             preset.xml_name()
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_negative_size_clamps_instead_of_panicking() {
+        // insert.shape historically stored a negative width; the geometry clamp must not panic
+        // on it (clamp(0.0, -1.0) has min > max).
+        for preset in [ShapePreset::Heart, ShapePreset::Ellipse, ShapePreset::Cloud] {
+            let paths = path(preset, -1.0, 96.0);
+            for path in &paths {
+                for &[x, y] in &path.points {
+                    assert!(x >= 0.0 && y >= 0.0 && y <= 96.0, "{preset:?}: ({x}, {y})");
                 }
             }
         }

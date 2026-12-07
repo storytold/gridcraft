@@ -525,6 +525,29 @@ fn chart_axis_titles_fit_using_effective_font_sizes() {
 }
 
 #[test]
+fn axis_title_space_uses_each_titles_own_size() {
+    // Only the x title is present; a saved 144pt y-title style must not reserve its line
+    // height below the plot (the x title still renders at the default size).
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = Some("Horizontal axis title".into());
+    c.y_title = None;
+    c.format.plot_area.fill = Some([9, 8, 7, 255]);
+    c.format.text.insert("y_axis_title".into(), gridcraft_model::ChartTextFormat { size: Some(144.0), ..Default::default() });
+    let prims = render(&c, &sample(c.kind), 320.0, 280.0, &ApproxMeasure);
+    let bottom = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Rect { y, h, fill: Some(fill), .. } if *fill == [9, 8, 7, 255] => Some(y + h),
+            _ => None,
+        })
+        .expect("plot bounds");
+    let x_lh = 10.0 * 1.4 + 2.0;
+    assert!(bottom > 280.0 - 10.0 - x_lh - 20.0, "plot bottom {bottom} lost space to the absent y title");
+}
+
+#[test]
 fn chart_trendline_labels_fit_using_effective_font_size() {
     let mut c = chart(ChartKind::ScatterLines);
     c.title = None;
@@ -4083,6 +4106,46 @@ fn chart_text_gradients_reach_every_role() {
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     let title = prims.iter().find(|p| matches!(p, Prim::Text { role, .. } if role == "title")).expect("title");
     assert!(matches!(title, Prim::Text { fill: TextFill::Solid, .. }), "{title:?}");
+}
+
+#[test]
+fn an_explicit_fill_replaces_the_inherited_fill_as_a_unit() {
+    use gridcraft_model::ChartTextFormat;
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = Some("Sales".into());
+    c.data_labels = true;
+    // The chart-wide role carries a gradient; the title's explicit solid colour must replace it.
+    c.format.text.insert("chart".into(), ChartTextFormat { gradient: Some(text_gradient()), ..Default::default() });
+    c.format.text.insert("title".into(), ChartTextFormat { color: Some([1, 2, 3, 255]), ..Default::default() });
+    let d = sample(ChartKind::ColumnClustered);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let title = prims.iter().find(|p| matches!(p, Prim::Text { role, .. } if role == "title")).expect("title");
+    assert!(
+        matches!(title, Prim::Text { fill: TextFill::Solid, color: [1, 2, 3, 255], .. }),
+        "the solid fill must replace the inherited gradient: {title:?}"
+    );
+    // A point's solid label colour likewise replaces the data_labels role's gradient...
+    let mut labels = ChartDataLabels::default();
+    labels.text.gradient = Some(text_gradient());
+    labels.points.insert(
+        1,
+        gridcraft_model::ChartPointLabels { text: ChartTextFormat { color: Some([4, 5, 6, 255]), ..Default::default() }, ..Default::default() },
+    );
+    c.format.data_label_options = Some(labels);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let point_label = prims
+        .iter()
+        .find(|p| matches!(p, Prim::Text { role, fill: TextFill::Solid, color: [4, 5, 6, 255], .. } if role == "data_labels"))
+        .expect("the point's solid label");
+    assert!(matches!(point_label, Prim::Text { .. }), "{point_label:?}");
+    // ...while a point that sets no fill keeps the inherited gradient.
+    let inherited = prims
+        .iter()
+        .find(|p| matches!(p, Prim::Text { role, fill, .. } if role == "data_labels" && fill.is_gradient()))
+        .expect("the role's gradient label");
+    assert!(matches!(inherited, Prim::Text { .. }), "{inherited:?}");
+    // A format with no fill at all still inherits every slot.
+    assert!(c.format.text_style("legend").gradient.is_some(), "the legend inherits the chart gradient");
 }
 
 #[test]

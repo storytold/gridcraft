@@ -110,8 +110,10 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
     use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
     let k = xf.k;
     // Tiles of one picture share their encoded bytes: decode each payload once per call, as the
-    // chart crate's rasteriser does.
-    let mut pictures: HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>> = HashMap::new();
+    // chart crate's rasteriser does. The cache is bounded by its total RGBA bytes (see
+    // PictureCache), so distinct full-resolution fills cannot exhaust memory before the print
+    // pipeline's own size limits apply.
+    let mut pictures = PictureCache::default();
     let mut clip_note = false;
     for p in prims {
         match p {
@@ -257,6 +259,40 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     Some((out.into_raw(), tw, th))
 }
 
+/// Decoded chart pictures for one `draw_prims` call, keyed by payload identity, with their total
+/// RGBA bytes accounted: a handful of distinct full-resolution fills (each individually within
+/// the decoder limits) must not accumulate to gigabytes while each printed box stays small.
+/// Tiles that share one payload share one entry, so reuse survives eviction of the rest.
+#[derive(Default)]
+struct PictureCache {
+    map: HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>>,
+    bytes: usize,
+}
+
+/// Aggregate budget for one chart's decoded fills: large, but far below what twenty distinct
+/// 8000×8000 RGBA images would retain without a bound.
+const MAX_CACHED_PICTURE_BYTES: usize = 256 * 1024 * 1024;
+
+impl PictureCache {
+    /// The decoded payload for `data`, decoding and inserting it on first use. When a new decode
+    /// would push the cache past [`MAX_CACHED_PICTURE_BYTES`] the earlier entries are dropped
+    /// first, so the cache holds at most the budget plus the one image being admitted.
+    fn get_or_decode(&mut self, data: &std::sync::Arc<Vec<u8>>, mime: &str, format: Option<image::ImageFormat>) -> Option<&image::RgbaImage> {
+        let key = (std::sync::Arc::as_ptr(data) as usize, data.len(), format);
+        if !self.map.contains_key(&key) {
+            let decoded = decode_chart_picture(data, mime, format);
+            let added = decoded.as_ref().map_or(0, |image| image.width() as usize * image.height() as usize * 4);
+            if self.bytes + added > MAX_CACHED_PICTURE_BYTES {
+                self.map.clear();
+                self.bytes = 0;
+            }
+            self.bytes += added;
+            self.map.insert(key, decoded);
+        }
+        self.map.get(&key).and_then(|decoded| decoded.as_ref())
+    }
+}
+
 /// Draws one `Prim::Image` box, through the same [`Page::image_rgba`] path as inserted pictures:
 /// at most 150 dpi, cropped to the fill's source rectangle, faded by its alpha, and masked by the
 /// polygon in chart coordinates (the backend clips rectangles only).
@@ -270,7 +306,7 @@ fn draw_chart_picture(
     alpha: f32,
     source: Option<[f32; 4]>,
     clip: Option<&[[f32; 2]]>,
-    cache: &mut HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>>,
+    cache: &mut PictureCache,
 ) {
     let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
     let (dw, dh) = (w * xf.k, h * xf.k);
@@ -285,9 +321,7 @@ fn draw_chart_picture(
     let tw = ((dw / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let th = ((dh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let format = image::ImageFormat::from_mime_type(mime);
-    let decoded =
-        cache.entry((std::sync::Arc::as_ptr(data) as usize, data.len(), format)).or_insert_with(|| decode_chart_picture(data, mime, format));
-    let Some(image) = decoded.as_ref() else { return };
+    let Some(image) = cache.get_or_decode(data, mime, format) else { return };
     let Some((mut rgba, pw, ph)) = picture_pixels(image, source, tw, th, alpha) else { return };
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);

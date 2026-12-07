@@ -161,18 +161,18 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         Color::Theme(4, -250)
     });
+    // Negative or non-finite sizes reach the geometry clamp as `clamp(min > max)` and panic
+    // during painting, so refuse them before the shape is committed.
+    let width = f64_param(p, "width").unwrap_or(144.0);
+    let height = f64_param(p, "height").unwrap_or(if kind == ShapeKind::Line { 0.0 } else { 96.0 });
+    if !width.is_finite() || width < 0.0 || !height.is_finite() || height < 0.0 {
+        return Err(bad("insert.shape", "shape width and height must be finite and non-negative"));
+    }
     let shape = Shape {
         id,
         kind,
         preset,
-        anchor: Anchor {
-            cell: at,
-            dx: 0.0,
-            dy: 0.0,
-            width: f64_param(p, "width").unwrap_or(144.0) as f32,
-            height: f64_param(p, "height").unwrap_or(if kind == ShapeKind::Line { 0.0 } else { 96.0 }) as f32,
-            mode: anchor_mode_param(p).unwrap_or_default(),
-        },
+        anchor: Anchor { cell: at, dx: 0.0, dy: 0.0, width: width as f32, height: height as f32, mode: anchor_mode_param(p).unwrap_or_default() },
         fill,
         line,
         text: str_param(p, "text").unwrap_or("").into(),

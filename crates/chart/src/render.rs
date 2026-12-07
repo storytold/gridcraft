@@ -168,15 +168,21 @@ pub(crate) fn point_label<'a>(
 fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
     style.name = text.name.clone().or_else(|| style.name.clone());
     style.size = text.size.or(style.size);
-    style.color = text.color.or(style.color);
-    if text.gradient.is_some() {
+    // The fill is one property: an explicit fill here replaces the inherited fill as a unit, so
+    // a solid point colour cannot keep painting under the role's gradient and a point gradient
+    // cannot hide behind an inherited picture. A format with no fill keeps the inherited one.
+    if text.color.is_some() || text.gradient.is_some() || text.pattern.is_some() || text.picture.is_some() {
+        style.color = text.color.or(style.color);
         style.gradient = text.gradient.clone();
-    }
-    if text.pattern.is_some() {
         style.pattern = text.pattern.clone();
-    }
-    if text.picture.is_some() {
         style.picture = text.picture.clone();
+        if text.color.is_some() {
+            // An explicit solid colour is the whole fill: drop the lower-precedence slots.
+            style.gradient = None;
+            style.pattern = None;
+            style.picture = None;
+            style.color = text.color;
+        }
     }
     style.bold = text.bold.or(style.bold);
     style.italic = text.italic.or(style.italic);

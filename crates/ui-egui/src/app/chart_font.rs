@@ -77,15 +77,28 @@ impl SheetApp {
                 style.size = Some(n.clamp(1.0, 144.0) as f32);
             }
             "home.fontColor" => {
-                let color = p["color"].as_str().unwrap_or("auto");
-                style.color = if matches!(color, "auto" | "none") {
-                    None
-                } else {
-                    let Some(rgb) = gridcraft_engine::model::Color::from_hex(color).and_then(|c| c.resolve(&Default::default())) else {
-                        return Some(Err("Invalid chart font color".into()));
-                    };
-                    Some([rgb[0], rgb[1], rgb[2], 255])
+                // Accept the same colour forms the engine's `home.fontColor` parses: hex, the
+                // "auto"/"none" sentinel, or a {theme, tint} object resolved in this workbook.
+                let parsed = match p.get("color") {
+                    None | Some(Json::Null) => Some(gridcraft_engine::model::Color::Auto),
+                    Some(Json::String(s))
+                        if s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("automatic") || s.eq_ignore_ascii_case("none") =>
+                    {
+                        Some(gridcraft_engine::model::Color::Auto)
+                    }
+                    Some(Json::String(s)) => gridcraft_engine::model::Color::from_hex(s),
+                    Some(Json::Object(o)) => {
+                        let theme = o.get("theme").and_then(Json::as_u64).map(|theme| theme as u8);
+                        let tint = o.get("tint").and_then(Json::as_f64).unwrap_or(0.0);
+                        theme.map(|theme| gridcraft_engine::model::Color::Theme(theme.min(11), (tint.clamp(-1.0, 1.0) * 1000.0) as i16))
+                    }
+                    _ => None,
                 };
+                let Some(color) = parsed else {
+                    return Some(Err("Invalid chart font color".into()));
+                };
+                let theme = self.session.active()?.wb.theme.clone();
+                style.color = color.resolve(&theme).map(|rgb| [rgb[0], rgb[1], rgb[2], 255]);
             }
             "home.bold" => style.bold = Some(p["on"].as_bool().unwrap_or(!current.bold.unwrap_or(false))),
             "home.italic" => style.italic = Some(p["on"].as_bool().unwrap_or(!current.italic.unwrap_or(false))),

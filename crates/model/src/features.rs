@@ -1327,13 +1327,17 @@ impl ChartFormat {
     pub fn text_style(&self, role: &str) -> ChartTextFormat {
         let base = self.text.get("chart").cloned().unwrap_or_default();
         let local = self.text.get(role).cloned().unwrap_or_default();
+        // An explicit local fill replaces the inherited fill as a unit: a role's Solid Fill must
+        // override the chart's gradient, and an explicit role gradient must not hide behind the
+        // chart's picture. A role with no fill at all keeps inheriting every slot.
+        let local_fill = local.color.is_some() || local.gradient.is_some() || local.pattern.is_some() || local.picture.is_some();
         ChartTextFormat {
             name: local.name.or(base.name),
             size: local.size.or(base.size),
             color: local.color.or(base.color),
-            gradient: local.gradient.or(base.gradient),
-            pattern: local.pattern.or(base.pattern),
-            picture: local.picture.or(base.picture),
+            gradient: if local_fill { local.gradient } else { local.gradient.or(base.gradient) },
+            pattern: if local_fill { local.pattern } else { local.pattern.or(base.pattern) },
+            picture: if local_fill { local.picture } else { local.picture.or(base.picture) },
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps || base.caps,

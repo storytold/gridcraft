@@ -596,6 +596,25 @@ fn shape_text_edit_undo_redo_and_noop() {
 }
 
 #[test]
+fn insert_shape_rejects_invalid_dimensions() {
+    let mut s = s();
+    let before = s.doc().unwrap().wb.clone();
+    // NaN and infinity cannot ride JSON (they arrive as null and fall back to the default),
+    // so only negatives can reach the stored anchor.
+    for params in [
+        json!({"kind": "rectangle", "width": -1}),
+        json!({"kind": "rectangle", "height": -96}),
+        json!({"kind": "rectangle", "width": -0.5, "height": -0.5}),
+    ] {
+        assert!(matches!(s.execute("insert.shape", params.clone()), Err(crate::EngineError::BadParams { .. })), "{params}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before));
+    }
+    // A zero height stays legal (lines use it).
+    s.execute("insert.shape", json!({"kind": "line", "height": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes.len(), 1);
+}
+
+#[test]
 fn shape_text_rejects_invalid_targets_and_params() {
     let mut s = s();
     let id = s.execute("insert.textBox", json!({"text": "Original"})).unwrap()["shape"].clone();
