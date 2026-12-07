@@ -304,9 +304,7 @@ fn effects_tile_shows_the_excel_effect_sections() {
     );
     click_pane_button(&mut h, "Effects");
     assert_sections_in_order(&h, &["Presets", "Shadow", "Glow", "Soft Edges", "Reflection", "Blur", "3-D Format"]);
-    h.get_by_role_and_label(Role::DisclosureTriangle, "3-D Format").click_accesskit();
-    h.run_steps(2);
-    assert!(h.query_by_label_contains("3-D format").is_some(), "the unmodelled 3-D controls explain why they are disabled");
+    assert!(h.query_by_label_contains("Enable 3-D").is_some(), "the 3-D Format section offers the modeled view controls");
 }
 
 #[test]
