@@ -428,33 +428,49 @@ fn text_to_columns_refuses_a_destination_on_a_covered_merge_cell() {
     assert_eq!(sh.merge_at(CellRef::new(0, 3)), Some(RangeRef::new(CellRef::new(0, 2), CellRef::new(0, 3))));
 }
 
-/// A merge anchor is the merged cell itself, so a destination there is a normal write.
+/// The destination touches the merge anchor but leaves the rest of the merge outside, so only
+/// part of the merged cell would change: refused, as Excel does.
 #[test]
-fn text_to_columns_allows_a_destination_on_a_merge_anchor() {
+fn text_to_columns_refuses_a_destination_on_a_merge_anchor() {
     let mut s = Session::new();
     s.new_workbook();
     s.execute("cell.set", json!({"cell": "A1", "input": "'11"})).unwrap();
     s.execute("home.mergeCells", json!({"range": "C1:D1"})).unwrap();
-    s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "C1"})).unwrap();
+    let err = s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "C1"})).unwrap_err();
+    assert!(err.to_string().contains("merged cell"), "{err}");
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert_eq!(sh.value(CellRef::new(0, 2)).display(), "11");
-    assert_eq!(sh.value(CellRef::new(0, 3)), Value::Empty, "the covered cell is not written");
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Empty, "the anchor is not written");
     assert_eq!(sh.merge_at(CellRef::new(0, 3)), Some(RangeRef::new(CellRef::new(0, 2), CellRef::new(0, 3))));
 }
 
-/// A destination that contains the whole merged cell still writes its covered cells, so it is
-/// refused too, and nothing at all is written.
+/// A merge that lies wholly inside the destination is the merged cell being split: Excel writes
+/// the values under the merge and keeps it, so the split is allowed.
 #[test]
-fn text_to_columns_refuses_a_destination_covering_a_merged_cell() {
+fn text_to_columns_splits_a_merge_wholly_inside_the_destination() {
     let mut s = Session::new();
     s.new_workbook();
-    s.execute("cell.set", json!({"cell": "A1", "input": "'1,2,3,4"})).unwrap();
-    s.execute("home.mergeCells", json!({"range": "C1:D1"})).unwrap();
-    let err = s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "B1"})).unwrap_err();
+    s.execute("cell.set", json!({"cell": "A1", "input": "'11,22,33"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D1:E1"})).unwrap();
+    s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "D1"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let got: Vec<String> = (3..=5).map(|c| sh.value(CellRef::new(0, c)).display()).collect();
+    assert_eq!(got, ["11", "22", "33"]);
+    assert_eq!(sh.merge_at(CellRef::new(0, 4)), Some(RangeRef::new(CellRef::new(0, 3), CellRef::new(0, 4))));
+}
+
+/// A merge that crosses the end of the destination would be only partly written, so the whole
+/// command is refused and nothing is written.
+#[test]
+fn text_to_columns_refuses_a_destination_whose_merge_crosses_its_end() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "'11,22,33"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "F1:G1"})).unwrap();
+    let err = s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "D1"})).unwrap_err();
     assert!(err.to_string().contains("merged cell"), "{err}");
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!((1..=4).all(|c| sh.value(CellRef::new(0, c)) == Value::Empty), "no cell was written");
-    assert_eq!(sh.merge_at(CellRef::new(0, 3)), Some(RangeRef::new(CellRef::new(0, 2), CellRef::new(0, 3))));
+    assert!((3..=6).all(|c| sh.value(CellRef::new(0, c)) == Value::Empty), "no cell was written");
+    assert_eq!(sh.merge_at(CellRef::new(0, 5)), Some(RangeRef::new(CellRef::new(0, 5), CellRef::new(0, 6))));
 }
 
 /// The destination is checked as a whole, so a row that crosses a merge later in the range does
@@ -465,7 +481,7 @@ fn text_to_columns_refuses_atomically_when_a_later_row_crosses_a_merge() {
     s.new_workbook();
     s.execute("cell.set", json!({"cell": "A1", "input": "'1,2"})).unwrap();
     s.execute("cell.set", json!({"cell": "A2", "input": "'3,4"})).unwrap();
-    s.execute("home.mergeCells", json!({"range": "B2:C2"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "C2:D2"})).unwrap();
     let err = s.execute("data.textToColumns", json!({"range": "A1:A2", "delimiters": [","], "destination": "B1"})).unwrap_err();
     assert!(err.to_string().contains("merged cell"), "{err}");
     let sh = s.doc().unwrap().wb.active().unwrap();
@@ -474,7 +490,7 @@ fn text_to_columns_refuses_atomically_when_a_later_row_crosses_a_merge() {
             assert_eq!(sh.value(CellRef::new(r, c)), Value::Empty, "row {r} column {c} was written");
         }
     }
-    assert_eq!(sh.merge_at(CellRef::new(1, 2)), Some(RangeRef::new(CellRef::new(1, 1), CellRef::new(1, 2))));
+    assert_eq!(sh.merge_at(CellRef::new(1, 2)), Some(RangeRef::new(CellRef::new(1, 2), CellRef::new(1, 3))));
 }
 #[test]
 fn split() {
