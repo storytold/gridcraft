@@ -169,6 +169,18 @@ fn index_uses_the_outer_partition_filter() {
 }
 
 #[test]
+fn partition_by_pins_only_the_columns_with_an_outer_value() {
+    // Region is pinned to East while ProductKey is not. `ALL(Sales)` keeps every partition in the
+    // relation, so only the pin can restrict it: the East/1 and East/2 partitions each contribute
+    // their first row instead of every partition contributing.
+    let value = eval(
+        "CALCULATE(SUMX(INDEX(1, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region], Sales[ProductKey])), Sales[Amount]), Sales[Region] = \"East\")",
+    )
+    .expect("INDEX with a partially pinned partition");
+    assert_eq!(value, Scalar::Decimal(400.0));
+}
+
+#[test]
 fn index_orders_blanks_according_to_the_blanks_argument() {
     let default = eval_table("INDEX(1, Notes, ORDERBY(Notes[Score]))").expect("INDEX");
     assert_eq!(column(&default, "Key"), vec![Scalar::Integer(1)], "DEFAULT sorts numeric blanks just below zero");
@@ -383,6 +395,10 @@ fn lookup_accepts_the_associated_columns_behaviour_and_errors_on_misses() {
 #[test]
 fn lookup_by_a_related_column_and_with_totals() {
     assert_eq!(eval("LOOKUP(Products[Name], Sales[ProductKey], 3)"), Ok(Scalar::String("Doohickey".into())));
+    // A result column from a related table needs one search row too; two matches are ambiguous
+    // even when both relate to the same product.
+    let error = eval("LOOKUP(Products[Name], Sales[ProductKey], 1)").expect_err("two matching rows");
+    assert!(error.contains("more than one row"), "{error}");
     // LOOKUPWITHTOTALS resets the non-search columns, so the outer East filter is ignored.
     assert_eq!(eval_east("LOOKUPWITHTOTALS([Total Amount], Sales[ProductKey], 1)"), Ok(Scalar::Decimal(300.0)));
 }

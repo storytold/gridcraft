@@ -88,6 +88,23 @@ fn increase_and_decrease_decimal_walk_the_format_code() {
     s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase percent");
     assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"], json!("0.000%"));
     assert_eq!(evaluate(&mut s)["display"], json!("6000.000%"));
+
+    // General has no decimal placeholder: Increase Decimal turns it into a Number code, never the
+    // invalid `General.0`.
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "General"})).expect("general code");
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase general");
+    assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"], json!("0.0"));
+    assert_eq!(evaluate(&mut s)["display"], json!("60.0"));
+}
+
+#[test]
+fn pivot_rejects_non_string_field_names_instead_of_dropping_them() {
+    let mut s = load();
+    let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]", 42]})).expect_err("a non-string field");
+    assert!(error.to_string().contains("field names"), "{error}");
+    let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": [null]}))
+        .expect_err("a null column field");
+    assert!(error.to_string().contains("field names"), "{error}");
 }
 
 #[test]

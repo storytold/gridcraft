@@ -54,6 +54,25 @@ fn view_hides_hidden_columns_and_reports_the_view_state() {
 }
 
 #[test]
+fn view_paints_datetimes_as_dates_and_filters_on_the_same_text() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [{"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],
+                        "rows":[[{"$dateTime":45292}],[{"$dateTime":45351}]]}],
+            "relationships": [], "measures": []
+        }"#}),
+    )
+    .expect("load model");
+    let view = rows_of(&mut s, json!({"table": "Calendar"}));
+    assert_eq!(view["text_rows"], json!([["2024-01-01"], ["2024-02-29"]]), "the grid paints dates, not serials");
+    // A filter compares the text the grid shows, not the serial behind it.
+    s.execute("dataModel.setFilter", json!({"table": "Calendar", "column": "Date", "values": ["2024-02-29"]})).expect("filter");
+    assert_eq!(rows_of(&mut s, json!({"table": "Calendar"}))["visible_rows"], json!(1));
+}
+
+#[test]
 fn sorting_orders_the_view_but_never_the_model() {
     let mut s = load();
     let reply = s.execute("dataModel.sortTable", json!({"table": "Sales", "column": "Amount", "descending": true})).expect("sort");

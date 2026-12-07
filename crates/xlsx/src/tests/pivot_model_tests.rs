@@ -430,6 +430,33 @@ fn an_existing_connections_part_is_reused_and_patched() {
 }
 
 #[test]
+fn a_self_closing_connections_part_receives_the_model_connection() {
+    let mut wb = workbook();
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>";
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            rels: vec![],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    spec.connection_id = 7;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let connections = text(&parts, "xl/connections.xml");
+    assert!(connections.contains("id=\"7\""), "the connection was not inserted: {connections}");
+    assert!(connections.contains("name=\"ThisWorkbookDataModel\""), "{connections}");
+    // The cache must point at a connection the part really declares.
+    assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"7\""));
+    assert_eq!(parts.keys().filter(|n| n.eq_ignore_ascii_case("xl/connections.xml")).count(), 1);
+}
+
+#[test]
 fn an_existing_model_connection_id_wins() {
     let mut wb = workbook();
     let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"/></connections>";
@@ -658,6 +685,32 @@ fn multi_select_filters_are_read_from_the_field_items() {
 }
 
 #[test]
+fn a_single_value_filter_without_shared_items_keeps_its_type() {
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="2"><cacheField name="[Sales].[Amount].[Amount]" caption="Amount" numFmtId="0" hierarchy="0" level="1"/><cacheField name="[Sales].[Flag].[Flag]" caption="Flag" numFmtId="0" hierarchy="1" level="1"/></cacheFields><cacheHierarchies count="2"><cacheHierarchy uniqueName="[Sales].[Amount]" caption="Amount" attribute="1" dimensionUniqueName="[Sales]" count="1" memberValueDatatype="5"/><cacheHierarchy uniqueName="[Sales].[Flag]" caption="Flag" attribute="1" dimensionUniqueName="[Sales]" count="1" memberValueDatatype="11"/></cacheHierarchies></pivotCacheDefinition>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Typed" cacheId="1"><location ref="A3"/><pivotFields count="2"><pivotField axis="axisPage" showAll="0" defaultSubtotal="0"/><pivotField axis="axisPage" showAll="0" defaultSubtotal="0"/></pivotFields><pageFields count="2"><pageField fld="0" hier="0" name="[Sales].[Amount].&amp;[10]" cap="10"/><pageField fld="1" hier="1" name="[Sales].[Flag].&amp;[TRUE]" cap="TRUE"/></pageFields></pivotTableDefinition>"#;
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
+        (
+            "xl/pivotTables/_rels/pivotTable1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
+        ),
+    ];
+    let bytes = minimal("", &parts, "", "");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1);
+    let filters = &pivots[0].spec.filters;
+    assert_eq!(filters[0].field, field("Sales", "Amount"));
+    assert_eq!(filters[0].allowed, vec![ModelPivotScalar::Number(10.0)], "a numeric member keeps its number");
+    assert_eq!(filters[1].field, field("Sales", "Flag"));
+    assert_eq!(filters[1].allowed, vec![ModelPivotScalar::Boolean(true)], "a boolean member keeps its flag");
+}
+
+#[test]
 fn a_written_multi_value_filter_round_trips_through_the_items() {
     let bytes = written();
     let cache = text(&entries(&bytes), "xl/pivotCache/pivotCacheDefinition1.xml");
@@ -718,6 +771,18 @@ fn a_single_value_filter_is_named_by_its_member() {
     assert!(!table.contains("multipleItemSelectionAllowed"), "{table}");
     let (pivots, _) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("SMB".into())]);
+}
+
+#[test]
+fn a_page_filter_member_with_special_characters_round_trips() {
+    let mut spec = spec();
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text("A & B".into())];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("name=\"[Customers].[Segment].&amp;[A &amp; B]\""), "the member is escaped once: {table}");
+    assert!(!table.contains("&amp;amp;"), "the member is not double escaped: {table}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("A & B".into())]);
 }
 
 #[test]

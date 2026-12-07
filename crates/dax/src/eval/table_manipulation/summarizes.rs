@@ -493,7 +493,11 @@ struct GroupContext<'a> {
     rows: &'a [Vec<Scalar>],
 }
 
-fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, group: &GroupContext<'_>, operation: &str) -> Result<Scalar, EvalError> {
+/// The filters a group's expressions evaluate under: the caller's filters, the table argument's
+/// own rows, the group's column values, and the leak check that proves those filters select only
+/// the group's rows. Computed once per group, so the leak check's lineage scan does not repeat for
+/// every added expression.
+fn group_filters(ev: &Evaluator<'_>, ctx: &Context, group: &GroupContext<'_>, operation: &str) -> Result<FilterContext, EvalError> {
     let mut filters = ctx.filters.clone();
     // The table argument's own rows bound the group: `SUMMARIZE(FILTER(...), ...)` must not see
     // rows the filter removed. Applying the group's rows as column filters keeps the lineage
@@ -549,7 +553,11 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
             }
         }
     }
-    let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+    Ok(filters)
+}
+
+fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, filters: &FilterContext, expression: &BoundExpr) -> Result<Scalar, EvalError> {
+    let mut inner = Context { filters: filters.clone(), rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
     ev.eval(expression, &mut inner)
 }
 
@@ -585,14 +593,10 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             layout.columns.iter().zip(&active).filter(|(_, active)| !**active).map(|(column, _)| (column.table, column.column)).collect();
         {
             let _guard = SubtotalGuard::push(rolled_up);
+            let group = GroupContext { columns: &layout.columns, values: &values, active: &active, source: &table, rows: &group_rows };
+            let filters = group_filters(ev, ctx, &group, "SUMMARIZE")?;
             for (_, expression) in &parsed.expressions {
-                row.push(eval_in_group(
-                    ev,
-                    ctx,
-                    expression,
-                    &GroupContext { columns: &layout.columns, values: &values, active: &active, source: &table, rows: &group_rows },
-                    "SUMMARIZE",
-                )?);
+                row.push(eval_in_group(ev, ctx, &filters, expression)?);
             }
         }
         output.push(row);
@@ -634,14 +638,10 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
+            let group = GroupContext { columns: &columns, values, active: &active, source: &table, rows: group_rows };
+            let filters = group_filters(ev, ctx, &group, "GROUPBY")?;
             for (_, expression) in &parsed.expressions {
-                row.push(eval_in_group(
-                    ev,
-                    ctx,
-                    expression,
-                    &GroupContext { columns: &columns, values, active: &active, source: &table, rows: group_rows },
-                    "GROUPBY",
-                )?);
+                row.push(eval_in_group(ev, ctx, &filters, expression)?);
             }
         }
         rows.push(row);

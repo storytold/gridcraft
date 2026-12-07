@@ -161,6 +161,18 @@ fn power_pivot_type_matches(data_type: &str, keys: &[&str]) -> bool {
     keys.iter().any(|key| lower.contains(key))
 }
 
+/// A table reference as DAX requires it: a bare identifier when the name is one, otherwise a
+/// single-quoted name with embedded quotes doubled (`'Order Details'`).
+fn power_pivot_dax_table(name: &str) -> String {
+    let bare = name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if bare {
+        name.to_string()
+    } else {
+        format!("'{}'", name.replace('\'', "''"))
+    }
+}
+
 /// Fills a library template from the first loaded table: its name, a numeric column, a text
 /// column and the first measure. Falls back to the `Sales[Amount]`/`Sales[Region]` example.
 fn power_pivot_fill_template(model: &Json, template: &str) -> String {
@@ -197,7 +209,7 @@ fn power_pivot_fill_template(model: &Json, template: &str) -> String {
         .and_then(Json::as_str)
         .unwrap_or("Total Sales")
         .to_string();
-    template.replace("{table}", &table_name).replace("{numcol}", &numeric).replace("{textcol}", &text).replace("{measure}", &measure)
+    template.replace("{table}", &power_pivot_dax_table(&table_name)).replace("{numcol}", &numeric).replace("{textcol}", &text).replace("{measure}", &measure)
 }
 
 /// Inserts a filled template into the formula bar (or the Add Measure dialog's formula field).
@@ -912,7 +924,7 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         let numeric = has_column && power_pivot_is_numeric_type(&power_pivot_selected_column_type(d));
         ui.vertical(|ui| {
             if power_pivot_small_enabled(ui, Icon::Sum, numeric, "AutoSum", "Add a SUM measure for the selected numeric column").clicked() {
-                let formula = format!("SUM({table}[{column}])");
+                let formula = format!("SUM({}[{column}])", power_pivot_dax_table(&table));
                 let name = format!("Sum of {column}");
                 power_pivot_run(app, d, "dataModel.addMeasure", json!({"name": name, "formula": formula, "table": table}));
             }
@@ -2905,5 +2917,31 @@ fn json_scalar_text(value: &Json) -> String {
             }
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dax_table_names_are_quoted_only_when_dax_needs_it() {
+        assert_eq!(power_pivot_dax_table("Sales"), "Sales");
+        assert_eq!(power_pivot_dax_table("_Model"), "_Model");
+        assert_eq!(power_pivot_dax_table("Order Details"), "'Order Details'");
+        assert_eq!(power_pivot_dax_table("O'Brien"), "'O''Brien'");
+        assert_eq!(power_pivot_dax_table("2024"), "'2024'");
+    }
+
+    #[test]
+    fn library_templates_quote_a_table_that_needs_it() {
+        let model = serde_json::json!({
+            "tables": [{"name": "Order Details", "columns": [
+                {"name": "Amount", "type": "Double"},
+                {"name": "Region", "type": "String"}
+            ]}],
+            "measures": [{"name": "Total Sales"}]
+        });
+        assert_eq!(power_pivot_fill_template(&model, "SUM({table}[{numcol}])"), "SUM('Order Details'[Amount])");
     }
 }

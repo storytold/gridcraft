@@ -673,13 +673,7 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
                     .and_then(|(_, values)| values.get(index).copied())
                     .ok_or_else(|| ModelFileError::Corrupt(format!("numeric id {id} is outside the dictionary")))?;
                 let raw = if *real { f64::from_bits(raw as u64) } else { raw as f64 };
-                match kind {
-                    ColumnKind::Currency => Scalar::Currency(round_currency(raw / 100.0)),
-                    ColumnKind::Date => Scalar::DateTime(raw),
-                    ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
-                    ColumnKind::Real => Scalar::Decimal(raw),
-                    _ => Scalar::Integer(raw as i64),
-                }
+                hash_numeric_scalar(kind, *real, raw)
             }
             ColumnEncoding::None => Scalar::Blank,
         };
@@ -691,6 +685,19 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
 
 fn round_currency(value: f64) -> i64 {
     (value * 10_000.0).round() as i64
+}
+
+/// One hash-dictionary numeric, typed by its column. A *real* dictionary stores doubles verbatim,
+/// so a real currency entry already holds dollars; a long dictionary stores a currency in cents,
+/// which is the only case that divides by 100.
+fn hash_numeric_scalar(kind: ColumnKind, real: bool, raw: f64) -> Scalar {
+    match kind {
+        ColumnKind::Currency => Scalar::Currency(round_currency(if real { raw } else { raw / 100.0 })),
+        ColumnKind::Date => Scalar::DateTime(raw),
+        ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
+        ColumnKind::Real => Scalar::Decimal(raw),
+        _ => Scalar::Integer(raw as i64),
+    }
 }
 
 fn build_measures(base: &Base<'_>) -> Result<Vec<super::ModelMeasure>> {
@@ -1897,5 +1904,13 @@ mod tests {
         let model = ModelData::default();
         let written = write_model(&data, &model).expect("empty write");
         assert_eq!(read_model(&written).expect("read").tables.len(), 0);
+    }
+
+    #[test]
+    fn real_currency_dictionary_entries_round_trip_whole_dollars() {
+        // A real dictionary stores the double; only a long dictionary stores cents.
+        let raw = numeric_raw(&Scalar::Currency(1_234_500), true).expect("real dictionary");
+        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, true, f64::from_bits(raw as u64)), Scalar::Currency(1_234_500));
+        assert_eq!(hash_numeric_scalar(ColumnKind::Currency, false, 12_345.0), Scalar::Currency(1_234_500));
     }
 }

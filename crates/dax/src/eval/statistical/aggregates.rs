@@ -331,7 +331,10 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                     StatValue::Blank => None,
                 })
                 .collect();
-            if numbers.len() < 2 {
+            if numbers.is_empty() {
+                return Err(EvalError::new(format!("{name} requires at least one non-blank numeric value")));
+            }
+            if statistic.sample() && numbers.len() < 2 {
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;

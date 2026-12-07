@@ -39,19 +39,19 @@ mod support;
 // marker line in both lists, in `ALL_FAMILIES` order, so a family branch replaces exactly its own
 // line instead of inserting at a shared anchor and conflicting with its siblings.
 mod aggregation;
-// date_time
+mod date_time;
 mod filter;
 // financial
 mod information;
 mod logical;
-// math_trig
+mod math_trig;
 mod model_info;
 mod other;
 mod parent_child;
 mod statistical;
 mod table_manipulation;
 // text
-// time_intelligence
+mod time_intelligence;
 mod visual;
 
 use std::cmp::Ordering;
@@ -108,19 +108,19 @@ pub const ALL_FAMILIES: &[&str] = &[
 /// own marker line below with its `Family` entry.
 const FAMILIES: &[Family] = &[
     Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
-    // date_time
+    Family { name: "date_time", scalar: date_time::call, table: date_time::call_table },
     Family { name: "filter", scalar: filter::call, table: filter::call_table },
     // financial
     Family { name: "information", scalar: information::call, table: information::call_table },
     Family { name: "logical", scalar: logical::call, table: logical::call_table },
-    // math_trig
+    Family { name: "math_trig", scalar: math_trig::call, table: math_trig::call_table },
     Family { name: "model_info", scalar: model_info::call, table: model_info::call_table },
     Family { name: "other", scalar: other::call, table: other::call_table },
     Family { name: "parent_child", scalar: parent_child::call, table: parent_child::call_table },
     Family { name: "statistical", scalar: statistical::call, table: statistical::call_table },
     Family { name: "table_manipulation", scalar: table_manipulation::call, table: table_manipulation::call_table },
     // text
-    // time_intelligence
+    Family { name: "time_intelligence", scalar: time_intelligence::call, table: time_intelligence::call_table },
     Family { name: "visual", scalar: visual::call, table: visual::call_table },
 ];
 

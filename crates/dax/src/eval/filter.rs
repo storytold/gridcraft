@@ -421,10 +421,12 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
         })();
         ctx.rows.pop();
         let (partition, order) = computed?;
-        // An outer single value on a PARTITIONBY column selects that partition; the documented
-        // engine returns the union of partitions only for the columns without an outer value.
+        // An outer single value on a PARTITIONBY column pins that column; the documented engine
+        // returns the union of partitions only for the columns without an outer value. Each
+        // column is checked on its own, so `PARTITIONBY(A, B)` with only `A` pinned keeps every
+        // `B` partition inside the selected `A`.
         if let Some(split) = &split
-            && partition != *split
+            && split.iter().zip(&partition).any(|(pinned, value)| pinned.as_ref().is_some_and(|pinned| pinned != value))
         {
             continue;
         }
@@ -434,18 +436,18 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
     Ok(entries)
 }
 
-/// The partition selected by the outer filter context, when a `PARTITIONBY` column is filtered
-/// down to exactly one value.
-fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<ScalarKey>> {
+/// The partition columns the outer filter context pins to one value, aligned with
+/// `clause.partitions`. A column without a single outer value is `None` and keeps every partition
+/// it splits.
+fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<Option<ScalarKey>>> {
     if clause.partitions.is_empty() {
         return None;
     }
     let mut values = Vec::with_capacity(clause.partitions.len());
     for (table, column) in &clause.partitions {
         match ctx.filters.filters.get(&(*table, *column)) {
-            Some(keys) if keys.len() == 1 => values.push(keys.iter().next()?.clone()),
-            // Without a single outer value every partition is evaluated and unioned.
-            _ => return None,
+            Some(keys) if keys.len() == 1 => values.push(Some(keys.iter().next()?.clone())),
+            _ => values.push(None),
         }
     }
     Some(values)
@@ -697,8 +699,10 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     // A result column needs a single row; an aggregate/measure is evaluated with the search
     // filters only, so its argument rows may be many (LOOKUP maps visual coordinates, not rows).
     match &args[0] {
-        BoundExpr::Column { table, column } if *table != search_table => related_lookup(ev, search_table, &row, *table, *column, &filters),
+        // A result column needs a single row, whichever table it lives in; the related-table case
+        // used to fall through and return the first match's value.
         BoundExpr::Column { .. } if matches.len() > 1 => Err(EvalError::new(format!("{name} result column matches more than one row"))),
+        BoundExpr::Column { table, column } if *table != search_table => related_lookup(ev, search_table, &row, *table, *column, &filters),
         BoundExpr::Column { column, .. } => Ok(source.rows.get(first_match).and_then(|row| row.get(*column)).cloned().unwrap_or(Scalar::Blank)),
         expression => eval_with(ev, expression, ctx, &filters),
     }

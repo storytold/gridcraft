@@ -909,7 +909,8 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
                 Some(v) => {
                     // No `item` attribute: the member is named by `name`, as Excel writes it. An
                     // `item` index would point into `<items>`, which a single-value filter has none of.
-                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_attr(&esc_scalar(v)));
+                    // Escape the scalar once, then the whole member for the attribute.
+                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_scalar(v));
                     let _ = write!(s, " name=\"{}\" cap=\"{}\"", esc_attr(&member), esc_attr(&v.label()));
                 }
                 None => {
@@ -1055,6 +1056,18 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
             part.data = Arc::from(patched.into_bytes());
             return wanted;
         }
+        // A self-closing root (`<connections .../>`) has no closing tag to insert before. Expand
+        // it so the part really holds the connection whose id is returned.
+        if let Some(at) = patched.rfind("/>") {
+            let expanded = format!(">{}</connections>", model_connection_xml(wanted));
+            patched.replace_range(at..at + 2, &expanded);
+            part.data = Arc::from(patched.into_bytes());
+            return wanted;
+        }
+        // Unparsable connections part: replace it outright rather than point a cache at a
+        // connection the part does not contain.
+        let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
+        part.data = Arc::from(xml.into_bytes());
         return wanted;
     }
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
@@ -1681,6 +1694,30 @@ fn member_from_name(name: &str) -> Option<String> {
     rest.get(..end).map(str::to_string)
 }
 
+/// A single-value page filter's member, typed by its column when the cache holds no shared item
+/// to copy the type from. A blank member, booleans and numbers keep their type so the filter still
+/// matches the model values it was written from.
+fn typed_member(data_type: ModelPivotDataType, text: &str) -> ModelPivotScalar {
+    if text == "(blank)" {
+        return ModelPivotScalar::Blank;
+    }
+    match data_type {
+        ModelPivotDataType::Number | ModelPivotDataType::Date => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(ModelPivotScalar::Number)
+            .unwrap_or_else(|| ModelPivotScalar::Text(text.to_string())),
+        ModelPivotDataType::Boolean => match text.trim() {
+            "TRUE" | "true" | "1" => ModelPivotScalar::Boolean(true),
+            "FALSE" | "false" | "0" => ModelPivotScalar::Boolean(false),
+            _ => ModelPivotScalar::Text(text.to_string()),
+        },
+        ModelPivotDataType::Text | ModelPivotDataType::Unknown => ModelPivotScalar::Text(text.to_string()),
+    }
+}
+
 fn read_model_extension(
     pkg: &mut Package<'_>,
     wb_xml: &El,
@@ -1877,7 +1914,20 @@ fn read_table(
             } else if !named.is_empty() {
                 let member = member_from_name(page.attr("name").unwrap_or(""));
                 match member {
-                    Some(text) => vec![ModelPivotScalar::Text(text)],
+                    Some(text) => {
+                        // Prefer the cache's own typed shared item; an OLAP filter leaves the
+                        // shared items empty, so fall back to the hierarchy's data type instead
+                        // of reading every member back as text.
+                        let item = field_def_items.iter().find(|item| esc_scalar(item) == text).cloned().unwrap_or_else(|| {
+                            let data_type = field_def
+                                .and_then(|field| cache.hierarchies.get(field.hierarchy))
+                                .and_then(|hierarchy| hierarchy.as_ref())
+                                .map(|hierarchy| hierarchy.data_type)
+                                .unwrap_or_default();
+                            typed_member(data_type, &text)
+                        });
+                        vec![item]
+                    }
                     None => field_def_items.to_vec(),
                 }
             } else {

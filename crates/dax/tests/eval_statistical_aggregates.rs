@@ -242,11 +242,18 @@ fn variance_and_standard_deviation() {
 }
 
 #[test]
-fn variance_requires_two_values() {
-    assert!(eval("VAR.P(Single[Value])").is_err());
+fn population_variance_accepts_one_value_and_sample_does_not() {
+    // A population variance of one observation is defined and is zero.
+    assert_close(eval("VAR.P(Single[Value])").expect("VAR.P single"), 0.0);
+    assert_close(eval("STDEV.P(Single[Value])").expect("STDEV.P single"), 0.0);
+    assert_close(eval("VARX.P(Single, Single[Value])").expect("VARX.P single"), 0.0);
+    assert_close(eval("STDEVX.P(Single, Single[Value])").expect("STDEVX.P single"), 0.0);
+    // The sample forms need a second observation to divide by n-1.
     assert!(eval("VAR.S(Single[Value])").is_err());
-    assert!(eval("STDEV.P(Single[Value])").is_err());
     assert!(eval("STDEV.S(Single[Value])").is_err());
+    assert!(eval("VARX.S(Single, Single[Value])").is_err());
+    assert!(eval("STDEVX.S(Single, Single[Value])").is_err());
+    // No observation at all still errors, whatever the form.
     assert!(eval("VARX.P(Empty, Empty[Value])").is_err());
     assert!(eval("STDEVX.S(Empty, Empty[Value])").is_err());
     assert!(eval("VAR.P(Nulls[Value])").is_err());

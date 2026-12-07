@@ -333,7 +333,8 @@ fn filters_json(filters: &[ColumnFilter]) -> Json {
 }
 
 /// A model value as the Data View paints it and as a filter compares it: blank for BLANK, Excel
-/// booleans, no trailing `.0`, and Currency as its decimal amount rather than its scaled integer.
+/// booleans, no trailing `.0`, Currency as its decimal amount rather than its scaled integer, and
+/// DateTime as the calendar date (or date and time) Excel shows instead of its serial.
 fn scalar_text(value: &Scalar) -> String {
     match value {
         Scalar::Blank => String::new(),
@@ -341,8 +342,20 @@ fn scalar_text(value: &Scalar) -> String {
         Scalar::Integer(value) => value.to_string(),
         Scalar::Currency(value) => number_text(*value as f64 / 10_000.0),
         Scalar::Decimal(value) => number_text(*value),
-        Scalar::DateTime(value) => number_text(*value),
+        Scalar::DateTime(value) => date_text(*value),
         Scalar::String(value) => value.clone(),
+    }
+}
+
+/// A DateTime serial as `YYYY-MM-DD`, with the clock time appended only when the serial carries
+/// one. `iso_date_serial` accepts this spelling back, so a date filter compares the text the user
+/// sees.
+fn date_text(value: f64) -> String {
+    let Some(parts) = datetime_from_serial(DateSystem::D1900, value) else { return number_text(value) };
+    if parts.hour == 0 && parts.minute == 0 && parts.second == 0 && parts.milli == 0 {
+        format!("{:04}-{:02}-{:02}", parts.year, parts.month, parts.day)
+    } else {
+        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second)
     }
 }
 
@@ -535,6 +548,12 @@ fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
 
 /// One more decimal place in the first format section.
 fn increase_decimal(head: &mut String) {
+    // `General` is not a pattern: it has no placeholder to extend, and appending `.0` would store
+    // the invalid code `General.0`. Excel turns it into Number with one decimal place instead.
+    if head.trim().eq_ignore_ascii_case("general") {
+        *head = "0.0".to_string();
+        return;
+    }
     match head.find('.') {
         Some(dot) => {
             let digits = decimal_digits(head, dot);
@@ -623,13 +642,20 @@ fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<Imp
             let Some(formula) = gridcraft_dax::implicit_measure_formula(aggregate, &table.name, &column.name) else {
                 continue;
             };
-            out.push(ImplicitMeasure {
-                name: format!("{aggregate} of {}", column.name),
-                table: table.name.clone(),
-                column: column.name.clone(),
-                aggregate,
-                formula,
-            });
+            // Excel captions every implicit measure `<aggregate> of <column>`, but the list here is
+            // flat: two tables with a same-named column would both be `Sum of Amount`, and
+            // `dataModel.evaluate` resolves a name to the first match. Name the later ones after
+            // their table so each selection evaluates its own column.
+            let mut name = format!("{aggregate} of {}", column.name);
+            if out.iter().any(|entry: &ImplicitMeasure| entry.name.eq_ignore_ascii_case(&name)) {
+                name = format!("{name} ({})", table.name);
+                let mut suffix = 2;
+                while out.iter().any(|entry: &ImplicitMeasure| entry.name.eq_ignore_ascii_case(&name)) {
+                    name = format!("{aggregate} of {} ({}) {suffix}", column.name, table.name);
+                    suffix += 1;
+                }
+            }
+            out.push(ImplicitMeasure { name, table: table.name.clone(), column: column.name.clone(), aggregate, formula });
         }
     }
     out
@@ -789,20 +815,27 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"value": value_json(&value), "display": display_scalar(&value, None)}))
 }
 
+/// A `dataModel.pivot` field list. A present array must hold only strings: silently dropping the
+/// rest would group by fewer fields than the caller asked for.
+fn pivot_field_names(p: &Json, key: &str, command: &str) -> Result<Option<Vec<String>>> {
+    let Some(items) = p.get(key).and_then(Json::as_array) else { return Ok(None) };
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(name) = item.as_str() else {
+            return Err(bad(command, format!("`{key}` must contain only field names")));
+        };
+        names.push(name.to_string());
+    }
+    Ok(Some(names))
+}
+
 fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "dataModel.pivot";
     let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
     let measure = p.get("measure").and_then(Json::as_str).ok_or_else(|| EngineError::Other("dataModel.pivot needs `measure`".into()))?;
-    let rows: Vec<String> = p
-        .get("rows")
-        .and_then(Json::as_array)
-        .map(|rows| rows.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .ok_or_else(|| EngineError::Other("dataModel.pivot needs `rows`".into()))?;
+    let rows = pivot_field_names(p, "rows", CMD)?.ok_or_else(|| EngineError::Other("dataModel.pivot needs `rows`".into()))?;
     let fields = pivot_fields(model, &rows).map_err(|error| EngineError::Other(error.to_string()))?;
-    let columns: Vec<String> = p
-        .get("columns")
-        .and_then(Json::as_array)
-        .map(|columns| columns.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
+    let columns = pivot_field_names(p, "columns", CMD)?.unwrap_or_default();
     let column_fields = pivot_fields(model, &columns).map_err(|error| EngineError::Other(error.to_string()))?;
     let table = pivot_cross(model, measure, &fields, &column_fields).map_err(|error| EngineError::Other(error.to_string()))?;
     let mut out = table_json(&table);
@@ -1521,7 +1554,13 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     for (row, values) in rows.iter().enumerate() {
         let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
         match value {
-            Scalar::DateTime(serial) if serial.is_finite() => serials.push((serial, row)),
+            Scalar::DateTime(serial) if serial.is_finite() && serial.fract() == 0.0 => serials.push((serial, row)),
+            Scalar::DateTime(serial) if serial.is_finite() => {
+                return Err(bad(
+                    CMD,
+                    format!("row {} of `{table}[{column}]` holds a time of day, not a date; a date table needs midnight dates", row + 1),
+                ));
+            }
             Scalar::String(text) => match iso_date_serial(&text) {
                 Some(serial) => serials.push((serial, row)),
                 None => return Err(bad(CMD, format!("row {} of `{table}[{column}]` holds `{text}`, which is not a date", row + 1))),
@@ -1841,9 +1880,7 @@ mod tests {
             "`to_column` is required"
         );
         assert_eq!(s.execute("dataModel.status", json!({})).expect("status")["relationships"].as_array().expect("relationships").len(), 1);
-        // Evaluate while the only relationship is one-directional: the evaluator's filter
-        // propagation recurses forever on a bidirectional relationship (see `dax::eval::table`),
-        // which is a pre-existing dax-crate bug, not something this command introduces.
+        // Evaluate while the only relationship is one-directional.
         assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total Sales"})).expect("eval")["value"], 30.0);
 
         let status = s
@@ -1879,6 +1916,19 @@ mod tests {
             .is_ok()
         );
         assert!(s.execute("dataModel.status", json!({})).expect("status")["relationships"].as_array().expect("relationships").is_empty());
+        // A relationship the command accepts as bidirectional is safe to evaluate through: the
+        // evaluator's `visited` guard stops the back edge instead of recursing (see
+        // `dax::eval::table`), and the filter still reaches the fact table.
+        s.execute(
+            "dataModel.addRelationship",
+            json!({"from_table": "Sales", "from_column": "Product", "to_table": "Products", "to_column": "Name", "bidirectional": true}),
+        )
+        .expect("bidirectional relationship");
+        assert_eq!(
+            s.execute("dataModel.evaluate", json!({"formula": "CALCULATE(SUM(Sales[Amount]), Products[Name] = \"Widget\")"}))
+                .expect("evaluate through a bidirectional relationship")["value"],
+            10.0
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

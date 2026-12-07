@@ -105,6 +105,34 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
 }
 
 #[test]
+fn implicit_measures_with_the_same_caption_are_distinguished_by_table() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [
+                {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],
+                 "rows":[["East",10]]},
+                {"name":"Returns","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],
+                 "rows":[["East",5],["West",7]]}
+            ],
+            "relationships": [], "measures": []
+        }"#}),
+    )
+    .expect("load model");
+    s.execute("dataModel.setShowImplicitMeasures", json!({"show": true})).expect("show implicit");
+    let names = implicit_names(&current(&mut s));
+    assert!(names.contains(&"Sum of Amount".to_string()), "{names:?}");
+    assert!(names.contains(&"Sum of Amount (Returns)".to_string()), "the second table's caption names it: {names:?}");
+    // Each caption resolves to its own table, not to the first column with that name.
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("first")["value"].as_f64(), Some(10.0));
+    assert_eq!(
+        s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount (Returns)"})).expect("second")["value"].as_f64(),
+        Some(12.0)
+    );
+}
+
+#[test]
 fn show_hidden_and_hide_a_column() {
     let mut s = load();
     s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Region"})).expect("hide");
@@ -195,6 +223,22 @@ fn mark_and_unmark_a_date_table_after_proving_the_column() {
     assert!(error.to_string().contains("unmark"), "{error}");
     s.execute("dataModel.unmarkDateTable", json!({"table": "Calendar"})).expect("unmark");
     s.execute("dataModel.setColumnType", json!({"table": "Calendar", "column": "Date", "data_type": "String"})).expect("now allowed");
+}
+
+#[test]
+fn a_date_table_needs_midnight_dates() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [{"name":"Noon","columns":[{"name":"Date","data_type":"DateTime"}],
+                        "rows":[[{"$dateTime":45292.5}],[{"$dateTime":45293.5}]]}],
+            "relationships": [], "measures": []
+        }"#}),
+    )
+    .expect("load model");
+    let error = s.execute("dataModel.markDateTable", json!({"table": "Noon", "column": "Date"})).expect_err("time of day");
+    assert!(error.to_string().contains("time of day"), "{error}");
 }
 
 #[test]
