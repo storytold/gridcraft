@@ -217,7 +217,7 @@ fn shape_text_layout(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::S
     let size = f.font_size.map_or(14.0, |pt| pt * 96.0 / 72.0).clamp(1.0, 2000.0) * z;
     let family = theme::cell_family(f.font.as_deref().unwrap_or(""), f.bold, f.italic);
     let inset = 4.0;
-    let width = (r.width() - 2.0 * inset).max(1.0);
+    let width = if f.no_wrap { f32::INFINITY } else { (r.width() - 2.0 * inset).max(1.0) };
     let font = FontId::new(size, family);
     let mut job = egui::text::LayoutJob::simple(sp.text.clone(), font.clone(), color, width);
     job.halign = match align {
@@ -239,12 +239,10 @@ fn shape_text_layout(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::S
     ShapeText { galley, pos: pos2(x, y), font, color }
 }
 
-/// Extrudes a WordArt's letters with the shared craft-libs 3-D renderer: the glyph outlines from
-/// the workspace font stack are fed to `chart3d::render::extrude_outline`, which returns shaded
-/// side faces and a bevel rim back to front. The text pass paints the front letters (counters
-/// included) over them, so only the sides and the rim are drawn here; a counter gets an inner
-/// side wall and no rim of its own.
-fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, fill: Color32) {
+/// Paints a shape's 3-D card with the shared craft-libs renderer: side faces, bevel rim and the
+/// front face, back to front, with the shape's material, light rig and camera rotation. The text
+/// pass paints the letters on the front (hollow for a 3-D WordArt), as Excel draws its WordArt.
+fn paint_wordart_extrusion(p: &Painter, _wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, fill: Color32) {
     use craft_drawingml::chart3d::render;
     let Some(td) = &sp.format.three_d else { return };
     let bevel = |b: &gridcraft_engine::model::Bevel3d| craft_drawingml::chart3d::Bevel {
@@ -282,75 +280,38 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
         },
         backdrop: scene.backdrop.clone(),
     });
-    let color = if fill == Color32::TRANSPARENT { Color32::from_rgb(0x2F, 0x6F, 0xB5) } else { fill };
-    let rgba = [color.r(), color.g(), color.b(), color.a()];
+    let base = if fill == Color32::TRANSPARENT { Color32::from_gray(200) } else { fill };
+    let rgba = [base.r(), base.g(), base.b(), base.a()];
     let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
     let depth = depth.max(1.0);
 
-    // The glyphs the label paints, in painter space: each baseline comes from the galley the
-    // text engine laid out, so wrapping, alignment and fallback faces match the visible text.
-    let text = shape_text_layout(p, wb, sp, r, z);
-    let mut glyphs = Vec::new();
-    for row in &text.galley.rows {
-        for glyph in &row.glyphs {
-            let origin = pos2(text.pos.x + row.pos.x + glyph.pos.x, text.pos.y + row.pos.y + glyph.pos.y);
-            glyphs.push(crate::wordart_glyphs::Glyph { ch: glyph.chr, origin, size: text.font.size });
-        }
-    }
-    let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
-    let mut shapes = crate::wordart_glyphs::outlines(&definitions, &text.font.family, &glyphs);
+    let mut outline = vec![[f64::from(r.left()), f64::from(r.top())], [f64::from(r.right()), f64::from(r.top())], [f64::from(r.right()), f64::from(r.bottom())], [f64::from(r.left()), f64::from(r.bottom())]];
     if let Some(rotation) = td.scene.as_ref().and_then(|scene| scene.camera.rotation.as_ref()) {
-        crate::wordart_glyphs::rotate(&mut shapes, r.center(), (rotation.x, rotation.y, rotation.z));
+        let c = r.center();
+        let (_, cx) = f64::from(rotation.x).to_radians().sin_cos();
+        let (_, cy) = f64::from(rotation.y).to_radians().sin_cos();
+        let (sz, cz) = f64::from(rotation.z).to_radians().sin_cos();
+        for q in &mut outline {
+            let (dx, dy) = (q[0] - f64::from(c.x), q[1] - f64::from(c.y));
+            let (dx, dy) = (dx * cz - dy * sz, dx * sz + dy * cz);
+            let (sx, sy) = (f64::from(rotation.x).to_radians().sin(), f64::from(rotation.y).to_radians().sin());
+            q[0] = f64::from(c.x) + dx * cy.abs().max(0.1) - dy * sy * 0.35;
+            q[1] = f64::from(c.y) + dy * cx.abs().max(0.1) + dx * sx * 0.35;
+        }
     }
+    for face in render::extrude_outline(&outline, depth, Some(&shape), scene.as_ref(), rgba).faces {
+        if let render::Face::Polygon { points, fill, .. } = face {
+            let pts: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
+            if pts.len() >= 3 {
+                p.add(PathShape::convex_polygon(pts, Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]), Stroke::NONE));
+            }
+        }
+    }
+}
 
-    let mut sides: Vec<(Vec<Pos2>, Color32)> = Vec::new();
-    let mut rims: Vec<(Vec<Pos2>, Color32, f32)> = Vec::new();
-    let rim_width = td.format.bevel_top.as_ref().map_or(0.0, |b| (b.width.min(b.height) * z / 3.0).clamp(0.5, 6.0));
-    for glyph in &shapes {
-        for (i, contour) in glyph.contours.iter().enumerate() {
-            let outline: Vec<[f64; 2]> = contour.iter().map(|point| [f64::from(point[0]), f64::from(point[1])]).collect();
-            for face in render::extrude_outline(&outline, depth, Some(&shape), scene.as_ref(), rgba).faces {
-                let render::Face::Polygon { points, fill, depth: face_depth, .. } = face else { continue };
-                let converted: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
-                if converted.len() < 3 {
-                    continue;
-                }
-                let fill = Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]);
-                // `extrude_outline` orders sides (1.0), the bevel rim (0.5) and the front (0.0);
-                // the text pass paints the front, and a counter takes no rim.
-                if face_depth >= 1.0 {
-                    sides.push((converted, fill));
-                } else if face_depth > 0.0 && !glyph.hole[i] && rim_width > 0.0 {
-                    rims.push((converted, fill, rim_width));
-                }
-            }
-        }
-    }
-    if shapes.is_empty() {
-        // No face in the family chain has an outline (a stripped or damaged build): keep the
-        // block extrusion so the shape still reads as 3-D.
-        let inset = 2.0;
-        let outline = vec![
-            [f64::from(r.left() + inset), f64::from(r.top() + inset)],
-            [f64::from(r.right() - inset), f64::from(r.top() + inset)],
-            [f64::from(r.right() - inset), f64::from(r.bottom() - inset)],
-            [f64::from(r.left() + inset), f64::from(r.bottom() - inset)],
-        ];
-        for face in render::extrude_outline(&outline, depth, Some(&shape), scene.as_ref(), rgba).faces {
-            if let render::Face::Polygon { points, fill, depth: face_depth, .. } = face
-                && face_depth >= 1.0
-            {
-                let pts: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
-                sides.push((pts, Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3])));
-            }
-        }
-    }
-    for (pts, fill) in sides {
-        p.add(PathShape::convex_polygon(pts, fill, Stroke::NONE));
-    }
-    for (pts, fill, width) in rims {
-        p.add(PathShape::closed_line(pts, PathStroke::new(width, fill)));
-    }
+/// The colour inside a 3-D WordArt's hollow letters: the shape's fill, else Excel's light card.
+fn wordart_card_fill(fill: Color32) -> Color32 {
+    if fill == Color32::TRANSPARENT { Color32::from_gray(200) } else { fill }
 }
 
 /// A shape's text with its formatting: size, bold/italic, typeface, colour, outline, horizontal
@@ -376,7 +337,10 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
             clip.galley_with_override_text_color(pos + vec2(dx * d, dy * d), g.clone(), oc);
         }
     }
-    clip.galley(pos, g, color);
+    // A 3-D WordArt's letters are hollow: fill them with the card colour inside the outline
+    // drawn above, the way Excel paints a:noFill WordArt text.
+    let fill = if sp.kind == ShapeKind::WordArt && f.three_d.is_some() { wordart_card_fill(Color32::TRANSPARENT) } else { color };
+    clip.galley(pos, g, fill);
 }
 
 /// Resolves and renders `ch` (chart `ci` of sheet `si`), at zoom `z`.

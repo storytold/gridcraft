@@ -1297,6 +1297,9 @@ pub struct ShapeFormat {
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,
+    /// No text wrapping (`a:bodyPr wrap="none"`): Excel's WordArt text effect default.
+    #[serde(default)]
+    pub no_wrap: bool,
     /// 3-D format of the shape and its text (`a:scene3d`/`a:sp3d` on `xdr:spPr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub three_d: Option<Shape3d>,

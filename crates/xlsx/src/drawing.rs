@@ -360,6 +360,7 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
         _ => ShapeTextAlign::Left,
     });
     f.rtl = ppr.is_some_and(|p| p.flag("rtl", false));
+    f.no_wrap = body.child("bodyPr").is_some_and(|b| b.attr("wrap") == Some("none"));
     let rpr = body.kids("p").flat_map(|p| p.kids("r")).find_map(|r| r.child("rPr"));
     if let Some(r) = rpr {
         // `sz` is in hundredths of a point (100..=400000 in the schema).
@@ -906,6 +907,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     // A WordArt with no text still writes its body, which carries the WordArt marker.
     if !sh.text.is_empty() || sh.kind == ShapeKind::WordArt {
         let f = &sh.format;
+        let wrap = if f.no_wrap { "none" } else { "square" };
         let anchor = match f.anchor {
             Some(ShapeTextAnchor::Top) => " anchor=\"t\"",
             Some(ShapeTextAnchor::Middle) => " anchor=\"ctr\"",
@@ -917,10 +919,10 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
             // Our WordArt marker: a (non-warping) text warp, which the reader maps back to WordArt.
             let _ = write!(
                 s,
-                "<xdr:txBody><a:bodyPr wrap=\"square\" rtlCol=\"0\"{anchor}><a:prstTxWarp prst=\"textNoShape\"><a:avLst/></a:prstTxWarp></a:bodyPr><a:lstStyle/>"
+                "<xdr:txBody><a:bodyPr wrap=\"{wrap}\" rtlCol=\"0\"{anchor}><a:prstTxWarp prst=\"textNoShape\"><a:avLst/></a:prstTxWarp></a:bodyPr><a:lstStyle/>"
             );
         } else {
-            let _ = write!(s, "<xdr:txBody><a:bodyPr wrap=\"square\" rtlCol=\"0\"{anchor}/><a:lstStyle/>");
+            let _ = write!(s, "<xdr:txBody><a:bodyPr wrap=\"{wrap}\" rtlCol=\"0\"{anchor}/><a:lstStyle/>");
         }
         let algn = match f.align {
             None => "",
