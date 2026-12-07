@@ -3327,11 +3327,15 @@ fn opening_a_linked_workbook_keeps_scalar_results_and_warns_about_limitations() 
     let mut session = Session::new();
     let opened = session.execute("file.open", json!({"name": "linked.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
     assert!(
-        opened["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w.as_str().is_some_and(|s| ["stale", "empty", "defined names", "spills"].iter().all(|part| s.contains(*part))))
+        opened["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|s| [
+            "stale",
+            "empty",
+            "array metadata",
+            "defined names",
+            "spills"
+        ]
+        .iter()
+        .all(|part| s.contains(*part))))
     );
     session.execute("cell.set", json!({"cell": "C1", "input": "=B1+1"})).unwrap();
     session.execute("formulas.calculateNow", json!({})).unwrap();
