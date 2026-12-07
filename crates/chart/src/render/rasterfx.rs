@@ -246,7 +246,7 @@ pub(super) fn coverage(points: &[[f32; 2]], pad: f32) -> Option<Mask> {
     if buf.len() != w * h * 4 {
         return None;
     }
-    let alpha = buf.chunks_exact(4).map(|px| px[3] as f32 / 255.0).collect();
+    let alpha = buf.chunks(4).map(|px| px[3] as f32 / 255.0).collect();
     Some(Mask { x: x0, y: y0, w, h, alpha })
 }
 
