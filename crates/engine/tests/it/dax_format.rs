@@ -102,7 +102,8 @@ fn pivot_rejects_non_string_field_names_instead_of_dropping_them() {
     let mut s = load();
     let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]", 42]})).expect_err("a non-string field");
     assert!(error.to_string().contains("field names"), "{error}");
-    let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": [null]}))
+    let error = s
+        .execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": [null]}))
         .expect_err("a null column field");
     assert!(error.to_string().contains("field names"), "{error}");
 }

@@ -126,10 +126,7 @@ fn implicit_measures_with_the_same_caption_are_distinguished_by_table() {
     assert!(names.contains(&"Sum of Amount (Returns)".to_string()), "the second table's caption names it: {names:?}");
     // Each caption resolves to its own table, not to the first column with that name.
     assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("first")["value"].as_f64(), Some(10.0));
-    assert_eq!(
-        s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount (Returns)"})).expect("second")["value"].as_f64(),
-        Some(12.0)
-    );
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount (Returns)"})).expect("second")["value"].as_f64(), Some(12.0));
 }
 
 #[test]

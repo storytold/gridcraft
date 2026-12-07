@@ -166,11 +166,7 @@ fn power_pivot_type_matches(data_type: &str, keys: &[&str]) -> bool {
 fn power_pivot_dax_table(name: &str) -> String {
     let bare = name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if bare {
-        name.to_string()
-    } else {
-        format!("'{}'", name.replace('\'', "''"))
-    }
+    if bare { name.to_string() } else { format!("'{}'", name.replace('\'', "''")) }
 }
 
 /// Fills a library template from the first loaded table: its name, a numeric column, a text
@@ -209,7 +205,11 @@ fn power_pivot_fill_template(model: &Json, template: &str) -> String {
         .and_then(Json::as_str)
         .unwrap_or("Total Sales")
         .to_string();
-    template.replace("{table}", &power_pivot_dax_table(&table_name)).replace("{numcol}", &numeric).replace("{textcol}", &text).replace("{measure}", &measure)
+    template
+        .replace("{table}", &power_pivot_dax_table(&table_name))
+        .replace("{numcol}", &numeric)
+        .replace("{textcol}", &text)
+        .replace("{measure}", &measure)
 }
 
 /// Inserts a filled template into the formula bar (or the Add Measure dialog's formula field).
