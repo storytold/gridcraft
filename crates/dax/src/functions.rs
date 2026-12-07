@@ -245,6 +245,9 @@ impl Overload {
     /// Whether this overload accepts exactly `arity` arguments.
     pub const fn matches(self, arity: usize) -> bool {
         if self.variadic && self.pairs {
+            if self.params.is_empty() {
+                return arity == 0;
+            }
             return arity >= self.params.len() && (arity - self.params.len()).is_multiple_of(self.params.len());
         }
         if self.variadic { arity >= self.params.len() } else { arity == self.params.len() }
@@ -253,6 +256,9 @@ impl Overload {
     /// The parameter kind at `index`; a variadic overload repeats its last kind, while a
     /// pair-variadic one repeats the whole prefix so kinds alternate.
     pub fn kind_at(self, index: usize) -> Option<ParamKind> {
+        if self.params.is_empty() {
+            return None;
+        }
         if self.variadic && self.pairs {
             return self.params.get(index % self.params.len()).copied();
         }

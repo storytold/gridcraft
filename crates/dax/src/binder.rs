@@ -294,7 +294,7 @@ impl<'a> Binder<'a> {
                 // RANKX's Order argument is catalogued as a Scalar too, but it is `ASC`/`DESC`.
                 "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
                 // DATEDIFF's interval is a documented enumeration the catalog types as `Any`.
-                "DATEDIFF" if index == 2 => clause_keyword(arg, &["SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR"]),
+                "DATEDIFF" if index == 2 => datediff_interval_keyword(arg)?,
                 // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
                 "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
                 "CROSSFILTER" if index == 2 => {
@@ -409,9 +409,28 @@ const WINDOW_KEYWORDS: &[&str] = &["ASC", "DESC", "ABS", "REL", "DEFAULT", "FIRS
 /// name resolution so a typo reports an unknown name.
 const DATA_TYPE_KEYWORDS: &[&str] = &["BOOLEAN", "LOGICAL", "CURRENCY", "DECIMAL", "DATETIME", "DOUBLE", "INTEGER", "INT64", "STRING", "TEXT"];
 
+/// The interval words `DATEDIFF` accepts. A bare word outside this list is an interval typo, not
+/// a model name.
+const DATEDIFF_INTERVALS: &[&str] = &["SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR"];
+
 fn clause_keyword(expr: &Expr, allowed: &[&str]) -> Option<String> {
     let word = keyword_name(expr)?;
     allowed.iter().any(|candidate| word.eq_ignore_ascii_case(candidate)).then_some(word)
+}
+
+/// `DATEDIFF`'s interval slot accepts only documented words. An unknown bare word is an interval
+/// typo, so report it as one while keeping the "unknown name" wording callers expect.
+fn datediff_interval_keyword(arg: &Expr) -> Result<Option<String>, BindError> {
+    if let Some(keyword) = clause_keyword(arg, DATEDIFF_INTERVALS) {
+        return Ok(Some(keyword));
+    }
+    if let Some(word) = keyword_name(arg) {
+        return Err(BindError::new(
+            format!("unknown name `{word}`: DATEDIFF interval must be {}", DATEDIFF_INTERVALS.join(", ")),
+            arg.span,
+        ));
+    }
+    Ok(None)
 }
 
 fn collect_measure_names(model: &DataModel, expr: &BoundExpr, out: &mut BTreeSet<String>) {

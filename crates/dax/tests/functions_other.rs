@@ -213,6 +213,27 @@ fn info_storagetables_repeats_restriction_pairs() {
 }
 
 #[test]
+fn empty_pair_variadic_overload_has_no_parameter_kinds() {
+    use gridcraft_dax::functions::{FunctionFlags, pairs, spec as make_spec};
+
+    static EMPTY_PAIRS: FunctionSpec = make_spec(
+        "EMPTY.PAIRS",
+        FunctionCategory::Other,
+        0,
+        0,
+        &[],
+        &[pairs(&[])],
+        ReturnType::Any,
+        FunctionFlags::new(false, false, false, true, true),
+        "an empty pair-variadic overload",
+        &[],
+    );
+    let overload = EMPTY_PAIRS.overload_for(0).expect("zero arguments still match");
+    assert_eq!(overload.kind_at(0), None, "an empty cycle has no parameter kinds");
+    assert!(EMPTY_PAIRS.overload_for(1).is_none(), "an empty cycle cannot accept arguments");
+}
+
+#[test]
 fn overloads_model_the_documented_signatures() {
     assert_eq!(overload_kinds(spec("BITLSHIFT"), 2), Some(vec![ParamKind::Number, ParamKind::Number]));
     assert_eq!(overload_kinds(spec("BLANK"), 0), Some(Vec::new()));

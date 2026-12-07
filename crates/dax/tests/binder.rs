@@ -283,6 +283,20 @@ fn an_interval_keyword_is_not_shadowed_by_a_variable() {
             );
         }
     }
+    // A variable holding another interval string must not replace the documented word either.
+    let bound = bind(&model, "VAR MONTH = \"DAY\" RETURN DATEADD ( Sales[Amount], 1, MONTH )");
+    let debug = format!("{bound:?}");
+    assert!(debug.contains("Keyword(\"MONTH\")"), "{debug}");
+    for interval in ["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"] {
+        let formula = format!("VAR {interval} = \"DAY\" RETURN DATESINPERIOD ( Date[Date], Date[Date], -1, {interval} )");
+        let debug = format!("{:?}", bind(&model, &formula));
+        assert!(debug.contains(&format!("Keyword(\"{interval}\")")), "{formula}: {debug}");
+    }
+    for interval in ["MONTH", "QUARTER", "YEAR"] {
+        let formula = format!("VAR {interval} = \"YEAR\" RETURN PARALLELPERIOD ( Date[Date], -1, {interval} )");
+        let debug = format!("{:?}", bind(&model, &formula));
+        assert!(debug.contains(&format!("Keyword(\"{interval}\")")), "{formula}: {debug}");
+    }
     // The other direction: a word that is not a documented enumeration stays a name, so the
     // variable binds — `PARALLELPERIOD` has no `DAY` interval, and neither do the
     // undocumented words in RANKX's Ties slot.
@@ -340,6 +354,29 @@ fn an_interval_keyword_is_not_shadowed_by_a_table_or_measure_name() {
     match bind(&measure_model, "DATEADD ( Date[Date], 1, YEAR )") {
         BoundExpr::Call { args, .. } => {
             assert!(matches!(&args[2], BoundExpr::Keyword(word) if word.eq_ignore_ascii_case("YEAR")), "{:?}", args[2]);
+        }
+        other => panic!("expected a call, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_interval_keyword_is_not_shadowed_by_a_model_name() {
+    let mut model = sample_model();
+    model.tables.push(ModelTable {
+        name: "YEAR".into(),
+        columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) }],
+        rows: vec![],
+    });
+    // A model table called `YEAR` is not the interval: `DATEADD` must still bind the keyword.
+    let bound = bind(&model, "DATEADD ( Sales[Amount], 1, YEAR )");
+    let debug = format!("{bound:?}");
+    assert!(debug.contains("Keyword(\"YEAR\")"), "{debug}");
+    // A position that does not take an interval keyword still resolves names: `YEAR` in RANKX's
+    // Order slot is not an order word, so the model table wins and must bind as that table.
+    let year_table = model.tables.len() - 1;
+    match bind(&model, "RANKX ( Sales, Sales[Amount], 42, YEAR )") {
+        BoundExpr::Call { args, .. } => {
+            assert!(matches!(args.get(3), Some(BoundExpr::Table(table)) if *table == year_table), "{args:?}");
         }
         other => panic!("expected a call, got {other:?}"),
     }
