@@ -206,7 +206,7 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                 "visible" => command(s, "sheet.unhide", json!({"sheet": sheet}))?,
                 "hidden" => command(s, "sheet.hide", json!({"sheet": sheet}))?,
                 other => return Err(BridgeError::invalid_argument(format!("unknown visibility `{other}` (visible, hidden, veryHidden)"))),
-            }
+            };
             Ok(Json::Null)
         }
 
@@ -1306,6 +1306,7 @@ pub(crate) fn chart_type_name(kind: ChartKind) -> &'static str {
         ChartKind::Sunburst => "Sunburst",
         ChartKind::BoxWhisker => "BoxWhisker",
         ChartKind::Stock => "Stock",
+        ChartKind::Pareto => "Pareto",
         // ExcelScript has no combo chart type; the column form is the closest single kind.
         ChartKind::Combo => "ColumnClustered",
     }
@@ -1334,7 +1335,8 @@ fn chart_kind_from_name(name: &str) -> (&'static str, &'static str) {
         "scatterlines" => ("scatter", "lines"),
         "bubble" | "bubble3deffect" => ("bubble", ""),
         "radar" => ("radar", ""),
-        "histogram" | "pareto" => ("histogram", ""),
+        "histogram" => ("histogram", ""),
+        "pareto" => ("pareto", ""),
         "waterfall" => ("waterfall", ""),
         "funnel" => ("funnel", ""),
         "treemap" => ("treemap", ""),
