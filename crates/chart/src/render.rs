@@ -584,14 +584,7 @@ pub fn render_drawing(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn M
 }
 
 /// [`render_drawing`] with interface strings supplied by the UI.
-pub fn render_drawing_with_labels(
-    chart: &Chart,
-    data: &ChartData,
-    w: f32,
-    h: f32,
-    m: &dyn Measure,
-    labels: &ChartLabels<'_>,
-) -> Drawing {
+pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, labels: &ChartLabels<'_>) -> Drawing {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e7 || h > 1e7 {
         return Drawing::default();
     }

@@ -1566,8 +1566,22 @@ pub const MATERIALS_3D: &[&str] = &[
 ];
 
 /// Light rigs offered by Excel's 3-D Format page.
-pub const LIGHT_RIGS_3D: &[&str] =
-    &["threePt", "balanced", "brightRoom", "chorus", "contrasting", "flat", "flood", "freezing", "glow", "harsh", "morning", "soft", "sunrise", "sunset"];
+pub const LIGHT_RIGS_3D: &[&str] = &[
+    "threePt",
+    "balanced",
+    "brightRoom",
+    "chorus",
+    "contrasting",
+    "flat",
+    "flood",
+    "freezing",
+    "glow",
+    "harsh",
+    "morning",
+    "soft",
+    "sunrise",
+    "sunset",
+];
 
 /// Light directions (`ST_LightRigDirection`).
 pub const LIGHT_DIRECTIONS_3D: &[&str] = &["t", "tl", "tr", "b", "bl", "br", "l", "r"];

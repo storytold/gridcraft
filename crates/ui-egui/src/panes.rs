@@ -5,8 +5,8 @@ use serde_json::{Value as Json, json};
 
 use gridcraft_engine::model::{
     Bevel3d, BevelPreset, Chart3d, ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern,
-    ChartPictureFill, ChartReflection, ChartShadow, ChartSoftEdge, ChartTile, ObjKind, ObjRef, Rotation3d, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
-    MATERIALS_3D, PATTERN_PRESETS,
+    ChartPictureFill, ChartReflection, ChartShadow, ChartSoftEdge, ChartTile, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D, ObjKind, ObjRef,
+    PATTERN_PRESETS, Rotation3d,
 };
 
 use crate::SheetApp;
@@ -1807,7 +1807,6 @@ fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
     changed
 }
 
-
 /// Every `a:bevelT`/`a:bevelB` preset, in Excel's 3-D Format order.
 const BEVEL_PRESETS: &[BevelPreset] = &[
     BevelPreset::Circle,
@@ -1999,21 +1998,18 @@ fn chart_3d_controls(ui: &mut Ui, chart: &gridcraft_engine::model::Chart, out: &
         format_changed |= chart_bevel_controls(ui, "Bottom", &mut format.bevel_bottom);
         ui.horizontal(|ui| {
             ui.label(crate::widgets::tr(ui, "Material"));
-            ComboBox::from_id_salt("chart_3d_material").selected_text(format.material.as_deref().unwrap_or("Automatic")).show_ui(
-                ui,
-                |ui| {
-                    if ui.selectable_label(format.material.is_none(), crate::widgets::tr(ui, "Automatic")).clicked() {
-                        format.material = None;
+            ComboBox::from_id_salt("chart_3d_material").selected_text(format.material.as_deref().unwrap_or("Automatic")).show_ui(ui, |ui| {
+                if ui.selectable_label(format.material.is_none(), crate::widgets::tr(ui, "Automatic")).clicked() {
+                    format.material = None;
+                    format_changed = true;
+                }
+                for material in MATERIALS_3D {
+                    if ui.selectable_label(format.material.as_deref() == Some(material), *material).clicked() {
+                        format.material = Some((*material).to_string());
                         format_changed = true;
                     }
-                    for material in MATERIALS_3D {
-                        if ui.selectable_label(format.material.as_deref() == Some(material), *material).clicked() {
-                            format.material = Some((*material).to_string());
-                            format_changed = true;
-                        }
-                    }
-                },
-            );
+                }
+            });
         });
         if format_changed {
             t.format = Some(format);

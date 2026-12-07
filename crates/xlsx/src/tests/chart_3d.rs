@@ -85,7 +85,10 @@ fn writes_back_the_3d_group_and_chart_properties() {
 
 #[test]
 fn a_3d_group_without_view3d_still_gets_the_default_view() {
-    let xml = FIXTURE.replace(r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:depthPercent val="120"/><c:rAngAx val="0"/><c:perspective val="44"/></c:view3D>"#, "");
+    let xml = FIXTURE.replace(
+        r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:depthPercent val="120"/><c:rAngAx val="0"/><c:perspective val="44"/></c:view3D>"#,
+        "",
+    );
     let root = crate::xml::parse(xml.as_bytes()).unwrap();
     let (ch, _) = crate::chart::read_chart(&root).unwrap();
     let td = ch.three_d.expect("bar3DChart alone marks the chart three-dimensional");
@@ -93,4 +96,3 @@ fn a_3d_group_without_view3d_still_gets_the_default_view() {
     assert!(td.view.right_angle_axes);
     assert_eq!(td.view.perspective, None);
 }
-
