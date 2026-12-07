@@ -150,6 +150,49 @@ fn office_math_without_a_source_is_converted_to_latex() {
 }
 
 #[test]
+fn office_math_with_nonbreaking_spaces_stays_editable() {
+    let cases = [
+        ("x_i+y^2", "+", &["<m:sSub>", "<m:sSup>"][..]),
+        ("x<y", "&lt;", &[][..]),
+        (r"x\&y", "&amp;", &[][..]),
+        (r"\frac{x}{y}", "x", &["<m:f>"][..]),
+    ];
+    for (src, operator, structures) in cases {
+        let mut text_box = equation(2, "G2", "literal\u{a0}caret^2", Color::Auto);
+        text_box.kind = ShapeKind::TextBox;
+        let wb = book(vec![equation(1, "B2", src, Color::Auto), text_box]);
+        let baseline = unzip(&write_xlsx(&wb).unwrap());
+        let name = baseline.keys().find(|key| key.starts_with("xl/drawings/drawing")).unwrap().clone();
+        let document = drawing(&baseline).replace("descr=\"gridcraft:latex:", "descr=\"external:");
+        let run = format!("<m:t>{operator}</m:t>");
+        assert_eq!(document.matches(&run).count(), 1, "{src}");
+        for gap in [' ', '\u{a0}'] {
+            let mut parts = baseline.clone();
+            let spaced = format!("<m:t xml:space=\"preserve\">{gap}{operator}{gap}</m:t>");
+            parts.insert(name.clone(), document.replacen(&run, &spaced, 1).into_bytes());
+            let (imported, _) = read_xlsx(&rezip(&parts)).unwrap();
+            let objects = shapes(&imported);
+            assert_eq!(objects.len(), 2);
+            assert_eq!(objects[0].kind, ShapeKind::Equation, "{src}: {:?}", objects[0].text);
+            assert_eq!(objects[0].text.contains('~'), gap == '\u{a0}');
+            assert_eq!((objects[1].kind, objects[1].text.as_str()), (ShapeKind::TextBox, "literal\u{a0}caret^2"));
+            let bytes = write_xlsx(&imported).unwrap();
+            let drawing = drawing(&unzip(&bytes));
+            assert_eq!(drawing.matches("<m:oMath>").count(), 1, "{src}");
+            for structure in structures {
+                assert!(drawing.contains(structure), "{src} lost {structure}");
+            }
+            assert!(drawing.contains(&format!("<m:t>{operator}</m:t>")), "{src} lost {operator}");
+            let (reopened, _) = read_xlsx(&bytes).unwrap();
+            let reopened = shapes(&reopened);
+            assert_eq!(reopened[0].kind, ShapeKind::Equation);
+            assert_eq!(reopened[0].text, objects[0].text);
+            assert_eq!((reopened[1].kind, reopened[1].text.as_str()), (ShapeKind::TextBox, "literal\u{a0}caret^2"));
+        }
+    }
+}
+
+#[test]
 fn a_text_box_stays_a_text_box_and_hostile_sources_survive() {
     let mut wb = book(vec![equation(1, "B2", &"{".repeat(40), Color::Auto), equation(2, "B6", "\u{0}\u{1F600} & ]]> <!-- -->", Color::Auto)]);
     let mut sh = (*wb.sheets[0]).clone();

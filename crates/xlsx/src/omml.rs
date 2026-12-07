@@ -17,7 +17,9 @@ pub fn to_latex(e: &El) -> Option<String> {
     let mut xml = String::new();
     write_el(e, &mut xml);
     let math = craft_math::omml::read_str(&xml)?;
-    let out = craft_math::math_latex::to_latex(&math.nodes);
+    // The shared emitter uses \nbsp for U+00A0 in math runs. RaTeX uses ~ for that space.
+    // Normal-text runs emit literal characters and never produce this command.
+    let out = craft_math::math_latex::to_latex(&math.nodes).replace("\\nbsp ", "~");
     let out = out.trim().to_string();
     (!out.is_empty() && gridcraft_math::check(&out).is_ok()).then_some(out)
 }
