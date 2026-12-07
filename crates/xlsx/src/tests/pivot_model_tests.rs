@@ -1194,3 +1194,95 @@ fn kept_parts_without_a_sheet_owner_or_cache_are_skipped() {
     assert!(parts.is_empty());
     assert!(report.warnings.iter().any(|warning| warning.contains("not related from a sheet")), "{:?}", report.warnings);
 }
+
+#[test]
+fn multi_field_axis_items_have_one_x_per_field_and_subtotals() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Sales", "Product")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Widget".into()), ModelPivotScalar::Text("Gadget".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.layout = ModelPivotLayout::Tabular;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Product"), Value::text("Total Amount")],
+        vec![Value::text("East"), Value::text("Widget"), Value::number(10.0)],
+        vec![Value::text("East"), Value::text("Gadget"), Value::number(20.0)],
+        vec![Value::text("East Total"), Value::text(""), Value::number(30.0)],
+        vec![Value::text("Grand Total"), Value::text(""), Value::number(30.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let items = table.split("<rowItems count=\"4\">").nth(1).expect("four report body rows have items");
+    let body = items.split("</rowItems>").next().expect("row items end");
+    assert!(body.starts_with("<i><x/><x v=\"0\"/></i>"), "the first item starts at member 0 of both fields: {body}");
+    assert!(body.contains("<i><x v=\"0\"/><x v=\"1\"/></i>"), "each item names both fields: {body}");
+    assert!(body.contains("<i t=\"subtotal\">"), "the East subtotal needs its own item: {body}");
+    assert!(body.contains("<i t=\"grand\">"), "the grand total needs its own item: {body}");
+}
+
+#[test]
+fn typed_named_page_filters_round_trip_without_shared_items() {
+    let mut spec = spec();
+    spec.filters =
+        vec![ModelPivotFilter { field: field("Sales", "Amount"), allowed: vec![ModelPivotScalar::Number(5.0)], include_blank: false, all: false }];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report(), None).unwrap();
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Number(5.0)]);
+
+    spec.filters[0].allowed = vec![ModelPivotScalar::Blank];
+    spec.filters[0].include_blank = true;
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report(), None).unwrap();
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert!(pivots[0].spec.filters[0].include_blank, "a (blank) member stays blank on read-back");
+}
+
+#[test]
+fn a_spec_cannot_declare_undeclared_relationships_or_measure_tables() {
+    let mut bad_relationship = spec();
+    bad_relationship.relationships[0].to_table = "Ghost".into();
+    let error = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &bad_relationship, &report(), None).expect_err("unknown relationship");
+    assert!(error.to_string().contains("unknown column"), "{error}");
+
+    let mut bad_measure = spec();
+    bad_measure.measures[0].table = "Ghost".into();
+    let error = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &bad_measure, &report(), None).expect_err("unknown measure table");
+    assert!(error.to_string().contains("undeclared table"), "{error}");
+}
+
+#[test]
+fn a_saturated_cache_id_reports_an_error_instead_of_hanging() {
+    let mut wb = workbook();
+    let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: "xl/pivotCache/pivotCacheDefinition4294967295.xml".into(),
+        content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+        data: Arc::from(&b"<pivotCacheDefinition/>"[..]),
+        ..Default::default()
+    });
+    let mut spec = spec();
+    spec.cache_id = u32::MAX;
+    let error = attach_model_pivot(&mut wb, "Pivot", at("A1"), &spec, &report(), None).expect_err("no free part name");
+    assert!(error.to_string().contains("no free pivot part name"), "{error}");
+}
+
+#[test]
+fn an_unpatchable_connections_part_fails_instead_of_naming_a_missing_connection() {
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+            data: Arc::from(
+                br#"<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="4" name="Other" type="1"/>"#
+                    .to_vec(),
+            ),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let error = attach_model_pivot(&mut wb, "Pivot", at("A1"), &spec(), &report(), None).expect_err("the connection cannot be added");
+    assert!(error.to_string().contains("closing tag"), "{error}");
+}

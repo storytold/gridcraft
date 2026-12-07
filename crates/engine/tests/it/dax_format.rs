@@ -104,6 +104,36 @@ fn pivot_output_carries_the_formatted_grid() {
 }
 
 #[test]
+fn pivot_display_rows_leave_row_labels_in_their_own_format() {
+    let model = r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Year","data_type":"Int64"},{"name":"Amount","data_type":"Double"}],
+                    "rows":[[2024,10],[2025,20]]}],
+        "relationships": [],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model})).expect("load");
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "preset": "currency"})).expect("currency");
+    let pivot = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Year]"]})).expect("pivot");
+    let display = pivot["display_rows"].as_array().expect("display rows");
+    assert_eq!(display[0][0], json!("2024"), "a row label is not a measure value");
+    assert_eq!(display[0][1], json!("$10.00"));
+}
+
+#[test]
+fn pivot_rejects_non_string_field_parameters() {
+    let mut s = load();
+    for params in [
+        json!({"measure": "Total Sales", "rows": [1]}),
+        json!({"measure": "Total Sales", "rows": "Sales[Region]"}),
+        json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": 5}),
+        json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": [null]}),
+    ] {
+        assert!(s.execute("dataModel.pivot", params.clone()).is_err(), "malformed fields must fail: {params}");
+    }
+}
+
+#[test]
 fn formatting_rejects_unknown_measures_and_bad_parameters() {
     let mut s = load();
     let error = s.execute("dataModel.setFormat", json!({"name": "Missing", "format": "0.0"})).expect_err("unknown measure");

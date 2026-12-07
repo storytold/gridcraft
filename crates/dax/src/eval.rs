@@ -34,7 +34,6 @@
 #![allow(clippy::wildcard_imports)]
 
 mod aggregation;
-mod aggregation;
 mod date_time;
 mod filter;
 mod information;
@@ -102,7 +101,6 @@ pub const ALL_FAMILIES: &[&str] = &[
 /// from one that genuinely lacks an evaluator path: the "every catalogued function evaluates"
 /// assertion only holds for a build that links all of [`ALL_FAMILIES`].
 const FAMILIES: &[Family] = &[
-    Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     Family { name: "date_time", scalar: date_time::call, table: date_time::call_table },
     Family { name: "filter", scalar: filter::call, table: filter::call_table },

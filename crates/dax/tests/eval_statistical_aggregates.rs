@@ -242,10 +242,14 @@ fn variance_and_standard_deviation() {
 }
 
 #[test]
-fn variance_requires_two_values() {
-    assert!(eval("VAR.P(Single[Value])").is_err());
+fn population_variance_allows_one_observation() {
+    // A population variance/standard deviation of one value is zero in Excel and DAX; only the
+    // sample forms need a second observation.
+    assert_close(eval("VAR.P(Single[Value])").expect("VAR.P"), 0.0);
+    assert_close(eval("STDEV.P(Single[Value])").expect("STDEV.P"), 0.0);
+    assert_close(eval("VARX.P(Single, Single[Value])").expect("VARX.P"), 0.0);
+    assert_close(eval("STDEVX.P(Single, Single[Value])").expect("STDEVX.P"), 0.0);
     assert!(eval("VAR.S(Single[Value])").is_err());
-    assert!(eval("STDEV.P(Single[Value])").is_err());
     assert!(eval("STDEV.S(Single[Value])").is_err());
     assert!(eval("VARX.P(Empty, Empty[Value])").is_err());
     assert!(eval("STDEVX.S(Empty, Empty[Value])").is_err());

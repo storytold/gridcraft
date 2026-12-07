@@ -133,7 +133,10 @@ fn earlier(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Contex
             frames.len() - 1 - level
         }
         None => {
-            if frames.len() < 2 {
+            // EARLIEST targets the outermost frame of this table. When the iterator over this
+            // table is the only one, that frame is both current and outermost; a frame from the
+            // table must still exist, or there is no row value to read.
+            if frames.is_empty() {
                 return Err(no_outer_row_context(name, ev, table, column));
             }
             0

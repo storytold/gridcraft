@@ -3014,8 +3014,8 @@ dependencies = [
 name = "gridcraft-cli"
 version = "0.20.0"
 dependencies = [
- "gridcraft-dax",
  "craft-control",
+ "gridcraft-dax",
  "gridcraft-engine",
  "gridcraft-mcp",
  "gridcraft-sandbox",

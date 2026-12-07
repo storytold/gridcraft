@@ -125,6 +125,8 @@ fn earlier_reads_the_outer_row_context() {
     assert_eq!(scalar("SUMX(Sales, SUMX(FILTER(Sales, Sales[Amount] >= EARLIER(Sales[Amount], 1)), Sales[Quantity]))"), Scalar::Decimal(54.0));
     // Every outer row repeats its amount for each of the 5 inner rows: 5 * (10+30+20+40+20).
     assert_eq!(scalar("SUMX(Sales, SUMX(Sales, EARLIEST(Sales[Amount])))"), Scalar::Decimal(600.0));
+    // One Sales scan inside an iterator over another table: that scan is the earliest frame.
+    assert_eq!(scalar("SUMX(Sales, SUMX(Points, EARLIEST(Sales[Amount])))"), Scalar::Decimal(360.0));
 }
 
 #[test]
@@ -145,12 +147,11 @@ fn earlier_levels_count_table_scans() {
 
 #[test]
 fn earlier_requires_an_outer_row_context() {
-    assert!(eval("SUMX(Sales, EARLIER(Sales[Amount]))").is_err());
-    assert!(eval("SUMX(Sales, EARLIEST(Sales[Amount]))").is_err());
-    assert!(eval("SUMX(Sales, EARLIER(Sales[Amount], 0))").is_err());
-    assert!(eval("SUMX(Sales, EARLIER(Sales[Amount], 2))").is_err());
+    assert!(eval("SUMX(Points, EARLIEST(Sales[Amount]))").is_err());
+    assert!(eval("SUMX(Sales, EARLIEST(Sales[Amount], 0))").is_err());
+    assert!(eval("SUMX(Sales, EARLIEST(Sales[Amount], 2))").is_err());
     // Outside any row context there is no frame at all.
-    assert!(eval("EARLIER(Sales[Amount])").is_err());
+    assert!(eval("EARLIEST(Sales[Amount])").is_err());
 }
 
 #[test]

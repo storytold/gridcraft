@@ -420,7 +420,9 @@ impl ModelType {
         let integral_in_range = |number: f64| number.is_finite() && number.fract() == 0.0 && number >= -(2f64.powi(63)) && number < 2f64.powi(63);
         let scaled_in_range = |number: f64| {
             let scaled = number * 10_000.0;
-            scaled.is_finite() && scaled >= -(2f64.powi(63)) && scaled < 2f64.powi(63)
+            // Currency is stored as a scaled i64: a value with more than four decimals cannot be
+            // held, even when the scaled number still fits in range.
+            scaled.is_finite() && scaled.fract() == 0.0 && scaled >= -(2f64.powi(63)) && scaled < 2f64.powi(63)
         };
         match self {
             ModelType::String => true,
@@ -789,31 +791,50 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"value": value_json(&value), "display": display_scalar(&value, None)}))
 }
 
+/// Reads a string array parameter. A present-but-wrong value is an error: dropping entries would
+/// quietly return a pivot over fewer fields than the caller asked for.
+fn string_array(p: &Json, key: &str, required: bool) -> Result<Vec<String>> {
+    let Some(value) = p.get(key) else {
+        if required {
+            return Err(EngineError::Other(format!("dataModel.pivot needs `{key}`")));
+        }
+        return Ok(Vec::new());
+    };
+    let items = value.as_array().ok_or_else(|| EngineError::Other(format!("dataModel.pivot `{key}` must be an array of strings")))?;
+    items
+        .iter()
+        .map(|item| item.as_str().map(str::to_string).ok_or_else(|| EngineError::Other(format!("dataModel.pivot `{key}` entries must be strings"))))
+        .collect()
+}
+
 fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
     let measure = p.get("measure").and_then(Json::as_str).ok_or_else(|| EngineError::Other("dataModel.pivot needs `measure`".into()))?;
-    let rows: Vec<String> = p
-        .get("rows")
-        .and_then(Json::as_array)
-        .map(|rows| rows.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .ok_or_else(|| EngineError::Other("dataModel.pivot needs `rows`".into()))?;
+    let rows = string_array(p, "rows", true)?;
     let fields = pivot_fields(model, &rows).map_err(|error| EngineError::Other(error.to_string()))?;
-    let columns: Vec<String> = p
-        .get("columns")
-        .and_then(Json::as_array)
-        .map(|columns| columns.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
+    let columns = string_array(p, "columns", false)?;
     let column_fields = pivot_fields(model, &columns).map_err(|error| EngineError::Other(error.to_string()))?;
     let table = pivot_cross(model, measure, &fields, &column_fields).map_err(|error| EngineError::Other(error.to_string()))?;
     let mut out = table_json(&table);
-    // The measure's format is applied to a parallel grid, so the numeric `rows` stay exact for
-    // agents while the window and a reader of `display_rows` see what Excel would paint.
+    // The measure's format is applied only to the value cells. Row labels keep their own column
+    // format (a year is `2024`, not `$2,024.00`), while the numeric `rows` stay exact for agents.
     if let Some(index) = model.measure_index(measure) {
         let format = model.measures[index].format.clone();
+        let label_columns = fields.len();
         let display: Vec<Json> = table
             .rows
             .iter()
-            .map(|row| Json::Array(row.iter().map(|value| Json::String(display_scalar(value, format.as_deref()))).collect()))
+            .map(|row| {
+                Json::Array(
+                    row.iter()
+                        .enumerate()
+                        .map(|(column, value)| {
+                            let cell_format = if column < label_columns { None } else { format.as_deref() };
+                            Json::String(display_scalar(value, cell_format))
+                        })
+                        .collect(),
+                )
+            })
             .collect();
         if let Some(object) = out.as_object_mut() {
             object.insert("format".into(), format.map(Json::String).unwrap_or(Json::Null));
@@ -1932,6 +1953,30 @@ mod tests {
         assert!(s.execute("dataModel.deleteMeasure", json!({"name":"Derived"})).is_ok());
         assert!(s.execute("dataModel.updateMeasure", json!({"name":"Base","new_name":"Renamed"})).is_ok());
         assert!(s.execute("dataModel.deleteMeasure", json!({"name":"Renamed"})).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn currency_type_rejects_values_beyond_four_decimal_places() {
+        let (path, dir) = write_model(
+            "currency-scale",
+            r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[1.23456]]}],"relationships":[],"measures":[]}"#,
+        );
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let error = s
+            .execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"}))
+            .expect_err("a value with five decimals is not currency-scaled");
+        assert!(error.to_string().contains("not a valid Currency"), "{error}");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (path, dir) = write_model(
+            "currency-scale-ok",
+            r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[1.2345]]}],"relationships":[],"measures":[]}"#,
+        );
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"})).expect("four decimals fit");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

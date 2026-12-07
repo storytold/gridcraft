@@ -261,6 +261,23 @@ fn sample_axis_validates_arguments() {
 }
 
 #[test]
+fn sample_axis_drops_points_with_a_blank_measure() {
+    let points = "UNION ( \
+        ROW ( \"X\", 1, \"Y\", 5 ), ROW ( \"X\", 2, \"Y\", BLANK() ), \
+        ROW ( \"X\", 3, \"Y\", 1 ), ROW ( \"X\", 4, \"Y\", 9 ) )";
+    let result = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 100, {points}, [X], [Y], 1 )"));
+    let axis: Vec<i64> = result
+        .rows
+        .iter()
+        .filter_map(|row| match row[0] {
+            Scalar::Integer(value) => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(axis, vec![1, 3, 4], "a blank measure cannot be a local min or max");
+}
+
+#[test]
 fn substitute_with_index_replaces_common_columns() {
     let right = "UNION ( ROW ( \"K\", 1 ), ROW ( \"K\", 2 ), ROW ( \"K\", 3 ) )";
     // The left rows are deliberately out of key order: the result keeps that order while the
@@ -292,4 +309,19 @@ fn substitute_with_index_replaces_common_columns() {
 fn substitute_with_index_requires_common_columns() {
     let message = error("SUBSTITUTEWITHINDEX ( ROW ( \"K\", 1 ), \"Idx\", ROW ( \"J\", 2 ), [K], 1 )");
     assert!(message.contains("matching name"), "{message}");
+}
+
+#[test]
+fn substitute_with_index_keeps_ragged_rows_aligned() {
+    // UNION keeps the first row's columns but does not pad later rows: the second row ends after
+    // the `A` position, so `B` is missing and its blank must not shift the appended index.
+    let left = "UNION ( ROW ( \"K\", 1, \"A\", \"a\", \"B\", 10 ), ROW ( \"K\", 2, \"A\", 20 ) )";
+    let right = "UNION ( ROW ( \"K\", 1 ), ROW ( \"K\", 2 ) )";
+    let result = table(&format!("SUBSTITUTEWITHINDEX ( {left}, \"Idx\", {right}, [K], 1 )"));
+    assert_eq!(names(&result), vec!["A", "B", "Idx"]);
+    assert_eq!(
+        result.rows[1],
+        vec![Scalar::Integer(20), Scalar::Blank, Scalar::Integer(1)],
+        "a missing trailing cell must not shift the index column"
+    );
 }

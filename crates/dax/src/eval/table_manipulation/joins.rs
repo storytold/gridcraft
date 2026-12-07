@@ -428,8 +428,8 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         }
     }
 
-    // Evaluate the axis and measure once per row; a blank axis row cannot be binned and is
-    // ignored, matching the chart behavior of dropping empty points.
+    // Evaluate the axis and measure once per row; a blank axis row cannot be binned, and a blank
+    // measure is not a local min or max, so both are dropped like a chart drops empty points.
     let mut point_rows: Vec<Option<AxisPoint>> = Vec::with_capacity(table.rows.len());
     for (row_index, row) in table.rows.iter().enumerate() {
         let axis = row.get(axis_index).filter(|value| !value.is_blank()).and_then(Scalar::to_number);
@@ -440,7 +440,12 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         ctx.rows.push(frame_for(ev, &table, row));
         let measure = ev.eval(measure_expr, ctx);
         ctx.rows.pop();
-        let measure = measure?.to_number().ok_or_else(|| EvalError::new("SAMPLEAXISWITHLOCALMINMAX Measure must be numeric"))?;
+        let measure = measure?;
+        if measure.is_blank() {
+            point_rows.push(None);
+            continue;
+        }
+        let measure = measure.to_number().ok_or_else(|| EvalError::new("SAMPLEAXISWITHLOCALMINMAX Measure must be numeric"))?;
         point_rows.push(Some(AxisPoint { row: row_index, axis, measure }));
     }
 
@@ -587,7 +592,7 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
             .iter()
             .enumerate()
             .filter(|(column, _)| !dropped.contains(column))
-            .filter_map(|(index, _)| row.get(index).cloned())
+            .map(|(index, _)| row.get(index).cloned().unwrap_or(Scalar::Blank))
             .collect();
         output.push(Scalar::Integer(*position as i64));
         rows.push(output);
