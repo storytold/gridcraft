@@ -1457,6 +1457,70 @@ pub struct Scene3d {
     pub backdrop: Option<String>,
 }
 
+/// Preset materials offered by Excel's 3-D Format page.
+pub const MATERIALS_3D: &[&str] = &[
+    "legacyMatte",
+    "legacyPlastic",
+    "legacyMetal",
+    "legacyWireframe",
+    "matte",
+    "plastic",
+    "metal",
+    "warmMatte",
+    "translucentPowder",
+    "powder",
+    "clear",
+    "flat",
+    "softmetal",
+];
+
+/// Light rigs offered by Excel's 3-D Format page.
+pub const LIGHT_RIGS_3D: &[&str] =
+    &["threePt", "balanced", "brightRoom", "chorus", "contrasting", "flat", "flood", "freezing", "glow", "harsh", "morning", "soft", "sunrise", "sunset"];
+
+/// Light directions (`ST_LightRigDirection`).
+pub const LIGHT_DIRECTIONS_3D: &[&str] = &["t", "tl", "tr", "b", "bl", "br", "l", "r"];
+
+/// Camera presets (`ST_PresetCameraType`), the orthographic and perspective views Excel offers.
+pub const CAMERA_PRESETS_3D: &[&str] = &[
+    "orthographicFront",
+    "perspectiveFront",
+    "perspectiveLeft",
+    "perspectiveRight",
+    "perspectiveAbove",
+    "perspectiveBelow",
+    "perspectiveAboveLeftFacing",
+    "perspectiveAboveRightFacing",
+    "isometricTopUp",
+    "isometricTopDown",
+    "isometricBottomUp",
+    "isometricBottomDown",
+    "isometricLeftUp",
+    "isometricLeftDown",
+    "isometricRightUp",
+    "isometricRightDown",
+    "isometricOffAxis1Left",
+    "isometricOffAxis1Right",
+    "isometricOffAxis1Top",
+    "isometricOffAxis2Left",
+    "isometricOffAxis2Right",
+    "isometricOffAxis2Top",
+    "isometricOffAxis3Left",
+    "isometricOffAxis3Right",
+    "isometricOffAxis3Bottom",
+    "isometricOffAxis4Left",
+    "isometricOffAxis4Right",
+    "isometricOffAxis4Bottom",
+    "obliqueTop",
+    "obliqueBottom",
+    "obliqueLeft",
+    "obliqueRight",
+    "orthographicTop",
+    "orthographicBottom",
+    "orthographicLeft",
+    "orthographicRight",
+];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SparklineKind {
     #[default]

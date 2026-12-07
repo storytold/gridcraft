@@ -4,9 +4,10 @@
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
-    Anchor, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color, Comment, CondFormat, Fill,
-    Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline, SparklineKind, Style, Table, TableColumn,
-    TotalsFn, Underline, Workbook,
+    Anchor, Bevel3d, BevelPreset, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color,
+    Comment, CondFormat, Fill, Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Rotation3d, Scene3d, Series, Shape, Shape3d, ShapeKind,
+    Sheet, Sp3d, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn, Underline, Workbook, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
+    MATERIALS_3D,
 };
 use serde_json::{Value as Json, json};
 
@@ -27,7 +28,7 @@ pub use chart::{build_chart, chart_kind, recommend_charts, scatter_x_from_first,
 use chart::{chart_delete, chart_set, chart_switch, insert_chart};
 use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
-use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
+use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_3d, shape_set_text};
 use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -158,6 +159,15 @@ pub fn specs() -> Vec<CommandSpec> {
             &with(p, "kind", json!("textBox"))
         )),
         cmd!("shape.setText", "Edit Text Box", [], None, "{id: textBox id, text: string}", has_doc, shape_set_text),
+        cmd!(
+            "shape.set3D",
+            "3-D Format",
+            ["Shape Format"],
+            None,
+            "{id, threeD?: {format?: {bevelTop?: {width?, height?, preset?}, bevelBottom?, material?, extrusionHeight?, contourWidth?, z?}, scene?: {camera?: {preset?, rotation?: {x?, y?, z?}}, light?: {rig?, direction?, rotation?}}} | null}",
+            has_doc,
+            shape_set_3d
+        ),
         cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape|slicer|equation|control, id}", has_doc, delete_object),
         cmd!(
             "object.move",

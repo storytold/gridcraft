@@ -276,9 +276,12 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     // WordArt usually comes). `textNoShape` is the standard "no warp" value, so on an ordinary
     // shape (an ellipse, a filled rectangle) it, like any other warp, leaves the shape what its
     // geometry says.
+    let none_fill = sp.child("noFill").is_some() && ln.is_none_or(|l| l.child("solidFill").is_none());
+    // Excel's own WordArt (`AddTextEffect`) carries the 3-D format but no text warp; a 3-D text
+    // shape with no fill of its own is the same object, so it reads back as WordArt too.
     let word_art = prst == "rect"
-        && (tx_box || (sp.child("noFill").is_some() && ln.is_none_or(|l| l.child("solidFill").is_none())))
-        && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
+        && ((tx_box || none_fill) && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
+            || (none_fill && sp.child("sp3d").is_some()));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,

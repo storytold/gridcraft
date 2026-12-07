@@ -307,6 +307,14 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             pg.polygon(&pts, fill, line);
         }
     }
+    // A WordArt's 3-D form: the letters' extrusion. The PDF writer has no glyph-outline font
+    // engine, so the solid is painted as a short back-to-front stack of the same text in the
+    // side shade, with a lighter bevel fringe, behind the front text (which the loop below
+    // paints last). Material, light rig and bevel come from the shape's `a:sp3d`/`a:scene3d`.
+    let extrusion = shp.format.three_d.as_ref().filter(|_| shp.kind == ShapeKind::WordArt).and_then(|td| {
+        let base = fill.or_else(|| shp.format.text_color.and_then(|c| rgb_of(c, wb))).unwrap_or([0x2F, 0x6F, 0xB5]);
+        text_extrusion(td, base, b.scale)
+    });
     if shp.text.is_empty() {
         return;
     }
@@ -332,6 +340,17 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             ShapeTextAlign::Center => x + (w - lw) / 2.0,
             ShapeTextAlign::Right => x + w - 2.0 * b.k - lw,
         };
+        if let Some(ext) = &extrusion {
+            for i in (1..=ext.steps).rev() {
+                let t = i as f32 / ext.steps as f32;
+                let [ox, oy] = turn([lx + ext.dx * t, yy + ext.dy * t]);
+                pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle }, size, font, ext.side, &l.text, l.direction);
+            }
+            if ext.rim > 0.0 {
+                let [ox, oy] = turn([lx - ext.rim, yy - ext.rim * 1.2]);
+                pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle }, size, font, ext.top, &l.text, l.direction);
+            }
+        }
         // WordArt's drop shadow: the line again, offset, in the shadow colour (under the text).
         if let Some(sc) = fm.text_shadow.and_then(|c| rgb_of(c, wb)) {
             let off = (size * 0.06).max(0.5);
@@ -353,4 +372,65 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         pg.text_rotated_with_direction(Baseline { origin: Point::new(tx, ty), angle }, size, font, color, &l.text, l.direction);
         yy += size * 1.2;
     }
+}
+struct TextExtrusion {
+    steps: usize,
+    dx: f32,
+    dy: f32,
+    side: [u8; 3],
+    top: [u8; 3],
+    rim: f32,
+}
+
+fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> Option<TextExtrusion> {
+    use craft_drawingml::chart3d::render;
+    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).clamp(0.0, 200.0);
+    if depth <= 0.0 {
+        return None;
+    }
+    let (shape, scene) = drawing_3d(td);
+    let shading = render::Shading::new(Some(&shape), scene.as_ref());
+    let rgba = [base[0], base[1], base[2], 255];
+    let side = shading.color(rgba, render::FaceKind::Side);
+    let top = render::shade(shading.color(rgba, render::FaceKind::Top), 1.12);
+    let steps = ((depth / 1.2).ceil() as usize).clamp(2, 24);
+    let rim = td.format.bevel_top.as_ref().map_or(0.0, |bevel| (bevel.width.min(bevel.height) * scale / 3.0).clamp(0.25, 4.0));
+    Some(TextExtrusion { steps, dx: depth * 0.35, dy: depth, side: [side[0], side[1], side[2]], top: [top[0], top[1], top[2]], rim })
+}
+
+/// The shape's `a:sp3d`/`a:scene3d` as the shared chart 3-D renderer's types.
+fn drawing_3d(td: &gridcraft_model::Shape3d) -> (craft_drawingml::chart3d::Shape3D, Option<craft_drawingml::chart3d::Scene3D>) {
+    let bevel = |b: &gridcraft_model::Bevel3d| craft_drawingml::chart3d::Bevel {
+        width: f64::from(b.width),
+        height: f64::from(b.height),
+        preset: b.preset.xml().to_string(),
+    };
+    let rotation = |r: &gridcraft_model::Rotation3d| craft_drawingml::chart3d::Rotation3D {
+        x: f64::from(r.x),
+        y: f64::from(r.y),
+        z: f64::from(r.z),
+    };
+    let shape = craft_drawingml::chart3d::Shape3D {
+        bevel_top: td.format.bevel_top.as_ref().map(bevel),
+        bevel_bottom: td.format.bevel_bottom.as_ref().map(bevel),
+        material: td.format.material.clone(),
+        extrusion_height: td.format.extrusion_height.map(f64::from),
+        contour_width: td.format.contour_width.map(f64::from),
+        z: td.format.z.map(f64::from),
+    };
+    let scene = td.scene.as_ref().map(|scene| craft_drawingml::chart3d::Scene3D {
+        camera: craft_drawingml::chart3d::Camera3D {
+            preset: scene.camera.preset.clone(),
+            fov: scene.camera.fov.map(f64::from),
+            zoom: scene.camera.zoom.map(f64::from),
+            rotation: scene.camera.rotation.as_ref().map(rotation),
+        },
+        light: craft_drawingml::chart3d::LightRig {
+            rig: scene.light.rig.clone(),
+            direction: scene.light.direction.clone(),
+            rotation: scene.light.rotation.as_ref().map(rotation),
+        },
+        backdrop: scene.backdrop.clone(),
+    });
+    (shape, scene)
 }
