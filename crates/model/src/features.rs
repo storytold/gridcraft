@@ -1297,6 +1297,164 @@ pub struct ShapeFormat {
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,
+    /// 3-D format of the shape and its text (`a:scene3d`/`a:sp3d` on `xdr:spPr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub three_d: Option<Shape3d>,
+}
+
+/// A shape's 3-D format: bevels/material/extrusion (`a:sp3d`) and the camera/lighting
+/// (`a:scene3d`). Shapes and charts share the same DrawingML pieces.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shape3d {
+    #[serde(default)]
+    pub format: Sp3d,
+    #[serde(default)]
+    pub scene: Option<Scene3d>,
+}
+
+/// The bevel applied to a 3-D shape's top or bottom face (`a:bevelT`/`a:bevelB`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BevelPreset {
+    #[default]
+    Circle,
+    RelaxedInset,
+    Cross,
+    CoolSlant,
+    Angle,
+    SoftRound,
+    Convex,
+    Slope,
+    Divot,
+    Riblet,
+    HardEdge,
+    ArtDeco,
+}
+
+impl BevelPreset {
+    /// The `a:bevelT@prst` name Excel writes.
+    pub fn xml(self) -> &'static str {
+        match self {
+            BevelPreset::Circle => "circle",
+            BevelPreset::RelaxedInset => "relaxedInset",
+            BevelPreset::Cross => "cross",
+            BevelPreset::CoolSlant => "coolSlant",
+            BevelPreset::Angle => "angle",
+            BevelPreset::SoftRound => "softRound",
+            BevelPreset::Convex => "convex",
+            BevelPreset::Slope => "slope",
+            BevelPreset::Divot => "divot",
+            BevelPreset::Riblet => "riblet",
+            BevelPreset::HardEdge => "hardEdge",
+            BevelPreset::ArtDeco => "artDeco",
+        }
+    }
+
+    pub fn from_xml(name: &str) -> Option<Self> {
+        Some(match name {
+            "circle" => BevelPreset::Circle,
+            "relaxedInset" => BevelPreset::RelaxedInset,
+            "cross" => BevelPreset::Cross,
+            "coolSlant" => BevelPreset::CoolSlant,
+            "angle" => BevelPreset::Angle,
+            "softRound" => BevelPreset::SoftRound,
+            "convex" => BevelPreset::Convex,
+            "slope" => BevelPreset::Slope,
+            "divot" => BevelPreset::Divot,
+            "riblet" => BevelPreset::Riblet,
+            "hardEdge" => BevelPreset::HardEdge,
+            "artDeco" => BevelPreset::ArtDeco,
+            _ => return None,
+        })
+    }
+}
+
+/// A bevel's width and height in points (Excel's 0–1584 pt range).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bevel3d {
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub preset: BevelPreset,
+}
+
+impl Default for Bevel3d {
+    fn default() -> Self {
+        Self { width: 3.0, height: 3.0, preset: BevelPreset::Circle }
+    }
+}
+
+/// A 3-D rotation in degrees (`a:rot` in a camera or light rig).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rotation3d {
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub z: f32,
+}
+
+/// DrawingML 3-D shape properties (`a:sp3d`): bevels, material, extrusion and contour.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sp3d {
+    #[serde(default)]
+    pub bevel_top: Option<Bevel3d>,
+    #[serde(default)]
+    pub bevel_bottom: Option<Bevel3d>,
+    /// The `a:sp3d@prstMaterial` preset (`legacyMetal`, `matte`, `plastic`, `clear`, …).
+    #[serde(default)]
+    pub material: Option<String>,
+    /// Extrusion height in points (`a:sp3d/a:extrusionH`, stored as EMU in XLSX).
+    #[serde(default)]
+    pub extrusion_height: Option<f32>,
+    /// Contour width in points (`a:sp3d/a:contourW`, stored as EMU in XLSX).
+    #[serde(default)]
+    pub contour_width: Option<f32>,
+    /// Z offset in points (`a:sp3d/a:z`).
+    #[serde(default)]
+    pub z: Option<f32>,
+}
+
+/// A light rig (`a:lightRig`): preset, direction and optional rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LightRig3d {
+    pub rig: String,
+    pub direction: String,
+    #[serde(default)]
+    pub rotation: Option<Rotation3d>,
+}
+
+impl Default for LightRig3d {
+    fn default() -> Self {
+        Self { rig: "threePt".into(), direction: "t".into(), rotation: None }
+    }
+}
+
+/// A camera (`a:camera`): preset, field of view, zoom and rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Camera3d {
+    pub preset: String,
+    #[serde(default)]
+    pub fov: Option<f32>,
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    #[serde(default)]
+    pub rotation: Option<Rotation3d>,
+}
+
+impl Default for Camera3d {
+    fn default() -> Self {
+        Self { preset: "orthographicFront".into(), fov: None, zoom: None, rotation: None }
+    }
+}
+
+/// A shape's 3-D scene (`a:scene3d`): camera, light rig and optional backdrop.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scene3d {
+    pub camera: Camera3d,
+    pub light: LightRig3d,
+    #[serde(default)]
+    pub backdrop: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
