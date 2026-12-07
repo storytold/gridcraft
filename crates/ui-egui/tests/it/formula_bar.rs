@@ -263,6 +263,67 @@ fn dragging_a_legacy_array_formula_can_cut_text_without_its_display_brace() {
 }
 
 #[test]
+fn dragging_a_locked_formula_copies_its_selection_without_opening_an_editor() {
+    let locked = r#"=LEN("locked text")"#;
+    let unlocked = r#"=LEN("editable text")"#;
+    let hidden = r#"=LEN("hidden formula")"#;
+    let mut session = blank();
+    for (cell, formula) in [("A1", locked), ("B1", unlocked), ("C1", hidden)] {
+        session.execute("cell.set", json!({"cell":cell, "input":formula})).unwrap();
+    }
+    session.execute("home.formatCells", json!({"range": "B1", "style": {"protection": {"locked": false}}})).unwrap();
+    session.execute("home.formatCells", json!({"range": "C1", "style": {"protection": {"hidden": true}}})).unwrap();
+    session.execute("review.protectSheet", json!({})).unwrap();
+    session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = harness(session);
+
+    let anchor = locked.find("locked").unwrap();
+    let start = formula_display_position(&h, locked, anchor);
+    let end = formula_display_position(&h, locked, anchor + "locked".len());
+    drag_formula_display(&mut h, start, end, false);
+    assert!(h.state().editor.is_none() && h.state().message.is_none(), "locked text stays selectable without an edit warning");
+    h.check_accessibility();
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    let copied: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied, ["locked"]);
+    assert!(h.state().session.clipboard.is_none(), "the grid stays out of label Copy");
+
+    h.input_mut().events.extend(key(Key::Escape, Modifiers::NONE));
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert!(h.state().session.clipboard.is_some(), "Escape hands ordinary Copy back to the grid");
+
+    h.state_mut().run("selection.set", json!({"cell": "C1"})).unwrap();
+    h.run_steps(2);
+    assert!(!h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == hidden)));
+
+    h.state_mut().run("selection.set", json!({"cell": "B1"})).unwrap();
+    h.run_steps(2);
+    let anchor = unlocked.find("editable").unwrap();
+    let caret = anchor + "editable".len();
+    let start = formula_display_position(&h, unlocked, anchor);
+    let end = formula_display_position(&h, unlocked, caret);
+    drag_formula_display(&mut h, start, end, false);
+    let editor = h.state().editor.as_ref().expect("the unlocked cell opens the editor on the same sheet");
+    assert!(editor.from_formula_bar);
+    assert_eq!((editor.anchor, editor.caret), (anchor, caret));
+    h.input_mut().events.extend(key(Key::Delete, Modifiers::NONE));
+    h.step();
+    assert_eq!(h.state().editor.as_ref().unwrap().text, r#"=LEN(" text")"#);
+}
+
+#[test]
 fn enter_that_closes_a_message_box_adds_no_line_to_the_entry() {
     // A message box over the editor (a data validation alert) takes Enter to close. The bar's
     // field is multi-line, and a field of its own would add a line on that Enter; the editor

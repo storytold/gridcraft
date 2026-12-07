@@ -360,12 +360,16 @@ fn edit_dragged_formula_text(app: &mut SheetApp, layout: &egui::Layout, response
         && let Some(anchor) = response.ctx.data_mut(|data| data.remove_temp::<usize>(key))
         && let Some(end) = response.interact_pointer_pos()
     {
-        let legacy_array = app.session.active().is_some_and(|d| {
-            let Some(sheet) = d.wb.active() else { return false };
-            let at = sheet.merge_at(d.selection.active).map_or(d.selection.active, |m| m.start);
-            sheet.cell(at).and_then(|c| c.formula.as_ref()).is_some_and(|f| f.array.is_some())
-        });
+        let Some(d) = app.session.active() else { return };
+        let Some(sheet) = d.wb.active() else { return };
+        let at = sheet.merge_at(d.selection.active).map_or(d.selection.active, |m| m.start);
+        let legacy_array = sheet.cell(at).and_then(|c| c.formula.as_ref()).is_some_and(|f| f.array.is_some());
         let Some((text, anchor, caret)) = displayed_selection(galley.text(), legacy_array, anchor, cursor(end)) else { return };
+        if app.session.locked_cell_message(d.wb.active_sheet(), at).is_some() {
+            // The label keeps its text selection and owns Copy while it has keyboard focus.
+            response.request_focus();
+            return;
+        }
         app.begin_edit(None, true);
         if let Some(editor) = app.editor.as_mut().filter(|ed| ed.text == text) {
             editor.caret = caret;
