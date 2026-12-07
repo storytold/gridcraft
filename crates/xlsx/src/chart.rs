@@ -62,6 +62,12 @@ fn line_group_markers(g: &El) -> bool {
     group_markers && !(all_none && g.kids("ser").next().is_some())
 }
 
+/// A minor gridlines element with a no-fill line is hidden.
+fn minor_lines_visible(axis: &El) -> bool {
+    axis.child("minorGridlines")
+        .is_some_and(|gridlines| gridlines.path(&["spPr", "ln", "noFill"]).is_none())
+}
+
 fn map_chart_type(k: ChartType, plot: Option<&El>) -> ChartKind {
     let line_groups = || plot.into_iter().flat_map(|p| p.kids("lineChart").chain(p.kids("line3DChart")));
     match k {
@@ -681,8 +687,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             outline: t.outline,
         }),
         gridlines: dc.gridlines,
-        minor_gridlines: minor_y_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
-        minor_category_gridlines: minor_category_ax.is_some_and(|axis| axis.child("minorGridlines").is_some()),
+        minor_gridlines: minor_y_ax.is_some_and(minor_lines_visible),
+        minor_category_gridlines: minor_category_ax.is_some_and(minor_lines_visible),
         // Excel can wrap the legacy chart style in mc:AlternateContent.
         // The c14 Choice uses different IDs, so read the c:style Fallback.
         style: root
