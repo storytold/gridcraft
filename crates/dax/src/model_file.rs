@@ -892,6 +892,12 @@ fn statement_slice_ci(bytes: &[u8], at: usize, prefix: &[u8]) -> bool {
 /// Finds the `;` terminating a measure formula, skipping quoted strings, bracketed identifiers
 /// and comments.
 fn find_statement_end(bytes: &[u8], start: usize) -> usize {
+    scan_statement(bytes, start).0
+}
+
+/// [`find_statement_end`] plus whether the scan ended inside a string, a bracketed identifier or
+/// a block comment. Such a formula would swallow the `;` that frames it when it is stored.
+fn scan_statement(bytes: &[u8], start: usize) -> (usize, bool) {
     let mut index = start;
     let mut in_double = false;
     let mut in_single = false;
@@ -983,11 +989,13 @@ fn find_statement_end(bytes: &[u8], start: usize) -> usize {
                 block_comment = true;
                 index += 2;
             }
-            b';' => return index,
+            b';' => return (index, false),
             _ => index += 1,
         }
     }
-    index
+    // A line comment ends with the line, so the newline before a framing `;` closes it; any other
+    // construct still open at the end of the text is not closed and would take the `;` with it.
+    (index, in_double || in_single || in_bracket || block_comment)
 }
 
 fn format_from_property(node: &XmlNode) -> String {
@@ -1625,6 +1633,17 @@ pub(super) fn validate_measures(measures: &[ModelMeasure]) -> Result<()> {
         if measure.formula.trim().is_empty() {
             return Err(ModelFileError::InvalidMeasure(format!("measure {} has an empty formula", measure.name)));
         }
+        // `measure_statement` frames the formula as `=…\n;`: a top-level `;` would end the
+        // statement early (the rest reads as a stray statement), and an unclosed string, bracket
+        // or block comment would swallow the terminator. Either way the stored script would not
+        // read back as the formula that was written.
+        let (end, open) = scan_statement(measure.formula.as_bytes(), 0);
+        if end != measure.formula.len() || open {
+            return Err(ModelFileError::InvalidMeasure(format!(
+                "measure {} has a formula that does not fit the script framing (a top-level ';' or an unclosed string, bracket or comment)",
+                measure.name
+            )));
+        }
         // Analysis Services resolves member names case-insensitively, so `Net` and `net` are the
         // same measure: a script declaring both is refused by the engine, not written.
         if !seen.insert(measure.name.to_lowercase()) {
@@ -2012,6 +2031,27 @@ CREATE MEASURE 'Sales'[Net]=1;\n</Text></Command></Commands><CalculationProperti
             Err(ModelFileError::InvalidMeasure(message)) => assert!(message.contains("declared twice"), "{message}"),
             other => panic!("expected InvalidMeasure, got {other:?}"),
         }
+        Ok(())
+    }
+
+    #[test]
+    fn formulas_that_do_not_survive_the_statement_framing_are_rejected() -> Result<()> {
+        // The stored statement is `CREATE MEASURE …=FORMULA\n;`. A top-level `;` in the formula
+        // ended it early, leaving a stray statement, and an unclosed quote/bracket/comment
+        // swallowed the terminator; both read back as a different formula than was written.
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands/><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let container = synthetic_container(script)?;
+        for formula in ["1;2", "1 + \"abc", "1 + [Unclosed", "1 /* comment"] {
+            let measure = ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: formula.to_string(), format: String::new() };
+            match write_measures(&container, std::slice::from_ref(&measure)) {
+                Err(ModelFileError::InvalidMeasure(message)) => assert!(message.contains("framing"), "{formula:?}: {message}"),
+                other => panic!("expected InvalidMeasure for {formula:?}, got {other:?}"),
+            }
+        }
+        // A `;` inside a string is part of the formula and survives the framing.
+        let measure = ModelMeasure { table: "Sales".to_string(), name: "Semi".to_string(), formula: "\"a;b\"".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        assert_eq!(read_measures(&updated)?, vec![measure]);
         Ok(())
     }
 

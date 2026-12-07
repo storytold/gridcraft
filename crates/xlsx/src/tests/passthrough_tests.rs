@@ -1494,9 +1494,11 @@ fn connection_pivot_tables_need_their_connections() {
     // A cache naming a connection id the part doesn't have; the other cache is unaffected.
     let (missing, rep) = read_xlsx(&conn_pivot_package(ConnPkg { model_connection: 9, ..CONN_PKG })).unwrap();
     assert!(rep.warnings.iter().any(|w| w.contains("data connection is not in the workbook")), "{:?}", rep.warnings);
-    // A connections part that can't be kept: the model and every connection cache go with it.
+    // A connections part that can't be kept: every connection cache goes with it, but the model
+    // part itself is still kept byte for byte, so its warning must not claim it was dropped.
     let (blocked, rep) = read_xlsx(&conn_pivot_package(ConnPkg { connections_blocked: true, ..CONN_PKG })).unwrap();
-    assert!(rep.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|w| w.contains("Data Model is kept")), "{:?}", rep.warnings);
+    assert!(!rep.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", rep.warnings);
     assert!(rep.warnings.iter().any(|w| w.contains("2 PivotTable cache(s)") && w.contains("connections were not kept")), "{:?}", rep.warnings);
     for (wb, all_gone) in [(none, true), (blocked, true), (missing, false)] {
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());

@@ -805,6 +805,44 @@ fn a_single_value_filter_is_named_by_its_member() {
 }
 
 #[test]
+fn a_single_value_filter_with_an_ampersand_is_escaped_once() {
+    // The member text is escaped as part of the whole attribute: escaping it first made the final
+    // attribute escaping turn `&amp;` into `&amp;amp;`, and the value read back as `R&amp;D`.
+    let mut spec = spec();
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text("R&D".into())];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("name=\"[Customers].[Segment].&amp;[R&amp;D]\" cap=\"R&amp;D\""), "{table}");
+    assert!(!table.contains("&amp;amp;"), "the member is escaped once: {table}");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("R&D".into())], "{:?}", report.warnings);
+}
+
+#[test]
+fn a_compact_layout_reads_every_column_member_from_the_single_label_column() {
+    // Compact layout writes one label column whatever the number of row fields
+    // (`firstDataCol="1"`), so the column members start at offset one, not at `row_fields.len()`.
+    let mut spec = spec();
+    spec.layout = ModelPivotLayout::Compact;
+    spec.row_fields = vec![field("Sales", "Region"), field("Sales", "Customer")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Alice".into()), ModelPivotScalar::Text("Bob".into())],
+    ];
+    let report = vec![
+        vec![Value::text("Segment"), Value::text("Consumer")],
+        vec![Value::text("Region"), Value::text("Hardware"), Value::text("Software"), Value::text("Grand Total")],
+        vec![Value::text("East"), Value::text("Alice"), Value::number(1.0), Value::number(2.0), Value::number(3.0)],
+        vec![Value::text("Grand Total"), Value::number(4.0), Value::number(5.0), Value::number(6.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("firstDataCol=\"1\""), "{table}");
+    assert!(table.contains("<colItems count=\"3\">"), "both members and the total: {table}");
+    assert!(table.contains("<i><x v=\"1\"/></i>"), "the second member is indexed: {table}");
+}
+
+#[test]
 fn zip_is_deterministic() {
     let first = written();
     let second = written();
@@ -1249,6 +1287,96 @@ fn a_stale_pivot_part_is_replaced_without_leaving_dangling_relationships() {
     let (pivots, report) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
     assert_eq!(pivots[0].spec.row_fields, vec![field("Sales", "Product")]);
+}
+
+#[test]
+fn re_applying_a_saved_pivot_updates_the_reopened_definition() {
+    // The reader keeps a model PivotTable's definition with its sheet; the writer keeps its own
+    // at the workbook level. A re-apply after a reopen must find either, or it creates a second
+    // definition and hits the existing cache id.
+    let bytes = written();
+    let (mut wb, _) = read_xlsx(&bytes).unwrap();
+    let (before, kept_report) = read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(before.len(), 1, "{:?}", kept_report.warnings);
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec_with_fields("Sales", "Product"), &report(), None).unwrap();
+    let saved = write_xlsx(&wb).unwrap();
+    let parts = entries(&saved);
+    assert_eq!(pivot_parts(&parts, "xl/pivotTables", "pivotTable"), vec!["xl/pivotTables/pivotTable1.xml"]);
+    assert_eq!(pivot_parts(&parts, "xl/pivotCache", "pivotCacheDefinition"), vec!["xl/pivotCache/pivotCacheDefinition1.xml"]);
+    assert_eq!(text(&parts, "xl/workbook.xml").matches("<pivotCache ").count(), 1);
+    assert_package_is_consistent(&saved);
+    let (pivots, report) = read_model_pivots(&saved).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(pivots[0].spec.row_fields, vec![field("Sales", "Product")]);
+    assert!(pivots[0].spec.column_fields.is_empty());
+}
+
+#[test]
+fn dropping_a_stale_pivot_keeps_a_cache_another_pivot_binds() {
+    // Two definitions share one cache part. The stale one (its `cacheId` is 0) goes, but the
+    // cache's part, workbook relationship and `<pivotCache>` entry keep the other pivot usable.
+    let cache_ty = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let stale = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ModelPivot" cacheId="0"><location ref="A3:B4"/></pivotTableDefinition>"#;
+    let other = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Other" cacheId="1"><location ref="A1:B2"/></pivotTableDefinition>"#;
+    let cache_rel = |id: &str| gridcraft_model::PreservedRel {
+        id: id.into(),
+        rel_type: cache_ty.into(),
+        target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+        external: false,
+    };
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(stale.as_bytes()),
+                rels: vec![cache_rel("rId1")],
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable2.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(other.as_bytes()),
+                rels: vec![cache_rel("rId2")],
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+                data: Arc::from(cache.as_bytes()),
+                ..Default::default()
+            },
+        ],
+        rels: vec![gridcraft_model::PreservedRel {
+            id: "rId20".into(),
+            rel_type: cache_ty.into(),
+            target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+            external: false,
+        }],
+        elements: vec![PreservedXml {
+            slot: "pivotCache".into(),
+            xml: r#"<pivotCache xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" cacheId="1" r:id="rId20" />"#.into(),
+        }],
+        ..Default::default()
+    }));
+    let mut updated = spec();
+    updated.cache_id = 2;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &updated, &report(), None).unwrap();
+    let p = wb.preserved.as_deref().unwrap();
+    assert!(!p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")), "the stale definition goes");
+    assert!(p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable2.xml")), "the other pivot stays");
+    assert!(p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")), "the shared cache part stays");
+    assert!(
+        p.rels.iter().any(|r| r.id == "rId20" && r.target.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")),
+        "the shared cache's relationship stays"
+    );
+    assert!(
+        p.elements.iter().any(|e| e.slot == "pivotCache" && e.xml.contains("cacheId=\"1\"")),
+        "the shared <pivotCache> entry stays: {:?}",
+        p.elements.iter().map(|e| &e.xml).collect::<Vec<_>>()
+    );
 }
 
 #[test]

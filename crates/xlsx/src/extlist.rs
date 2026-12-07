@@ -194,6 +194,13 @@ fn data_model_ext(cx: &mut Ctx<'_>, wb_part: &str) -> Option<String> {
             from = start + "<ext".len();
             continue;
         }
+        // A self-closing extension holds no content: skip it before looking for a close tag,
+        // which would otherwise belong to a later extension and make the fragment span both.
+        let tag_end = tag_close(&text, start)?;
+        if text.get(start..tag_end)?.trim_end().ends_with('/') {
+            from = tag_end + 1;
+            continue;
+        }
         let rest = text.get(start..)?;
         let end = rest.find("</ext>").map(|close| close + "</ext>".len())?;
         let body = rest.get(..end)?;
@@ -266,23 +273,121 @@ fn root_bindings(text: &str) -> BTreeMap<String, String> {
 }
 
 /// Every namespace prefix the fragment uses in element or attribute names.
+///
+/// Only names are read: a colon in an attribute value (`name="FY 2024: Sales"`) or in an element's
+/// text is not a prefix, and a `<` inside one cannot start a tag.
 fn used_prefixes(fragment: &str) -> BTreeSet<String> {
     let mut prefixes = BTreeSet::new();
-    let mut rest = fragment;
-    while let Some(at) = rest.find(['<', ' ']) {
-        let after = rest.get(at + 1..).unwrap_or_default();
-        let after = after.strip_prefix('/').unwrap_or(after);
-        let name_len = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == ':')).unwrap_or(after.len());
-        let name = after.get(..name_len).unwrap_or_default();
-        if let Some((prefix, _)) = name.split_once(':')
+    let bytes = fragment.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        // Comments and CDATA hold text, not names.
+        if fragment.get(i..).is_some_and(|rest| rest.starts_with("<!--")) {
+            i = fragment.get(i..).and_then(|rest| rest.find("-->")).map_or(bytes.len(), |end| i + end + 3);
+            continue;
+        }
+        if fragment.get(i..).is_some_and(|rest| rest.starts_with("<![CDATA[")) {
+            i = fragment.get(i..).and_then(|rest| rest.find("]]>")).map_or(bytes.len(), |end| i + end + 3);
+            continue;
+        }
+        i += 1;
+        while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'/') {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len() && is_xml_name_byte(bytes[i]) {
+            i += 1;
+        }
+        if let Some((prefix, _)) = fragment.get(name_start..i).unwrap_or_default().split_once(':')
             && !prefix.is_empty()
-            && prefix != "xmlns"
         {
             prefixes.insert(prefix.to_string());
         }
-        rest = after.get(name_len..).unwrap_or_default();
+        // The attributes, up to the tag's `>`; a quoted value is skipped whole.
+        loop {
+            while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+                i += 1;
+            }
+            match bytes.get(i) {
+                None => break,
+                Some(b'>') => {
+                    i += 1;
+                    break;
+                }
+                Some(b'/') => {
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            let attr_start = i;
+            while i < bytes.len() && is_xml_name_byte(bytes[i]) {
+                i += 1;
+            }
+            if i == attr_start {
+                // A stray byte that is not a name (a `?` or `!` declaration): move past it.
+                i += 1;
+                continue;
+            }
+            if let Some((prefix, _)) = fragment.get(attr_start..i).unwrap_or_default().split_once(':')
+                && !prefix.is_empty()
+                && prefix != "xmlns"
+            {
+                prefixes.insert(prefix.to_string());
+            }
+            while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+                i += 1;
+            }
+            if bytes.get(i) != Some(&b'=') {
+                continue;
+            }
+            i += 1;
+            while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+                i += 1;
+            }
+            if let Some(&quote) = bytes.get(i).filter(|b| **b == b'"' || **b == b'\'') {
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+        }
     }
     prefixes
+}
+
+/// Whether `byte` can appear in an XML name (any non-ASCII byte continues one, so a name's slice
+/// always ends on a character boundary).
+fn is_xml_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':') || byte >= 0x80
+}
+
+/// The index of the `>` closing the tag that starts at `start`, ignoring one inside a quoted
+/// attribute value.
+fn tag_close(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = start;
+    while i < bytes.len() {
+        match (bytes[i], quote) {
+            (b'"' | b'\'', None) => quote = Some(bytes[i]),
+            (byte, Some(q)) if byte == q => quote = None,
+            (b'>', None) => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Whether the opening tag of `xml` declares `xmlns:<prefix>`: the attribute name is matched
@@ -393,6 +498,17 @@ mod tests {
         let used = used_prefixes(fragment);
         assert!(used.contains("m") && used.contains("n"), "{used:?}");
         assert!(!used.contains("xmlns"), "{used:?}");
+    }
+
+    #[test]
+    fn prefixes_are_read_from_names_not_values_or_text() {
+        // A model table's name is free text: `FY 2024: Sales` sits inside an attribute value and
+        // its `2024` is not a namespace prefix (`xmlns:2024` is not even valid XML). Comments hold
+        // text too, and a `<` inside one cannot start a tag.
+        let fragment = r#"<ext uri="x"><m:dataModel><m:modelTable name="FY 2024: Sales"/><!-- <n:fake/> 9:00 --><m:caption>ratio 1 : 2</m:caption></m:dataModel></ext>"#;
+        assert_eq!(used_prefixes(fragment), BTreeSet::from(["m".to_string()]));
+        assert_eq!(used_prefixes(r#"<ext uri="x"><m:dataModel/></ext>"#), BTreeSet::from(["m".to_string()]));
+        assert_eq!(used_prefixes(r#"<ext uri="x" foo:bar="1"><x:y/></ext>"#), BTreeSet::from(["foo".to_string(), "x".to_string()]));
     }
 
     #[test]

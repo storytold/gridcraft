@@ -796,11 +796,16 @@ fn report_axis_tuples(
         ModelPivotLayout::Compact => None,
     };
     // One header row holds the column members after the row-label columns; the trailing cell of a
-    // pivot with totals is the column grand total, which is not a member.
+    // pivot with totals is the column grand total, which is not a member. Compact layout writes a
+    // single label column whatever the number of row fields (`firstDataCol` above).
+    let label_cols = match spec.layout {
+        ModelPivotLayout::Compact => usize::from(!spec.row_fields.is_empty()),
+        _ => spec.row_fields.len(),
+    };
     let column_cells: Vec<Vec<Value>> = match (spec.column_fields.len(), report.get(spec.filters.len())) {
         (1, Some(header)) => {
             let end = header.len().saturating_sub(usize::from(spec.grand_totals));
-            header.get(spec.row_fields.len()..end).map(|cells| cells.iter().cloned().map(|cell| vec![cell]).collect()).unwrap_or_default()
+            header.get(label_cols..end).map(|cells| cells.iter().cloned().map(|cell| vec![cell]).collect()).unwrap_or_default()
         }
         _ => Vec::new(),
     };
@@ -999,7 +1004,9 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
                 Some(v) => {
                     // No `item` attribute: the member is named by `name`, as Excel writes it. An
                     // `item` index would point into `<items>`, which a single-value filter has none of.
-                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_attr(&esc_scalar(v)));
+                    // The name is escaped once, whole: escaping the member text only would let
+                    // the final attribute escaping turn `&amp;` into `&amp;amp;` on read-back.
+                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_scalar(v));
                     let _ = write!(s, " name=\"{}\" cap=\"{}\"", esc_attr(&member), esc_attr(&v.label()));
                 }
                 None => {
@@ -1324,9 +1331,19 @@ enum ExistingPivot {
     Stale { table_part: String },
 }
 
-/// The definition part under `xl/pivotTables/` whose `name` is `name`, if the workbook keeps one.
-fn pivot_part_named<'a>(p: &'a Preserved, name: &str) -> Option<&'a PreservedPart> {
-    p.parts.iter().find(|part| {
+impl ExistingPivot {
+    /// The name of the definition part found.
+    fn table_part(&self) -> &str {
+        match self {
+            ExistingPivot::Usable { table_part, .. } | ExistingPivot::Stale { table_part } => table_part,
+        }
+    }
+}
+
+/// The definition part under `xl/pivotTables/` whose `name` is `name`, in `defs` (the workbook's
+/// kept content or a sheet's, where the reader keeps a reopened model pivot).
+fn pivot_part_named<'a>(defs: &'a Preserved, name: &str) -> Option<&'a PreservedPart> {
+    defs.parts.iter().find(|part| {
         let lower = part.name.to_ascii_lowercase();
         if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
             return false;
@@ -1337,14 +1354,15 @@ fn pivot_part_named<'a>(p: &'a Preserved, name: &str) -> Option<&'a PreservedPar
 }
 
 /// The PivotTable definition part named `name` and the cache it uses, recovered from the part's
-/// own `pivotCacheDefinition` relationship.
-fn existing_pivot(p: &Preserved, name: &str) -> Option<ExistingPivot> {
-    let part = pivot_part_named(p, name)?;
+/// own `pivotCacheDefinition` relationship; the definition is searched in `defs`, the cache part
+/// in `caches`.
+fn existing_pivot(defs: &Preserved, caches: &Preserved, name: &str) -> Option<ExistingPivot> {
+    let part = pivot_part_named(defs, name)?;
     let usable = (|| {
         let root = crate::xml::parse(&part.data).ok()?;
         let cache_id = root.attr_u32("cacheId").filter(|id| *id > 0)?;
         let rel = part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE))?;
-        let cache = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&rel.target))?;
+        let cache = caches.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&rel.target))?;
         Some((cache.name.clone(), cache_id))
     })();
     match usable {
@@ -1355,7 +1373,8 @@ fn existing_pivot(p: &Preserved, name: &str) -> Option<ExistingPivot> {
 
 /// Drops a PivotTable definition part that cannot be updated in place, together with its cache and
 /// every workbook relationship or `<pivotCaches>` entry that named either of them, so the recreated
-/// pivot leaves neither a duplicate name nor a dangling relationship behind.
+/// pivot leaves neither a duplicate name nor a dangling relationship behind. A cache another pivot
+/// still uses keeps its part and its workbook binding.
 ///
 /// Only the workbook's kept content is touched here so the apply can stage it on a copy; the sheet
 /// relationships to `table_part` are removed by [`remove_sheet_rels_to`] once the apply succeeds.
@@ -1367,23 +1386,25 @@ fn drop_stale_pivot(p: &mut Preserved, table_part: &str) {
         .and_then(|part| part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)))
         .map(|r| r.target.clone());
     if let Some(cache) = cache_part.as_deref() {
-        // The cache part goes only when nothing else uses it; its workbook relationships and
-        // `<pivotCaches>` entries always go, whether or not the part still exists.
+        // Another pivot can share this cache part. Its bytes and workbook binding (the
+        // `pivotCacheDefinition` relationship and the `<pivotCache>` entry naming it) belong to
+        // that pivot too, so all three stay when the cache is shared; removing only the binding
+        // would orphan the other pivot's `cacheId`.
         let shared = p
             .parts
             .iter()
             .any(|q| !q.name.eq_ignore_ascii_case(table_part) && q.rels.iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(cache)));
-        let ty = rel_uri(REL_PIVOT_CACHE);
-        let mut ids: Vec<String> = vec![];
-        p.rels.retain(|r| {
-            let drop = r.rel_type == ty && r.target.eq_ignore_ascii_case(cache);
-            if drop {
-                ids.push(r.id.clone());
-            }
-            !drop
-        });
-        drop_pivot_cache_entries(p, &ids);
         if !shared {
+            let ty = rel_uri(REL_PIVOT_CACHE);
+            let mut ids: Vec<String> = vec![];
+            p.rels.retain(|r| {
+                let drop = r.rel_type == ty && r.target.eq_ignore_ascii_case(cache);
+                if drop {
+                    ids.push(r.id.clone());
+                }
+                !drop
+            });
+            drop_pivot_cache_entries(p, &ids);
             p.parts.retain(|q| !q.name.eq_ignore_ascii_case(cache));
         }
     }
@@ -1494,10 +1515,28 @@ pub fn attach_model_pivot(
     // parts and `<pivotCaches>` entry included — is staged on a copy of the kept content and only
     // assigned to `wb` once every fallible step has succeeded. The copy shares the part bytes
     // (`Arc`), so it costs part names and relationships, never the model database.
-    // A field-list pane re-applies one pivot as its fields change, so update the pivot the workbook
-    // already keeps under this name instead of accumulating a second definition and cache.
-    let existing = wb.preserved.as_deref().and_then(|p| existing_pivot(p, &spec.name));
     let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
+    // A field-list pane re-applies one pivot as its fields change, so update the pivot the workbook
+    // already keeps under this name instead of accumulating a second definition and cache. A
+    // reopened package keeps the definition with its sheet (the cache stays at the workbook's
+    // level), while this writer keeps the ones it creates at the workbook's level; both owners are
+    // searched, and a sheet's definition is staged into the workbook copy so the update below sees
+    // one view. It is removed from the sheet only once the apply succeeds.
+    let mut on_sheet: Option<(usize, String)> = None;
+    let mut existing = existing_pivot(&staged, &staged, &spec.name);
+    if existing.is_none() {
+        for (i, sheet) in wb.sheets.iter().enumerate() {
+            let Some(defs) = sheet.preserved.as_deref() else { continue };
+            let Some(found) = existing_pivot(defs, &staged, &spec.name) else { continue };
+            let table_part = found.table_part().to_string();
+            if let Some(part) = defs.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&table_part)) {
+                staged.parts.push(part.clone());
+            }
+            on_sheet = Some((i, table_part));
+            existing = Some(found);
+            break;
+        }
+    }
     let stale = match &existing {
         Some(ExistingPivot::Stale { table_part }) => {
             drop_stale_pivot(&mut staged, table_part);
@@ -1610,6 +1649,14 @@ pub fn attach_model_pivot(
         remove_sheet_rels_to(wb, &table_part, Some(sheet_index));
     }
     attach_sheet_rel(wb, sheet_index, &table_part)?;
+    // The updated definition now lives in the workbook's kept content; a reopened package had it
+    // with its sheet, so the old copy goes (the sheet's relationship is added above).
+    if let Some((i, old_part)) = &on_sheet
+        && let Some(sheet) = wb.sheet_mut(*i)
+        && let Some(p) = sheet.preserved.as_mut().map(Arc::make_mut)
+    {
+        p.parts.retain(|q| !q.name.eq_ignore_ascii_case(old_part));
+    }
     wb.preserved = Some(Arc::new(staged));
     Ok(())
 }

@@ -556,6 +556,13 @@ pub fn decode_string_dictionary(data: &[u8], hash_information: bool) -> Result<V
     }
     let handle_bytes = handle_count.checked_mul(8).ok_or(ModelFileError::TooLarge)?;
     let handles = take(&mut position, handle_bytes)?;
+    // Every handle may point at the same long string, so the handle count alone does not bound
+    // what decoding allocates. The strings of a dictionary are regions of its pages; a total
+    // larger than the pages twice over means the handles share offsets in a way no writer
+    // produces, and decoding them would ask for orders of magnitude more than the file holds.
+    let page_bytes: usize = page_buffers.iter().map(Vec::len).sum();
+    let max_decoded_bytes = page_bytes.saturating_mul(2);
+    let mut decoded_bytes = 0usize;
     // Record handles are in id order; the page's character buffer is not necessarily laid out
     // in id order (Excel sorts pages for RLE), so the offset must be honoured.
     let mut strings = Vec::with_capacity(handle_count);
@@ -574,6 +581,10 @@ pub fn decode_string_dictionary(data: &[u8], hash_information: bool) -> Result<V
         let terminated = units.len().checked_mul(2).and_then(|bytes| rest.get(bytes..bytes + 2)).is_some();
         if !terminated {
             return Err(ModelFileError::Corrupt("unterminated dictionary string".into()));
+        }
+        decoded_bytes = decoded_bytes.saturating_add(units.len().saturating_mul(2));
+        if decoded_bytes > max_decoded_bytes {
+            return Err(ModelFileError::TooLarge);
         }
         strings.push(String::from_utf16(&units).map_err(|_| ModelFileError::Corrupt("invalid UTF-16 dictionary string".into()))?);
     }
@@ -913,6 +924,25 @@ mod tests {
         let bytes = encode_string_dictionary(&strings, true, true)?;
         assert_eq!(decode_string_dictionary(&bytes, true)?, strings);
         Ok(())
+    }
+
+    #[test]
+    fn a_dictionary_whose_handles_share_one_string_is_rejected() {
+        // Handles at the same offset make every id decode the page's whole string again; without
+        // a cumulative bound a page-sized string and millions of handles ask for terabytes.
+        let strings = vec!["A".repeat(64)];
+        let mut bytes = encode_string_dictionary(&strings, false, false).expect("encode");
+        let handle_count_at = bytes.len() - 8 - 4 - 8; // one handle
+        let total: u64 = 10_000;
+        bytes[4..12].copy_from_slice(&total.to_le_bytes());
+        bytes[handle_count_at..handle_count_at + 8].copy_from_slice(&total.to_le_bytes());
+        let handles_at = handle_count_at + 8 + 4;
+        bytes.truncate(handles_at);
+        for _ in 0..total {
+            bytes.extend_from_slice(&0u32.to_le_bytes()); // offset 0: the same string again
+            bytes.extend_from_slice(&0u32.to_le_bytes()); // page 0
+        }
+        assert!(matches!(decode_string_dictionary(&bytes, false), Err(ModelFileError::TooLarge)));
     }
 
     #[test]

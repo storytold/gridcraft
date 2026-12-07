@@ -87,6 +87,57 @@ fn self_contained_extensions_survive_saves_in_source_order() {
     }
 }
 
+/// A one-sheet package whose workbook part is `workbook`.
+fn book_package(workbook: &str) -> Vec<u8> {
+    let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData/></worksheet>"#);
+    let rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_R}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+    );
+    make_zip(&[
+        ("[Content_Types].xml", CT.as_bytes()),
+        ("_rels/.rels", ROOT_RELS.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ])
+}
+
+#[test]
+fn a_data_model_name_with_a_colon_binds_no_invalid_prefix() {
+    // A model table's name is free text. `FY 2024: Sales` puts a colon after a space inside an
+    // attribute value; reading it as a prefix bound `xmlns:2024`, which is not a legal XML name
+    // and corrupted the saved workbook part.
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}" xmlns:x15="{NS_X15}"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><extLst><ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="FY 2024: Sales" connection="C"/></x15:modelTables></x15:dataModel></ext></extLst></workbook>"#
+    );
+    let (wb, report) = read_xlsx(&book_package(&workbook)).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("FCE2AD5D")), "{:?}", report.warnings);
+    let book = part(&write_xlsx(&wb).unwrap(), "xl/workbook.xml");
+    crate::xml::parse(book.as_bytes()).expect("the kept extension stays well-formed");
+    assert!(!book.contains("xmlns:2024"), "{book}");
+    assert!(book.contains(r#"name="FY 2024: Sales""#), "the name is kept verbatim: {book}");
+}
+
+#[test]
+fn a_self_closing_extension_before_the_data_model_is_not_part_of_it() {
+    // The first `<ext/>` holds nothing; the data model's fragment must not start there, or the
+    // missing root binding is inserted on the empty one and both extensions ride along.
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}" xmlns:x15="{NS_X15}"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><extLst><ext uri="{{7523E5D3-25F3-A5E0-1632-64F254C22452}}"/><ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext></extLst></workbook>"#
+    );
+    let (wb, report) = read_xlsx(&book_package(&workbook)).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("{7523E5D3")), "{:?}", report.warnings);
+    let book = part(&write_xlsx(&wb).unwrap(), "xl/workbook.xml");
+    let list = ext_lst(&book);
+    assert!(!list.contains("{7523E5D3"), "the empty extension must not ride along: {list}");
+    assert_eq!(list.matches("<x15:dataModel").count(), 1, "{list}");
+    assert!(
+        list.contains(&format!(r#"<ext xmlns:x15="{NS_X15}" uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}">"#)),
+        "the binding goes on the data model's own element: {list}"
+    );
+    crate::xml::parse(book.as_bytes()).unwrap();
+}
+
 #[test]
 fn a_sheet_with_only_kept_extensions_gets_an_ext_list() {
     let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData/><extLst>{PLV}</extLst></worksheet>"#);

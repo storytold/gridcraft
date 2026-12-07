@@ -1382,9 +1382,11 @@ fn build_column_write(
         positions.push(2);
     }
     positions.extend(distinct.iter().copied().filter(|id| *id != 2));
+    // An unchanged column keeps Excel's own hierarchy arrays byte for byte, so deriving them here
+    // would only allocate arrays sized by the column's largest data id and be thrown away.
     let hierarchy = match &column.hierarchy {
-        Some(name) => build_hierarchy_write(layout, name, &positions)?,
-        None => None,
+        Some(name) if !unchanged => build_hierarchy_write(layout, name, &positions)?,
+        _ => None,
     };
     // An unchanged column keeps Excel's hash index byte for byte, so never re-derive it (that
     // would also reject a valid Excel chain longer than this encoder's bucket layout).
@@ -1543,6 +1545,11 @@ fn hierarchy_mapping(positions: &[u32]) -> Result<(Vec<i64>, Vec<i64>, usize)> {
     let non_null_distinct = positions.len().saturating_sub(usize::from(has_nulls));
     let highest_id = positions.iter().copied().max().map_or(0usize, |id| id as usize);
     let total = non_null_distinct.saturating_add(3).max(highest_id.saturating_add(1));
+    // A value-encoded column's ids span its value range, so a hostile or merely sparse range can
+    // ask for arrays far larger than any column; bound it like `build_relationship_index` does.
+    if total > super::vertipaq::MAX_COLUMN_RECORDS {
+        return Err(ModelFileError::TooLarge);
+    }
     let mut ids: Vec<i64> = positions.iter().map(|id| i64::from(*id)).collect();
     ids.resize(total, 0);
     let mut inverse = vec![0i64; total];
@@ -2330,6 +2337,14 @@ mod tests {
         assert_eq!(inverse[100], 2);
         // The reserved tail is zero-filled and keeps the mapping sized for the ids above it.
         assert_eq!(ids[3], 0);
+    }
+
+    #[test]
+    fn a_hierarchy_id_range_beyond_the_record_cap_is_rejected() {
+        // The arrays reach the largest id; a sparse value-encoded column can name billions, and
+        // allocating two arrays of that length is not a write the writer can afford to attempt.
+        let beyond = u32::try_from(super::super::vertipaq::MAX_COLUMN_RECORDS + 1).expect("cap fits u32");
+        assert!(matches!(hierarchy_mapping(&[2, 3, beyond]), Err(ModelFileError::TooLarge)));
     }
 
     #[test]

@@ -253,20 +253,13 @@ impl KeptReader {
                 }
             }
         }
-        // The Data Model: its tables are loaded through the workbook's connections, so it is kept
-        // only with them.
-        let connections = p.rels.iter().any(|r| is_kind(r, &["connections"]));
+        // The Data Model part itself is kept with the workbook roots above, connections or not: a
+        // save must never lose it. Its tables are still only usable through the workbook's
+        // connections, so the warning says what is actually kept.
         for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)).take(1) {
-            let kept = if connections {
-                self.keep_through(cx, &mut p, std::slice::from_ref(r), &mut seen, DATA_MODEL_GRAPH)
-            } else {
-                Err("the workbook's data connections were not kept".into())
-            };
-            match kept {
-                Ok(()) => cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here"),
-                // The parts themselves are kept through the workbook roots above; this records why
-                // the Data Model's caches can't be used, so the pivots on it go as plain cells.
-                Err(why) => cx.warn(format!("the workbook's Data Model was dropped: {why}")),
+            let kept = p.parts.iter().any(|part| normalize(&part.name) == normalize(&r.target));
+            if kept {
+                cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
             }
         }
         // Chart sheets: the sheet entry (name, state, position) plus the chart sheet part and the
