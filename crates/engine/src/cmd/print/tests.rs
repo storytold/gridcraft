@@ -962,6 +962,9 @@ fn page_setup_edits_settings() {
 #[test]
 fn page_setup_keeps_explicit_fit_dimensions_when_enabled() {
     let mut s = s();
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true})).unwrap();
+    assert_eq!(settings["fit_to"], json!([1, 1]));
+
     let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 1, "fitHeight": 0})).unwrap();
     assert_eq!(settings["fit_to"], json!([1, 0]));
 
@@ -972,9 +975,30 @@ fn page_setup_keeps_explicit_fit_dimensions_when_enabled() {
     let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 2})).unwrap();
     assert_eq!(settings["fit_to"], json!([2, 0]));
     let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true})).unwrap();
-    assert_eq!(settings["fit_to"], json!([1, 1]));
+    assert_eq!(settings["fit_to"], json!([2, 0]));
     let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "fitHeight": 0})).unwrap();
     assert!(settings["fit_to"].is_null());
+}
+
+#[test]
+fn page_setup_respects_explicit_scaling_mode_with_combined_parameters() {
+    let mut s = s();
+    let settings = |s: &Session| {
+        let print = &s.doc().unwrap().wb.active().unwrap().print;
+        (print.scale, print.fit_to, print.fit_dimensions())
+    };
+    s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 1, "fitHeight": 0, "scale": 73})).unwrap();
+    assert_eq!(settings(&s), (73, Some((1, 0)), (1, 0)));
+    s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 2})).unwrap();
+    assert_eq!(settings(&s), (73, Some((2, 0)), (2, 0)), "an omitted height must stay automatic");
+    s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "fitWidth": 0, "fitHeight": 1, "scale": 65})).unwrap();
+    assert_eq!(settings(&s), (65, None, (0, 1)), "the explicit mode wins, but keeps all supplied values");
+    s.execute("pageLayout.pageSetup", json!({"fitToPage": true})).unwrap();
+    assert_eq!(settings(&s), (65, Some((0, 1)), (0, 1)));
+    s.execute("pageLayout.scaleToFit", json!({"scale": 85})).unwrap();
+    assert_eq!(settings(&s), (85, None, (0, 1)), "the ribbon scale command also keeps the inactive fit dimensions");
+    s.execute("pageLayout.pageSetup", json!({"scale": 75, "fitWidth": 2, "fitHeight": 3})).unwrap();
+    assert_eq!(settings(&s), (75, Some((2, 3)), (2, 3)), "without an explicit mode, supplying fit dimensions enables fit");
 }
 
 /// The Japanese paper sizes are the JIS ones: `B4`/`B5`/`B6` changed meaning from ISO, and the

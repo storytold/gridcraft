@@ -20,6 +20,9 @@ use gridcraft_engine::model::PageOrder;
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
 pub(crate) fn build_params(d: &Dialog) -> Json {
+    if d.name == "pageSetup" {
+        return page_setup_params(d.values.clone());
+    }
     let mut v = Json::Object(d.values.clone());
     match d.name.as_str() {
         "insertLink" => {
@@ -119,18 +122,24 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
-        "pageSetup" => {
-            // A margin dragged below zero is zero, as the Margins command makes it (Page Setup
-            // refuses negative margins from other callers).
-            for key in ["left", "right", "top", "bottom", "header", "footer"] {
-                if let Some(inches) = d.values.get(key).and_then(Json::as_f64) {
-                    v[key] = json!(inches.max(0.0));
-                }
-            }
-        }
         _ => {}
     }
     v
+}
+
+fn page_setup_params(mut values: Map<String, Json>) -> Json {
+    // A margin dragged below zero is zero, as the Margins command makes it. Page Setup
+    // refuses negative margins from other callers.
+    for key in ["left", "right", "top", "bottom", "header", "footer"] {
+        if let Some(value) = values.get_mut(key)
+            && let Some(inches) = value.as_f64()
+        {
+            *value = json!(inches.max(0.0));
+        }
+    }
+    let fit = values.remove("scalingMode").as_ref().and_then(Json::as_str) == Some("fit");
+    values.insert("fitToPage".into(), json!(fit));
+    Json::Object(values)
 }
 
 fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
@@ -691,6 +700,9 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         ui.checkbox(&mut d.show_password, lang.tr("Show password"));
                     });
                 }
+                Field::Number { key: key @ ("scale" | "fitWidth" | "fitHeight"), label } if d.name == "pageSetup" => {
+                    page_setup_scale_number(ui, d, key, label);
+                }
                 Field::Number { key, label } => {
                     ui.horizontal(|ui| {
                         let label = ui.label(lang.tr(label));
@@ -757,6 +769,31 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 }
             }
             ui.end_row();
+        }
+    });
+}
+
+fn page_setup_scale_number(ui: &mut egui::Ui, d: &mut Dialog, key: &str, label: &str) {
+    let lang = crate::i18n::current(ui.ctx());
+    let percent = key == "scale";
+    let fit = d.values.get("scalingMode").and_then(Json::as_str) == Some("fit");
+    let enabled = fit != percent;
+    ui.horizontal(|ui| {
+        let label = ui.label(lang.tr(label));
+        let mut n = d.values.get(key).and_then(Json::as_u64).unwrap_or(if percent { 100 } else { 1 }).min(32767) as u16;
+        let mut value = egui::DragValue::new(&mut n).range(if percent { 10..=400 } else { 0..=32767 }).update_while_editing(true);
+        if !percent {
+            let automatic = lang.tr("Automatic");
+            value = value
+                .custom_formatter(move |v, _| if v == 0.0 { automatic.into() } else { v.to_string() })
+                .custom_parser(move |text| if text == automatic { Some(0.0) } else { text.parse::<u16>().ok().map(f64::from) });
+        }
+        let r = ui.add_enabled(enabled, value).labelled_by(label.id);
+        if enabled {
+            take_first_focus(d, &r);
+        }
+        if r.changed() {
+            d.set_value(key, json!(n));
         }
     });
 }

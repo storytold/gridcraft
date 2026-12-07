@@ -109,3 +109,31 @@ fn first_page_number_is_read_and_written_back() {
     let xml = sheet_xml(&write_xlsx(&wb).unwrap());
     assert!(xml.contains(r#"firstPageNumber="1""#) && xml.contains(r#"useFirstPageNumber="1""#), "{xml}");
 }
+
+#[test]
+fn page_setup_writes_fit_dimensions_and_percent_independently_of_the_mode() {
+    let mut wb = Workbook::new();
+    for fit in [true, false] {
+        let print = &mut wb.sheet_mut(0).unwrap().print;
+        print.scale = 73;
+        print.set_fit_to_page(fit, (1, 0));
+        let bytes = write_xlsx(&wb).unwrap();
+        let xml = sheet_xml(&bytes);
+        let ps = page_setup(&xml);
+        assert_eq!(xml.contains(r#"<pageSetUpPr fitToPage="1"/>"#), fit, "{xml}");
+        assert!(ps.contains(r#"scale="73""#), "{ps}");
+        assert!(ps.contains(r#"fitToWidth="1" fitToHeight="0""#), "{ps}");
+        let (back, _) = read_xlsx(&bytes).unwrap();
+        let print = &back.sheet(0).unwrap().print;
+        assert_eq!(print.scale, 73);
+        assert_eq!(print.fit_to, fit.then_some((1, 0)));
+        assert_eq!(print.fit_dimensions(), (1, 0));
+    }
+}
+
+#[test]
+fn fit_mode_without_page_setup_uses_default_dimensions() {
+    let body = r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetData/>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().print.fit_to, Some((1, 1)));
+}
