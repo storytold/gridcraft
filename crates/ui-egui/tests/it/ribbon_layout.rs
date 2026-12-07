@@ -109,9 +109,21 @@ fn ribbon_size_menu_sets_model_paper_names() {
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
-        h.get_by_role_and_label(Role::Button, Language::Fr.tr(paper)).scroll_to_me();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::Button, Language::Fr.tr(paper)).click();
+        let label = Language::Fr.tr(paper);
+        h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+        // The scroll target is applied after layout; the next frame shows the new row positions.
+        h.run_steps(3);
+        let target = h.get_by_role_and_label(Role::Button, label);
+        let rect = target.rect();
+        target.hover();
+        h.step();
+        let target = h.get_by_role_and_label(Role::Button, label);
+        assert_eq!(target.rect(), rect, "{label} must settle before clicking");
+        assert!(
+            h.ctx.interactive_rects_last_pass().into_iter().any(|hit| rect.contains_rect(hit) && hit.contains(rect.center())),
+            "the click point must be inside {label}'s visible row at {rect:?}"
+        );
+        target.click();
         h.run_steps(3);
         assert_eq!(h.state().session.active().unwrap().wb.sheets[0].print.paper, paper);
     }
