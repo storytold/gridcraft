@@ -16,6 +16,19 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
         menu_items(app, ui, &[("From Text/CSV…", "data.getData", json!({})), ("From Clipboard…", "dialog:fromClipboard", json!({}))]);
     });
+    let fp = big_button(ui, Icon::Picture, "From\nPicture", "Read a table from a picture or the clipboard", false);
+    control_keytip(app, ui, &fp, "data.fromPicture");
+    egui::Popup::menu(&fp).show(|ui| {
+        menu_items(
+            app,
+            ui,
+            &[
+                ("From File…", "data.fromPicture", json!({"source": "file"})),
+                ("From Clipboard", "data.fromPicture", json!({"source": "clipboard"})),
+                ("Vision Model…", "dialog:modelPanel", json!({})),
+            ],
+        );
+    });
     sep(ui);
     ui.vertical(|ui| {
         let __k = small_button(ui, Icon::SortAsc, "", "Sort A to Z", false);

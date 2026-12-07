@@ -240,12 +240,13 @@ Implemented:
 - `formulas.calculateNow` Calculate Now (Calculation)
 - `formulas.calculateSheet` Calculate Sheet (Calculation)
 
-## Data (23 / 28, 82%)
+## Data (24 / 29, 83%)
 
 Implemented:
 
 - `data.getData` Get Data (Get & Transform Data)
 - `data.fromTextCsv` From Text/CSV (Get & Transform Data)
+- `data.fromPicture` From Picture (Get & Transform Data)
 - `data.fromTableRange` From Table/Range (Get & Transform Data)
 - `data.refreshAll` Refresh All (Queries & Connections)
 - `data.queriesConnections` Queries & Connections (Queries & Connections)

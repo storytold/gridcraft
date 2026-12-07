@@ -137,7 +137,7 @@ fn check_picture_size(w: u32, h: u32) -> Result<(), String> {
 }
 
 /// PNG bytes of a clipboard picture, refusing sizes that would exhaust memory.
-fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+pub(super) fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
     let (w, h) = image.dimensions();
     check_picture_size(w, h)?;
     let mut png = Vec::new();

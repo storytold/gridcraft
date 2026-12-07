@@ -1,0 +1,389 @@
+//! Data ▸ From Picture: read a table out of an image, preview it, and insert it as values.
+//!
+//! Recognition goes through [`crate::vision::VisionRecognizer`]; the engine owns no model and
+//! opens no socket. The command returns a preview and changes nothing. Insertion is a separate
+//! undoable command, so a wrong boundary or row can be corrected in the dialog before the
+//! workbook is touched, and backing out is one Undo.
+
+use gridcraft_core::{RangeRef, Value};
+use gridcraft_model::Cell;
+use serde_json::{Value as Json, json};
+
+use crate::cmd::cmd;
+use crate::cmd::{CommandSpec, bad, cell_param, edit, has_doc, ok, str_param};
+use crate::vision::VisionTask;
+use crate::{EngineError, Result, Session, io};
+
+/// A picture the adapter accepts: 16 MiB, PNG/JPEG/WebP.
+const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
+/// The most cells one preview may carry (100,000): a table that large is a document, not a
+/// picture, and a dialog cannot edit it usefully.
+const MAX_PREVIEW_CELLS: usize = 100_000;
+/// The engine's import ceiling, mirrored from `data.fromTextCsv`.
+const MAX_IMPORT_CELLS: u64 = 10_000_000;
+
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        cmd!(
+            query "data.fromPicture",
+            "From Picture",
+            ["Data", "Get & Transform Data"],
+            None,
+            "{path? | base64?, mime?, at?} → {rows: [[text]], header, columns, at}; no workbook change. No image: opens the picker",
+            has_doc,
+            from_picture
+        ),
+        cmd!(
+            "data.insertPictureTable",
+            "Insert Picture Table",
+            [],
+            None,
+            "{rows: [[text]], header?: bool, at?: \"A1\"} (values only, header row bold; one undo step)",
+            has_doc,
+            insert_picture_table
+        ),
+    ]
+}
+
+fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "data.fromPicture";
+    let bytes = if let Some(base64) = str_param(p, "base64") {
+        io::base64_decode(base64).ok_or_else(|| bad(CMD, "the image is not valid base64"))?
+    } else if let Some(path) = str_param(p, "path") {
+        io::read_file(path)?
+    } else {
+        s.ui_requests.push(crate::UiRequest::Dialog("fromPicture".into(), json!({})));
+        return ok();
+    };
+    if bytes.is_empty() {
+        return Err(bad(CMD, "the image is empty"));
+    }
+    if bytes.len() > MAX_PICTURE_BYTES {
+        return Err(bad(CMD, "the image is larger than 16 MiB"));
+    }
+    let media_type = match str_param(p, "mime") {
+        Some(mime) => mime.to_string(),
+        None => sniff_media_type(&bytes).ok_or_else(|| bad(CMD, "the image must be a PNG, JPEG or WebP picture"))?.to_string(),
+    };
+    let Some(actual) = sniff_media_type(&bytes) else {
+        return Err(bad(CMD, "the image must be a PNG, JPEG or WebP picture"));
+    };
+    if actual != media_type.as_str() {
+        return Err(bad(CMD, format!("the image is {actual}, not {media_type}")));
+    }
+    let Some(recognizer) = s.vision.clone() else {
+        let where_to = s.vision_model_dir.clone().unwrap_or_else(|| "the model folder".into());
+        return Err(EngineError::Other(format!(
+            "From Picture needs a vision model. Install Qwen3-VL 2B in '{where_to}' from the model panel, then try again."
+        )));
+    };
+    let answer =
+        recognizer.recognize(VisionTask::Table, &bytes, &media_type).map_err(|error| EngineError::Other(format!("From Picture: {error}")))?;
+    let table = parse_table(&answer).map_err(|error| bad(CMD, error))?;
+    let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
+    Ok(json!({
+        "rows": table.rows,
+        "header": table.header,
+        "columns": table.width,
+        "rowCount": table.rows.len(),
+        "at": at.a1(),
+        "model": recognizer.model_hint(),
+    }))
+}
+
+fn sniff_media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// A parsed preview. Rows hold display text; `header` is the first row's role, not a separate
+/// row.
+struct Table {
+    rows: Vec<Vec<String>>,
+    header: bool,
+    width: usize,
+}
+
+/// Read the JSON object the table prompt asks for. Markdown fences and surrounding prose are
+/// tolerated because small models add them; anything else is refused rather than guessed.
+fn parse_table(answer: &str) -> std::result::Result<Table, String> {
+    let text = answer.trim();
+    let start = text.find('{').ok_or("the model did not return a JSON table")?;
+    let end = text.rfind('}').ok_or("the model's JSON table is incomplete")?;
+    if end <= start {
+        return Err("the model's JSON table is incomplete".into());
+    }
+    let value: Json = serde_json::from_str(&text[start..=end]).map_err(|error| format!("the model's table is not valid JSON: {error}"))?;
+    let raw_rows = value.get("rows").and_then(Json::as_array).ok_or("the model's table has no `rows` array")?;
+    let header = value.get("headerDetected").or_else(|| value.get("header")).and_then(Json::as_bool);
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(raw_rows.len().min(10_000));
+    for row in raw_rows {
+        let Some(cells) = row.as_array() else { return Err("every row in the model's table must be an array".into()) };
+        if cells.len() > gridcraft_core::MAX_COLS as usize {
+            return Err("the model's table has more columns than a sheet has".into());
+        }
+        rows.push(cells.iter().map(cell_text).collect());
+    }
+    if rows.len() > gridcraft_core::MAX_ROWS as usize {
+        return Err("the model's table has more rows than a sheet has".into());
+    }
+    trim_edges(&mut rows);
+    if rows.is_empty() {
+        return Err("the model found no table in the picture".into());
+    }
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if width == 0 {
+        return Err("the model found no table in the picture".into());
+    }
+    let cells = rows.len().saturating_mul(width);
+    if cells > MAX_PREVIEW_CELLS {
+        return Err(format!("the table has {cells} cells; at most {MAX_PREVIEW_CELLS} can be previewed"));
+    }
+    let header = header.unwrap_or_else(|| looks_like_header(&rows));
+    Ok(Table { rows, header, width })
+}
+
+/// One model cell as display text. Strings, numbers and booleans survive; `null` is empty.
+fn cell_text(value: &Json) -> String {
+    match value {
+        Json::Null => String::new(),
+        Json::String(text) => clean_cell(text),
+        Json::Bool(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
+        Json::Number(number) => number.to_string(),
+        // A nested object or array is not a cell value; keep its text rather than inventing a
+        // number or dropping it silently.
+        other => clean_cell(&other.to_string()),
+    }
+}
+
+fn clean_cell(text: &str) -> String {
+    let cleaned: String = text.chars().map(|ch| if ch.is_control() && ch != '\n' && ch != '\t' { ' ' } else { ch }).collect();
+    cleaned.trim().to_string()
+}
+
+/// Drop empty rows and columns at the edges; a table's border is visual whitespace, not data.
+fn trim_edges(rows: &mut Vec<Vec<String>>) {
+    while rows.last().is_some_and(|row| row.iter().all(String::is_empty)) {
+        rows.pop();
+    }
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut keep = width;
+    while keep > 0 && rows.iter().all(|row| row.get(keep - 1).is_none_or(String::is_empty)) {
+        keep -= 1;
+    }
+    for row in rows.iter_mut() {
+        row.truncate(keep);
+        row.resize(keep, String::new());
+    }
+}
+
+/// A first row with words and later rows with at least one number is a header far more often
+/// than it is data. The preview shows the guess and lets the person switch it.
+fn looks_like_header(rows: &[Vec<String>]) -> bool {
+    let Some(first) = rows.first() else { return false };
+    if first.iter().any(String::is_empty) || !first.iter().any(|text| !number_text(text)) {
+        return false;
+    }
+    rows.iter().skip(1).any(|row| row.iter().any(|text| number_text(text)))
+}
+
+fn number_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'+' {
+        return false;
+    }
+    let body = text.strip_prefix('-').unwrap_or(text);
+    // Leading zeros are identifiers (ZIP codes, SKUs), not numbers, unless the value is a
+    // decimal fraction (`0.5`) or the single digit zero.
+    if body.starts_with('0') && body.len() > 1 && !body.starts_with("0.") {
+        return false;
+    }
+    body.parse::<f64>().is_ok_and(|number| number.is_finite())
+}
+
+fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "data.insertPictureTable";
+    let Some(raw_rows) = p.get("rows").and_then(Json::as_array) else {
+        return Err(bad(CMD, "`rows` must be the preview's array of rows"));
+    };
+    if raw_rows.len() > gridcraft_core::MAX_ROWS as usize {
+        return Err(bad(CMD, "more rows than a sheet has"));
+    }
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(raw_rows.len());
+    for row in raw_rows {
+        let Some(cells) = row.as_array() else { return Err(bad(CMD, "every row must be an array of cell values")) };
+        if cells.len() > gridcraft_core::MAX_COLS as usize {
+            return Err(bad(CMD, "more columns than a sheet has"));
+        }
+        rows.push(cells.iter().map(cell_text).collect());
+    }
+    if rows.is_empty() {
+        return Err(bad(CMD, "there is nothing to insert"));
+    }
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if width == 0 {
+        return Err(bad(CMD, "there is nothing to insert"));
+    }
+    let cells = rows.len().saturating_mul(width);
+    if cells as u64 > MAX_IMPORT_CELLS {
+        return Err(EngineError::Other(format!("The table is too large to insert ({cells} cells; {MAX_IMPORT_CELLS} at most).")));
+    }
+    let header = p.get("header").and_then(Json::as_bool).unwrap_or(false);
+    let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
+    let sheet = s.doc()?.wb.active_sheet();
+    let end = at.offset(rows.len() as i64 - 1, width as i64 - 1).ok_or_else(|| bad(CMD, "the table does not fit on the sheet from that cell"))?;
+    let mut inserted = 0u64;
+    edit(s, |cx| {
+        for (ri, row) in rows.iter().enumerate() {
+            for ci in 0..width {
+                let Some(address) = at.offset(ri as i64, ci as i64) else { continue };
+                let text = row.get(ci).map(String::as_str).unwrap_or("");
+                if text.is_empty() {
+                    cx.sheet_mut(sheet)?.remove_cell(address);
+                    cx.touch(sheet, address);
+                    inserted += 1;
+                    continue;
+                }
+                let style = cx.sheet_mut(sheet)?.style_id(address);
+                let style = if header && ri == 0 { cx.wb.styles.derive(style, |style| style.font.bold = true) } else { style };
+                let value = match text.parse::<f64>() {
+                    Ok(number) if number.is_finite() && number_text(text) => Value::number(number),
+                    _ => gridcraft_core::cap_value(Value::Text(text.into())),
+                };
+                let cell = Cell { value, formula: None, style, py: None };
+                let sh = cx.sheet_mut(sheet)?;
+                sh.set_cell(address, cell);
+                crate::cmd::data::grow_autofilter(sh, address);
+                cx.touch(sheet, address);
+                inserted += 1;
+            }
+        }
+        *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
+        Ok(())
+    })?;
+    Ok(json!({"range": RangeRef::new(at, end).a1(), "cells": inserted, "header": header}))
+}
+
+/// Re-exported for the tests below, which need a recognizer without a model.
+#[cfg(test)]
+pub(crate) struct FakeVision {
+    pub answer: std::result::Result<String, String>,
+    pub hint: Option<String>,
+}
+
+#[cfg(test)]
+impl crate::vision::VisionRecognizer for FakeVision {
+    fn recognize(&self, _: VisionTask, _: &[u8], _: &str) -> std::result::Result<String, String> {
+        self.answer.clone()
+    }
+
+    fn model_hint(&self) -> Option<String> {
+        self.hint.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vision::SharedVision;
+    use gridcraft_core::CellRef;
+    use std::sync::Arc;
+
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+    const TABLE: &str = "```json\n{\"headerDetected\": true, \"rows\": [[\"Item\", \"Qty\"], [\"Pens\", \"4\"], [\"\", \"\"], []]}\n```";
+
+    fn session(answer: std::result::Result<String, String>) -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.vision = Some(Arc::new(FakeVision { answer, hint: Some("models/qwen3-vl-2b".into()) }) as SharedVision);
+        s
+    }
+
+    fn picture() -> Json {
+        json!({"base64": crate::io::base64_encode(PNG), "mime": "image/png", "at": "B2"})
+    }
+
+    #[test]
+    fn a_preview_parses_headers_and_trims_borders_without_touching_the_sheet() {
+        let mut s = session(Ok(TABLE.into()));
+        let preview = s.execute("data.fromPicture", picture()).expect("preview");
+        assert_eq!(preview["header"], true);
+        assert_eq!(preview["rows"], json!([["Item", "Qty"], ["Pens", "4"]]));
+        assert_eq!(preview["columns"], 2);
+        assert_eq!(preview["at"], "B2");
+        assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty());
+    }
+
+    #[test]
+    fn inserting_then_one_undo_leaves_the_sheet_as_it_was() {
+        let mut s = session(Ok(TABLE.into()));
+        let preview = s.execute("data.fromPicture", picture()).expect("preview");
+        s.execute("data.insertPictureTable", json!({"rows": preview["rows"], "header": preview["header"], "at": "B2"})).expect("insert");
+        let d = s.active().expect("doc");
+        let sh = d.wb.active().expect("sheet");
+        assert_eq!(sh.value(CellRef::parse("B2").expect("cell")).display(), "Item");
+        assert_eq!(sh.value(CellRef::parse("C3").expect("cell")).display(), "4");
+        assert!(d.wb.styles.get(sh.style_id(CellRef::parse("B2").expect("cell"))).font.bold, "the header row is bold");
+        assert!(s.execute("edit.undo", json!({})).is_ok());
+        assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty(), "one Undo removes the whole insert");
+    }
+
+    #[test]
+    fn a_missing_model_names_the_folder_and_leaves_the_workbook_unchanged() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let error = s.execute("data.fromPicture", picture()).expect_err("no model");
+        let message = error.to_string();
+        assert!(message.contains("vision model"), "{message}");
+        assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty());
+    }
+
+    #[test]
+    fn hostile_recognizer_answers_are_refused_and_the_workbook_is_unchanged() {
+        for answer in ["not json", "{\"rows\": \"nope\"}", "{\"rows\": []}", "{\"rows\": [[{\"x\": 1}]]}"] {
+            let mut s = session(Ok(answer.into()));
+            let result = s.execute("data.fromPicture", picture());
+            if answer == "{\"rows\": [[{\"x\": 1}]]}" {
+                assert!(result.is_ok(), "an object cell is kept as text, not guessed");
+            } else {
+                assert!(result.is_err(), "{answer} was accepted");
+            }
+            assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_recognizer_error_is_reported_without_changing_the_sheet() {
+        let mut s = session(Err("the model file is missing".to_string()));
+        let error = s.execute("data.fromPicture", picture()).expect_err("error");
+        assert!(error.to_string().contains("model file is missing"));
+        assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty());
+    }
+
+    #[test]
+    fn a_disguised_image_is_refused_before_the_recognizer_runs() {
+        let mut s = session(Ok(TABLE.into()));
+        let error = s.execute("data.fromPicture", json!({"base64": crate::io::base64_encode(b"<html>"), "mime": "image/png"})).expect_err("refused");
+        assert!(error.to_string().contains("image"), "{error}");
+    }
+
+    #[test]
+    fn numbers_become_numbers_but_identifiers_stay_text() {
+        let mut s = session(Ok(r#"{"rows":[["007","0.5","-3","1,200","qty"]]}"#.into()));
+        let preview = s.execute("data.fromPicture", picture()).expect("preview");
+        s.execute("data.insertPictureTable", json!({"rows": preview["rows"], "at": "A1"})).expect("insert");
+        let d = s.active().expect("doc");
+        let sh = d.wb.active().expect("sheet");
+        assert!(matches!(sh.value(CellRef::parse("A1").expect("cell")), Value::Text(_)), "a ZIP code stays text");
+        assert_eq!(sh.value(CellRef::parse("B1").expect("cell")).display(), "0.5");
+        assert_eq!(sh.value(CellRef::parse("C1").expect("cell")).display(), "-3");
+        assert!(matches!(sh.value(CellRef::parse("D1").expect("cell")), Value::Text(_)), "a thousands separator stays text");
+    }
+}

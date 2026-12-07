@@ -235,6 +235,11 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "data.fromClipboard" => self.import_clipboard_text(p),
+            "data.fromPicture" if p.get("source").is_some() => {
+                let clipboard = p.get("source").and_then(Json::as_str) == Some("clipboard");
+                self.from_picture(clipboard);
+                Ok(Json::Null)
+            }
             "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
             "ui.printSubmit" => self.submit_print(p.clone()),
             "ui.ribbonTab" => {
@@ -469,6 +474,14 @@ impl SheetApp {
                 .is_some_and(|p| p.password.is_none() && p.legacy_password_hash.is_none())
         {
             self.run_or_alert("review.unprotectSheet", json!({}));
+            return;
+        }
+        if name == "fromPicture" {
+            self.from_picture_dialog(params);
+            return;
+        }
+        if name == "modelPanel" {
+            self.dialog = Some(dialogs::Dialog::custom("modelPanel", "Vision Model", json!({})));
             return;
         }
         match name {
