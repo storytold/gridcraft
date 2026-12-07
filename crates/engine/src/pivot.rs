@@ -12,8 +12,8 @@ use gridcraft_core::date::datetime_from_serial;
 pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
-    BorderLine, BorderStyle, Cell, Chart, Color, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc,
-    PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
+    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -116,10 +116,26 @@ pub fn range_text(sheet_name: &str, r: RangeRef) -> String {
 
 /// Resolves source text (range, table name or defined name) to (sheet, range including header).
 pub fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<(usize, RangeRef), String> {
-    resolve_inner(wb, text, default_sheet, 0)
+    resolve_source_with_names(wb, text, default_sheet, |_| {})
 }
 
-fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Result<(usize, RangeRef), String> {
+/// Resolves a source and visits the names followed along the supported alias chain.
+pub(crate) fn resolve_source_with_names(
+    wb: &Workbook,
+    text: &str,
+    default_sheet: usize,
+    mut visit: impl FnMut(&DefinedName),
+) -> Result<(usize, RangeRef), String> {
+    resolve_inner(wb, text, default_sheet, 0, &mut visit)
+}
+
+fn resolve_inner(
+    wb: &Workbook,
+    text: &str,
+    default_sheet: usize,
+    depth: u32,
+    visit: &mut impl FnMut(&DefinedName),
+) -> Result<(usize, RangeRef), String> {
     const INVALID: &str = "The reference isn't valid.";
     let t = text.trim().trim_start_matches('=').trim();
     if t.is_empty() || depth > 4 {
@@ -152,8 +168,8 @@ fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) ->
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
     {
-        let f = n.formula.clone();
-        return resolve_inner(wb, &f, default_sheet, depth + 1);
+        visit(n);
+        return resolve_inner(wb, &n.formula, default_sheet, depth + 1, visit);
     }
     Err(INVALID.into())
 }
