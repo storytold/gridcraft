@@ -617,21 +617,29 @@ fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>, style: egui::Tex
     text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style).size().x
 }
 
-/// Whether the pane's report lists sheet names the workbook no longer has. Every row sends the
-/// name it was drawn for, so after a rename — or two sheets trading names — that name resolves to
-/// another sheet and Optimize would clear the wrong one. A rename changes the set of names, a
-/// reorder does not, so the pane keeps its rows when sheets move and rebuilds the report when they
-/// are renamed or added or removed.
+/// Whether the sheet each pane row was drawn for has changed since the report was made. Every row
+/// sends the name it was drawn for, so after a rename — or two sheets trading names — that name
+/// resolves to another sheet and Optimize or Go To would act on the wrong one. Names alone cannot
+/// tell a swap from a reorder: both leave the same set of names, but only a swap changes which
+/// sheet holds a name. The report is kept with each sheet's runtime identity, so a reorder keeps
+/// every pair and the pane keeps its rows, while a rename or a swap rebuilds the report. A report
+/// made before identities were recorded has none, and is rebuilt.
 fn performance_report_is_stale(app: &SheetApp, d: &Dialog) -> bool {
-    let Some(reported) = d.result.as_ref().and_then(|r| r.get("sheets")).and_then(Json::as_array) else { return false };
     // The dialog is parked with the window it was opened in, and that window's workbook is the
     // active one while the pane is drawn.
     let Some(doc) = app.session.active() else { return false };
-    let mut current: Vec<&str> = doc.wb.sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+    let mut current: Vec<(&str, u64)> = doc.wb.sheets.iter().map(|sheet| (sheet.name.as_str(), sheet.uid.get())).collect();
     current.sort_unstable();
-    let mut reported: Vec<&str> = reported.iter().filter_map(|row| row.get("name").and_then(Json::as_str)).collect();
+    let mut reported: Vec<(&str, u64)> = d.performance_sheets.iter().map(|(name, uid)| (name.as_str(), *uid)).collect();
     reported.sort_unstable();
     current != reported
+}
+
+/// Rebuilds the pane's report and records the name and runtime identity of every sheet it
+/// describes, which is what [`performance_report_is_stale`] compares on later frames.
+pub(super) fn refresh_performance(app: &mut SheetApp, d: &mut Dialog) {
+    d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+    d.performance_sheets = app.session.active().map(|doc| doc.wb.sheets.iter().map(|s| (s.name.clone(), s.uid.get())).collect()).unwrap_or_default();
 }
 
 /// Review › Check Performance: Excel's Workbook Performance pane. It reports cells used and how
@@ -643,7 +651,7 @@ fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open
     // One scan per rename, the same work opening the pane does, so no row ever sends a name that
     // now belongs to a different sheet.
     if performance_report_is_stale(app, d) {
-        d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+        refresh_performance(app, d);
     }
     let report = d.result.clone().unwrap_or(Json::Null);
     if let Some(error) = report.get("error").and_then(Json::as_str) {
@@ -783,7 +791,7 @@ fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open
             }
             Err(e) => app.message = Some(("Workbook Performance".into(), crate::clean_error(&e))),
         }
-        d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+        refresh_performance(app, d);
         return;
     }
     if let Some(sheet) = optimize_sheet {
@@ -795,7 +803,7 @@ fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open
             }
             Err(e) => app.message = Some(("Workbook Performance".into(), crate::clean_error(&e))),
         }
-        d.result = Some(app.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+        refresh_performance(app, d);
         return;
     }
     if let Some(reference) = go_to {

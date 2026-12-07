@@ -91,6 +91,11 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// Review › Check Performance: the sheets its report was made from, by name and runtime
+    /// identity (`SheetUid`). A reorder keeps every pair, so the pane keeps its rows; a rename, or
+    /// two sheets trading names, changes one, so the report is rebuilt before a row can send a name
+    /// that now belongs to a different sheet.
+    performance_sheets: Vec<(String, u64)>,
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -257,6 +262,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            performance_sheets: Vec::new(),
         }
     }
 
@@ -284,6 +290,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            performance_sheets: Vec::new(),
         }
     }
 
@@ -1125,7 +1132,7 @@ impl Dialog {
             }
             "checkPerformance" => {
                 let mut d = Dialog::custom("checkPerformance", "Workbook Performance", json!({}));
-                d.result = Some(app.session.run("review.checkPerformance", json!({})).unwrap_or_else(|e| json!({"error": crate::clean_error(&e)})));
+                show::refresh_performance(app, &mut d);
                 d
             }
             "errorChecking" => {

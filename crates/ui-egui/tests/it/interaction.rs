@@ -1004,6 +1004,37 @@ fn check_performance_optimize_sheet_targets_the_sheet_it_was_drawn_for_after_a_r
     assert_eq!(optimizable("Sheet1"), Some(1), "the sheet that took the old name keeps its formatting");
 }
 
+/// Two sheets can trade names without the set of names ever changing, so only their identities
+/// tell the pane that its rows now name the other sheet. It rebuilds the report then, so Optimize
+/// sheet still clears the sheet the row was drawn for rather than the one that took its name.
+#[test]
+fn check_performance_optimize_sheet_targets_the_sheet_it_was_drawn_for_after_names_swap() {
+    let mut s = blank();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    for (sheet, cell) in [(0, "A1"), (1, "B2")] {
+        s.execute("home.bold", json!({"sheet": sheet, "range": cell, "on": true})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("checkPerformance", json!({}));
+    h.run_steps(2);
+    // Sheet1 and Two trade names between frames, through a third name the pane never sees: the two
+    // names before and after are the same, only the sheet that holds each one changed.
+    for (sheet, name) in [(0, "Temp"), (1, "Sheet1"), (0, "Two")] {
+        h.state_mut().session.execute("sheet.rename", json!({"sheet": sheet, "name": name})).unwrap();
+    }
+    h.run_steps(2);
+    let report = h.state().dialog.as_ref().unwrap().result.clone().unwrap();
+    assert_eq!(report["sheets"][0]["name"], "Two", "the report was rebuilt after the names swapped");
+    // The first row was drawn for the sheet that used to be Sheet1, which holds the bold A1.
+    h.get_all_by_label("Optimize sheet").next().expect("the first sheet row").click();
+    h.run_steps(3);
+    let report = h.state().dialog.as_ref().unwrap().result.clone().unwrap();
+    let rows = report["sheets"].as_array().unwrap().clone();
+    let optimizable = |name: &str| rows.iter().find(|s| s["name"] == name).unwrap()["optimizableCells"].as_u64();
+    assert_eq!(optimizable("Two"), Some(0), "the sheet the row was drawn for was optimized");
+    assert_eq!(optimizable("Sheet1"), Some(1), "the sheet that took the old name keeps its formatting");
+}
+
 /// The cell row does not wrap and its scroll area scrolls only vertically: with a sheet name at
 /// Excel's 31-character limit, the labels must give up their width so Go To stays inside the pane
 /// instead of being pushed past the edge no scroll can reach.
