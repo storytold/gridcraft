@@ -1,0 +1,23 @@
+[package]
+name = "gridcraft-collab-adapter"
+# Upstream main is 0.20.0; this branch's base predates the bump. Keeping the version explicit
+# makes the Cargo.lock entry the same one the merged tree uses.
+version = "0.20.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GridCraft live-collaboration adapter: ordered change sets for sheets, cells and merges"
+
+[lints]
+workspace = true
+
+[dependencies]
+gridcraft-calc = { path = "../calc" }
+gridcraft-core = { path = "../core" }
+gridcraft-formula = { path = "../formula" }
+gridcraft-model = { path = "../model" }
+serde = { version = "1", features = ["derive", "rc"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"
