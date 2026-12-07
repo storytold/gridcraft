@@ -1269,6 +1269,10 @@ fn long_line_sparklines_keep_each_pixel_columns_highest_and_lowest_point() {
             assert_eq!(pts, &truth, "a run at or below the threshold draws every point");
         } else {
             assert!(pts.len() <= 4 * 61, "{} points", pts.len());
+            // No pixel column keeps more than its first, lowest, highest and last point.
+            for col in pts.chunk_by(|a, b| a[0].floor() == b[0].floor()) {
+                assert!(col.len() <= 4, "pixel column {} keeps {} points", col[0][0].floor(), col.len());
+            }
         }
         // Every pixel column keeps its highest and lowest point.
         for col in truth.chunk_by(|a, b| a[0].floor() == b[0].floor()) {
@@ -1362,6 +1366,29 @@ fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
     let merged = render_sparkline(SparklineKind::Column, &values, color, false, w, h);
     let top = merged.iter().filter_map(|p| if let Prim::Rect { y, .. } = p { Some(*y) } else { None }).fold(f32::INFINITY, f32::min);
     assert_eq!((merged.len() <= 62, top), (true, 2.0));
+}
+
+#[test]
+fn dense_bar_sparklines_keep_a_hole_left_by_missing_values_and_zeros() {
+    let color = [10, 120, 200, 255];
+    let n = 10_000;
+    // Bars are 0.25 px wide and 0.006 px apart, so a hole of 100 bars is about 0.36 px wide. It lies
+    // inside the pixel column x = 32, which bars 5,021 to 5,039 and 5,140 to 5,186 start in.
+    let hole = 5_040..5_140;
+    let edge = |j: usize, side: f32| 2.0 + j as f32 * 0.006 + 0.003 + side * 0.125;
+    let (hole_start, hole_end) = (edge(5_039, 1.0), edge(5_140, -1.0));
+    assert_eq!((hole_start.floor(), hole_end.floor()), (32.0, 32.0));
+    for (kind, filler) in [(SparklineKind::Column, None), (SparklineKind::WinLoss, None), (SparklineKind::WinLoss, Some(0.0))] {
+        let values: Vec<_> = (0..n).map(|j| if hole.contains(&j) { filler } else { Some(1.0 + (j % 3) as f64) }).collect();
+        let prims = render_sparkline(kind, &values, color, false, 64.0, 25.0);
+        let rects: Vec<_> = prims.iter().filter_map(|p| if let Prim::Rect { x, w, .. } = p { Some((*x, *x + *w)) } else { None }).collect();
+        let what = format!("{kind:?} with {filler:?} in the hole");
+        // The bars on both sides of the hole are drawn, the hole itself stays empty.
+        assert!(rects.iter().any(|r| (r.1 - hole_start).abs() < 0.01), "{what}: no rectangle ends where the hole starts");
+        assert!(rects.iter().any(|r| (r.0 - hole_end).abs() < 0.01), "{what}: no rectangle starts where the hole ends");
+        let mid = (hole_start + hole_end) / 2.0;
+        assert!(!rects.iter().any(|r| r.0 < mid && mid < r.1), "{what}: the hole is filled at x = {mid}");
+    }
 }
 
 #[test]

@@ -123,17 +123,19 @@ pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba
             });
             let rect =
                 |neg: bool, [x, y, w, h]: [f32; 4]| Prim::Rect { x, y, w, h, fill: Some(if neg { DOWN } else { color }), stroke: None, radius: 0.0 };
-            // Overlapping translucent bars build up opacity when painted separately.
-            if slot * 0.8 >= MIN_BAR_W || color[3] < 255 {
+            // Overlapping translucent bars build up opacity when painted separately. Bars further
+            // apart than the minimum width leave a hole between them, so each is drawn on its own.
+            if slot > MIN_BAR_W || color[3] < 255 {
                 out.extend(bars.map(|(neg, b)| rect(neg, b)));
             } else {
-                // Bars at the minimum width touch or overlap their neighbours: draw the bars of
-                // one sign that start in the same pixel column as one rectangle covering them all.
+                // Neighbouring bars touch or overlap: draw the bars of one sign that start in the
+                // same pixel column as one rectangle. A missing value or win/loss zero that leaves
+                // a hole wider than a bar ends the rectangle, so the hole stays empty.
                 let mut open: [Option<[f32; 4]>; 2] = [None, None];
                 for (neg, b) in bars {
                     let Some(cur) = open.get_mut(usize::from(neg)) else { continue };
                     match cur {
-                        Some(e) if e[0].floor() == b[0].floor() => {
+                        Some(e) if e[0].floor() == b[0].floor() && b[0] <= e[0] + e[2] + 1e-3 => {
                             let (top, bottom) = (e[1].min(b[1]), (e[1] + e[3]).max(b[1] + b[3]));
                             *e = [e[0], top, b[0] + b[2] - e[0], bottom - top];
                         }
