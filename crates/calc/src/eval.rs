@@ -553,6 +553,8 @@ impl<'h> Evaluator<'h> {
                     let saved = self.sheet;
                     // Unqualified references in a name refer to the scope sheet.
                     self.sheet = scope;
+                    // A defined formula starts its own LET and LAMBDA scope.
+                    let caller_env = std::mem::take(&mut self.env);
                     // A name's body is a formula of its own, so Excel snaps it by the root rule wherever
                     // the name is used (name probe, observed on Windows Excel 16.0.20430). Only a
                     // value-producing add or subtract needs it; any other body, a range included, stays as it is.
@@ -560,6 +562,7 @@ impl<'h> Evaluator<'h> {
                         Expr::Binary(BinOp::Add | BinOp::Sub, ..) => Ev::V(self.value_root(&expr)),
                         _ => self.eval(&expr),
                     };
+                    self.env = caller_env;
                     self.sheet = saved;
                     r
                 }
