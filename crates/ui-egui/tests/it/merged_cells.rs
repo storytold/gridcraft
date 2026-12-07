@@ -162,6 +162,8 @@ fn filtered_merges_paint_the_anchor_label_over_visible_rows() {
     for range in ["A2:A4", "A5:A7"] {
         session.execute("home.mergeCells", json!({"range": range})).unwrap();
     }
+    // Keep the ordinary witness labels within their own cells.
+    session.execute("home.columnWidth", json!({"cols": "C:C", "width": 96})).unwrap();
     session.execute("data.filter", json!({"range": "A1:C7"})).unwrap();
     let mut h = crate::common::os_harness(session, egui::os::OperatingSystem::Windows);
 
