@@ -53,6 +53,9 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    /// The model database when it was dropped because it is larger than
+    /// [`crate::passthrough::MAX_KEPT_PART`], which makes saving refuse rather than lose it.
+    dropped_model: Option<DroppedPart>,
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
@@ -72,6 +75,7 @@ impl KeptReader {
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
+            dropped_model: None,
             pivot_caches: vec![],
         };
         if let Ok(root) = raw_rels(cx, "")
@@ -96,6 +100,14 @@ impl KeptReader {
             None => k.on = false,
         }
         k
+    }
+
+    /// The model database the size limit made the reader drop, if any.
+    ///
+    /// Such a part can't be kept, so saving the workbook would lose the model: the writer refuses
+    /// it instead ([`crate::IoError::DroppedPart`]).
+    pub fn dropped_model(&self) -> Option<DroppedPart> {
+        self.dropped_model.clone()
     }
 
     fn content_type(&self, part: &str) -> Option<String> {
@@ -196,12 +208,42 @@ impl KeptReader {
     /// Package-root and workbook-level content.
     pub fn workbook(&mut self, cx: &mut Ctx<'_>, wb_part: &str, wb_xml: &xml::El, file_to_model: &[Option<usize>]) -> Option<Arc<Preserved>> {
         if !self.on {
-            let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
+            // `raw_rels` fails only for a damaged or absurdly large rels part (past `MAX_META` /
+            // `MAX_RELS`); an unreadable set cannot rule out a model hiding in it, so it fails
+            // closed below instead of looking like "no model relationship".
+            let (wb_rels, rels_failed) = match raw_rels(cx, wb_part) {
+                Ok(rels) => (rels, false),
+                Err(_) => (Vec::new(), true),
+            };
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
                 cx.warn(format!("chart sheet \"{}\" was skipped and is not kept on save", se.attr("name").unwrap_or("")));
             }
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
+            }
+            // Preservation is disabled (or the workbook is Strict), so nothing below can keep the
+            // model — but a save must still refuse rather than silently lose it. Record the model
+            // behind the workbook's `powerPivotData` relationship with the same mechanism the keep
+            // path uses, so `write_xlsx` refuses through the existing save guard.
+            if rels_failed {
+                self.dropped_model = Some(DroppedPart {
+                    name: wb_part.to_string(),
+                    reason: DroppedReason::Unpreservable(format!(
+                        "workbook relationships in {wb_part} could not be read, so a data model named there cannot be ruled out"
+                    )),
+                });
+            } else {
+                for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
+                    if kind(&r.rel_type) == "powerPivotData" {
+                        let why = if self.strict {
+                            "Strict Open XML content is not kept".to_string()
+                        } else {
+                            "content preservation is disabled for this workbook".to_string()
+                        };
+                        self.dropped_model = Some(DroppedPart { name: r.target.clone(), reason: DroppedReason::Unpreservable(why) });
+                        break;
+                    }
+                }
             }
             return None;
         }
@@ -224,6 +266,18 @@ impl KeptReader {
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
+                if kind(&r.rel_type) == "powerPivotData" {
+                    // The model could not be kept, whatever the reason: remember it, so the writer
+                    // refuses instead of writing the package without its data model. Only the
+                    // pass-through limit has a size to report; every other failure carries the
+                    // reader's reason (the keep budget, the part count, a missing content type, a
+                    // read error).
+                    let reason = match cx.pkg.part_size(&r.target).filter(|size| *size > MAX_KEPT_PART) {
+                        Some(size) => DroppedReason::TooLarge { size, limit: MAX_KEPT_PART },
+                        None => DroppedReason::Unpreservable(why),
+                    };
+                    self.dropped_model = Some(DroppedPart { name: r.target.clone(), reason });
+                }
             }
         }
         // The Data Model: its tables are loaded through the workbook's connections, so it is kept

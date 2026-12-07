@@ -46,6 +46,7 @@ pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
         "ISNUMERIC" => type_test(ev, args, ctx, "ISNUMERIC", |value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_))),
         "ISCROSSFILTERED" => is_cross_filtered(ev, args, ctx),
         "ISEMPTY" => is_empty(ev, args, ctx),
+        "ISSUBTOTAL" => is_subtotal(ev, args),
         "ISFILTERED" => is_filtered(ev, args, ctx),
         "ISINSCOPE" => is_in_scope(ev, args, ctx),
         "ISSELECTEDMEASURE" => {
@@ -418,6 +419,17 @@ fn is_cross_filtered(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
 fn is_empty(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let table = ev.eval_table(args.first().ok_or_else(|| EvalError::new("ISEMPTY needs a table"))?, ctx)?;
     Ok(Scalar::Boolean(table.rows.is_empty()))
+}
+
+/// `ISSUBTOTAL`: reports whether the column was rolled up in the current `SUMMARIZE` row.
+/// The row-context state is published by the table-manipulation family, so it is read from the
+/// evaluator's shared support state rather than the local `Context`.
+fn is_subtotal(ev: &Evaluator<'_>, args: &[BoundExpr]) -> Result<Scalar, EvalError> {
+    let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("ISSUBTOTAL needs a column"))?)?;
+    match super::support::subtotal_columns() {
+        Some(rolled_up) => Ok(Scalar::Boolean(rolled_up.contains(&(table, column)))),
+        None => Err(EvalError::new("ISSUBTOTAL requires a SUMMARIZE row context")),
+    }
 }
 
 /// `ISINSCOPE`: reports whether the column is a group-by column of the group being evaluated.
