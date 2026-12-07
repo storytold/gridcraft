@@ -10,8 +10,11 @@ fn chart_axis_title_font_steps_from_the_displayed_default_without_changing_cells
             let id = session.execute("insert.chart", json!({"range":"A1", "type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
             let mut app = SheetApp::new(session, Default::default());
             let ctx = egui::Context::default();
+            app.chart_context = Some(ctx.clone());
+            // The app publishes the workbook/window scope before any element selection is
+            // written; follow the same order so the key written here is the key the reader uses.
+            app.follow_active_window();
             chartview::select_element(&ctx, id, element);
-            app.chart_context = Some(ctx);
             app.select_object_id(Some(id));
             let before = serde_json::to_value(&app.session.doc().unwrap().wb.active().unwrap().cells).unwrap();
             assert_eq!(app.selected_chart_font().unwrap().size, Some(10.0));
@@ -31,8 +34,10 @@ fn chart_home_font_targets_text_without_touching_source_cells_and_supports_undo(
     let id = result["chart"].as_u64().unwrap() as u32;
     let mut app = SheetApp::new(session, Default::default());
     let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    // As above: publish the scope before selecting, as the app does each frame.
+    app.follow_active_window();
     chartview::select_element(&ctx, id, chartview::ChartElement::Title);
-    app.chart_context = Some(ctx);
     app.select_object_id(Some(id));
     let cells = serde_json::to_value(&app.session.doc().unwrap().wb.active().unwrap().cells).unwrap();
     for (command, params) in [
