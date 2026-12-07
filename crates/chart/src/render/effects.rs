@@ -285,13 +285,16 @@ fn shadow_offset(shadow: &ChartShadow, rotation: f32) -> ShadowOffset {
 /// Normalized Gaussian weights for [`BLUR_LAYERS`] copies spaced `radius / BLUR_LAYERS` apart.
 /// `radius` is the outermost offset and `sigma` the Gaussian standard deviation; the weights
 /// decrease from the innermost copy outwards and sum to 1, so the layer alphas sum to the
-/// requested opacity. This is a multi-layer approximation, not a raster Gaussian.
-fn gaussian_weights(radius: f32, sigma: f32) -> [f32; BLUR_LAYERS] {
+/// requested opacity. Samples come from the shared [`rasterfx::gaussian_kernel`], so this multi-
+/// layer approximation and the raster Gaussian use one definition.
+fn layer_weights(radius: f32, sigma: f32) -> [f32; BLUR_LAYERS] {
+    let kernel = rasterfx::gaussian_kernel(sigma);
+    let centre = (kernel.len() / 2) as f32;
     let mut weights = [0.0; BLUR_LAYERS];
     let mut sum = 0.0;
     for (i, weight) in weights.iter_mut().enumerate() {
         let r = radius * (i + 1) as f32 / BLUR_LAYERS as f32;
-        *weight = (-(r * r) / (2.0 * sigma * sigma)).exp();
+        *weight = kernel_sample(&kernel, centre + r);
         sum += *weight;
     }
     if sum > 0.0 {
@@ -300,6 +303,16 @@ fn gaussian_weights(radius: f32, sigma: f32) -> [f32; BLUR_LAYERS] {
         }
     }
     weights
+}
+
+/// The kernel's value at a fractional sample position, interpolating between its neighbours.
+fn kernel_sample(kernel: &[f32], pos: f32) -> f32 {
+    let last = kernel.len() as isize - 1;
+    let lo = pos.floor();
+    let frac = pos - lo;
+    let a = kernel[(lo as isize).clamp(0, last) as usize];
+    let b = kernel[(lo as isize + 1).clamp(0, last) as usize];
+    a + (b - a) * frac
 }
 
 /// An outer shadow: one offset copy, or a Gaussian-weighted stack of expanding copies when it has
@@ -329,7 +342,7 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, out: &mut Vec<Prim>) {
     }
     // Outermost (largest, faintest) first, so the copies build up towards the shape. `sigma` is
     // `blur / 2`, which puts the requested blur radius at two standard deviations.
-    let weights = gaussian_weights(blur, blur / 2.0);
+    let weights = layer_weights(blur, blur / 2.0);
     for i in (1..=BLUR_LAYERS).rev() {
         let grow = blur * i as f32 / BLUR_LAYERS as f32;
         if let Some(copy) = grown(shape, grow, color).and_then(|p| tinted(p, color, opacity * weights[i - 1])) {
@@ -370,7 +383,7 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
         return;
     }
     let width = (radius / BLUR_LAYERS as f32).max(0.5);
-    let weights = gaussian_weights(radius, radius / 2.0);
+    let weights = layer_weights(radius, radius / 2.0);
     for ring in (1..=BLUR_LAYERS).rev() {
         let grow = radius * ring as f32 / BLUR_LAYERS as f32;
         if let Some(color) = tint(color, opacity * weights[ring - 1])
@@ -682,7 +695,7 @@ fn text_shadow(base: &Prim, shadow: &ChartShadow, out: &mut Vec<Prim>) {
     // Outermost (faintest) first, so the copies build up towards the text. `sigma = blur / 2`
     // puts the requested radius at two standard deviations; this is a layer stack, not a raster
     // blur.
-    let weights = gaussian_weights(blur, blur / 2.0);
+    let weights = layer_weights(blur, blur / 2.0);
     for layer in (1..=BLUR_LAYERS).rev() {
         let offset = distance + blur * layer as f32 / BLUR_LAYERS as f32;
         if let Some(color) = tint(color, opacity * weights[layer - 1]) {

@@ -196,8 +196,9 @@ impl Mask {
     }
 }
 
-/// A normalized Gaussian kernel with `sigma` (odd length, at least 3).
-fn gaussian_kernel(sigma: f32) -> Vec<f32> {
+/// A normalized Gaussian kernel with `sigma` (odd length, at least 3). Also the source for the
+/// vector fallbacks in `effects`, so both paths share one Gaussian definition.
+pub(super) fn gaussian_kernel(sigma: f32) -> Vec<f32> {
     let reach = (sigma * 3.0).ceil().clamp(1.0, 512.0) as usize;
     let mut kernel: Vec<f32> = (0..=reach * 2)
         .map(|i| {
