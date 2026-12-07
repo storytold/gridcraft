@@ -959,6 +959,24 @@ fn page_setup_edits_settings() {
     assert!(s.doc().unwrap().wb.active().unwrap().print.print_area.is_some());
 }
 
+#[test]
+fn page_setup_keeps_explicit_fit_dimensions_when_enabled() {
+    let mut s = s();
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 1, "fitHeight": 0})).unwrap();
+    assert_eq!(settings["fit_to"], json!([1, 0]));
+
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    assert_eq!(reopened.active().unwrap().print.fit_to, Some((1, 0)));
+
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 2})).unwrap();
+    assert_eq!(settings["fit_to"], json!([2, 0]));
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true})).unwrap();
+    assert_eq!(settings["fit_to"], json!([1, 1]));
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "fitHeight": 0})).unwrap();
+    assert!(settings["fit_to"].is_null());
+}
+
 /// The Japanese paper sizes are the JIS ones: `B4`/`B5`/`B6` changed meaning from ISO, and the
 /// ISO B series stays reachable by name. The postcards and envelopes are the JIS sizes too.
 #[test]
