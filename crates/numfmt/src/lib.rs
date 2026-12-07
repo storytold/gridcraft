@@ -448,28 +448,37 @@ fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, full: bool)
 }
 
 /// A per-thread cache of parsed format codes, used by every caller that formats many values (cell
-/// display, `TEXT` over a range, chart labels). A parsed format depends on the code text only (the
-/// date system and values are applied when formatting), so the code is the whole key.
+/// display, `TEXT` over a range, chart labels). It holds a bounded number of bytes, not of codes.
+/// A parsed format depends on the code text only (the date system and values are applied when
+/// formatting), so the code is the whole key.
 mod parse_cache {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
     use super::{MAX_FORMAT_CODE_CHARS, NumberFormat};
 
-    /// Codes always kept per thread, if used in turn: far more than the distinct formats a
-    /// workbook holds (the engine's display cache held as many), so a workbook's codes never push
-    /// each other out. At most twice as many are held (below).
-    pub(super) const CAPACITY: usize = 4096;
+    /// Estimated heap bytes one generation of the cache may hold. The cache keeps at least the
+    /// codes used last up to this much and at most twice it per thread, whatever the codes are:
+    /// thousands of short codes (far more than the distinct formats a workbook holds) or some
+    /// hundred of the longest ones.
+    pub(super) const GENERATION_BYTES: usize = 1 << 20;
+    /// Estimated heap bytes of a cached code besides its text, and the estimated bytes per byte
+    /// of code text (the key, the code kept inside the parsed format, and its parsed parts),
+    /// measured with a counting allocator on short, ASCII, CJK and 4-byte-character codes.
+    pub(super) const ENTRY_BYTES: usize = 384;
+    const BYTES_PER_CODE_BYTE: usize = 3;
     /// Longer codes are parsed every time and never stored. Every code within the character limit
     /// fits (a character is at most 4 bytes); a longer one parses as General at once.
     pub(super) const MAX_CODE_LEN: usize = 4 * MAX_FORMAT_CODE_CHARS;
 
-    /// Two generations: new codes go into `recent`; when it holds `CAPACITY` codes it becomes
-    /// `older` and the previous `older` is dropped. A code found in `older` moves back to
+    /// Two generations: new codes go into `recent`; when the next code would take it past
+    /// `GENERATION_BYTES` it becomes `older` and the previous `older` is dropped. A code found in `older` moves back to
     /// `recent`, so codes still in use survive and only ones unused for a while are evicted.
     #[derive(Default)]
     struct Cache {
         recent: HashMap<String, NumberFormat>,
+        /// Estimated bytes held by `recent`.
+        recent_bytes: usize,
         older: HashMap<String, NumberFormat>,
     }
 
@@ -484,9 +493,12 @@ mod parse_cache {
         }
 
         fn insert(&mut self, code: String, f: NumberFormat) {
-            if self.recent.len() >= CAPACITY {
+            let bytes = ENTRY_BYTES + BYTES_PER_CODE_BYTE * code.len();
+            if self.recent_bytes + bytes > GENERATION_BYTES && !self.recent.is_empty() {
                 self.older = std::mem::take(&mut self.recent);
+                self.recent_bytes = 0;
             }
+            self.recent_bytes += bytes;
             self.recent.insert(code, f);
         }
     }

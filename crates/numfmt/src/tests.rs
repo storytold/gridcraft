@@ -823,26 +823,29 @@ fn parse_cached_keeps_a_long_cjk_code() {
 fn parse_cache_is_bounded() {
     parse_cache::clear();
     // More distinct codes than the cache holds, with one code used again until shortly before
-    // the end: all format correctly...
+    // the second generation change: all format correctly...
     let kept = "0.00\"kept\"";
-    let n = 2 * parse_cache::CAPACITY + 10;
+    // All codes are 11 bytes, so a generation holds 1 MiB / (384 + 3 * 11) = 2514 of them and the
+    // generation changes fall at about 2514 and 5028.
+    let n = 6000;
     for i in 0..n {
-        let c = format!("0.00\"{i}\"");
-        assert_eq!(text_function(&Value::Number(1.0), &c, S), Ok(format!("1.00{i}")));
-        // Its last use comes before the cache fills, so a cache that empties itself when full
-        // would parse it again below.
-        if i % 100 == 0 && i + 100 < n {
+        let c = format!("0.00\"{i:05}\"");
+        assert_eq!(text_function(&Value::Number(1.0), &c, S), Ok(format!("1.00{i:05}")));
+        // Its last use comes before the second generation change, so a cache that empties itself
+        // when full would parse it again below, and one that did not move an older hit back
+        // would lose it at the next change.
+        if i % 100 == 0 && i <= 4900 {
             assert!(text_function(&Value::Number(1.0), kept, S).is_ok());
         }
     }
     // ...the oldest unused ones were evicted (parsed again); the newest and the one still in use
     // are cached.
     let before = parse_cache::parses();
-    let newest = format!("0.00\"{}\"", n - 1);
+    let newest = format!("0.00\"{:05}\"", n - 1);
     assert!(text_function(&Value::Number(1.0), &newest, S).is_ok());
     assert!(text_function(&Value::Number(1.0), kept, S).is_ok());
     assert_eq!(parse_cache::parses() - before, 0);
-    assert!(text_function(&Value::Number(1.0), "0.00\"0\"", S).is_ok());
+    assert!(text_function(&Value::Number(1.0), "0.00\"00000\"", S).is_ok());
     assert_eq!(parse_cache::parses() - before, 1);
 
     // A code too long (in bytes) to be within the character limit is parsed on every call and
@@ -853,6 +856,26 @@ fn parse_cache_is_bounded() {
         assert!(NumberFormat::parse_cached(&long).is_general());
     }
     assert_eq!(parse_cache::parses() - before, 3);
+}
+
+#[test]
+fn parse_cache_holds_a_bounded_number_of_bytes_of_long_codes() {
+    // Long distinct codes (230 CJK characters, about 700 bytes) are evicted long before a count
+    // limit of thousands of codes would: each thread's cache holds about a megabyte per
+    // generation, not thousands of entries of a few kilobytes each.
+    parse_cache::clear();
+    let code = |i: usize| format!("0.00\"{}{i:06}\"", "漢".repeat(230));
+    let n = 3000;
+    assert!(code(0).len() <= parse_cache::MAX_CODE_LEN && code(0).chars().count() <= MAX_FORMAT_CODE_CHARS);
+    for i in 0..n {
+        assert!(text_function(&Value::Number(1.0), &code(i), S).is_ok());
+    }
+    // The newest code is cached; the oldest was evicted.
+    let before = parse_cache::parses();
+    assert!(text_function(&Value::Number(1.0), &code(n - 1), S).is_ok());
+    assert_eq!(parse_cache::parses() - before, 0);
+    assert!(text_function(&Value::Number(1.0), &code(0), S).is_ok());
+    assert_eq!(parse_cache::parses() - before, 1);
 }
 
 #[test]
