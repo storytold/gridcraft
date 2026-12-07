@@ -515,7 +515,8 @@ fn pen_in_hand(s: &gridcraft_engine::Session, pen: &gridcraft_engine::cmd::draw:
         && s.draw_effect == pen.effect.as_deref().unwrap_or_default()
         && (s.draw_width - pen.width).abs() < 0.01
         && s.draw_texture == pen.texture.as_deref().unwrap_or_default()
-        && gridcraft_engine::cmd::draw::texture_scale(f64::from(s.draw_texture_scale)) == gridcraft_engine::cmd::draw::texture_scale(f64::from(pen.texture_scale))
+        && gridcraft_engine::cmd::draw::texture_scale(f64::from(s.draw_texture_scale))
+            == gridcraft_engine::cmd::draw::texture_scale(f64::from(pen.texture_scale))
 }
 
 /// The `draw.updatePen` parameters for a pen-dropdown choice. `texture` is sent only when the
