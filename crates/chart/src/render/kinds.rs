@@ -43,11 +43,13 @@ impl Run {
 /// body, a close tick). With `merge` off (categories at least a pixel apart) every shape is drawn
 /// at once, exactly as given. With it on, a shape in the current pixel column joins a run of its
 /// style whose span across the axis it touches, or starts a new one (a disjoint shape would be
-/// joined by a filled gap); the runs are drawn when the column changes.
+/// joined by a filled gap); the runs are drawn when the column changes, and the column's data
+/// labels after them, so a merged run never covers a label.
 struct PixelRuns<const N: usize> {
     merge: bool,
     column: f32,
     runs: [Vec<Run>; N],
+    labels: Vec<(f32, f32, String, VAlign)>,
 }
 
 #[cfg(test)]
@@ -60,7 +62,7 @@ impl<const N: usize> PixelRuns<N> {
     fn new(merge: bool) -> Self {
         #[cfg(test)]
         let merge = merge && !UNMERGED.with(std::cell::Cell::get);
-        PixelRuns { merge, column: f32::NAN, runs: std::array::from_fn(|_| Vec::new()) }
+        PixelRuns { merge, column: f32::NAN, runs: std::array::from_fn(|_| Vec::new()), labels: Vec::new() }
     }
     /// Moves on to the category at `pos` along the axis; a new pixel column draws every run.
     fn at(&mut self, ctx: &mut Ctx, pos: f32, draw: &impl Fn(&mut Ctx, usize, &Run)) {
@@ -89,12 +91,24 @@ impl<const N: usize> PixelRuns<N> {
             None => runs.push(run),
         }
     }
-    /// Draws every pending run.
+    /// A data label centred at `x`, `y`: drawn at once, or with merging on after the runs of its
+    /// pixel column.
+    fn label(&mut self, ctx: &mut Ctx, (x, y): (f32, f32), text: String, valign: VAlign) {
+        if self.merge {
+            self.labels.push((x, y, text, valign));
+        } else {
+            ctx.text(x, y, &text, LABEL_SIZE, TEXT, (HAlign::Center, valign));
+        }
+    }
+    /// Draws every pending run, then the pending labels.
     fn flush(&mut self, ctx: &mut Ctx, draw: &impl Fn(&mut Ctx, usize, &Run)) {
         for (style, runs) in self.runs.iter_mut().enumerate() {
             for r in runs.drain(..) {
                 draw(ctx, style, &r);
             }
+        }
+        for (x, y, t, valign) in self.labels.drain(..) {
+            ctx.text(x, y, &t, LABEL_SIZE, TEXT, (HAlign::Center, valign));
         }
     }
 }
@@ -246,9 +260,9 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         if chart.data_labels && n <= MAX_LABELS {
             let t = value_fmt.format(*v, None);
             if *v >= 0.0 {
-                ctx.text(x, yv.min(y0) - 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+                runs.label(ctx, (x, yv.min(y0) - 2.0), t, VAlign::Bottom);
             } else {
-                ctx.text(x, yv.max(y0) + 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Top));
+                runs.label(ctx, (x, yv.max(y0) + 2.0), t, VAlign::Top);
             }
         }
         if cumulative {
@@ -325,7 +339,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         }
         if chart.data_labels && ncat <= MAX_LABELS {
             let v = if *kind == 0 { *t } else { t - b };
-            ctx.text(x + bw / 2.0, yb.min(yt) - 2.0, &f.format(v, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            runs.label(ctx, (x + bw / 2.0, yb.min(yt) - 2.0), f.format(v, None), VAlign::Bottom);
         }
     }
     runs.flush(ctx, &draw);

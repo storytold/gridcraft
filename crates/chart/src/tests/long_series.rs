@@ -191,3 +191,25 @@ fn merged_shapes_keep_the_picture_with_fewer_shapes() {
         }
     }
 }
+
+#[test]
+fn merged_bars_leave_data_labels_visible() {
+    // 150 labelled bars on a chart narrower than that: several bars share a pixel column, and a
+    // shorter bar's label lies inside the run merged up to a taller one.
+    let n = 150;
+    let falling: Vec<f64> = (0..n).map(|j| 1000.0 * 0.9f64.powi(j as i32)).collect();
+    let steps: Vec<f64> = (0..n).map(|j| [100.0, -50.0, 10.0][j % 3]).collect();
+    for (kind, vals) in [(ChartKind::Pareto, falling), (ChartKind::Waterfall, steps)] {
+        let mut c = plain(kind);
+        c.data_labels = true;
+        let prims = render(&c, &data(vec![series("S", &vals, BLUE, kind)]), 90.0, H as f32, &ApproxMeasure);
+        let bars = prims.iter().filter(|p| matches!(p, Prim::Rect { w, .. } if *w < 5.0)).count();
+        assert!(bars < n, "{kind:?}: {bars} bars, so they were not merged");
+        for (i, p) in prims.iter().enumerate() {
+            let Prim::Text { x: tx, y: ty, .. } = p else { continue };
+            let covered =
+                prims[i + 1..].iter().any(|q| matches!(q, Prim::Rect { x, y, w, h, .. } if (*x..=x + w).contains(tx) && (*y..=y + h).contains(ty)));
+            assert!(!covered, "{kind:?}: a bar drawn later covers the label at {tx}, {ty}");
+        }
+    }
+}
