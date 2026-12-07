@@ -7,6 +7,13 @@ mod reference;
 use reference::{OldPage, interpret};
 
 #[test]
+fn visual_runs_keep_directions_across_paragraphs() {
+    let runs = visual_text_runs("Hello\nمرحبا", TextDirection::Auto).unwrap();
+    assert!(runs.iter().any(|run| run.text.contains("Hello") && run.direction == TextDirection::LeftToRight));
+    assert!(runs.iter().any(|run| run.text.contains("مرحبا") && run.direction == TextDirection::RightToLeft));
+}
+
+#[test]
 fn rtl_marked_text_limit_fails_without_appending_partial_content() {
     let mut doc = PdfDoc::new();
     let page = doc.add_page(600.0, 300.0);

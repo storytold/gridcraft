@@ -50,7 +50,7 @@ fn main() -> Result<(), String> {
     // so this crate must not add the desktop font manifest to the WASM binary.
     let mut catalog = String::from("pub const CRAFT_FONTS: &[(&str, &[u8])] = &[];\n");
     if let Some((root, entries)) = &bundle {
-        match generated_catalog(root, entries) {
+        match generated_catalog(root, entries, thai_required) {
             Ok(generated) => catalog = generated,
             Err(error) if required || thai_required => return Err(error),
             Err(error) => println!("cargo:warning=building without bundled TrueType PDF fonts: {error}"),
@@ -194,14 +194,25 @@ fn manifest_fonts(root: &Path, entries: &[ManifestEntry]) -> Result<Vec<(String,
     Ok(fonts)
 }
 
-fn generated_catalog(root: &Path, entries: &[ManifestEntry]) -> Result<String, String> {
+fn has_thai_glyphs(bytes: &[u8]) -> bool {
+    let count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1);
+    (0..count).any(|index| {
+        ttf_parser::Face::parse(bytes, index).is_ok_and(|face| "ภาษาไทย".chars().all(|ch| face.glyph_index(ch).is_some_and(|glyph| glyph.0 != 0)))
+    })
+}
+
+fn generated_catalog(root: &Path, entries: &[ManifestEntry], thai_required: bool) -> Result<String, String> {
     let mut generated = String::from("pub const CRAFT_FONTS: &[(&str, &[u8])] = &[\n");
+    let mut has_thai = false;
     for (relative, path) in manifest_fonts(root, entries)? {
+        if thai_required && !has_thai {
+            has_thai = has_thai_glyphs(&read_font_input(&path, MAX_FONT_BYTES)?);
+        }
         let absolute = path.to_string_lossy();
         writeln!(generated, "({relative:?}, include_bytes!({absolute:?})),").map_err(|error| format!("generating TrueType font catalog: {error}"))?;
     }
     generated.push_str("];\n");
-    if env::var_os("GRIDCRAFT_REQUIRE_THAI_FONT").is_some() && !generated.contains("Thai") {
+    if thai_required && !has_thai {
         return Err("craft-fonts manifest contains no Thai TrueType face".into());
     }
     Ok(generated)
@@ -242,15 +253,43 @@ mod tests {
         };
         let (root, entries) = load_bundle(Path::new(&root)).expect("craft-fonts manifest should load");
         let fonts = manifest_fonts(&root, &entries).expect("manifest fonts should validate");
-        let generated = generated_catalog(&root, &entries).expect("font catalog should generate");
+        let generated =
+            generated_catalog(&root, &entries, env::var_os("GRIDCRAFT_REQUIRE_THAI_FONT").is_some()).expect("font catalog should generate");
         for (relative, path) in fonts {
             assert!(has_truetype_outlines(&fs::read(path).expect("font should be readable")), "{relative}");
             assert!(generated.contains(&relative));
         }
         assert!(!generated.contains("NotoSansCJKsc-Regular.otf"));
         assert!(!generated.contains("NotoSansArabic.ttf"));
-        if env::var_os("GRIDCRAFT_REQUIRE_THAI_FONT").is_some() {
-            assert!(generated.contains("NotoSansThai.ttf"));
-        }
+    }
+
+    #[test]
+    fn thai_requirement_checks_glyph_coverage_instead_of_paths() {
+        let Some(root) = env::var_os("CRAFT_FONTS_DIR") else { return };
+        let (root, entries) = load_bundle(Path::new(&root)).unwrap();
+        let thai = entries.iter().find(|entry| entry.scripts.split(',').any(|script| script.trim() == "Thai")).unwrap();
+        let symbols = entries.iter().find(|entry| entry.file.ends_with("NotoSansSymbols2-Regular.ttf")).unwrap();
+        let thai_bytes = thai.read_font(&root).unwrap().1;
+        let symbols_bytes = symbols.read_font(&root).unwrap().1;
+        let test_root = env::temp_dir().join(format!("gridcraft-Thai-font-test-{}", std::process::id()));
+        fs::create_dir_all(&test_root).unwrap();
+        fs::write(test_root.join("licence.txt"), "test").unwrap();
+        let entry_for = |bytes: &[u8]| {
+            fs::write(test_root.join("neutral.ttf"), bytes).unwrap();
+            ManifestEntry {
+                line_number: 1,
+                family: "Test".into(),
+                style: "Regular".into(),
+                file: "neutral.ttf".into(),
+                scripts: "Thai".into(),
+                licence_file: "licence.txt".into(),
+                checksum: sha256(bytes),
+            }
+        };
+        let renamed_thai = entry_for(&thai_bytes);
+        assert!(generated_catalog(&test_root, &[renamed_thai], true).is_ok());
+        let non_thai = entry_for(&symbols_bytes);
+        assert!(generated_catalog(&test_root, &[non_thai], true).is_err());
+        fs::remove_dir_all(test_root).unwrap();
     }
 }
