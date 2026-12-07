@@ -292,8 +292,12 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
     }
     // Without the system frame there is no outline or shadow: draw a 1 px border so the window's
     // edge stays visible against the desktop and other windows.
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gc_window_border")))
-        .rect_stroke(screen, 0.0, egui::Stroke::new(1.0, t.ribbon_border), egui::StrokeKind::Inside);
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gc_window_border"))).rect_stroke(
+        screen,
+        0.0,
+        egui::Stroke::new(1.0, t.ribbon_border),
+        egui::StrokeKind::Inside,
+    );
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
@@ -362,6 +366,66 @@ mod title_bar_tests {
         assert_eq!(title_max_width(500.0, 100.0, 650.0), 2.0 * (150.0 - TITLE_GAP));
         // Controls overlapping the centre leave no room rather than a negative width.
         assert_eq!(title_max_width(500.0, 520.0, 900.0), 0.0);
+    }
+
+    const WINDOW: egui::Vec2 = egui::vec2(800.0, 600.0);
+
+    /// One frame of the frameless window's chrome with the pointer events given.
+    fn window_frame_with(app: &mut SheetApp, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), events, ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| window_frame(app, ui.ctx()));
+        frame.textures_delta.clear(); // nothing consumes the atlas in a headless test
+        frame
+    }
+
+    fn frameless_window() -> (SheetApp, egui::Context) {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
+        app.window_controls = true;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::font_definitions());
+        (app, ctx)
+    }
+
+    #[test]
+    fn frameless_window_edges_show_resize_cursors() {
+        use egui::CursorIcon as C;
+        let (mut app, ctx) = frameless_window();
+        let (w, h) = (WINDOW.x, WINDOW.y);
+        for (x, y, expected) in [
+            (1.0, h / 2.0, C::ResizeHorizontal),
+            (w - 1.0, h / 2.0, C::ResizeHorizontal),
+            (w / 2.0, 1.0, C::ResizeVertical),
+            (w / 2.0, h - 1.0, C::ResizeVertical),
+            (1.0, 1.0, C::ResizeNwSe),
+            (w - 1.0, h - 1.0, C::ResizeNwSe),
+            (1.0, h - 1.0, C::ResizeNeSw),
+            // The top-right corner and the right edge lie over the window buttons.
+            (w - 1.0, 1.0, C::ResizeNeSw),
+            (w - 1.0, 20.0, C::ResizeHorizontal),
+            (w / 2.0, h / 2.0, C::Default),
+        ] {
+            let frame = window_frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(x, y))]);
+            assert_eq!(frame.platform_output.cursor_icon, expected, "pointer at {x},{y}");
+        }
+    }
+
+    #[test]
+    fn a_press_on_the_edge_over_the_close_button_resizes_instead_of_closing() {
+        let click = |pos: egui::Pos2| {
+            let (mut app, ctx) = frameless_window();
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let mut commands = Vec::new();
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![], vec![button(true)], vec![button(false)], vec![]] {
+                let frame = window_frame_with(&mut app, &ctx, events);
+                commands.extend(frame.viewport_output.into_values().flat_map(|v| v.commands));
+            }
+            commands
+        };
+        let inside = click(egui::pos2(WINDOW.x - 20.0, 20.0));
+        assert!(inside.contains(&egui::ViewportCommand::Close), "{inside:?}");
+        let edge = click(egui::pos2(WINDOW.x - 1.0, 20.0));
+        assert!(edge.contains(&egui::ViewportCommand::BeginResize(egui::ResizeDirection::East)), "{edge:?}");
+        assert!(!edge.contains(&egui::ViewportCommand::Close), "{edge:?}");
     }
 
     /// Lay out a title in a real egui frame, checking baselines and returning (text, width, dot width).
