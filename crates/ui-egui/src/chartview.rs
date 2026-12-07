@@ -332,7 +332,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
-        let line_width = sp.format.stroke_width_pt().map(|width| width as f32 * (4.0 / 3.0) * geo.z);
+        // DrawingML zero width is a device hairline (MS-OI29500, Part 1, 20.1.2.2.24).
+        let line_width = if sp.format.line_width_pt == Some(0.0) {
+            Some(p.pixels_per_point().recip())
+        } else {
+            sp.format.stroke_width_pt().map(|width| width as f32 * (4.0 / 3.0) * geo.z)
+        };
         let outline = Stroke::new(line_width.unwrap_or(1.0), line);
         match sp.kind {
             // WordArt is only its text (no fill or outline of its own).
