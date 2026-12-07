@@ -115,11 +115,14 @@ impl SheetApp {
     /// The framework dialogs open on [`SheetApp::framework_dialogs`], once per frame after GridCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
-        let commands_before = ui.ctx().output(|output| output.commands.len());
+        let (commands_before, releases_url) = (
+            ui.ctx().output(|output| output.commands.len()),
+            // The result dialog can emit its link and close during the same pass.
+            self.services.open_url.as_ref().and_then(|_| crate::updates_ui::result_releases_link(self)),
+        );
         self.framework_dialogs.run(ui);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(open) = &self.services.open_url {
-            let releases_url = crate::updates_ui::result_releases_link(self);
             let url = self
                 .framework_dialogs
                 .get::<craft_update::stack_dialogs::UpdatePromptDialog>()

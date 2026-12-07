@@ -118,9 +118,23 @@ mod tests {
     use std::time::Duration;
 
     use craft_update::{CheckError, release::Release, stack_dialogs::UpdatePromptDialog};
-    use egui_kittest::kittest::Queryable as _;
+    use egui::accesskit::{Action, ActionRequest, Role};
+    use egui::{Event, Modifiers, PointerButton};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
     use super::*;
+
+    fn pending_urls(output: &egui::FullOutput) -> Vec<&str> {
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn manual_update_check_links_open_through_the_host() {
@@ -180,19 +194,40 @@ mod tests {
             harness.run();
             assert_eq!(opened.borrow().as_slice(), [expected_url], "{status:?}");
 
-            let pending: Vec<_> = harness
-                .output()
-                .platform_output
-                .commands
-                .iter()
-                .filter_map(|command| match command {
-                    egui::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(pending, [expected_url, OTHER_URL], "only the dialog link should be consumed");
+            assert_eq!(pending_urls(harness.output()), [expected_url, OTHER_URL], "only the dialog link should be consumed");
             harness.run();
             assert_eq!(opened.borrow().as_slice(), [expected_url], "the dialog link must not replay");
+
+            if available {
+                continue;
+            }
+            opened.borrow_mut().clear();
+            let click_link = matches!(status, Status::Failed(_));
+            if click_link {
+                let pos = harness.get_by_role_and_label(Role::Link, label).rect().center();
+                harness.input_mut().events.push(Event::PointerMoved(pos));
+                harness.step();
+                let pointer = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                harness.input_mut().events.push(pointer(true));
+                harness.step();
+                harness.input_mut().events.push(pointer(false));
+            }
+            // Batch the real link release (if any) with the dialog's real OK action. Kittest's
+            // queued node clicks would otherwise deliver each event in a separate frame.
+            let (target_node, target_tree) = harness.get_by_role_and_label(Role::Button, "OK").accesskit_node().locate();
+            harness.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target_node,
+                target_tree,
+                data: None,
+            }));
+            harness.step();
+            assert!(!harness.state().framework_dialogs.is_open::<UpdateCheckDialog>(), "OK closes the result in this pass");
+            let expected_calls = if click_link { vec![expected_url] } else { Vec::new() };
+            assert_eq!(opened.borrow().as_slice(), expected_calls, "closing forwards only the actual link click: {status:?}");
+            assert_eq!(pending_urls(harness.output()), [expected_url, OTHER_URL], "earlier URL commands stay pending even when the dialog closes");
+            harness.run();
+            assert_eq!(opened.borrow().as_slice(), expected_calls, "close must not replay any link: {status:?}");
         }
     }
 
