@@ -1888,7 +1888,11 @@ fn three_d_json(td: &Chart3d) -> Json {
         if let Some(r) = &scene.light.rotation {
             light["rotation"] = rotation_json(r);
         }
-        out["scene"] = json!({"camera": camera, "light": light});
+        let mut scene_json = json!({"camera": camera, "light": light});
+        if let Some(backdrop) = &scene.backdrop {
+            scene_json["backdrop"] = json!(backdrop);
+        }
+        out["scene"] = scene_json;
     }
     out
 }

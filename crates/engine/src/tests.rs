@@ -8800,3 +8800,35 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
+
+#[test]
+fn three_d_edit_round_trips_native_shape_and_backdrop() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"range": "A1:C5", "type": "columnClustered"})).unwrap();
+    s.execute("chart.set", json!({"threeD": {"barShape": "pyramidToMax", "scene": {"backdrop": "<a:bgPr/>"}}})).unwrap();
+    let td = s.doc().unwrap().wb.active().unwrap().charts[0].three_d.clone().unwrap();
+    assert_eq!(td.bar_shape, "pyramidToMax");
+    assert_eq!(td.scene.and_then(|scene| scene.backdrop).as_deref(), Some("<a:bgPr/>"));
+}
+
+#[test]
+fn chart_set_refuses_three_d_on_an_unsupported_kind() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"range": "A1:C5", "type": "scatter"})).unwrap();
+    assert!(s.execute("chart.set", json!({"threeD": {"view": {"rotX": 30}}})).is_err());
+    assert!(s.doc().unwrap().wb.active().unwrap().charts[0].three_d.is_none());
+}
+
+#[test]
+fn switch_row_column_drops_point_label_overrides() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"range": "A1:C5", "type": "columnClustered"})).unwrap();
+    s.execute("chart.set", json!({"format": {"data_label_options": {"points": {"1": {"delete": true}}}}})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().charts[0].format.data_label_options.as_ref().is_some_and(|labels| !labels.points.is_empty()));
+    s.execute("chart.switchRowColumn", json!({})).unwrap();
+    let chart = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(chart.format.data_label_options.as_ref().is_some_and(|labels| labels.points.is_empty()));
+}

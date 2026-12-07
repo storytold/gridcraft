@@ -3430,6 +3430,25 @@ fn walls_xml() -> &'static str {
      <c:backWall><c:thickness val=\"0\"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:backWall>"
 }
 
+/// `a:camera@zoom` is an integer count of thousandths of a percent. The shared DrawingML codec
+/// formats the product as a float, which can leak binary rounding (`110000.00238418579` for
+/// 1.1); round it here so strict readers accept the part.
+fn integer_camera_zoom(mut xml: String) -> String {
+    let mut from = 0;
+    while let Some(i) = xml[from..].find("zoom=\"") {
+        let start = from + i + 6;
+        let Some(end) = xml[start..].find('"').map(|e| start + e) else { break };
+        if let Ok(value) = xml[start..end].parse::<f64>() {
+            let rounded = format!("{}", value.round() as i64);
+            xml.replace_range(start..end, &rounded);
+            from = start + rounded.len() + 1;
+        } else {
+            from = end + 1;
+        }
+    }
+    xml
+}
+
 /// The `a:scene3d`/`a:sp3d` the chart area carries when a chart is three-dimensional.
 fn scene_sp3d_xml(t: Option<&Chart3d>) -> String {
     let Some(t) = t else { return String::new() };
@@ -3446,7 +3465,7 @@ fn scene_sp3d_xml(t: Option<&Chart3d>) -> String {
             dml3d::write_shape3d(&mut w, &shape);
         }
     }
-    w.finish()
+    integer_camera_zoom(w.finish())
 }
 
 /// An `a:rPr`/`a:defRPr` with only the properties the role sets, in schema order.
@@ -3634,7 +3653,7 @@ fn group_xml(
             let overlap = if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() };
             let shape = ch.three_d.as_ref().map_or("box", |t| t.bar_shape.as_str());
             let shape = match shape {
-                "cylinder" | "cone" | "coneToMax" | "pyramid" => shape,
+                "cylinder" | "cone" | "coneToMax" | "pyramid" | "pyramidToMax" => shape,
                 _ => "box",
             };
             format!(

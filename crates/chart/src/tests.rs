@@ -4126,3 +4126,26 @@ fn three_d_notice_for_an_unsupported_kind() {
         "unsupported kinds draw a notice"
     );
 }
+
+#[test]
+fn three_d_labels_skip_missing_values() {
+    use gridcraft_model::Chart3d;
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.three_d = Some(Chart3d::default());
+    let mut s = series("S", &[10.0, 0.0, 30.0], [20, 96, 130, 255], c.kind);
+    s.values[1] = None;
+    let data = ChartData { categories: ["A", "B", "C"].map(String::from).to_vec(), series: vec![s], ..Default::default() };
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let labels: Vec<&str> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["$10", "$30"], "a missing value must not acquire a zero label");
+}

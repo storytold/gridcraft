@@ -450,6 +450,7 @@ fn parse_scene(v: &Json) -> Result<Scene3d> {
             scene.light.rotation = Some(parse_rotation(r)?);
         }
     }
+    scene.backdrop = three_d_text(o, "backdrop", "scene")?.map(str::to_string);
     Ok(scene)
 }
 
@@ -491,7 +492,7 @@ fn parse_three_d(v: &Json) -> Result<Chart3d> {
     }
     if let Some(shape) = three_d_text(o, "barShape", "")? {
         td.bar_shape = match shape {
-            "box" | "cylinder" | "cone" | "coneToMax" | "pyramid" => shape.to_string(),
+            "box" | "cylinder" | "cone" | "coneToMax" | "pyramid" | "pyramidToMax" => shape.to_string(),
             _ => return Err(bad("chart.set", format!("unknown bar shape `{shape}`"))),
         };
     }
@@ -541,6 +542,9 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some(t) = three_d {
+            if !c.supports_3d() {
+                return Err(bad("chart.set", "3-D view isn't available for this chart type"));
+            }
             c.three_d = t;
         }
         update_data_table(c, p, bool_param(p, "dataTable"))?;
@@ -648,6 +652,9 @@ pub(super) fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
             c.by_rows = by_rows;
             c.series = series;
             c.format.series.clear();
+            if let Some(labels) = &mut c.format.data_label_options {
+                labels.points.clear();
+            }
             scatter_x_from_first(c.kind, &mut c.series);
         }
         Ok(Json::Null)

@@ -96,3 +96,25 @@ fn a_3d_group_without_view3d_still_gets_the_default_view() {
     assert!(td.view.right_angle_axes);
     assert_eq!(td.view.perspective, None);
 }
+
+#[test]
+fn native_pyramid_to_max_shape_round_trips() {
+    let xml = FIXTURE.replace(r#"<c:shape val="cylinder"/>"#, r#"<c:shape val="pyramidToMax"/>"#);
+    let root = crate::xml::parse(xml.as_bytes()).unwrap();
+    let (ch, _) = crate::chart::read_chart(&root).unwrap();
+    assert_eq!(ch.three_d.as_ref().map(|t| t.bar_shape.as_str()), Some("pyramidToMax"));
+    let written = crate::chart::write_chart(&gridcraft_model::Workbook::new(), 0, &ch, "Book1");
+    assert!(written.contains(r#"<c:shape val="pyramidToMax"/>"#), "missing native shape in\n{written}");
+    let back = crate::chart::read_chart(&crate::xml::parse(written.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(back.three_d, ch.three_d);
+}
+
+#[test]
+fn fractional_camera_zoom_writes_an_integer() {
+    let root = crate::xml::parse(FIXTURE.as_bytes()).unwrap();
+    let (mut ch, _) = crate::chart::read_chart(&root).unwrap();
+    ch.three_d.as_mut().unwrap().scene.as_mut().unwrap().camera.zoom = Some(1.1);
+    let xml = crate::chart::write_chart(&gridcraft_model::Workbook::new(), 0, &ch, "Book1");
+    let zoom = xml.split("zoom=\"").nth(1).and_then(|rest| rest.split('"').next());
+    assert_eq!(zoom, Some("110000"), "a:camera@zoom must be integer thousandths of a percent");
+}

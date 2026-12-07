@@ -113,13 +113,21 @@ fn is_stacked(kind: ChartKind) -> bool {
             | ChartKind::BarStacked100
             | ChartKind::LineStacked
             | ChartKind::LineStacked100
+            | ChartKind::LineStacked100Markers
             | ChartKind::AreaStacked
             | ChartKind::AreaStacked100
     )
 }
 
 fn is_100(kind: ChartKind) -> bool {
-    matches!(kind, ChartKind::ColumnStacked100 | ChartKind::BarStacked100 | ChartKind::LineStacked100 | ChartKind::AreaStacked100)
+    matches!(
+        kind,
+        ChartKind::ColumnStacked100
+            | ChartKind::BarStacked100
+            | ChartKind::LineStacked100
+            | ChartKind::LineStacked100Markers
+            | ChartKind::AreaStacked100
+    )
 }
 
 /// The ten-interval 3-D value scale: a nice step from the data span, zero-based for columns and
@@ -177,8 +185,10 @@ fn expanded(plot: Bx, offset: [f64; 2]) -> Bx {
 fn wall_grid(ctx: &mut Ctx, chart: &Chart, projection: &render::Projection, scale: &Scale, n: usize, horizontal: bool) {
     let gy = &chart.format.horizontal_gridline;
     let gx = &chart.format.vertical_gridline;
-    let (gyc, gyw) = (gy.color.unwrap_or(GRID), gy.width.unwrap_or(0.75));
-    let (gxc, gxw) = (gx.color.unwrap_or(GRID), gx.width.unwrap_or(0.75));
+    let (hy, hyw) = (gy.color.unwrap_or(GRID), gy.width.unwrap_or(0.75));
+    let (hx, hxw) = (gx.color.unwrap_or(GRID), gx.width.unwrap_or(0.75));
+    // A horizontal bar chart rotates the axes: its value gridlines are vertical on screen.
+    let ((gcy, gyw), (gcx, gxw)) = if horizontal { ((hx, hxw), (hy, hyw)) } else { ((hy, hyw), (hx, hxw)) };
     let side = if projection.offset()[0] >= 0.0 { 0.0 } else { 1.0 };
     let p = |u: f64, v: f64, d: f64| {
         let q = projection.project(u, v, d);
@@ -187,19 +197,25 @@ fn wall_grid(ctx: &mut Ctx, chart: &Chart, projection: &render::Projection, scal
     if chart.gridlines {
         for value in scale.ticks() {
             let f = f64::from(scale.frac(value));
-            let (a, b, c) =
-                if horizontal { (p(f, 0.0, 1.0), p(f, 1.0, 1.0), p(f, 0.0, 0.0)) } else { (p(0.0, f, 1.0), p(1.0, f, 1.0), p(side, f, 0.0)) };
-            ctx.line(vec![a, b], gyc, gyw);
-            ctx.line(vec![c, a], gyc, gyw);
+            let (a, b, c, d) = if horizontal {
+                (p(f, 0.0, 1.0), p(f, 1.0, 1.0), p(f, 0.0, 0.0), p(f, side, 1.0))
+            } else {
+                (p(0.0, f, 1.0), p(1.0, f, 1.0), p(side, f, 0.0), p(side, f, 1.0))
+            };
+            ctx.line(vec![a, b], gcy, gyw);
+            ctx.line(vec![c, d], gcy, gyw);
         }
     }
     if chart.format.vertical_gridlines && n > 1 {
         for j in 1..n {
             let f = j as f64 / n as f64;
-            let (a, b, c) =
-                if horizontal { (p(0.0, f, 1.0), p(1.0, f, 1.0), p(side, f, 0.0)) } else { (p(f, 0.0, 1.0), p(f, 1.0, 1.0), p(f, 0.0, 0.0)) };
-            ctx.line(vec![a, b], gxc, gxw);
-            ctx.line(vec![c, a], gxc, gxw);
+            let (a, b, c, d) = if horizontal {
+                (p(0.0, f, 1.0), p(1.0, f, 1.0), p(side, f, 0.0), p(side, f, 1.0))
+            } else {
+                (p(f, 0.0, 1.0), p(f, 1.0, 1.0), p(f, 0.0, 0.0), p(f, side, 1.0))
+            };
+            ctx.line(vec![a, b], gcx, gxw);
+            ctx.line(vec![c, d], gcx, gxw);
         }
     }
 }
@@ -277,31 +293,54 @@ pub(super) fn spans(data: &ChartData, n: usize, kind: ChartKind) -> (Vec<Vec<(f6
     let mut out: Vec<Vec<(f64, f64)>> = vec![vec![(0.0, 0.0); n]; nser];
     let mut lo = 0.0f64;
     let mut hi = 0.0f64;
-    for (si, s) in data.series.iter().take(nser).enumerate() {
-        for j in 0..n {
-            let v = s.values.get(j).copied().flatten().unwrap_or(0.0);
-            let v = clean(v);
-            if pct {
-                let total: f64 =
-                    data.series.iter().take(nser).filter_map(|x| x.values.get(j).copied().flatten()).map(clean).filter(|v| *v > 0.0).sum();
-                let share = if total > 0.0 { v.max(0.0) / total } else { 0.0 };
-                out[si][j] = (0.0, share);
-                hi = hi.max(share);
-            } else if stacked {
-                let (b, t) = out[si][j];
-                let base = if v >= 0.0 { b.max(t) } else { b.min(t) };
-                let top = base + v;
+    if stacked {
+        // Positive and negative stacks accumulate independently. Their totals come from every
+        // series, so a percentage series starts where the previous one ended.
+        let mut positive = vec![0.0f64; n];
+        let mut negative = vec![0.0f64; n];
+        let totals: Vec<(f64, f64)> = (0..n)
+            .map(|j| {
+                let values = data.series.iter().take(nser).filter_map(|s| s.values.get(j).copied().flatten()).map(clean);
+                (values.clone().filter(|v| *v > 0.0).sum(), values.filter(|v| *v < 0.0).map(f64::abs).sum())
+            })
+            .collect();
+        for (si, s) in data.series.iter().take(nser).enumerate() {
+            for j in 0..n {
+                let v = clean(s.values.get(j).copied().flatten().unwrap_or(0.0));
+                let v = if pct {
+                    if v >= 0.0 && totals[j].0 > 0.0 {
+                        v / totals[j].0
+                    } else if v < 0.0 && totals[j].1 > 0.0 {
+                        v / totals[j].1
+                    } else {
+                        0.0
+                    }
+                } else {
+                    v
+                };
+                let (base, top) = if v >= 0.0 {
+                    let base = positive[j];
+                    positive[j] = base + v;
+                    (base, positive[j])
+                } else {
+                    let base = negative[j];
+                    negative[j] = base + v;
+                    (base, negative[j])
+                };
                 out[si][j] = (base, top);
-                lo = lo.min(top).min(base);
-                hi = hi.max(top).max(base);
-            } else {
+                lo = lo.min(base).min(top);
+                hi = hi.max(base).max(top);
+            }
+        }
+    } else {
+        for (si, s) in data.series.iter().take(nser).enumerate() {
+            for j in 0..n {
+                let v = clean(s.values.get(j).copied().flatten().unwrap_or(0.0));
                 out[si][j] = (0.0, v);
                 lo = lo.min(v);
                 hi = hi.max(v);
             }
         }
-    }
-    if !stacked && !pct {
         lo = 0.0f64.min(lo);
         hi = 0.0f64.max(hi);
     }
@@ -361,7 +400,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
                 let z0 = 0.08 + slot * si as f64;
                 let [x, y] =
                     if horizontal { projection.project(top, (j as f64 + 0.84) / n as f64, z0) } else { projection.project((u0 + u1) / 2.0, top, z0) };
-                let base = data.series.get(si).and_then(|s| s.values.get(j)).copied().flatten().unwrap_or(0.0);
+                let Some(base) = data.series.get(si).and_then(|s| s.values.get(j)).copied().flatten() else { continue };
                 let label = fmt.format(clean(base), Some(scale.step));
                 ctx.text(x as f32, y as f32 - 2.0, &label, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
             }
@@ -377,13 +416,15 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     }
     let (_, lo, hi) = spans(data, n, chart.kind);
     let scale = nice_scale(lo, hi, false);
+    let stacked = is_stacked(chart.kind);
+    let stacked_spans = stacked.then(|| normalized(data, chart, n, &scale));
     let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
     let cats = labels(data, n);
     let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), false, td) else { return };
     let model_view = view(td);
     // A gap (a missing point) starts a new run.
     let mut series = Vec::with_capacity(nser);
-    for s in data.series.iter().take(nser) {
+    for (si, s) in data.series.iter().take(nser).enumerate() {
         let mut points = Vec::with_capacity(n);
         for j in 0..n {
             let value = s.values.get(j).copied().flatten();
@@ -395,7 +436,11 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 }
                 continue;
             }
-            points.push(((j as f64 + 0.5) / n as f64, f64::from(scale.frac(clean(value.unwrap_or(0.0))))));
+            let v = stacked_spans
+                .as_ref()
+                .and_then(|rows| rows.get(si).and_then(|row| row.get(j)).map(|&(_, top)| top))
+                .unwrap_or_else(|| f64::from(scale.frac(clean(value.unwrap_or(0.0)))));
+            points.push(((j as f64 + 0.5) / n as f64, v));
             if points.len() > MAX_POINTS {
                 points.remove(0);
             }
@@ -456,4 +501,54 @@ fn notice(ctx: &mut Ctx, area: Bx, text: &str) {
 fn cat_count(data: &ChartData) -> usize {
     let n = data.series.iter().map(|s| s.values.len()).max().unwrap_or(0);
     n.max(data.categories.len()).min(MAX_CATS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SeriesData;
+
+    fn data(rows: &[&[Option<f64>]]) -> ChartData {
+        ChartData {
+            categories: vec!["A".into(), "B".into()],
+            series: rows.iter().map(|values| SeriesData { values: values.to_vec(), ..Default::default() }).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stacked_spans_accumulate_across_series() {
+        let data = data(&[&[Some(10.0), Some(2.0)], &[Some(20.0), Some(3.0)]]);
+        let (spans, lo, hi) = spans(&data, 2, ChartKind::ColumnStacked);
+        assert_eq!(spans, vec![vec![(0.0, 10.0), (0.0, 2.0)], vec![(10.0, 30.0), (2.0, 5.0)]]);
+        assert_eq!((lo, hi), (0.0, 30.0));
+    }
+
+    #[test]
+    fn percentage_spans_accumulate_before_normalization() {
+        let data = data(&[&[Some(30.0), Some(10.0)], &[Some(70.0), Some(30.0)]]);
+        let (spans, lo, hi) = spans(&data, 2, ChartKind::ColumnStacked100);
+        assert!((spans[0][0].1 - 0.3).abs() < 1e-9, "{:?}", spans[0][0]);
+        assert!((spans[1][0].0 - 0.3).abs() < 1e-9, "{:?}", spans[1][0]);
+        assert!((spans[1][0].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][0]);
+        assert!((spans[1][1].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][1]);
+        assert_eq!((lo, hi), (0.0, 1.0));
+    }
+
+    #[test]
+    fn negative_stacks_accumulate_below_zero() {
+        let data = data(&[&[Some(-10.0)], &[Some(-20.0)]]);
+        let (spans, lo, hi) = spans(&data, 1, ChartKind::BarStacked);
+        assert_eq!(spans, vec![vec![(0.0, -10.0)], vec![(-10.0, -30.0)]]);
+        assert_eq!((lo, hi), (-30.0, 0.0));
+    }
+
+    #[test]
+    fn stacked_line_markers_share_the_stacked_scene() {
+        assert!(is_stacked(ChartKind::LineStacked100Markers));
+        assert!(is_100(ChartKind::LineStacked100Markers));
+        let data = data(&[&[Some(30.0)], &[Some(70.0)]]);
+        let (spans, _, _) = spans(&data, 1, ChartKind::LineStacked100Markers);
+        assert!((spans[1][0].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][0]);
+    }
 }
