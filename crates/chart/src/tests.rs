@@ -4149,3 +4149,42 @@ fn three_d_labels_skip_missing_values() {
         .collect();
     assert_eq!(labels, ["$10", "$30"], "a missing value must not acquire a zero label");
 }
+
+#[test]
+fn three_d_line_gaps_keep_the_source_series_depth() {
+    use gridcraft_model::Chart3d;
+    let mut c = chart(ChartKind::Line);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.three_d = Some(Chart3d::default());
+    let categories = ["A", "B", "C", "D", "E"].map(String::from).to_vec();
+    let second = [20, 180, 200, 255];
+    let data_for = |values: Vec<Option<f64>>| ChartData {
+        categories: categories.clone(),
+        series: vec![
+            series("First", &[1.0, 2.0, 3.0, 4.0, 5.0], [20, 96, 130, 255], ChartKind::Line),
+            SeriesData { name: "Second".into(), values, color: second, kind: ChartKind::Line, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let runs = |data: &ChartData| {
+        let prims = render(&c, data, 480.0, 320.0, &ApproxMeasure);
+        prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Line { pts, color, .. } if *color == second => Some(pts.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let full = runs(&data_for([4.0, 5.0, 6.0, 7.0, 8.0].map(Some).to_vec()));
+    assert_eq!(full.len(), 1, "a gapless series is one 3-D polyline");
+    let mut split = [4.0, 5.0, 6.0, 7.0, 8.0].map(Some).to_vec();
+    split[2] = None;
+    let gapped = runs(&data_for(split));
+    assert_eq!(gapped.len(), 2, "a missing value splits the series into two runs");
+    assert_eq!(gapped[0], full[0][..2]);
+    assert_eq!(gapped[1], full[0][3..]);
+}

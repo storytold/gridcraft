@@ -422,18 +422,23 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let cats = labels(data, n);
     let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), false, td) else { return };
     let model_view = view(td);
-    // A gap (a missing point) starts a new run.
-    let mut series = Vec::with_capacity(nser);
+    let projection = render::Projection::new(&model_view, rect(plot));
+    // A gap starts a new run. Every run keeps its source series' depth: the shared line_faces
+    // assigns depth by entry index, so submitting two runs would move the second one to a
+    // different series' layer.
+    let mut mesh = render::Mesh::default();
     for (si, s) in data.series.iter().take(nser).enumerate() {
+        let depth = if nser == 1 { 0.45 } else { 0.1 + 0.8 * si as f64 / (nser - 1) as f64 };
+        let face_depth = projection.depth(0.0, 0.0, depth);
         let mut points = Vec::with_capacity(n);
         for j in 0..n {
             let value = s.values.get(j).copied().flatten();
             if value.is_none() {
                 if points.len() >= 2 {
-                    series.push(render::LineSeries { points: std::mem::take(&mut points), color: s.color });
-                } else {
-                    points.clear();
+                    let pts = points.iter().map(|&(u, v)| projection.project(u, v, depth)).collect();
+                    mesh.push(render::Face::Polyline { points: pts, color: s.color, width: 2.25, depth: face_depth });
                 }
+                points.clear();
                 continue;
             }
             let v = stacked_spans
@@ -446,10 +451,11 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
             }
         }
         if points.len() >= 2 {
-            series.push(render::LineSeries { points, color: s.color });
+            let pts = points.iter().map(|&(u, v)| projection.project(u, v, depth)).collect();
+            mesh.push(render::Face::Polyline { points: pts, color: s.color, width: 2.25, depth: face_depth });
         }
     }
-    emit(ctx, render::line_faces(rect(plot), &model_view, &series, 2.25));
+    emit(ctx, mesh.finish());
 }
 
 fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {
