@@ -9,6 +9,8 @@ use crate::style::{Color, Style};
 mod pivot;
 mod print;
 
+pub use print::ErrorPrintMode;
+
 pub use pivot::{
     PIVOT_INDEXER, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotIndexer, PivotItemRef, PivotLayout,
     PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,

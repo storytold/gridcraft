@@ -3,6 +3,7 @@ use super::{
     Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Sheet, Style, StyleTable, TextDirection, Underline,
     VAlign, Value,
 };
+use gridcraft_model::ErrorPrintMode;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const PAD_PX: f32 = 2.0;
@@ -288,8 +289,20 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap;
+    let error_text = if matches!(v, Value::Error(_)) {
+        match sh.print.error_print_mode {
+            Some(ErrorPrintMode::Blank) => Some(""),
+            Some(ErrorPrintMode::Dash) => Some("--"),
+            Some(ErrorPrintMode::Na) => Some("#N/A"),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut text = if sh.show_formulas {
         crate::display::cell_text(wb, sh, c)
+    } else if let Some(text) = error_text {
+        text.to_owned()
     } else if code == "General"
         && let Value::Number(n) = v
     {

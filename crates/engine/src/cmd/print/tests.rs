@@ -693,6 +693,43 @@ fn pdf_prints_cjk_text_instead_of_question_marks() {
 }
 
 #[test]
+fn pdf_print_error_modes_change_only_error_values() {
+    use gridcraft_core::CellError;
+    use gridcraft_model::ErrorPrintMode;
+
+    let mut s = s();
+    for (cell, input) in [("A1", "=1/0"), ("A2", "#REF!"), ("A3", "'#DIV/0!"), ("A4", "42")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let at = |row| CellRef::new(row, 0);
+    let cells = |s: &Session| {
+        let sheet = s.doc().unwrap().wb.sheet(0).unwrap();
+        (0..4).map(|row| sheet.value(at(row))).collect::<Vec<_>>()
+    };
+    let before = cells(&s);
+    assert_eq!(before, [Value::Error(CellError::Div0), Value::Error(CellError::Ref), Value::text("#DIV/0!"), Value::Number(42.0)]);
+    for (mode, div, reference, dash, na) in [
+        (None, 2, 1, 0, 0),
+        (Some(ErrorPrintMode::Displayed), 2, 1, 0, 0),
+        (Some(ErrorPrintMode::Blank), 1, 0, 0, 0),
+        (Some(ErrorPrintMode::Dash), 1, 0, 2, 0),
+        (Some(ErrorPrintMode::Na), 1, 0, 0, 2),
+    ] {
+        s.doc_mut().unwrap().wb.sheet_mut(0).unwrap().print.error_print_mode = mode;
+        let (pdf, pages) = pdf_of(&mut s, json!({}));
+        let operators = String::from_utf8_lossy(&pdf);
+        let count = |fragment: &str| operators.matches(fragment).count();
+        assert_eq!(pages, 1);
+        assert_eq!(
+            [count("(#DIV/0!) Tj"), count("(#REF!) Tj"), count("(--) Tj"), count("(#N/A) Tj"), count("(42) Tj")],
+            [div, reference, dash, na, 1],
+            "{mode:?}"
+        );
+        assert_eq!(cells(&s), before);
+    }
+}
+
+#[test]
 fn pdf_contains_text_and_header_codes_expand() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Quarterly Report", null], ["Total", 1234.5]]})).unwrap();

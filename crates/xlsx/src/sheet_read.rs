@@ -604,6 +604,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             Some((w, h)) => gridcraft_model::paper::for_size(w, h),
             None => ps.paper_size.and_then(paper_name),
         };
+        sheet.print.error_print_mode = ps.errors.as_deref().and_then(gridcraft_model::ErrorPrintMode::parse);
         if let Some(p) = paper {
             sheet.print.paper = p.to_string();
         }

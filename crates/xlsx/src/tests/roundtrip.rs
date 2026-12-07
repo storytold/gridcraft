@@ -304,6 +304,7 @@ fn sample() -> Workbook {
         headings: true,
         center_h: true,
         center_v: false,
+        error_print_mode: None,
         header: "&L&D&RPage &P".into(),
         footer: "&C&F".into(),
         row_breaks: vec![15, 30],
