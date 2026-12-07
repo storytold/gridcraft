@@ -436,7 +436,13 @@ fn rename_name_in_formulas(
     new_scope: Option<usize>,
 ) -> Result<()> {
     let shadowed: HashSet<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
-    let new_shadowed: HashSet<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(new)).filter_map(|n| n.scope).collect();
+    // The edited definition itself goes away, so it hides nothing.
+    let new_shadowed: HashSet<usize> = wb
+        .names
+        .iter()
+        .filter(|n| n.name.eq_ignore_ascii_case(new) && !(n.scope == old_scope && n.name.eq_ignore_ascii_case(old)))
+        .filter_map(|n| n.scope)
+        .collect();
     let applies = |sheet: usize| match old_scope {
         Some(s) => s == sheet,
         None => !shadowed.contains(&sheet),
@@ -450,7 +456,7 @@ fn rename_name_in_formulas(
     if affected_callers > 0 && !rename_in_workbook_names {
         // A workbook name is evaluated on its calling sheet. Reject an edit if binding
         // its bare references to one definition would change what other callers see.
-        let probe = NameRename { old, new, bare: true, old_qualifier: &|_| false, scope_qualifier: Some(workbook), qualify_workbook: &|_| false };
+        let probe = NameRename { old, new, bare: true, old_qualifier: &|_| false, scope_qualifier: Some(workbook), qualify_workbook: &|_| true };
         for name in wb.names.iter().filter(|n| n.scope.is_none() && !(old_scope.is_none() && n.name.eq_ignore_ascii_case(old))) {
             if let Ok(expr) = gridcraft_formula::parse_name(&name.formula)
                 && rename_free_name(expr.clone(), &probe, &mut Vec::new(), &captured, 0) != expr
@@ -532,7 +538,13 @@ struct NameRename<'a> {
 
 impl NameRename<'_> {
     fn replacement_qualifier(&self, qualifier: Option<&str>) -> Option<&str> {
-        self.scope_qualifier.or_else(|| (self.qualify_workbook)(qualifier).then_some(gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!')))
+        let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
+        match self.scope_qualifier {
+            // A bare reference needs the workbook qualifier only where a sheet name would hide the destination.
+            Some(scope) if qualifier.is_none() && scope == workbook => (self.qualify_workbook)(None).then_some(workbook),
+            Some(scope) => Some(scope),
+            None => (self.qualify_workbook)(qualifier).then_some(workbook),
+        }
     }
 }
 

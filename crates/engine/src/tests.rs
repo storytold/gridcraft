@@ -254,6 +254,20 @@ fn renaming_a_workbook_name_keeps_its_binding_when_the_destination_is_shadowed()
 }
 
 #[test]
+fn moving_a_sheet_name_to_the_workbook_keeps_bare_references_unqualified_unless_shadowed() {
+    let mut s = s();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Sheet1", "refersTo": "=9"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Rate"})).unwrap();
+    let formula =
+        |s: &Session, at: &str| s.doc().unwrap().wb.sheets[0].cell(CellRef::parse(at).unwrap()).and_then(|c| c.formula.clone()).unwrap().text.clone();
+
+    s.execute("formulas.defineName", json!({"name": "Rate", "oldName": "Rate", "oldScope": "Sheet1", "scope": "Workbook", "refersTo": "=9"}))
+        .unwrap();
+    assert_eq!(formula(&s, "A1"), "Rate");
+    assert_eq!(v(&s, "A1"), Value::number(9.0));
+}
+
+#[test]
 fn renaming_a_name_with_a_caller_dependent_alias_is_refused() {
     let mut s = s();
     s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
