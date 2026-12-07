@@ -1,20 +1,23 @@
+use std::collections::HashMap;
+
 use super::effects;
 use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
-use super::legend::{cat_label, point_color};
+use super::legend::{cat_label, pareto_line_color, point_color};
+use super::lines::decimate;
 use super::pattern;
 use super::points;
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, PointLabel, Prim,
-    QuartileMethod, Rgba, STOCK, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale, point_label,
+    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES,
+    PointLabel, Prim, QuartileMethod, Rgba, STOCK, Scale, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale, point_label,
 };
 
 // ---------------------------------------------------------------- histogram
 
-pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
-    let Some(s) = data.series.first() else { return };
-    let vals: Vec<f64> = s.values.iter().flatten().copied().collect();
-    let Some((lo, hi)) = value_range(vals.iter().copied()) else { return };
+/// Histogram bins for `vals`: right-inclusive labels and counts, as Excel's histogram and the
+/// numeric-only form of a Pareto chart use.
+fn histogram_bins(vals: &[f64], f: &Fmt) -> Option<(Vec<String>, Vec<usize>)> {
+    let (lo, hi) = value_range(vals.iter().copied())?;
     let n = vals.len();
     let span = hi - lo;
     let mut bins = ((n as f64).sqrt().ceil() as usize).clamp(1, 100);
@@ -26,13 +29,12 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     // equal to an edge belongs to the bin that ends there.
     let edges: Vec<f64> = (0..bins).map(|b| if b + 1 == bins { hi.max(lo + b as f64 * width) } else { lo + (b + 1) as f64 * width }).collect();
     let mut counts = vec![0usize; bins];
-    for v in &vals {
+    for v in vals {
         let b = edges.partition_point(|e| e < v).min(bins - 1);
         if let Some(c) = counts.get_mut(b) {
             *c += 1;
         }
     }
-    let f = Fmt::new(&s.number_format);
     let labels: Vec<String> = (0..bins)
         .map(|b| {
             let a = lo + b as f64 * width;
@@ -41,6 +43,15 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             format!("{open}{}, {}]", f.format(a, Some(width / 10.0)), f.format(e, Some(width / 10.0)))
         })
         .collect();
+    Some((labels, counts))
+}
+
+pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
+    let Some(s) = data.series.first() else { return };
+    let vals: Vec<f64> = s.values.iter().flatten().copied().collect();
+    let f = Fmt::new(&s.number_format);
+    let Some((labels, counts)) = histogram_bins(&vals, &f) else { return };
+    let bins = counts.len();
     let maxc = counts.iter().copied().max().unwrap_or(0) as f64;
     let ys = nice_scale(0.0, maxc, true);
     let fc = Fmt::new("General");
@@ -72,6 +83,111 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         }
     }
     ctx.mark_series(from, 0);
+}
+
+// ---------------------------------------------------------------- pareto
+
+/// Sorted columns and a cumulative-percentage line on a secondary 0–100% axis.
+pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
+    let Some(s) = data.series.first() else { return };
+    let f = Fmt::new(&s.number_format);
+    // With no category range Excel charts a Pareto's numbers in histogram bins (the Pareto page:
+    // "If you select two columns of numbers ... Excel charts your data in bins").
+    let binned = chart.series.first().is_some_and(|x| x.categories.is_none());
+    let (labels, vals): (Vec<String>, Vec<f64>) = if binned {
+        let raw: Vec<f64> = s.values.iter().flatten().copied().collect();
+        let Some((labels, counts)) = histogram_bins(&raw, &f) else { return };
+        let mut items: Vec<(String, f64)> = labels.into_iter().zip(counts.into_iter().map(|c| c as f64)).collect();
+        items.sort_by(|a, b| b.1.total_cmp(&a.1));
+        items.into_iter().unzip()
+    } else {
+        let n = data.categories.len().max(s.values.len()).min(MAX_CATS);
+        if n == 0 {
+            return;
+        }
+        // Excel groups equal categories and sums their values before sorting (the Pareto doc's
+        // "groups the same categories and sums the corresponding numbers").
+        let mut groups: Vec<(String, f64)> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for j in 0..n {
+            let label = cat_label(data, j);
+            let v = s.values.get(j).copied().flatten().unwrap_or(0.0);
+            match index.get(&label) {
+                Some(&i) => {
+                    if let Some(g) = groups.get_mut(i) {
+                        g.1 += v;
+                    }
+                }
+                None => {
+                    index.insert(label.clone(), groups.len());
+                    groups.push((label, v));
+                }
+            }
+        }
+        // Largest first; a stable sort keeps first-appearance order for equal sums.
+        groups.sort_by(|a, b| b.1.total_cmp(&a.1));
+        (groups.iter().map(|(l, _)| l.clone()).collect(), groups.iter().map(|(_, v)| *v).collect())
+    };
+    let n = labels.len();
+    if n == 0 {
+        return;
+    }
+    let hi = vals.iter().copied().fold(0.0f64, f64::max);
+    let lo = vals.iter().copied().fold(0.0f64, f64::min);
+    let ys = nice_scale(lo, hi, true);
+    let pct = Fmt::new("0%");
+    let value_fmt = if binned { Fmt::new("General") } else { Fmt::new(&s.number_format) };
+    // A cumulative percentage axis is fixed at 0–100%: Excel shows it that way, and the line
+    // below maps each cumulative share straight onto the plot height.
+    let ys2 = Scale { min: 0.0, max: 1.0, step: 0.2, logarithmic: false, reversed: false };
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Labels(&labels, &[]),
+        &ValAxis { scale: ys, fmt: &value_fmt, unit: AxisUnit::of(&chart.format.y_axis) },
+        Some(&ValAxis { scale: ys2, fmt: &pct, unit: AxisUnit::NONE }),
+        false,
+        chart,
+    );
+    if !plot.ok() {
+        return;
+    }
+    let total: f64 = vals.iter().copied().sum();
+    // A cumulative percentage is only meaningful when every category is nonnegative. The binned
+    // path counts values, so its counts always are.
+    let cumulative = total.is_finite() && total != 0.0 && (binned || vals.iter().all(|v| *v >= 0.0));
+    let cw = plot.w / n as f32;
+    let bw = (cw * 0.72).clamp(1.0, 120.0);
+    let y0 = plot.bottom() - ys.frac(0.0) * plot.h;
+    let mut pts = Vec::with_capacity(n);
+    let mut cum = 0.0;
+    for (j, v) in vals.iter().enumerate() {
+        let x = plot.x + (j as f32 + 0.5) * cw;
+        let yv = plot.bottom() - ys.frac(*v) * plot.h;
+        ctx.rect(x - bw / 2.0, yv.min(y0), bw, (y0 - yv).abs().max(0.5), s.color, None);
+        if chart.data_labels && n <= MAX_LABELS {
+            let t = value_fmt.format(*v, None);
+            if *v >= 0.0 {
+                ctx.text(x, yv.min(y0) - 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            } else {
+                ctx.text(x, yv.max(y0) + 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Top));
+            }
+        }
+        if cumulative {
+            cum += *v;
+            let frac = (cum / total).clamp(0.0, 1.0) as f32;
+            pts.push([x, plot.bottom() - frac * plot.h]);
+        }
+    }
+    if pts.len() >= 2 {
+        let color = pareto_line_color(data);
+        // Keep the line and markers bounded on category-heavy charts, as the other renderers do.
+        let markers: Vec<[f32; 2]> = if cw >= 3.0 { pts.iter().take(MAX_MARKERS).copied().collect() } else { Vec::new() };
+        ctx.line(decimate(pts, MAX_LINE_PTS), color, 1.5);
+        for p in markers {
+            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r: 2.0, fill: Some(color), stroke: Some((WHITE, 0.75)) });
+        }
+    }
 }
 
 // ---------------------------------------------------------------- waterfall
@@ -332,12 +448,12 @@ const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
 /// Places an `outsideEnd` label inside `area`: shorten its text to the room on its side of the
 /// chart and keep the anchored text box within the boundary. The inside-label fit rule is
 /// unchanged, and a label with no position never reaches here.
-fn fit_outside_label(ctx: &Ctx, text: &str, (x, y): (f32, f32), area: Bx) -> (String, f32, f32) {
+fn fit_outside_label(ctx: &Ctx, text: &str, (x, y): (f32, f32), area: Bx, size: f32) -> (String, f32, f32) {
     let room = if x >= area.cx() { area.right() - x } else { x - area.x };
-    let text = ctx.fit(text, LABEL_SIZE, (2.0 * room - 6.0).max(0.0));
-    let half = ctx.tw(&text, LABEL_SIZE) / 2.0 + 1.0;
+    let text = ctx.fit(text, size, (2.0 * room - 6.0).max(0.0));
+    let half = ctx.tw(&text, size) / 2.0 + 1.0;
     let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
-    let y = if area.h > 2.0 * LABEL_SIZE { y.clamp(area.y + LABEL_SIZE, area.bottom() - LABEL_SIZE) } else { area.cy() };
+    let y = if area.h > 2.0 * size { y.clamp(area.y + size, area.bottom() - size) } else { area.cy() };
     (text, x, y)
 }
 
@@ -450,7 +566,8 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     let room = sweep * base;
                     let outside = !names && position == Some("outsideEnd");
                     let (t, x, y) = if outside {
-                        let (text, x, y) = fit_outside_label(ctx, &t, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        let size = ctx.label_style(label.as_ref()).size.unwrap_or(LABEL_SIZE);
+                        let (text, x, y) = fit_outside_label(ctx, &t, (cx + rr * mid.sin(), cy - rr * mid.cos()), area, size);
                         // The label primitive renders `label.text`, not the measured copy.
                         if let Some(label) = label.as_mut() {
                             label.text = text.clone();
@@ -540,10 +657,13 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
                 let picture = slice_picture(chart, *si, j);
                 let pattern = slice_pattern(chart, *si, j);
-                let gradient = if picture.is_some() || pattern.is_some() {
-                    None
-                } else {
-                    wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
+                let point_gradient = points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
+                let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(point_gradient, &mut band_budget) };
+                // Past the shared band budget the slice keeps the gradient's midpoint colour
+                // instead of reverting to the palette fill.
+                let fill = match (gradient, point_gradient) {
+                    (None, Some(g)) => fill::mid_color(g),
+                    _ => fill,
                 };
                 let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
                 wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
@@ -568,7 +688,8 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     };
                     let room = sweep * base;
                     if label.position == Some("outsideEnd") {
-                        let (text, x, y) = fit_outside_label(ctx, &label.text, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        let size = ctx.label_style(Some(&label)).size.unwrap_or(LABEL_SIZE);
+                        let (text, x, y) = fit_outside_label(ctx, &label.text, (cx + rr * mid.sin(), cy - rr * mid.cos()), area, size);
                         label.text = text;
                         labels.push((x, y, label, color, label_fill));
                     } else if ctx.tw(&label.text, LABEL_SIZE) <= room.max(outer - inner) && room >= LABEL_SIZE {
@@ -864,14 +985,18 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     if !plot.ok() {
         return;
     }
-    let ser = |k: usize| data.series.get(k);
-    let (open, high, low, close) = match data.series.len() {
+    // Series indices as Excel orders a stock chart: High-Low-Close, Open-High-Low-Close, or
+    // Close alone. They also name the owner of each primitive, so selection can attribute a
+    // line or a candle to a series.
+    let (open_i, high_i, low_i, close_i) = match data.series.len() {
         0 => return,
-        1 => (None, None, None, ser(0)),
-        2 => (None, ser(0), ser(1), None),
-        3 => (None, ser(0), ser(1), ser(2)),
-        _ => (ser(0), ser(1), ser(2), ser(3)),
+        1 => (None, None, None, Some(0)),
+        2 => (None, Some(0), Some(1), None),
+        3 => (None, Some(0), Some(1), Some(2)),
+        _ => (Some(0), Some(1), Some(2), Some(3)),
     };
+    let ser = |k: Option<usize>| k.and_then(|k| data.series.get(k));
+    let (open, high, low, close) = (ser(open_i), ser(high_i), ser(low_i), ser(close_i));
     let get = |s: Option<&SeriesData>, j: usize| s.and_then(|s| s.values.get(j).copied().flatten());
     let cw = plot.w / ncat as f32;
     let tick = (cw * 0.25).max(1.0);
@@ -879,20 +1004,32 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     for j in 0..ncat {
         let c = plot.x + (j as f32 + 0.5) * cw;
         if let (Some(h), Some(l)) = (get(high, j), get(low, j)) {
+            let from = ctx.out.len();
             ctx.vline(c, vy(h), vy(l), STOCK, 1.25);
+            if let Some(i) = high_i.or(low_i) {
+                ctx.mark_series(from, i);
+            }
         }
         match (get(open, j), get(close, j)) {
             (Some(o), Some(cl)) => {
+                let from = ctx.out.len();
                 let (yo, yc) = (vy(o), vy(cl));
                 let bw = (cw * 0.5).max(1.0);
                 let fill = if cl >= o { WHITE } else { STOCK };
                 ctx.rect(c - bw / 2.0, yo.min(yc), bw, (yo - yc).abs().max(0.75), fill, Some((STOCK, 1.0)));
+                if let Some(i) = close_i.or(open_i) {
+                    ctx.mark_series(from, i);
+                }
             }
             (None, Some(cl)) => {
+                let from = ctx.out.len();
                 if high.is_some() {
                     ctx.hline(c, c + tick, vy(cl), STOCK, 1.25);
                 } else {
                     ctx.out.push(Prim::Circle { cx: c, cy: vy(cl), r: 2.5, fill: Some(STOCK), stroke: None });
+                }
+                if let Some(i) = close_i {
+                    ctx.mark_series(from, i);
                 }
             }
             _ => {}

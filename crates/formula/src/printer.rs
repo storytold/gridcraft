@@ -249,6 +249,11 @@ pub trait Dialect {
     fn boolean(&self, b: bool) -> &'static str {
         if b { "TRUE" } else { "FALSE" }
     }
+    /// Maximum UTF-16 units in a scalar text literal in this syntax. Longer strings are
+    /// emitted as a parenthesized concatenation of literals.
+    fn scalar_text_limit(&self) -> Option<std::num::NonZeroUsize> {
+        None
+    }
     /// The separators between a call's arguments, between an inline array's columns, and between
     /// its rows (`,` `,` `;` in A1).
     fn separators(&self) -> (char, char, char) {
@@ -301,15 +306,38 @@ fn write_list<'e>(s: &mut String, items: impl IntoIterator<Item = &'e Expr>, sep
     }
 }
 
+fn write_text(s: &mut String, t: &str) {
+    s.push('"');
+    s.push_str(&t.replace('"', "\"\""));
+    s.push('"');
+}
+
+fn write_scalar_text(s: &mut String, t: &str, d: &dyn Dialect) {
+    let Some(limit) = d.scalar_text_limit().map(std::num::NonZeroUsize::get) else { return write_text(s, t) };
+    if t.encode_utf16().count() <= limit {
+        return write_text(s, t);
+    }
+    s.push('(');
+    let mut start = 0;
+    let mut units = 0;
+    for (at, c) in t.char_indices() {
+        if units != 0 && units + c.len_utf16() > limit {
+            write_text(s, &t[start..at]);
+            s.push('&');
+            start = at;
+            units = 0;
+        }
+        units += c.len_utf16();
+    }
+    write_text(s, &t[start..]);
+    s.push(')');
+}
+
 fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect) {
     let (arg_sep, col_sep, row_sep) = d.separators();
     match e {
         Expr::Number(n) => s.push_str(&number(*n)),
-        Expr::Text(t) => {
-            s.push('"');
-            s.push_str(&t.replace('"', "\"\""));
-            s.push('"');
-        }
+        Expr::Text(t) => write_scalar_text(s, t, d),
         Expr::Bool(b) => s.push_str(d.boolean(*b)),
         Expr::Error(err) => s.push_str(err.as_str()),
         Expr::Array(rows) => {
@@ -318,7 +346,17 @@ fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect) {
                 if ri > 0 {
                     s.push(row_sep);
                 }
-                write_list(s, row, col_sep, d);
+                for (ci, item) in row.iter().enumerate() {
+                    if ci > 0 {
+                        s.push(col_sep);
+                    }
+                    // An inline array takes constants, so a concatenation cannot replace one.
+                    if let Expr::Text(t) = item {
+                        write_text(s, t);
+                    } else {
+                        write_expr(s, item, d);
+                    }
+                }
             }
             s.push('}');
         }

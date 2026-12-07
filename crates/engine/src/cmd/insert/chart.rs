@@ -60,6 +60,7 @@ pub fn chart_kind(t: &str, sub: &str) -> ChartKind {
         ("bubble", _) => ChartKind::Bubble,
         ("radar", _) => ChartKind::Radar,
         ("histogram", _) => ChartKind::Histogram,
+        ("pareto", _) => ChartKind::Pareto,
         ("waterfall", _) => ChartKind::Waterfall,
         ("funnel", _) => ChartKind::Funnel,
         ("treemap", _) => ChartKind::Treemap,
@@ -292,10 +293,10 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         },
         title,
         series,
-        legend: str_param(p, "legend").map(chart_legend).unwrap_or(if matches!(kind, ChartKind::Pie | ChartKind::Doughnut) {
-            LegendPos::Right
-        } else {
-            LegendPos::Bottom
+        legend: str_param(p, "legend").map(chart_legend).unwrap_or(match kind {
+            ChartKind::Pie | ChartKind::Doughnut => LegendPos::Right,
+            ChartKind::Pareto => LegendPos::None,
+            _ => LegendPos::Bottom,
         }),
         data_table: None,
         hole_size: 75,

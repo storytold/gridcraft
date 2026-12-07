@@ -27,9 +27,9 @@ mod trend;
 
 use cartesian::{cartesian, scatter};
 use frame::{Bx, axis_titles, chart_title, on};
-use kinds::{box_whisker, doughnut, funnel, histogram, pie, radar, stock, treemap, waterfall};
+use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
 use legend::draw_legend;
-pub use legend::{Swatch, legend_entries};
+pub use legend::{ChartLabels, Swatch, legend_entries, legend_entries_with};
 pub use trend::supports_trendline;
 
 pub(crate) const TEXT: Rgba = [0x59, 0x59, 0x59, 0xFF];
@@ -47,9 +47,9 @@ const AXIS_TITLE_SIZE: f32 = 10.0;
 /// Most categories drawn by category-axis charts.
 const MAX_CATS: usize = 20_000;
 /// Lines with more points than this are decimated (min/max per pixel column).
-const MAX_LINE_PTS: usize = 2000;
+pub(crate) const MAX_LINE_PTS: usize = 2000;
 /// Most markers per series (after de-duplicating by pixel).
-const MAX_MARKERS: usize = 5000;
+pub(crate) const MAX_MARKERS: usize = 5000;
 /// Data labels are skipped when a series has more points than this.
 const MAX_LABELS: usize = 200;
 /// Columns and bars narrower than this (in pixels) are merged per pixel column into one rectangle.
@@ -179,7 +179,7 @@ fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
     }
     style.bold = text.bold.or(style.bold);
     style.italic = text.italic.or(style.italic);
-    style.caps = text.caps || style.caps;
+    style.caps = text.caps.or(style.caps);
     if !text.effects.is_default() {
         style.effects = text.effects.clone();
     }
@@ -267,7 +267,7 @@ impl Ctx<'_> {
             return;
         }
         let format = self.format.text_style(role);
-        let text = if format.caps { s.to_uppercase() } else { s.to_string() };
+        let text = if format.caps.unwrap_or(false) { s.to_uppercase() } else { s.to_string() };
         let size = format.size.unwrap_or(size);
         self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref());
         self.text_prim(Prim::Text {
@@ -304,7 +304,7 @@ impl Ctx<'_> {
         let style = self.label_style(Some(label));
         let size = style.size.unwrap_or(size);
         let (x, align) = if label.legend_key {
-            let text = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+            let text = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
             let side = (size * 0.85).max(1.0);
             let gap = 2.0;
             let start = match align {
@@ -327,7 +327,7 @@ impl Ctx<'_> {
 
     /// The merged text style for data labels: the `data_labels` role, then the chart-wide label
     /// text, then the point's own formatting.
-    fn label_style(&self, point: Option<&PointLabel>) -> ChartTextFormat {
+    pub(crate) fn label_style(&self, point: Option<&PointLabel>) -> ChartTextFormat {
         let mut style = self.format.text_style("data_labels");
         if let Some(options) = self.format.data_label_options.as_ref() {
             merge_label_text(&mut style, &options.text);
@@ -344,7 +344,7 @@ impl Ctx<'_> {
             return;
         }
         let style = self.label_style(point);
-        let text = if style.caps { s.to_uppercase() } else { s.to_string() };
+        let text = if style.caps.unwrap_or(false) { s.to_uppercase() } else { s.to_string() };
         let size = style.size.unwrap_or(size);
         let bold = style.bold.unwrap_or(false);
         let surface = point
@@ -579,6 +579,16 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
 /// [`render`], keeping the series that owns each primitive. Selection and hit testing need that
 /// ownership: colours alone cannot tell two series drawn in the same colour apart.
 pub fn render_drawing(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) -> Drawing {
+    render_drawing_with_labels(chart, data, w, h, m, &ChartLabels::default())
+}
+
+/// [`render`] with interface strings supplied by the UI.
+pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, labels: &ChartLabels<'_>) -> Vec<Prim> {
+    render_drawing_with_labels(chart, data, w, h, m, labels).prims
+}
+
+/// [`render_drawing`] with interface strings supplied by the UI.
+pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, labels: &ChartLabels<'_>) -> Drawing {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e7 || h > 1e7 {
         return Drawing::default();
     }
@@ -610,7 +620,7 @@ pub fn render_drawing(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn M
         area.y += used;
         area.h -= used;
     }
-    let entries = legend_entries(chart, &data);
+    let entries = legend_entries_with(chart, &data, labels);
     if !entries.is_empty() && area.ok() && !chart.format.legend_overlay {
         area = draw_legend(&mut ctx, &entries, chart.legend, area, chart, data.series.len());
     }
@@ -659,6 +669,7 @@ fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
                 BarClustered | BarStacked | BarStacked100 => cartesian(ctx, chart, data, area, true),
                 Scatter | ScatterLines | Bubble => scatter(ctx, chart, data, area),
                 Histogram => histogram(ctx, chart, data, area),
+                Pareto => pareto(ctx, chart, data, area),
                 Waterfall => waterfall(ctx, chart, data, area),
                 BoxWhisker => box_whisker(ctx, chart, data, area),
                 Stock => stock(ctx, chart, data, area),

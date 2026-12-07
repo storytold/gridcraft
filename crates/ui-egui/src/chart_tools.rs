@@ -49,8 +49,8 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
         ChartElement::Series(i) => {
             format.series.remove(&i);
         }
-        ChartElement::XAxis => format.x_axis.line = Default::default(),
-        ChartElement::YAxis => format.y_axis.line = Default::default(),
+        ChartElement::XAxis => format.x_axis = Default::default(),
+        ChartElement::YAxis => format.y_axis = Default::default(),
         ChartElement::Gridlines => {
             format.horizontal_gridline = Default::default();
             format.vertical_gridline = Default::default();
@@ -84,9 +84,25 @@ pub(crate) fn line_is_modelled(element: ChartElement) -> bool {
 /// Sets the selected element's fill; returns whether the element has a modelled fill.
 pub(crate) fn set_fill(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
     match element {
-        ChartElement::ChartArea => format.chart_area.fill = Some(color),
-        ChartElement::PlotArea => format.plot_area.fill = Some(color),
-        ChartElement::Series(i) => format.series.entry(i).or_default().fill_color = Some(color),
+        ChartElement::ChartArea => {
+            format.chart_area.fill = Some(color);
+            format.chart_area.gradient = None;
+            format.chart_area.pattern = None;
+            format.chart_area.picture = None;
+        }
+        ChartElement::PlotArea => {
+            format.plot_area.fill = Some(color);
+            format.plot_area.gradient = None;
+            format.plot_area.pattern = None;
+            format.plot_area.picture = None;
+        }
+        ChartElement::Series(i) => {
+            let series = format.series.entry(i).or_default();
+            series.fill_color = Some(color);
+            series.gradient = None;
+            series.pattern = None;
+            series.picture = None;
+        }
         _ => return false,
     }
     true
@@ -212,4 +228,53 @@ pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl F
         choices.push((ChartElement::Series(i), label));
     }
     choices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_engine::model::{ChartGradient, ChartPattern, ChartPictureFill};
+
+    fn non_default_surfaces() -> ChartFormat {
+        let mut format = ChartFormat::default();
+        let gradient = ChartGradient::two_stop([1, 2, 3, 255], [4, 5, 6, 255]);
+        let picture = ChartPictureFill { data: std::sync::Arc::new(vec![0]), ..Default::default() };
+        format.chart_area.gradient = Some(gradient.clone());
+        format.chart_area.pattern = Some(ChartPattern::default());
+        format.chart_area.picture = Some(picture.clone());
+        format.plot_area.gradient = Some(gradient);
+        format.series.insert(0, gridcraft_engine::model::ChartSeriesFormat { pattern: Some(ChartPattern::default()), ..Default::default() });
+        format
+    }
+
+    #[test]
+    fn a_solid_fill_replaces_an_imported_gradient_pattern_or_picture() {
+        let mut format = non_default_surfaces();
+        assert!(set_fill(&mut format, ChartElement::ChartArea, [9, 9, 9, 255]));
+        assert_eq!(format.chart_area.fill, Some([9, 9, 9, 255]));
+        assert!(format.chart_area.gradient.is_none(), "the renderer would paint the gradient instead");
+        assert!(format.chart_area.pattern.is_none());
+        assert!(format.chart_area.picture.is_none());
+
+        assert!(set_fill(&mut format, ChartElement::PlotArea, [8, 8, 8, 255]));
+        assert_eq!(format.plot_area.solid_fill(), Some([8, 8, 8, 255]));
+
+        assert!(set_fill(&mut format, ChartElement::Series(0), [7, 7, 7, 255]));
+        let series = format.series.get(&0).expect("series format");
+        assert_eq!(series.solid_fill(), Some([7, 7, 7, 255]));
+        assert!(series.pattern.is_none(), "the renderer would paint the pattern instead");
+    }
+
+    #[test]
+    fn resetting_an_axis_clears_its_tick_lines_and_scale_too() {
+        let mut format = ChartFormat::default();
+        format.x_axis.line.color = Some([1, 2, 3, 255]);
+        format.x_axis.tick_line.width = Some(2.0);
+        format.x_axis.minimum = Some(5.0);
+        format.y_axis.major_tick = Some("out".into());
+        reset_element_format(&mut format, ChartElement::XAxis);
+        assert_eq!(format.x_axis, Default::default(), "reset discards every axis override");
+        reset_element_format(&mut format, ChartElement::YAxis);
+        assert_eq!(format.y_axis, Default::default());
+    }
 }

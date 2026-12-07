@@ -280,3 +280,33 @@ fn reflection_on_a_pie_wedge_emits_mirrored_polygons() {
     let mirrored = after.iter().filter(|p| matches!(p, Prim::Polygon { fill: [_, _, _, a], .. } if *a > 0)).count();
     assert!(mirrored > 0, "wedge reflection emits mirrored polygon strips");
 }
+
+#[test]
+fn wedge_effects_split_the_slice_at_twelve_oclock() {
+    let kind = ChartKind::Pie;
+    let mut c = chart(kind);
+    c.first_slice_angle = 30;
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            effects: ChartEffects {
+                outer_shadow: Some(ChartShadow { distance: Some(3.0), direction: Some(45.0), color: Some([255, 0, 0, 255]), ..Default::default() }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let prims = rendered(&c, kind);
+    let tau = std::f32::consts::TAU;
+    let wedges: Vec<(f32, f32)> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Wedge { a0, a1, .. } => Some((*a0, *a1)),
+            _ => None,
+        })
+        .collect();
+    assert!(!wedges.is_empty(), "the pie draws wedges");
+    for (a0, a1) in wedges {
+        assert!((0.0..=tau + 0.001).contains(&a0) && (0.0..=tau + 0.001).contains(&a1), "a wedge must not wrap: {a0}..{a1}");
+    }
+}

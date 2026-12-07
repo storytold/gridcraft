@@ -368,3 +368,43 @@ fn logarithmic_line_bounds_come_from_the_plotted_values() {
     assert!(!numeric.is_empty(), "the axis labels its decades: {ticks:?}");
     assert!(numeric.iter().copied().fold(f64::INFINITY, f64::min) <= 1.0, "no decade above the data starts the axis: {numeric:?}");
 }
+
+#[test]
+fn merged_hairline_bars_keep_a_hundred_percent_overlap() {
+    let kind = ChartKind::ColumnClustered;
+    let mut c = plain(kind);
+    c.format.overlap = Some(100.0);
+    // Enough categories that every bar is a hairline and the merge path runs.
+    let d = ChartData {
+        categories: (0..2000).map(|i| format!("C{i}")).collect(),
+        series: vec![
+            SeriesData {
+                name: "A".into(),
+                values: vec![Some(1.0); 2000],
+                color: [10, 20, 30, 255],
+                kind,
+                number_format: "0".into(),
+                ..SeriesData::default()
+            },
+            SeriesData {
+                name: "B".into(),
+                values: vec![Some(1.0); 2000],
+                color: [40, 50, 60, 255],
+                kind,
+                number_format: "0".into(),
+                ..SeriesData::default()
+            },
+        ],
+        ..ChartData::default()
+    };
+    let prims = render(&c, &d, 200.0, 160.0, &ApproxMeasure);
+    let first = |color: Rgba| {
+        prims.iter().find_map(|p| match p {
+            Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == color => Some((*x, *y, *w, *h)),
+            _ => None,
+        })
+    };
+    let a = first([10, 20, 30, 255]).expect("series A's merged run");
+    let b = first([40, 50, 60, 255]).expect("series B's merged run");
+    assert!((a.0 - b.0).abs() < 0.01 && (a.2 - b.2).abs() < 0.01, "100% overlap keeps the slots coincident: {a:?} vs {b:?}");
+}

@@ -138,6 +138,9 @@ fn insert_chart_invalid_format_preserves_workbook_history_redo_and_journal() {
         json!({"legend_position":[2,0]}),
         json!({"y_axis":{"minimum":30,"maximum":20}}),
         json!({"series":{"0":{"marker":"bogus"}}}),
+        json!({"series":{"0":{"points":{"1":{"marker":"bogus"}}}}}),
+        json!({"series":{"0":{"points":{"1":{"marker_size":500}}}}}),
+        json!({"series":{"0":{"points":{"1":{"line_width":-1}}}}}),
     ] {
         let params = json!({"range":"A1:E6","style":16,"legend":"none","dataLabels":true,"gridlines":false,"format":format});
         assert!(gridcraft_engine::cmd::insert::build_chart(&s, &params).is_err(), "{params}");
@@ -163,6 +166,8 @@ fn invalid_chart_format_reports_the_command_that_was_called() {
             json!({"y_axis":{"minimum":30,"maximum":20}}),
             json!({"horizontal_gridline":{"width":21}}),
             json!({"series":{"0":{"marker":"bogus"}}}),
+            json!({"series":{"0":{"points":{"1":{"marker":"bogus"}}}}}),
+            json!({"series":{"0":{"points":{"1":{"marker_size":500}}}}}),
         ] {
             let error = s.execute(command, json!({"range":"A1:E6","format":format})).unwrap_err();
             assert!(matches!(error, gridcraft_engine::EngineError::BadParams { cmd, .. } if cmd == command));

@@ -816,7 +816,11 @@ fn read_format(
         legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
         ..Default::default()
     });
-    format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| bool_val(legend, "overlay"));
+    // A hidden legend has no native element to state the property, so an extension's stored
+    // overlay preference survives until the legend is shown again.
+    if let Some(legend) = root.path(&["chart", "legend"]) {
+        format.legend_overlay = bool_val(legend, "overlay");
+    }
     merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
     read_data_label_options(&mut format, plot, pictures);
     let axis_ids: Vec<(&El, Option<&str>)> =
@@ -901,7 +905,14 @@ fn read_format(
                 // intentionally contains only the chart kind's defaults.
                 let mut style = custom.cloned().unwrap_or_default();
                 style.points = read_series_points(ser, custom);
-                if let Some(picture) = read_picture_fill(ser.path(&["spPr", "blipFill"]), pictures) {
+                if ser.path(&["spPr", "noFill"]).is_some() {
+                    // A no-fill series is transparent, not automatic: the writer's transparent
+                    // solid keeps it invisible instead of letting Excel apply the accent fill.
+                    style.fill_color = Some([0, 0, 0, 0]);
+                    style.gradient = None;
+                    style.pattern = None;
+                    style.picture = None;
+                } else if let Some(picture) = read_picture_fill(ser.path(&["spPr", "blipFill"]), pictures) {
                     style.picture = Some(picture);
                     style.gradient = None;
                     style.pattern = None;
@@ -921,16 +932,26 @@ fn read_format(
             let width = ln.and_then(|l| l.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0);
             let series_color = series.get(index).and_then(|series| series.color.as_ref());
             let series_fill = ser.path(&["spPr", "solidFill"]);
-            let series_picture = read_picture_fill(ser.path(&["spPr", "blipFill"]), pictures);
-            let series_pattern = if series_picture.is_some() { None } else { ser.path(&["spPr", "pattFill"]).and_then(read_pattern) };
-            let series_gradient =
-                if series_picture.is_some() || series_pattern.is_some() { None } else { ser.path(&["spPr", "gradFill"]).and_then(read_gradient) };
+            let series_no_fill = ser.path(&["spPr", "noFill"]).is_some();
+            let series_picture = if series_no_fill { None } else { read_picture_fill(ser.path(&["spPr", "blipFill"]), pictures) };
+            let series_pattern =
+                if series_no_fill || series_picture.is_some() { None } else { ser.path(&["spPr", "pattFill"]).and_then(read_pattern) };
+            let series_gradient = if series_no_fill || series_picture.is_some() || series_pattern.is_some() {
+                None
+            } else {
+                ser.path(&["spPr", "gradFill"]).and_then(read_gradient)
+            };
             let series_fill_color = series_fill.and_then(dml_color);
-            let fill_color = series_fill.and_then(read_rgba).filter(|fill| {
-                series_picture.is_none()
-                    && series_pattern.is_none()
-                    && (custom.is_some_and(|style| style.fill_color.is_some()) || fill[3] != 255 || series_fill_color.as_ref() != series_color)
-            });
+            let fill_color = if series_no_fill {
+                // Transparent: the writer emits a 0-alpha solid so the series stays invisible.
+                Some([0, 0, 0, 0])
+            } else {
+                series_fill.and_then(read_rgba).filter(|fill| {
+                    series_picture.is_none()
+                        && series_pattern.is_none()
+                        && (custom.is_some_and(|style| style.fill_color.is_some()) || fill[3] != 255 || series_fill_color.as_ref() != series_color)
+                })
+            };
             let line_fill = ln.and_then(|line| line.child("solidFill"));
             let line_color = line_fill.and_then(read_rgba).filter(|fill| {
                 bar_area
@@ -1053,7 +1074,7 @@ fn read_format(
     format
 }
 
-/// The model name of a DrawingML data-label position (`ctr` → `center`).
+/// The model name of a DrawingML data-label position (`ctr` → `center`, `t` → `above`).
 pub(crate) fn label_position_to_model(value: &str) -> Option<&'static str> {
     Some(match value {
         "center" | "ctr" => "center",
@@ -1063,8 +1084,8 @@ pub(crate) fn label_position_to_model(value: &str) -> Option<&'static str> {
         "bestFit" => "bestFit",
         "left" | "l" => "left",
         "right" | "r" => "right",
-        "top" | "t" => "top",
-        "bottom" | "b" => "bottom",
+        "above" | "t" => "above",
+        "below" | "b" => "below",
         _ => return None,
     })
 }
@@ -1079,8 +1100,8 @@ pub(crate) fn label_position_to_xml(value: &str) -> Option<&'static str> {
         "bestFit" => "bestFit",
         "left" | "l" => "l",
         "right" | "r" => "r",
-        "top" | "t" => "t",
-        "bottom" | "b" => "b",
+        "above" | "top" | "t" => "t",
+        "below" | "bottom" | "b" => "b",
         _ => return None,
     })
 }
@@ -1447,10 +1468,14 @@ fn read_point_format(d: &El) -> Option<gridcraft_model::ChartPointFormat> {
     let sp = d.child("spPr");
     let ln = sp.and_then(|sp| sp.child("ln"));
     let marker = d.child("marker");
-    // One fill slot, in precedence order: a pattern, a gradient, then a solid fill.
+    // One fill slot, in precedence order: `noFill`, a pattern, a gradient, then a solid fill.
     let (fill_color, gradient, pattern) = match sp {
         Some(sp) => {
-            if let Some(pattern) = sp.child("pattFill").and_then(read_pattern) {
+            if sp.child("noFill").is_some() {
+                // Transparent, not automatic: the writer keeps the 0-alpha solid, so the point
+                // stays unfilled instead of picking up the series or accent fill.
+                (Some([0, 0, 0, 0]), None, None)
+            } else if let Some(pattern) = sp.child("pattFill").and_then(read_pattern) {
                 (None, None, Some(pattern))
             } else if let Some(gradient) = sp.child("gradFill").and_then(read_gradient) {
                 (None, Some(gradient), None)
@@ -1565,7 +1590,7 @@ fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::Ch
         size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
         bold: flag("b"),
         italic: flag("i"),
-        caps: rpr.attr("cap") == Some("all"),
+        caps: rpr.attr("cap").map(|value| value == "all"),
         color,
         gradient,
         pattern,
@@ -1595,7 +1620,7 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
         text.size = text.size.or(native.size);
         text.bold = text.bold.or(native.bold);
         text.italic = text.italic.or(native.italic);
-        text.caps |= native.caps;
+        text.caps = text.caps.or(native.caps);
         // A picture, a solid fill, a gradient, and a pattern are one choice: the nearest layer
         // that states any of them wins.
         if !fill_seen
@@ -1632,6 +1657,9 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     if native.italic.is_some() {
         target.italic = native.italic;
     }
+    if native.caps.is_some() {
+        target.caps = native.caps;
+    }
     if native.picture.is_some() {
         target.picture = native.picture.clone();
         target.pattern = None;
@@ -1653,7 +1681,7 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
         target.gradient = None;
         target.pattern = None;
     }
-    target.caps |= native.caps;
+    target.caps = native.caps.or(target.caps);
     if !native.effects.is_default() {
         target.effects = native.effects.clone();
     }
@@ -1753,8 +1781,8 @@ fn read_reflection(e: &El) -> ChartReflection {
         blur: emu_attr(e, "blurRad"),
         start_alpha: alpha("stA"),
         end_alpha: alpha("endA"),
-        start_pos: emu_attr(e, "stPos"),
-        end_pos: emu_attr(e, "endPos"),
+        start_pos: percent("stPos"),
+        end_pos: percent("endPos"),
         distance: emu_attr(e, "dist"),
         direction: angle_attr(e, "dir"),
         size_x: percent("sx"),
@@ -1940,16 +1968,18 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
 
 fn reflection_xml(reflection: &ChartReflection) -> String {
     let mut attrs = String::new();
-    for (name, value) in
-        [("blurRad", emu_xml(reflection.blur)), ("stA", percent_xml(reflection.start_alpha.map(f32::from))), ("stPos", emu_xml(reflection.start_pos))]
-    {
+    for (name, value) in [
+        ("blurRad", emu_xml(reflection.blur)),
+        ("stA", percent_xml(reflection.start_alpha.map(f32::from))),
+        ("stPos", percent_xml(reflection.start_pos)),
+    ] {
         if let Some(value) = value {
             let _ = write!(attrs, " {name}=\"{value}\"");
         }
     }
     for (name, value) in [
         ("endA", percent_xml(reflection.end_alpha.map(f32::from))),
-        ("endPos", emu_xml(reflection.end_pos)),
+        ("endPos", percent_xml(reflection.end_pos)),
         ("dist", emu_xml(reflection.distance)),
         ("dir", angle_xml(reflection.direction)),
         ("sx", percent_xml(reflection.size_x)),
@@ -2280,12 +2310,13 @@ fn sanitize_effects(effects: &mut ChartEffects) {
         reflection.start_alpha = reflection.start_alpha.map(|alpha| alpha.min(100));
         reflection.end_alpha = reflection.end_alpha.map(|alpha| alpha.min(100));
         reflection.blur = length(reflection.blur);
-        reflection.start_pos = length(reflection.start_pos);
-        reflection.end_pos = length(reflection.end_pos);
+        let percent = |value: Option<f32>| value.filter(|value| value.is_finite()).map(|value| value.clamp(0.0, 100.0));
+        reflection.start_pos = percent(reflection.start_pos);
+        reflection.end_pos = percent(reflection.end_pos);
         reflection.distance = length(reflection.distance);
         reflection.direction = reflection.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
-        reflection.size_x = length(reflection.size_x);
-        reflection.size_y = length(reflection.size_y);
+        reflection.size_x = percent(reflection.size_x);
+        reflection.size_y = percent(reflection.size_y);
         (reflection != ChartReflection::default()).then_some(reflection)
     });
 }
@@ -2379,7 +2410,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             || !style.effects.is_default()
             || style.bold.is_some()
             || style.italic.is_some()
-            || style.caps
+            || style.caps.is_some()
     });
 }
 
@@ -3318,8 +3349,8 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
     if let Some(italic) = style.italic {
         let _ = write!(attrs, " i=\"{}\"", u8::from(italic));
     }
-    if style.caps {
-        attrs.push_str(" cap=\"all\"");
+    if let Some(caps) = style.caps {
+        attrs.push_str(if caps { " cap=\"all\"" } else { " cap=\"none\"" });
     }
     let mut inner = String::new();
     if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
@@ -3347,7 +3378,7 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
     style.size.is_some()
         || style.bold.is_some()
         || style.italic.is_some()
-        || style.caps
+        || style.caps.is_some()
         || style.color.is_some()
         || style.gradient.is_some()
         || style.pattern.is_some()

@@ -406,3 +406,44 @@ fn a_native_point_gradient_wins_over_the_extension() {
     let expected = native.sanitized().expect("native gradient");
     assert_eq!(point.gradient, Some(expected), "the native gradient wins over the stored extension");
 }
+
+#[test]
+fn point_no_fill_imports_as_transparency_and_stays_unfilled() {
+    let xml = native_chart(&dpt(1, r#"<c:spPr><a:noFill/></c:spPr>"#), None);
+    let mut ch = read(&xml);
+    let point = ch.format.series.get(&0).expect("series format").point(1).expect("point 1");
+    assert_eq!(point.fill_color, Some([0, 0, 0, 0]), "noFill is transparent, not automatic");
+    assert_eq!(point.gradient, None);
+    assert_eq!(point.pattern, None);
+
+    // Saving keeps the point invisible instead of letting Excel apply the accent fill.
+    let written = write(&ch);
+    assert!(
+        written.contains(
+            r#"<c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="000000"><a:alpha val="0"/></a:srgbClr></a:solidFill></c:spPr></c:dPt>"#
+        ),
+        "unexpected dPt XML: {written}"
+    );
+    ch = read(&written);
+    assert_eq!(
+        ch.format.series.get(&0).expect("series format").point(1).expect("point 1").fill_color,
+        Some([0, 0, 0, 0]),
+        "a second round trip keeps the point transparent"
+    );
+}
+
+#[test]
+fn series_no_fill_imports_as_transparency_and_stays_unfilled() {
+    let xml = native_chart(r#"<c:spPr><a:noFill/></c:spPr>"#, None);
+    let mut ch = read(&xml);
+    let series = ch.format.series.get(&0).expect("series format");
+    assert_eq!(series.fill_color, Some([0, 0, 0, 0]), "noFill is transparent, not automatic");
+
+    let written = write(&ch);
+    assert!(
+        written.contains(r#"<c:spPr><a:solidFill><a:srgbClr val="000000"><a:alpha val="0"/></a:srgbClr></a:solidFill>"#),
+        "unexpected series XML: {written}"
+    );
+    ch = read(&written);
+    assert_eq!(ch.format.series.get(&0).expect("series format").fill_color, Some([0, 0, 0, 0]), "a second round trip keeps the series transparent");
+}

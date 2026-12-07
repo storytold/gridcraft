@@ -104,3 +104,36 @@ fn a_chart_area_picture_has_no_series_owner() {
     assert!(!owners.is_empty(), "the chart area paints its picture");
     assert!(owners.iter().all(Option::is_none), "a background picture is the chart area's, not a series': {owners:?}");
 }
+
+#[test]
+fn stock_primitives_belong_to_the_series_that_drew_them() {
+    let mut c = chart(ChartKind::Stock);
+    c.title = None;
+    c.legend = LegendPos::None;
+    let data = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![
+            series("High", &[10.0, 12.0, 11.0], [10, 20, 30, 255], c.kind),
+            series("Low", &[5.0, 6.0, 7.0], [40, 50, 60, 255], c.kind),
+            series("Close", &[7.0, 8.0, 9.0], [70, 80, 90, 255], c.kind),
+        ],
+        ..Default::default()
+    };
+    let drawing = render_drawing(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let stock = [0x40, 0x40, 0x40, 255];
+    let mut owners = std::collections::BTreeSet::new();
+    for (i, p) in drawing.prims.iter().enumerate() {
+        let stock_prim = match p {
+            Prim::Line { color, .. } => *color == stock,
+            Prim::Rect { fill: Some(f), stroke: Some((s, _)), .. } => *f == stock || *s == stock || *f == [0xFF, 0xFF, 0xFF, 0xFF],
+            Prim::Circle { fill: Some(f), .. } => *f == stock,
+            _ => false,
+        };
+        if stock_prim {
+            owners.insert(drawing.owner(i));
+        }
+    }
+    assert!(owners.contains(&Some(0)), "the high-low line belongs to the High series: {owners:?}");
+    assert!(owners.contains(&Some(2)), "the candle belongs to the Close series: {owners:?}");
+    assert!(!owners.contains(&None), "every stock primitive has an owner: {owners:?}");
+}

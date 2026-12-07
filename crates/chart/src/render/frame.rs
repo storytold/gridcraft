@@ -95,7 +95,7 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
         let t = ctx.fit(t, ctx.font_size("y_axis_title", AXIS_TITLE_SIZE), area.h);
         if !t.is_empty() {
             let format = ctx.format.text_style("y_axis_title");
-            let t = if format.caps { t.to_uppercase() } else { t };
+            let t = if format.caps.unwrap_or(false) { t.to_uppercase() } else { t };
             let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
             ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref());
             ctx.text_prim(Prim::Text {
@@ -373,11 +373,18 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
     };
     let maxw = |ctx: &Ctx, l: &[(f64, String)]| l.iter().map(|(_, t)| ctx.tw(t, ls)).fold(0.0f32, f32::max);
     if !horizontal {
-        let left = (maxw(ctx, &ylabels) + 6.0).min(area.w * 0.4).max(stub);
+        // The unit name sits at the plot's top-left, right-aligned, so the margin has to hold its
+        // width as well as the tick labels.
+        let unit_left = y.unit.name().map(|name| ctx.tw(name, lsy) + 6.0).unwrap_or(0.0);
+        let left = (maxw(ctx, &ylabels) + 6.0).min(area.w * 0.4).max(stub).max(unit_left);
         let y2labels = y2.map(ValAxis::labels);
         let right = match (&y2labels, &cat) {
             (Some(l), _) => (maxw(ctx, l) + 6.0).min(area.w * 0.3),
-            (None, CatAxis::Numeric(s, f, u)) => (ctx.tw(&tick_text(f, s, *u, s.max), ls) / 2.0).min(area.w * 0.2),
+            (None, CatAxis::Numeric(s, f, u)) => {
+                let ticks = ctx.tw(&tick_text(f, s, *u, s.max), ls) / 2.0;
+                let unit = u.name().map(|name| ctx.tw(name, ls) + 4.0).unwrap_or(0.0);
+                (ticks + unit).min(area.w * 0.35)
+            }
             _ => 4.0,
         };
         let levels = match &cat {
@@ -461,7 +468,8 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         // hold the name even when its width exceeds that cap.
         let unit_w = y.unit.name().map(|name| ctx.tw(name, lsx)).unwrap_or(0.0);
         let right = ylabels.last().map(|(_, t)| ctx.tw(t, ls) / 2.0).unwrap_or(0.0).min(area.w * 0.2) + unit_w + 2.0;
-        let left = (lw + levels_w).max(stub);
+        let unit_left = y.unit.name().map(|name| ctx.tw(name, lsy) + 6.0).unwrap_or(0.0);
+        let left = (lw + levels_w).max(stub).max(unit_left);
         let plot = Bx { x: area.x + left, y: area.y + 2.0, w: area.w - left - right, h: area.h - lh - 6.0 };
         if !plot.ok() {
             return plot;

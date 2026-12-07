@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::epaint::{PathShape, PathStroke, Vertex};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
-use gridcraft_chart::{Drawing, HAlign, Prim, VAlign};
+use gridcraft_chart::{ChartLabels, Drawing, HAlign, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
@@ -564,7 +564,8 @@ pub fn paint_chart(p: &Painter, rect: Rect, wb: &Workbook, sheet: usize, chart: 
     let origin = rect.center() - vec2(w * z, h * z) / 2.0;
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let m = EguiMeasure { painter: p, z };
-    let prims = gridcraft_chart::render(chart, &data, w, h, &m);
+    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
+    let prims = gridcraft_chart::render_with_labels(chart, &data, w, h, &m, &labels);
     paint_prims(&p.with_clip_rect(rect.intersect(p.clip_rect())), origin, &prims, z);
 }
 
@@ -694,7 +695,9 @@ fn fit_texture(image: egui::ColorImage, max_side: usize) -> Option<egui::ColorIm
     }
     let scale = (max_side as f32 / w as f32).min(max_side as f32 / h as f32);
     let (tw, th) = (((w as f32 * scale).floor() as usize).max(1).min(max_side), ((h as f32 * scale).floor() as usize).max(1).min(max_side));
-    let source = image::RgbaImage::from_raw(w as u32, h as u32, image.as_raw().to_vec())?;
+    // `ColorImage::as_raw` needs epaint's optional `bytemuck` feature; read the pixels directly.
+    let bytes: Vec<u8> = image.pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
+    let source = image::RgbaImage::from_raw(w as u32, h as u32, bytes)?;
     let resized = image::imageops::resize(&source, tw as u32, th as u32, image::imageops::FilterType::Triangle);
     Some(egui::ColorImage::from_rgba_unmultiplied([tw, th], resized.as_raw()))
 }
@@ -1088,7 +1091,8 @@ fn render_chart(p: &Painter, z: f32, wb: &Workbook, si: usize, ch: &gridcraft_en
     tests::RENDERS.with(|c| c.set(c.get() + 1));
     let data = gridcraft_chart::resolve(wb, si, ch);
     let m = EguiMeasure { painter: p, z };
-    gridcraft_chart::render_drawing(ch, &data, ch.anchor.width, ch.anchor.height, &m)
+    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
+    gridcraft_chart::render_drawing_with_labels(ch, &data, ch.anchor.width, ch.anchor.height, &m, &labels)
 }
 
 /// The primitives of chart `ci` of sheet `si`: from the frame cache when the workbook, zoom and

@@ -264,6 +264,6 @@ fn a_clipped_image_shows_the_matching_part_of_its_source() {
     let clipped = crate::render::finalize(vec![left], 10.0, 10.0);
     let Prim::Image { source, w, .. } = &clipped[0] else { panic!("the image survives clipping: {:?}", clipped[0]) };
     let Some(source) = source else { panic!("the source rect follows the clip: {:?}", clipped[0]) };
-    assert!((source[2] - source[0]).abs() - 0.5 < 0.01, "only the visible half of the payload: {source:?}");
-    assert!(*w - 10.0 < 0.01, "the destination is the visible half: {w}");
+    assert!(((source[2] - source[0]) - 0.5).abs() < 0.01, "only the visible half of the payload: {source:?}");
+    assert!((*w - 10.0).abs() < 0.01, "the destination is the visible half: {w}");
 }

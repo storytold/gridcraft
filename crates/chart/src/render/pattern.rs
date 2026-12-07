@@ -516,8 +516,14 @@ fn motifs(pieces: &[Vec<[f32; 2]>], pattern: &ChartPattern, out: &mut Vec<Prim>)
         let nx = (((end_x - start_x) / spec.tw).ceil() as usize).max(1);
         let ny = (((end_y - start_y) / spec.th).ceil() as usize).max(1);
         if nx.saturating_mul(ny) > MAX_TILES {
+            // Try the next coarser lattice instead of giving up on the first one: a small tile
+            // must still cover the shape, just with fewer, larger motifs.
             out.truncate(before);
-            return;
+            if scale >= 128.0 {
+                return;
+            }
+            scale *= 2.0;
+            continue;
         }
         out.truncate(before);
         if tile_motifs(pieces, &piece_bounds, &spec, pattern, start_x, start_y, end_x, end_y, nx, ny, out, &mut tests) {

@@ -150,23 +150,31 @@ struct BarSink {
     stroke: Option<(Rgba, f32)>,
     nslots: f32,
     k: f32,
+    group_width: f32,
+    separation: f32,
 }
 
 impl BarSink {
     /// Creates a bar emitter for series slot `k` of `nslots`.
-    fn new(bw: f32, horizontal: bool, color: Rgba, stroke: Option<(Rgba, f32)>, nslots: f32, k: f32) -> Self {
-        BarSink { run: None, bw, horizontal, color, stroke, nslots, k }
+    #[allow(clippy::too_many_arguments)]
+    fn new(bw: f32, horizontal: bool, color: Rgba, stroke: Option<(Rgba, f32)>, nslots: f32, k: f32, group_width: f32, separation: f32) -> Self {
+        BarSink { run: None, bw, horizontal, color, stroke, nslots, k, group_width, separation }
     }
     /// Start of this series' slot along the category axis, for the category centered at `c`.
     fn pos(&self, c: f32) -> f32 {
-        if self.horizontal { c + self.nslots * self.bw / 2.0 - (self.k + 1.0) * self.bw } else { c - self.nslots * self.bw / 2.0 + self.k * self.bw }
+        if self.horizontal {
+            c + self.group_width / 2.0 - self.bw - self.k * self.separation * self.bw
+        } else {
+            c - self.group_width / 2.0 + self.k * self.separation * self.bw
+        }
     }
     /// This series' strip of a pixel column (offset, length) when the columns hold several
-    /// clustered series, in the direction the slots run.
+    /// clustered series, in the direction the slots run. Derived from the same slot geometry as
+    /// [`Self::pos`], so a configured overlap keeps coincident slots coincident here too.
     fn band(&self) -> Option<(f32, f32)> {
-        (self.nslots > 1.0).then(|| {
-            let idx = if self.horizontal { self.nslots - 1.0 - self.k } else { self.k };
-            (idx / self.nslots, 1.0 / self.nslots)
+        (self.nslots > 1.0 && self.group_width > 0.0).then(|| {
+            let start = if self.horizontal { (self.nslots - 1.0 - self.k) * self.separation * self.bw } else { self.k * self.separation * self.bw };
+            (start / self.group_width, self.bw / self.group_width)
         })
     }
     /// Draws the bar at category center `c` spanning `lo..lo + len` on the value axis, or, when
@@ -580,7 +588,7 @@ fn draw_bar_series(
         Some(p) => pattern::mid_color(p).unwrap_or(series_fill),
         None => series_gradient.map_or(series_fill, fill::mid_color),
     };
-    let mut sink = BarSink::new(g.bw, g.horizontal, solid, series_stroke, g.nslots, opts.slot);
+    let mut sink = BarSink::new(g.bw, g.horizontal, solid, series_stroke, g.nslots, opts.slot, g.group_width, g.separation);
     let mut band_budget = MAX_GRADIENT_BAR_BANDS;
     for (j, sp) in row.iter().enumerate() {
         let Some((b, t)) = sp else { continue };

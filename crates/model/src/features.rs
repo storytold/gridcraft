@@ -67,6 +67,10 @@ pub struct TableColumn {
     /// `uniqueName`: the name XML maps know the column by.
     #[serde(default)]
     pub unique_name: Option<String>,
+    /// `queryTableFieldId`: the field of the table's query table this column shows. It moves with
+    /// the column; inserted columns have none.
+    #[serde(default)]
+    pub query_field_id: Option<u32>,
     /// Binding to an element of an XML map. It moves with the column and goes when the column is
     /// deleted; inserted columns are unmapped.
     #[serde(default)]
@@ -109,6 +113,10 @@ pub struct Table {
     /// The connection (`xl/connections.xml`) an XML table is bound through.
     #[serde(default)]
     pub connection_id: Option<u32>,
+    /// The XML of the table's query table part (`xl/queryTables/…`), kept as read so the table
+    /// stays attached to its data connection. Never refreshed.
+    #[serde(default)]
+    pub query_table: Option<String>,
 }
 
 impl Table {
@@ -520,6 +528,7 @@ pub enum ChartKind {
     Bubble,
     Radar,
     Histogram,
+    Pareto,
     Waterfall,
     Funnel,
     Treemap,
@@ -765,15 +774,18 @@ pub struct ChartSoftEdge {
 
 /// A mirrored reflection (`a:reflection`).
 ///
-/// `blur`, `distance`, `start_pos`, and `end_pos` are in points, `size_x`/`size_y` are percentages
-/// of the shape, `direction` is degrees clockwise, and the alpha endpoints are 0–100 percent.
+/// `blur` and `distance` are in points, `start_pos`, `end_pos`, `size_x`, and `size_y` are
+/// percentages (0–100), `direction` is degrees clockwise, and the alpha endpoints are 0–100
+/// percent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartReflection {
     pub blur: Option<f32>,
     pub start_alpha: Option<u8>,
     pub end_alpha: Option<u8>,
+    /// Start of the reflection along the alpha ramp, in percent.
     pub start_pos: Option<f32>,
+    /// End of the reflection along the alpha ramp, in percent.
     pub end_pos: Option<f32>,
     pub distance: Option<f32>,
     pub direction: Option<f32>,
@@ -1066,9 +1078,10 @@ pub struct ChartTextFormat {
     pub picture: Option<ChartPictureFill>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
-    /// Drawn in capitals (`cap="all"` in a file's text properties).
-    #[serde(default)]
-    pub caps: bool,
+    /// Drawn in capitals (`cap="all"` in a file's text properties); `Some(false)` overrides an
+    /// inherited `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<bool>,
     /// Effects written into the text's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
@@ -1327,7 +1340,7 @@ impl ChartFormat {
             picture: local.picture.or(base.picture),
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
-            caps: local.caps || base.caps,
+            caps: local.caps.or(base.caps),
             effects: if local.effects.is_default() { base.effects } else { local.effects },
         }
     }
@@ -2279,15 +2292,21 @@ mod tests {
     #[test]
     fn chart_text_format_caps_defaults_and_roundtrips() {
         let legacy: ChartTextFormat = serde_json::from_str(r#"{"size":12.0,"bold":true}"#).expect("deserialize");
-        assert!(!legacy.caps, "an absent caps field is off");
-        let style = ChartTextFormat { size: Some(11.0), color: Some([1, 2, 3, 255]), caps: true, ..Default::default() };
+        assert_eq!(legacy.caps, None, "an absent caps field inherits");
+        let style = ChartTextFormat { size: Some(11.0), color: Some([1, 2, 3, 255]), caps: Some(true), ..Default::default() };
         let json = serde_json::to_string(&style).expect("serialize");
         assert_eq!(serde_json::from_str::<ChartTextFormat>(&json).expect("deserialize"), style);
         let format = ChartFormat {
-            text: [("chart".to_string(), ChartTextFormat { caps: true, ..Default::default() })].into_iter().collect(),
+            text: [
+                ("chart".to_string(), ChartTextFormat { caps: Some(true), ..Default::default() }),
+                ("title".to_string(), ChartTextFormat { caps: Some(false), ..Default::default() }),
+            ]
+            .into_iter()
+            .collect(),
             ..Default::default()
         };
-        assert!(format.text_style("title").caps, "roles inherit the chart's capitals");
+        assert_eq!(format.text_style("x_axis").caps, Some(true), "roles inherit the chart's capitals");
+        assert_eq!(format.text_style("title").caps, Some(false), "an explicit role value overrides the chart's");
         assert_eq!(ChartTextFormat::default(), ChartTextFormat { size: None, ..Default::default() });
     }
 

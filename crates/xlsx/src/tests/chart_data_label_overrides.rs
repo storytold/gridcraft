@@ -129,3 +129,18 @@ fn default_charts_write_no_point_labels() {
         assert_eq!(read(&xml).format.data_label_options, None);
     }
 }
+
+#[test]
+fn line_label_above_and_below_round_trip_through_native_t_and_b() {
+    for (model, drawing) in [("above", "t"), ("below", "b")] {
+        let mut ch = chart();
+        ch.kind = ChartKind::LineMarkers;
+        ch.data_labels = true;
+        ch.format.data_label_options = Some(ChartDataLabels { position: Some(model.into()), ..Default::default() });
+        let xml = written(&ch);
+        assert!(xml.contains(&format!(r#"<c:dLblPos val="{drawing}"/>"#)), "{model}: {xml}");
+        let back = read(&xml);
+        let labels = back.format.data_label_options.expect("data label options");
+        assert_eq!(labels.position.as_deref(), Some(model), "{model} must survive reopening");
+    }
+}

@@ -48,7 +48,7 @@
 
 use gridcraft_model::{ChartEffects, ChartGlow, ChartReflection, ChartShadow, ChartSoftEdge};
 
-use super::{Prim, Rgba};
+use super::{Prim, Rgba, TAU};
 
 /// Layers in the Gaussian-weighted stack that approximates a blur (outer shadow and glow).
 const BLUR_LAYERS: usize = 8;
@@ -129,20 +129,36 @@ fn length(value: Option<f32>) -> f32 {
     value.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0)
 }
 
-/// The shape grown by `grow` points on every side, at the given color.
-fn grown(shape: &Shape<'_>, grow: f32, color: Rgba) -> Option<Prim> {
+/// Emits the shape grown by `grow` points on every side, at the given color.
+///
+/// A wedge that crosses 12 o'clock is emitted as two wedges: its `a1` would exceed `TAU`, and
+/// the rasteriser draws the unwrapped sector over its neighbours.
+fn grown(shape: &Shape<'_>, grow: f32, color: Rgba, emit: &mut dyn FnMut(Prim)) {
     match *shape {
         Shape::Rect { x, y, w, h } => {
             let (w, h) = (w + 2.0 * grow, h + 2.0 * grow);
-            (w > 0.0 && h > 0.0).then_some(Prim::Rect { x: x - grow, y: y - grow, w, h, fill: Some(color), stroke: None, radius: 0.0 })
+            if w > 0.0 && h > 0.0 {
+                emit(Prim::Rect { x: x - grow, y: y - grow, w, h, fill: Some(color), stroke: None, radius: 0.0 });
+            }
         }
         Shape::Polygon(pts) => {
             let pts = inflate(pts, grow);
-            (pts.len() >= 3).then_some(Prim::Polygon { pts, fill: color, stroke: None })
+            if pts.len() >= 3 {
+                emit(Prim::Polygon { pts, fill: color, stroke: None });
+            }
         }
         Shape::Wedge { cx, cy, r_outer, r_inner, a0, a1 } => {
             let outer = r_outer + grow;
-            (outer > 0.0).then_some(Prim::Wedge { cx, cy, r_outer: outer, r_inner: r_inner.clamp(0.0, outer), a0, a1, fill: color, stroke: None })
+            if outer > 0.0 {
+                let inner = r_inner.clamp(0.0, outer);
+                let wedge = |a0, a1| Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill: color, stroke: None };
+                if a1 <= TAU {
+                    emit(wedge(a0, a1));
+                } else {
+                    emit(wedge(a0, TAU));
+                    emit(wedge(0.0, a1 - TAU));
+                }
+            }
         }
     }
 }
@@ -159,20 +175,32 @@ fn shifted(prim: Prim, dx: f32, dy: f32) -> Prim {
     }
 }
 
-/// The shape's outline grown by `grow` points, stroked `width` points wide.
-fn outline(shape: &Shape<'_>, grow: f32, color: Rgba, width: f32) -> Option<Prim> {
+/// Emits the shape's outline grown by `grow` points, stroked `width` points wide. A wedge that
+/// crosses 12 o'clock is split for the same reason as [`grown`].
+fn outline(shape: &Shape<'_>, grow: f32, color: Rgba, width: f32, emit: &mut dyn FnMut(Prim)) {
     let stroke = Some((color, width));
     match *shape {
         Shape::Rect { x, y, w, h } => {
-            Some(Prim::Rect { x: x - grow, y: y - grow, w: w + 2.0 * grow, h: h + 2.0 * grow, fill: None, stroke, radius: 0.0 })
+            emit(Prim::Rect { x: x - grow, y: y - grow, w: w + 2.0 * grow, h: h + 2.0 * grow, fill: None, stroke, radius: 0.0 });
         }
         Shape::Polygon(pts) => {
             let pts = inflate(pts, grow);
-            (pts.len() >= 3).then_some(Prim::Polygon { pts, fill: CLEAR, stroke })
+            if pts.len() >= 3 {
+                emit(Prim::Polygon { pts, fill: CLEAR, stroke });
+            }
         }
         Shape::Wedge { cx, cy, r_outer, r_inner, a0, a1 } => {
             let outer = r_outer + grow;
-            (outer > 0.0).then_some(Prim::Wedge { cx, cy, r_outer: outer, r_inner: r_inner.clamp(0.0, outer), a0, a1, fill: CLEAR, stroke })
+            if outer > 0.0 {
+                let inner = r_inner.clamp(0.0, outer);
+                let piece = |a0, a1| Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill: CLEAR, stroke };
+                if a1 <= TAU {
+                    emit(piece(a0, a1));
+                } else {
+                    emit(piece(a0, TAU));
+                    emit(piece(0.0, a1 - TAU));
+                }
+            }
         }
     }
 }
@@ -262,9 +290,11 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, out: &mut Vec<Prim>) {
         return;
     }
     if blur <= 0.0 {
-        if let Some(copy) = grown(shape, 0.0, color).and_then(|p| tinted(p, color, opacity)) {
-            out.push(shifted(copy, dx, dy));
-        }
+        grown(shape, 0.0, color, &mut |prim| {
+            if let Some(copy) = tinted(prim, color, opacity) {
+                out.push(shifted(copy, dx, dy));
+            }
+        });
         return;
     }
     // Outermost (largest, faintest) first, so the copies build up towards the shape. `sigma` is
@@ -272,9 +302,11 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, out: &mut Vec<Prim>) {
     let weights = gaussian_weights(blur, blur / 2.0);
     for i in (1..=BLUR_LAYERS).rev() {
         let grow = blur * i as f32 / BLUR_LAYERS as f32;
-        if let Some(copy) = grown(shape, grow, color).and_then(|p| tinted(p, color, opacity * weights[i - 1])) {
-            out.push(shifted(copy, dx, dy));
-        }
+        grown(shape, grow, color, &mut |prim| {
+            if let Some(copy) = tinted(prim, color, opacity * weights[i - 1]) {
+                out.push(shifted(copy, dx, dy));
+            }
+        });
     }
 }
 
@@ -306,10 +338,8 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
     let weights = gaussian_weights(radius, radius / 2.0);
     for ring in (1..=BLUR_LAYERS).rev() {
         let grow = radius * ring as f32 / BLUR_LAYERS as f32;
-        if let Some(color) = tint(color, opacity * weights[ring - 1])
-            && let Some(prim) = outline(shape, grow, color, width)
-        {
-            out.push(prim);
+        if let Some(color) = tint(color, opacity * weights[ring - 1]) {
+            outline(shape, grow, color, width, &mut |prim| out.push(prim));
         }
     }
 }

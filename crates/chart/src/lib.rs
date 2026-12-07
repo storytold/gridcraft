@@ -32,7 +32,10 @@ pub const MAX_PICTURE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
-pub use render::{Swatch, legend_entries, render, render_drawing, supports_trendline};
+pub use render::{
+    ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_drawing, render_drawing_with_labels, render_with_labels,
+    supports_trendline,
+};
 pub use resolve::{default_palette, has_volatile_series, resolve, series_color};
 pub use sparkline::render_sparkline;
 

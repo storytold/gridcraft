@@ -390,16 +390,34 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     if sx <= 0.0 || sy <= 0.0 {
         return Some(Vec::new());
     }
-    let (tw, th) = ((rect.w * sx).max(MIN_TILE), (rect.h * sy).max(MIN_TILE));
+    let (mut tw, mut th) = ((rect.w * sx).max(MIN_TILE), (rect.h * sy).max(MIN_TILE));
     let (ax, ay) = tile_align(tile.align.as_deref());
-    let ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0) / 100.0 * tw;
-    let oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0) / 100.0 * th;
-    // Tile indices whose box intersects the shape. Float-to-int casts saturate, and the budget
-    // stops a grid the shape cannot reasonably need.
-    let k0 = (((rect.x - ox) / tw).floor() as i64).max(-MAX_IMAGE_TILES);
-    let k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
-    let l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
-    let l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
+    // A 1% tile needs thousands of cells on a normal chart. Rather than stopping the grid at the
+    // budget and leaving the rest of the shape blank, redraw on a progressively coarser lattice
+    // (each cell still shows the picture) until the whole shape fits the primitive budget.
+    let mut k0 = 0;
+    let mut k1 = 0;
+    let mut l0 = 0;
+    let mut l1 = 0;
+    let mut ox = 0.0;
+    let mut oy = 0.0;
+    for _ in 0..8 {
+        ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0) / 100.0 * tw;
+        oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0) / 100.0 * th;
+        // Tile indices whose box intersects the shape. Float-to-int casts saturate, and the bound
+        // keeps a hostile tile scale from producing an absurd index.
+        k0 = (((rect.x - ox) / tw).floor() as i64).max(-MAX_IMAGE_TILES);
+        k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
+        l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
+        l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
+        let cells = (k1 - k0).max(0).saturating_mul((l1 - l0).max(0));
+        if cells <= MAX_IMAGE_TILES {
+            break;
+        }
+        let factor = ((cells as f32 / MAX_IMAGE_TILES as f32).sqrt()).max(1.01);
+        tw *= factor;
+        th *= factor;
+    }
     let mut out = Vec::new();
     for j in l0..l1 {
         let ty = oy + j as f32 * th;
@@ -549,5 +567,40 @@ mod tests {
                 assert!((-0.01..=100.01).contains(&q[0]) && (9.99..=50.01).contains(&q[1]), "{q:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tiling_tests {
+    use super::*;
+
+    fn picture(scale: f32) -> gridcraft_model::ChartPictureFill {
+        gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![0x89, b'P', b'N', b'G']),
+            mime: "image/png".into(),
+            tile: Some(gridcraft_model::ChartTile { scale_x: Some(scale), scale_y: Some(scale), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    /// A 1% tile needs thousands of cells; the grid coarsens so the shape is still covered.
+    #[test]
+    fn a_dense_tile_grid_still_covers_the_whole_shape() {
+        let rect = Bx { x: 0.0, y: 0.0, w: 100.0, h: 50.0 };
+        let prims = picture_prims(rect, &picture(1.0), None).expect("the picture tiles");
+        assert!(prims.len() <= MAX_IMAGE_TILES as usize, "{} tiles exceed the budget", prims.len());
+        assert!(!prims.is_empty());
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in &prims {
+            let Prim::Image { x, y, w, h, .. } = p else { panic!("{p:?}") };
+            min_x = min_x.min(*x);
+            max_x = max_x.max(x + w);
+            min_y = min_y.min(*y);
+            max_y = max_y.max(y + h);
+        }
+        assert!((min_x - rect.x).abs() < 0.01, "left edge covered: {min_x}");
+        assert!((max_x - rect.right()).abs() < 0.01, "right edge covered: {max_x}");
+        assert!((min_y - rect.y).abs() < 0.01, "top edge covered: {min_y}");
+        assert!((max_y - rect.bottom()).abs() < 0.01, "bottom edge covered: {max_y}");
     }
 }

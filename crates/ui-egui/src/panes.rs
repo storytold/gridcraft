@@ -25,11 +25,14 @@ fn chart_series_controls(
     let mut changed = false;
     let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
     // The resolved series gives its point count; the selector offers the series itself or one point.
+    // The model stores point indices as `u16`, so the selector stops there instead of wrapping a
+    // larger index onto another point.
     let point_count = if page == 0 {
         app.session
             .active()
             .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.get(i).map(|series| series.values.len()).unwrap_or(0))
             .unwrap_or(0)
+            .min(u16::MAX as usize)
     } else {
         0
     };
@@ -64,8 +67,11 @@ fn chart_series_controls(
         });
     }
 
+    // A combo chart draws each series by its own kind, so the controls follow that series rather
+    // than the group: a column series gets Fill/Border, a line series Line/Marker.
+    let series_kind = chart.series_kind(i);
     let lines = matches!(
-        chart.kind,
+        series_kind,
         ChartKind::Scatter
             | ChartKind::ScatterLines
             | ChartKind::Line
@@ -73,7 +79,6 @@ fn chart_series_controls(
             | ChartKind::LineStacked
             | ChartKind::LineStacked100
             | ChartKind::LineStacked100Markers
-            | ChartKind::Combo
     );
     if page == 0 && point > 0 {
         changed |= chart_point_controls(ui, format, i, point, lines);
@@ -159,7 +164,13 @@ fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::Chart
         let spec = format.point_mut(series, (point - 1) as u16);
         if lines {
             chart_section(ui, "Chart Fill|Fill", |ui| {
-                changed |= chart_fill(ui, &mut spec.fill_color);
+                if chart_fill(ui, &mut spec.fill_color) {
+                    // A chosen solid fill replaces the imported gradient or pattern: the renderer
+                    // paints those first, so leaving one would hide the new colour.
+                    spec.gradient = None;
+                    spec.pattern = None;
+                    changed = true;
+                }
             });
             chart_section(ui, "Chart|Line", |ui| {
                 changed |= chart_number_f32(ui, "Line Width (pt)", &mut spec.line_width);
@@ -175,6 +186,7 @@ fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::Chart
                     // The renderer ignores `fill_color` while a gradient is present, so choosing a
                     // fill here must replace the imported gradient instead of hiding behind it.
                     spec.gradient = None;
+                    spec.pattern = None;
                     changed = true;
                 }
             });
@@ -438,9 +450,16 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     let description = format.alt_description.clone().unwrap_or_default();
     let decorative = format.alt_decorative;
     ui.label(crate::widgets::tr(ui, "Description"));
-    if let Some(text) = alt_text_field(ui, description_id, &description, "Alt text description", Some(5)) {
-        format.alt_description = (!text.is_empty()).then_some(text);
-        changed = true;
+    // A decorative object carries no description: disable the field rather than accepting text
+    // that this pane (and the model) would silently discard on commit.
+    ui.add_enabled_ui(!decorative, |ui| {
+        if let Some(text) = alt_text_field(ui, description_id, &description, "Alt text description", Some(5)) {
+            format.alt_description = (!text.is_empty()).then_some(text);
+            changed = true;
+        }
+    });
+    if decorative {
+        ui.label(egui::RichText::new(crate::widgets::tr(ui, "A decorative chart has no description.")).small().color(Tokens::get(ui.ctx()).text_dim));
     }
     ui.label(
         egui::RichText::new(crate::widgets::tr(ui, "Enter applies; Shift+Enter starts a new line.")).small().color(Tokens::get(ui.ctx()).text_dim),
@@ -983,7 +1002,7 @@ fn data_label_position_label(position: &str) -> Option<&'static str> {
 fn data_label_position_supported(kind: gridcraft_engine::model::ChartKind, position: &str) -> bool {
     use gridcraft_engine::model::ChartKind::*;
     match kind {
-        ColumnClustered | ColumnStacked | ColumnStacked100 | BarClustered | BarStacked | BarStacked100 | Histogram | Waterfall | Funnel => {
+        ColumnClustered | ColumnStacked | ColumnStacked100 | BarClustered | BarStacked | BarStacked100 | Histogram | Waterfall | Funnel | Pareto => {
             matches!(position, "center" | "insideEnd" | "insideBase" | "outsideEnd")
         }
         Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines | Bubble => {
@@ -1115,6 +1134,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             .active()
             .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.iter().map(|series| series.values.len()).max().unwrap_or(0))
             .unwrap_or(0)
+            .min(u16::MAX as usize)
     } else {
         0
     };
@@ -1553,6 +1573,7 @@ fn chart_type_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine
                 ("Doughnut", "doughnut", ""),
                 ("Scatter", "scatter", ""),
                 ("Radar", "radar", ""),
+                ("Pareto", "pareto", ""),
             ] {
                 let selected = chart.kind == gridcraft_engine::cmd::insert::chart_kind(kind, subtype);
                 if ui.selectable_label(selected, crate::widgets::tr(ui, label)).clicked() {
@@ -2173,10 +2194,13 @@ fn chart_picture_crop(ui: &mut Ui, rect: &mut Option<[f32; 4]>) -> bool {
         if chart_number_f32(ui, &format!("Crop {label} (%)"), &mut value) {
             let mut value = value.unwrap_or(0.0).clamp(0.0, 100.0);
             // Opposite insets are the source rectangle's two edges: a pair that meets or crosses
-            // leaves no source area, so the edited edge keeps a sliver of the picture.
+            // leaves no source area, so every edge is bounded by the room left after its opposite
+            // inset, keeping a sliver of the picture.
             value = match index {
-                0 | 1 => value.clamp(0.0, (crop[index + 2] - 1.0).max(0.0)),
-                _ => value.clamp((crop[index - 2] + 1.0).min(100.0), 100.0),
+                0 => value.min((100.0 - crop[2] - 1.0).max(0.0)),
+                1 => value.min((100.0 - crop[3] - 1.0).max(0.0)),
+                2 => value.min((100.0 - crop[0] - 1.0).max(0.0)),
+                _ => value.min((100.0 - crop[1] - 1.0).max(0.0)),
             };
             crop[index] = value;
             changed = true;

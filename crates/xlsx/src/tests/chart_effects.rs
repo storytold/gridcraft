@@ -145,7 +145,7 @@ fn reflection_attributes_round_trip_in_drawing_units() {
         start_alpha: Some(80),
         end_alpha: Some(0),
         start_pos: Some(0.0),
-        end_pos: Some(3.0),
+        end_pos: Some(100.0),
         distance: Some(2.0),
         direction: Some(90.0),
         size_x: Some(100.0),
@@ -159,7 +159,7 @@ fn reflection_attributes_round_trip_in_drawing_units() {
     let xml = write(&ch);
     assert!(
         xml.contains(
-            r#"<a:reflection blurRad="19050" stA="80000" stPos="0" endA="0" endPos="38100" dist="25400" dir="5400000" sx="100000" sy="50000" rotWithShape="0"/>"#
+            r#"<a:reflection blurRad="19050" stA="80000" stPos="0" endA="0" endPos="100000" dist="25400" dir="5400000" sx="100000" sy="50000" rotWithShape="0"/>"#
         ),
         "{xml}"
     );

@@ -41,7 +41,7 @@ fn read(xml: &str) -> Chart {
 /// Every text role with its own size, weight, italics, capitals and colour.
 fn styled() -> Chart {
     let mut ch = chart();
-    let style = |size: f32, bold: Option<bool>, italic: Option<bool>, caps: bool, color: [u8; 4]| ChartTextFormat {
+    let style = |size: f32, bold: Option<bool>, italic: Option<bool>, caps: Option<bool>, color: [u8; 4]| ChartTextFormat {
         size: Some(size),
         bold,
         italic,
@@ -50,14 +50,14 @@ fn styled() -> Chart {
         ..Default::default()
     };
     ch.format.text = [
-        ("chart".to_string(), style(11.0, None, None, false, [1, 2, 3, 255])),
-        ("title".to_string(), style(18.0, Some(true), Some(true), true, [0x11, 0x22, 0x33, 255])),
-        ("legend".to_string(), style(10.0, Some(false), Some(false), false, [4, 5, 6, 255])),
-        ("x_axis".to_string(), style(8.0, Some(true), None, true, [7, 8, 9, 255])),
-        ("y_axis".to_string(), style(9.0, None, Some(true), false, [10, 11, 12, 255])),
-        ("x_axis_title".to_string(), style(12.0, None, None, true, [13, 14, 15, 255])),
-        ("y_axis_title".to_string(), style(13.0, Some(true), None, false, [16, 17, 18, 255])),
-        ("data_labels".to_string(), style(7.0, None, None, true, [19, 20, 21, 255])),
+        ("chart".to_string(), style(11.0, None, None, None, [1, 2, 3, 255])),
+        ("title".to_string(), style(18.0, Some(true), Some(true), Some(true), [0x11, 0x22, 0x33, 255])),
+        ("legend".to_string(), style(10.0, Some(false), Some(false), Some(false), [4, 5, 6, 255])),
+        ("x_axis".to_string(), style(8.0, Some(true), None, Some(true), [7, 8, 9, 255])),
+        ("y_axis".to_string(), style(9.0, None, Some(true), Some(false), [10, 11, 12, 255])),
+        ("x_axis_title".to_string(), style(12.0, None, None, Some(true), [13, 14, 15, 255])),
+        ("y_axis_title".to_string(), style(13.0, Some(true), None, Some(false), [16, 17, 18, 255])),
+        ("data_labels".to_string(), style(7.0, None, None, Some(true), [19, 20, 21, 255])),
     ]
     .into_iter()
     .collect();
@@ -90,7 +90,7 @@ fn native_text_properties_read_back_into_every_role() {
     let ch = styled();
     let back = read(&without_extension(&written(&ch)));
     assert_eq!(back.format.text, ch.format.text);
-    assert!(back.format.text["title"].caps);
+    assert_eq!(back.format.text["title"].caps, Some(true));
     assert_eq!(back.format.text["title"].color, Some([0x11, 0x22, 0x33, 255]));
     assert_eq!(back.format.text["legend"].bold, Some(false), "an explicit `b=\"0\"` stays explicit");
     assert_eq!(back.format.text["legend"].italic, Some(false));
