@@ -15,17 +15,27 @@ mod raster;
 mod render;
 mod resolve;
 mod sparkline;
+mod text;
 mod trend;
 
 #[cfg(test)]
 mod tests;
 
-pub use gridcraft_model::{Chart, ChartKind, LegendPos, SparklineKind, Trendline, TrendlineKind};
+pub use gridcraft_model::{Chart, ChartGradient, ChartKind, LegendPos, SparklineKind, Trendline, TrendlineKind};
 use serde::{Deserialize, Serialize};
+pub use text::rotate_about as rotate_text_point;
+pub use text::{ASCENT, LinearTextGradient, baseline_offset, glyph_fill_box};
+
+/// Picture-fill decode limits, shared by every path that paints an embedded picture (the chart
+/// rasteriser, the UI texture cache and the PDF export) so a picture one path shows, another can
+/// too.
+pub const MAX_PICTURE_SIDE: u32 = 16_384;
+pub const MAX_PICTURE_PIXELS: u64 = 64_000_000;
+pub const MAX_PICTURE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
-pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_with_labels, supports_trendline};
+pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_drawing, render_drawing_with_labels, supports_trendline};
 pub use resolve::{default_palette, has_volatile_series, resolve, series_color};
 pub use sparkline::render_sparkline;
 
@@ -46,6 +56,48 @@ pub enum VAlign {
     Top,
     Middle,
     Bottom,
+}
+
+/// How a text primitive's glyphs are filled.
+///
+/// [`TextFill::Solid`] uses the primitive's `color`; a gradient lays the stops over the text's own
+/// box (its measured width by its line height). Only linear gradients render on glyphs: a
+/// radial/rect/shape path has no angle to lay over a run, so [`TextFill::from`] keeps the solid
+/// colour for it, matching how shape gradients fall back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum TextFill {
+    /// The primitive's `color`.
+    #[default]
+    Solid,
+    /// A linear gradient across the text box. Sanitized when the primitive is built.
+    Gradient(Box<ChartGradient>),
+}
+
+impl TextFill {
+    /// The fill a resolved [`gridcraft_model::ChartTextFormat`] asks for.
+    pub fn from_format(format: &gridcraft_model::ChartTextFormat) -> Self {
+        // One fill slot: a picture or pattern wins over a gradient, as it does for shapes.
+        if format.picture.is_some() || format.pattern.is_some() {
+            return Self::Solid;
+        }
+        match &format.gradient {
+            Some(gradient) if LinearTextGradient::renderable(gradient) => Self::Gradient(Box::new(gradient.sanitized().unwrap_or_default())),
+            _ => Self::Solid,
+        }
+    }
+
+    /// The gradient that paints this fill, or `None` for the solid colour.
+    pub fn gradient(&self) -> Option<&ChartGradient> {
+        match self {
+            Self::Solid => None,
+            Self::Gradient(gradient) => Some(gradient),
+        }
+    }
+
+    /// Whether this is a gradient fill.
+    pub fn is_gradient(&self) -> bool {
+        matches!(self, Self::Gradient(_))
+    }
 }
 
 /// A drawing primitive in chart coordinates (origin top-left, y down, units = points/pixels).
@@ -89,18 +141,73 @@ pub enum Prim {
         fill: Option<Rgba>,
         stroke: Option<(Rgba, f32)>,
     },
+    /// A picture fill: encoded image bytes drawn into the `x`/`y`/`w`/`h` box.
+    ///
+    /// `source` crops the decoded picture, as `[left, top, right, bottom]` fractions of its
+    /// width and height (`None` is the whole picture); tiling is laid out as many `Image` prims,
+    /// each already clipped to its shape. `alpha` is the opacity in `0.0..=1.0`. `clip` masks the
+    /// image to a polygon in chart coordinates (even-odd fill); `None` keeps the whole box.
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        #[serde(with = "gridcraft_model::b64::shared")]
+        data: std::sync::Arc<Vec<u8>>,
+        mime: String,
+        alpha: f32,
+        source: Option<[f32; 4]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<Vec<[f32; 2]>>,
+    },
     /// Text anchored at `(x, y)` per `align`/`valign`, rotated by `rotation` radians about the anchor.
     Text {
+        /// Element used to select and format the text (title, legend, axes, data labels, trendline).
+        #[serde(default)]
+        role: String,
+        /// Effective text style after inheriting the whole-chart defaults.
+        #[serde(default)]
+        format: Box<gridcraft_model::ChartTextFormat>,
         x: f32,
         y: f32,
         text: String,
         size: f32,
+        /// The solid colour: the fill itself for [`TextFill::Solid`], and the colour effects
+        /// (shadow, glow) and hit testing use otherwise.
         color: Rgba,
+        /// Glyph fill; defaults to [`TextFill::Solid`] so older drawings keep their colour.
+        #[serde(default)]
+        fill: TextFill,
         bold: bool,
         align: HAlign,
         valign: VAlign,
         rotation: f32,
     },
+}
+
+/// A rendered chart: its primitives and, for each one, the series whose geometry it is.
+///
+/// Selection needs ownership. Matching a primitive's colour against the series palette confuses two
+/// series drawn in the same colour, and a picture-filled bar has no series colour to match at all,
+/// so the UI cannot tell what it clicked from the primitives alone. The renderer records the series
+/// while it lays each one out; chart furniture (axes, gridlines, the legend, titles) has no owner.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Drawing {
+    pub prims: Vec<Prim>,
+    /// `owners[i]` is the index into [`crate::ChartData::series`] of the series that drew `prims[i]`.
+    pub owners: Vec<Option<usize>>,
+}
+
+impl Drawing {
+    /// A drawing in which no primitive belongs to a series.
+    pub fn unowned(prims: Vec<Prim>) -> Self {
+        Self { owners: vec![None; prims.len()], prims }
+    }
+
+    /// The series that owns `prims[index]`, if any.
+    pub fn owner(&self, index: usize) -> Option<usize> {
+        self.owners.get(index).copied().flatten()
+    }
 }
 
 /// Measures text width (the UI passes real font metrics; tests use a fixed-width approximation).

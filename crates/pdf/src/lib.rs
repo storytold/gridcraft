@@ -556,6 +556,36 @@ fn dash_values(dash: &[f32]) -> String {
     d.iter().map(|v| n(*v)).collect::<Vec<_>>().join(" ")
 }
 
+/// One stop of a text gradient fill: `offset` is 0 at the gradient line's start and 1 at its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    /// Position along the gradient line: 0 at the start, 1 at the end.
+    pub offset: f32,
+    /// Device RGB colour at the stop.
+    pub color: Rgb,
+}
+
+/// A registered axial shading, in PDF page coordinates (y up).
+struct AxialGradient {
+    start: [f32; 2],
+    end: [f32; 2],
+    stops: Vec<(f32, Rgb)>,
+}
+
+/// The PDF function for a multi-stop axial gradient: a type 3 stitching function over type 2
+/// segments, so any stop count renders without extra objects.
+fn shading_function(stops: &[(f32, Rgb)]) -> String {
+    let rgb = |c: Rgb| format!("[{} {} {}]", n(f32::from(c[0]) / 255.0), n(f32::from(c[1]) / 255.0), n(f32::from(c[2]) / 255.0));
+    if stops.len() == 2 {
+        return format!("<< /FunctionType 2 /Domain [0 1] /C0 {} /C1 {} /N 1 >>", rgb(stops[0].1), rgb(stops[1].1));
+    }
+    let children: Vec<String> =
+        stops.windows(2).map(|pair| format!("<< /FunctionType 2 /Domain [0 1] /C0 {} /C1 {} /N 1 >>", rgb(pair[0].1), rgb(pair[1].1))).collect();
+    let bounds: Vec<String> = stops[1..stops.len() - 1].iter().map(|(offset, _)| n(*offset)).collect();
+    let encodes = "0 1 ".repeat(children.len());
+    format!("<< /FunctionType 3 /Domain [0 1] /Functions [{}] /Bounds [{}] /Encode [{}] >>", children.join(" "), bounds.join(" "), encodes.trim_end())
+}
+
 struct ImageData {
     width: u32,
     height: u32,
@@ -587,6 +617,8 @@ impl ImageData {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Style {
     fill: Option<Rgb>,
+    /// Index into the page's gradients while a shading pattern fills non-stroking paint.
+    pattern: Option<usize>,
     stroke: Option<Rgb>,
     /// Formatted line width.
     width: Option<String>,
@@ -614,6 +646,8 @@ pub struct Page {
     content: String,
     fonts: [bool; FONT_SLOTS],
     images: Vec<ImageData>,
+    /// Axial gradients used as text fill patterns (`/P1`, `/P2`, … in page order).
+    gradients: Vec<AxialGradient>,
     /// Image bytes this page may still keep before the document's image budget is spent. Set by
     /// [`PdfDoc::add_page`] and [`PdfDoc::page_mut`], which hand out one page at a time.
     image_room: u64,
@@ -691,10 +725,25 @@ impl Page {
 
     /// Appends a fill colour operator to `s` unless that colour is already in effect.
     fn set_fill(&mut self, s: &mut String, c: Rgb) {
+        if self.style.pattern.is_some() {
+            // Leaving a pattern colour space needs an explicit device space before `rg`.
+            s.push_str("/DeviceRGB cs\n");
+            self.style.pattern = None;
+            self.style.fill = None;
+        }
         if self.style.fill != Some(c) {
             push_rgb(s, c, false);
             s.push('\n');
             self.style.fill = Some(c);
+        }
+    }
+
+    /// Makes the non-stroking colour a shading pattern registered by [`Page::text_rotated_gradient`].
+    fn set_pattern(&mut self, s: &mut String, pattern: usize) {
+        if self.style.pattern != Some(pattern) {
+            let _ = writeln!(s, "/Pattern cs /P{} scn", pattern + 1);
+            self.style.pattern = Some(pattern);
+            self.style.fill = None;
         }
     }
 
@@ -861,6 +910,36 @@ impl Page {
         self.op(&s);
     }
 
+    /// Several closed contours painted as one region: filled with the even-odd rule, so a contour
+    /// inside another one (a preset's hole) stays empty instead of being painted over.
+    ///
+    /// `polygon` paints a single contour; this is its compound form, used for `donut`, `frame` and
+    /// `noSmoking`, whose inner boundary is still stroked.
+    pub fn compound(&mut self, contours: &[&[[f32; 2]]], fill: Option<Rgb>, stroke: Option<(Rgb, f32)>) {
+        let contours: Vec<&[[f32; 2]]> = contours.iter().copied().filter(|pts| pts.len() >= 2 && pts.iter().all(|p| finite(p))).collect();
+        if contours.is_empty() || (fill.is_none() && stroke.is_none()) || self.full() {
+            return;
+        }
+        let mut s = String::new();
+        if let Some(f) = fill {
+            self.set_fill(&mut s, f);
+        }
+        if let Some((c, w)) = stroke {
+            self.set_stroke(&mut s, c, w, "", JOIN_ROUND);
+        }
+        for pts in &contours {
+            self.path(&mut s, pts, true);
+            s.push(' ');
+        }
+        // The `*` variants fill and stroke by the even-odd rule.
+        s.push_str(match (fill.is_some(), stroke.is_some()) {
+            (true, true) => "B*",
+            (true, false) => "f*",
+            _ => "S",
+        });
+        self.op(&s);
+    }
+
     /// A circle approximated by four cubic Béziers.
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, fill: Option<Rgb>, stroke: Option<(Rgb, f32)>) {
         if !extent(r) || !finite(&[cx, cy]) || (fill.is_none() && stroke.is_none()) || self.full() {
@@ -934,6 +1013,72 @@ impl Page {
         }
     }
 
+    /// Draws text with its glyphs filled by an axial (linear) gradient. `start` and `end` are the
+    /// gradient line in page coordinates with y down, as the rest of the drawing API uses; the
+    /// gradient vector may be rotated with the text. Stops are `(offset 0..=1, colour)`.
+    ///
+    /// Returns `false` without drawing when the text needs a shaped Type3 font (Arabic) or the
+    /// gradient is unusable; callers then draw the solid text instead. Stop alpha is not modelled
+    /// by the PDF colour space, so a translucent stop paints opaque.
+    pub fn text_rotated_gradient(
+        &mut self,
+        origin: Point,
+        size: f32,
+        font: Font,
+        text: &str,
+        angle: f32,
+        start: Point,
+        end: Point,
+        stops: &[GradientStop],
+    ) -> bool {
+        if text.is_empty() || !extent(size) || !finite(&[origin.x, origin.y, start.x, start.y, end.x, end.y, angle]) || arabic::shaped(font, text) {
+            return false;
+        }
+        let Some(pattern) = self.axial_gradient(start, end, stops) else { return false };
+        let (sn, cs) = angle.sin_cos();
+        // Clockwise in y-down = counter-clockwise negated in PDF's y-up space.
+        let matrix = format!("{} {} {} {} {} {}", n(cs), n(-sn), n(sn), n(cs), n(origin.x), n(self.y(origin.y)));
+        let size = size.min(10_000.0);
+        let Some((visual, runs)) = self.standard_runs(&matrix, size, font, text, TextDirection::Auto) else { return false };
+        let mut s = String::new();
+        self.set_pattern(&mut s, pattern);
+        let _ = write!(s, "BT\n{runs}ET");
+        let s = if visual != text { format!("/Span << /ActualText {} >> BDC\n{s}\nEMC", arabic::unicode_string(text, true)) } else { s };
+        self.text_op(&s);
+        true
+    }
+
+    /// Registers an axial shading over `start..end` in page coordinates (y down) and returns its
+    /// index, or `None` for fewer than two usable stops.
+    fn axial_gradient(&mut self, start: Point, end: Point, stops: &[GradientStop]) -> Option<usize> {
+        let mut clean: Vec<(f32, Rgb)> =
+            stops.iter().filter(|stop| stop.offset.is_finite()).map(|stop| (stop.offset.clamp(0.0, 1.0), stop.color)).collect();
+        clean.sort_by(|a, b| a.0.total_cmp(&b.0));
+        clean.dedup_by(|next, kept| {
+            let same = (next.0 - kept.0).abs() < 1e-6;
+            if same {
+                *kept = *next;
+            }
+            same
+        });
+        if clean.len() < 2 {
+            return None;
+        }
+        // A shading's function spans the whole 0..1 axis; extend a first/last stop that starts
+        // inside the box, as the SVG pad and the raster sampler do.
+        if let (Some(first), Some(last)) = (clean.first().copied(), clean.last().copied()) {
+            if first.0 > 0.0 {
+                clean.insert(0, (0.0, first.1));
+            }
+            if last.0 < 1.0 {
+                clean.push((1.0, last.1));
+            }
+        }
+        let index = self.gradients.len();
+        self.gradients.push(AxialGradient { start: [start.x, self.y(start.y)], end: [end.x, self.y(end.y)], stops: clean });
+        Some(index)
+    }
+
     /// Text with its baseline starting at `(x, y)`.
     pub fn text(&mut self, x: f32, y: f32, size: f32, font: Font, color: Rgb, text: &str) {
         self.text_with_direction(Point::new(x, y), size, font, color, text, TextDirection::Auto);
@@ -995,12 +1140,14 @@ impl Page {
         self.text_op(&s);
     }
 
-    fn standard_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+    /// The standard-font text operations for `text` (its visual order and `/Fn … Tj` runs), or
+    /// `None` when the run cannot be encoded.
+    fn standard_runs(&mut self, matrix: &str, size: f32, font: Font, text: &str, direction: TextDirection) -> Option<(String, String)> {
         let visual = match arabic::latin_visual(text, direction) {
             Ok(visual) => visual,
             Err(error) => {
                 self.error.get_or_insert(error);
-                return;
+                return None;
             }
         };
         let fi = font.index();
@@ -1032,6 +1179,11 @@ impl Page {
             let _ = writeln!(runs, "{string} Tj");
             rest = tail;
         }
+        Some((visual.into_owned(), runs))
+    }
+
+    fn standard_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+        let Some((visual, runs)) = self.standard_runs(matrix, size, font, text, direction) else { return };
         let mut s = String::new();
         self.set_fill(&mut s, color);
         let _ = write!(s, "BT\n{runs}ET");
@@ -1188,6 +1340,7 @@ impl PdfDoc {
             content: String::new(),
             fonts: [false; FONT_SLOTS],
             images: Vec::new(),
+            gradients: Vec::new(),
             image_room,
             image_kept: 0,
             image_index: HashMap::new(),
@@ -1376,12 +1529,28 @@ impl PdfDoc {
                 };
                 let _ = write!(xobjects, "/Im{} {} 0 R ", k + 1, img_id);
             }
+            let mut patterns = String::new();
+            for (k, gradient) in page.gradients.iter().enumerate() {
+                let id = next;
+                next += 1;
+                let shading = format!(
+                    "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [{} {} {} {}] /Extend [true true] /Function {} >>",
+                    n(gradient.start[0]),
+                    n(gradient.start[1]),
+                    n(gradient.end[0]),
+                    n(gradient.end[1]),
+                    shading_function(&gradient.stops)
+                );
+                out.object(id, &format!("<< /Type /Pattern /PatternType 2 /Shading {shading} >>"))?;
+                let _ = write!(patterns, "/P{} {id} 0 R ", k + 1);
+            }
             let content_id = next;
             let page_id = next + 1;
             next += 2;
             out.stream(content_id, "", content.as_bytes())?;
             drop(content);
             let xo = if xobjects.is_empty() { String::new() } else { format!(" /XObject << {xobjects}>>") };
+            let pat = if patterns.is_empty() { String::new() } else { format!(" /Pattern << {patterns}>>") };
             let mut link_refs = String::new();
             for link in links {
                 if matches!(&link.target, LinkTarget::Page { index, .. } if *index >= page_count) {
@@ -1396,11 +1565,12 @@ impl PdfDoc {
             out.object(
                 page_id,
                 &format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << {}>>{} >> /Contents {} 0 R{} >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << {}>>{}{} >> /Contents {} 0 R{} >>",
                     n(page.width),
                     n(page.height),
                     page_fonts,
                     xo,
+                    pat,
                     content_id,
                     annots
                 ),

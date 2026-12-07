@@ -1440,3 +1440,67 @@ fn latin_extended_letters_use_each_faces_own_resource() {
         assert!(find(&pdf, CID_BASE_FONT.as_bytes()).is_none(), "{name}: CJK font used");
     }
 }
+
+#[test]
+fn gradient_text_writes_a_shading_pattern_and_fills_through_it() {
+    let mut doc = PdfDoc::new();
+    let page = doc.add_page(200.0, 100.0);
+    let stops = [GradientStop { offset: 0.0, color: [255, 0, 0] }, GradientStop { offset: 1.0, color: [0, 0, 255] }];
+    let ok = page.text_rotated_gradient(
+        Point::new(20.0, 60.0),
+        24.0,
+        Font::HelveticaBold,
+        "Hi",
+        0.0,
+        Point::new(20.0, 20.0),
+        Point::new(20.0, 60.0),
+        &stops,
+    );
+    assert!(ok, "plain Latin text takes the gradient");
+    let pdf = doc.finish().unwrap();
+    check_xref(&pdf).unwrap();
+    assert!(find(&pdf, b"/PatternType 2").is_some(), "the pattern is written");
+    assert!(find(&pdf, b"/ShadingType 2").is_some(), "an axial shading backs it");
+    assert!(find(&pdf, b"/ColorSpace /DeviceRGB").is_some());
+    assert!(find(&pdf, b"/Pattern cs /P1 scn").is_some(), "the text is filled through the pattern");
+    assert!(find(&pdf, b"/Pattern << /P1 ").is_some(), "the page resources reference the pattern");
+    assert!(find(&pdf, b"/C0 [1 0 0]").is_some() && find(&pdf, b"/C1 [0 0 1]").is_some(), "shading colours are 0..1");
+    assert!(find(&pdf, b"BT\n").is_some());
+}
+
+#[test]
+fn a_three_stop_gradient_stitches_functions_and_invalid_gradients_are_refused() {
+    let mut doc = PdfDoc::new();
+    let page = doc.add_page(200.0, 100.0);
+    let stops = [
+        GradientStop { offset: 0.0, color: [255, 0, 0] },
+        GradientStop { offset: 0.5, color: [0, 255, 0] },
+        GradientStop { offset: 1.0, color: [0, 0, 255] },
+    ];
+    assert!(page.text_rotated_gradient(
+        Point::new(10.0, 30.0),
+        12.0,
+        Font::Helvetica,
+        "x",
+        0.0,
+        Point::new(10.0, 10.0),
+        Point::new(10.0, 30.0),
+        &stops
+    ));
+    // A single usable stop cannot be a gradient; the caller draws solid text instead.
+    assert!(!page.text_rotated_gradient(
+        Point::new(10.0, 60.0),
+        12.0,
+        Font::Helvetica,
+        "y",
+        0.0,
+        Point::new(10.0, 40.0),
+        Point::new(10.0, 60.0),
+        &[GradientStop { offset: 0.0, color: [1, 2, 3] }]
+    ));
+    let pdf = doc.finish().unwrap();
+    assert!(find(&pdf, b"/FunctionType 3").is_some(), "stops beyond two become a stitching function");
+    assert!(find(&pdf, b"/Bounds [0.5]").is_some());
+    // Refused calls leave no second pattern.
+    assert!(find(&pdf, b"/P2 ").is_none());
+}
