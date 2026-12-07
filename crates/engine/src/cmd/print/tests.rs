@@ -715,7 +715,7 @@ fn pdf_print_error_modes_change_only_error_values() {
         (Some(ErrorPrintMode::Dash), 1, 0, 2, 0),
         (Some(ErrorPrintMode::Na), 1, 0, 0, 2),
     ] {
-        s.doc_mut().unwrap().wb.sheet_mut(0).unwrap().print.error_print_mode = mode;
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.error_print_mode = mode;
         let (pdf, pages) = pdf_of(&mut s, json!({}));
         let operators = String::from_utf8_lossy(&pdf);
         let count = |fragment: &str| operators.matches(fragment).count();
