@@ -7,7 +7,7 @@ use egui::{CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
-use gridcraft_engine::model::Sheet;
+use gridcraft_engine::model::{Sheet, Style};
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::grid::{Geo, filter_button_rect, heading_table, table_headings};
 use serde_json::json;
@@ -35,6 +35,12 @@ fn session(active: &str) -> Session {
 
 fn sheet(s: &Session) -> Sheet {
     s.active().unwrap().wb.active().unwrap().clone()
+}
+
+fn style(h: &Harness, at: &str) -> Style {
+    let doc = h.state().session.active().unwrap();
+    let sh = doc.wb.active().unwrap();
+    doc.wb.styles.get(sh.style_id(CellRef::parse(at).unwrap())).clone()
 }
 
 /// The grid scrolled so that `row` is the first one under the frozen rows.
@@ -195,11 +201,6 @@ fn table_header_edge_applies_the_format_painter_to_the_selected_data() {
         s.execute("home.fillColor", json!({"range": "A1", "color": "#FFFF00"})).unwrap();
         s.execute("selection.set", json!({"cell": "A1"})).unwrap();
         let mut h = crate::support::stepped_harness(s);
-        let style = |h: &Harness, at: &str| {
-            let doc = h.state().session.active().unwrap();
-            let sh = doc.wb.active().unwrap();
-            doc.wb.styles.get(sh.style_id(CellRef::parse(at).unwrap())).clone()
-        };
         let source = style(&h, "A1");
         let before = style(&h, "D4");
         let header = style(&h, "C3");
@@ -230,6 +231,57 @@ fn table_header_edge_applies_the_format_painter_to_the_selected_data() {
 
         click(&mut h, geo.cell_rect(&sh, CellRef::parse("D4").unwrap()).center());
         assert_eq!(style(&h, "D4"), if sticky { source } else { before }, "only the sticky painter can paint another click");
+    }
+}
+
+#[test]
+fn format_painter_keeps_a_one_cell_table_edge_selection_inside_the_clicked_column() {
+    for (totals, sticky) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D4", &["Region", "Units"]);
+        if totals {
+            s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+        }
+        s.execute("home.bold", json!({"range": "A1:B2", "on": true})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A1:B2", "color": "#FFFF00"})).unwrap();
+        s.execute("home.fillColor", json!({"range": "B2", "color": "#00FF00"})).unwrap();
+        s.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        if sticky {
+            h.state_mut().session.execute("edit.formatPainter", json!({"sticky": true})).unwrap();
+        } else {
+            h.get_by_label("Format Painter").click();
+        }
+        h.run_steps(2);
+        assert!(h.state().session.format_painter.is_some());
+
+        let sh = sheet(&h.state().session);
+        assert_eq!(sh.tables[0].data_range().unwrap().a1(), "C4:D4");
+        let geo = h.state().grid.geo.clone().unwrap();
+        let rect = geo.cell_rect(&sh, CellRef::parse("C3").unwrap());
+        let source = style(&h, "A1");
+        assert_ne!(style(&h, "B2"), source, "the source pattern has distinct corners");
+        let untouched = ["C3", "D4", "C5", "D5"].map(|at| (at, style(&h, at)));
+        assert_ne!(style(&h, "C4"), source);
+        click(&mut h, pos2(rect.center().x, rect.top() + geo.z));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C4", "totals={totals}");
+        assert_eq!(style(&h, "C4"), source);
+        for (at, original) in untouched {
+            assert_eq!(style(&h, at), original, "{at} is outside the selected data, totals={totals}");
+        }
+        assert_eq!(h.state().session.format_painter.is_some(), sticky);
+
+        if sticky {
+            // An ordinary cell click still uses the 2-by-2 shape held by the same painter.
+            let at = geo.cell_rect(&sh, CellRef::parse("F4").unwrap()).center();
+            click(&mut h, at);
+            assert_eq!(h.state().session.active().unwrap().selection.a1(), "F4:G5");
+            for (from, target) in [("A1", "F4"), ("B1", "G4"), ("A2", "F5"), ("B2", "G5")] {
+                assert_eq!(style(&h, target), style(&h, from), "ordinary painting must copy {from} to {target}");
+            }
+            assert!(h.state().session.format_painter.is_some());
+        }
     }
 }
 

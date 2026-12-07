@@ -613,8 +613,8 @@ fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p
         _ => data,
     };
     if app.session.run("selection.set", json!({"range": range.a1()})).is_ok() {
-        // The edge click is already complete, so there is no selection drag to finish later.
-        format_painter_apply(app);
+        // The edge click selects an exact range, even when a table has only one data row.
+        format_painter_apply(app, true);
     }
     app.grid.last_click = None;
     input.response.request_focus();
@@ -854,10 +854,10 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 {
                     select_to_pointer(app, geo, sh, wb, p);
                 }
-                format_painter_apply(app);
+                format_painter_apply(app, false);
             }
             // Whole rows or columns clicked or dragged over by their headers.
-            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app),
+            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app, false),
             // The release may be the first frame to report the pointer's last position.
             drag @ (Drag::PointRows(_) | Drag::PointCols(_)) => {
                 if resp.drag_stopped()
@@ -947,14 +947,14 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
 
 /// An armed Format Painter pastes onto the cells just clicked or dragged over (not while
 /// pointing a formula reference, which also drags a Select).
-fn format_painter_apply(app: &mut SheetApp) {
+fn format_painter_apply(app: &mut SheetApp, exact: bool) {
     if app.session.format_painter.is_some()
         && !app.editor.as_ref().is_some_and(|ed| ed.can_point())
         && !app.dialog.as_ref().is_some_and(|d| d.picks_references())
     {
         let dest = app.session.active().map(|d| d.selection.current().a1());
         if let Some(dest) = dest
-            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest}))
+            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest, "exact": exact}))
         {
             app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
         }
