@@ -123,12 +123,13 @@ fn pasted_currency_text_keeps_the_number_from_the_clipboard_html() {
 
 #[test]
 fn pasted_html_uses_the_real_tables_numeric_metadata_after_rcdata() {
-    let mut s = s();
-    let html = r#"<textarea><table><tr><td>example</td></tr></table></textarea>
-        <table><tr><td x:num="10000">Rp10,000.00</td><td>Label</td></tr></table>"#;
-    s.execute("edit.paste", json!({"at": "A1", "text": "Rp10,000.00\tLabel", "html": html})).unwrap();
-    assert_eq!(v(&s, "A1"), Value::number(10000.0));
-    assert_eq!(v(&s, "B1"), Value::text("Label"));
+    for prefix in ["<textarea><table><tr><td>example</td></tr></table></textarea>", "<svg><title /></svg>", "<textarea\u{a0}>"] {
+        let mut s = s();
+        let html = format!(r#"{prefix}<table><tr><td x:num="10000">Rp10,000.00</td><td>Label</td></tr></table>"#);
+        s.execute("edit.paste", json!({"at": "A1", "text": "Rp10,000.00\tLabel", "html": html})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::number(10000.0), "{prefix:?}");
+        assert_eq!(v(&s, "B1"), Value::text("Label"), "{prefix:?}");
+    }
 }
 
 #[test]

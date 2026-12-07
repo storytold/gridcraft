@@ -424,6 +424,11 @@ fn html_import_ignores_literal_example_tables_in_title_and_textarea() {
         format!("<body><textarea data-label='>'></textareax>{example}</TEXTAREA>"),
         format!("<head><title>{escaped}</title></head><body>"),
         format!("<body><textarea>{escaped}</textarea>"),
+        format!("<head><title />{example}</title></head><body>"),
+        format!("<body><textarea />{example}</textarea>"),
+        format!("<svg><foreignObject><textarea />{example}</textarea></foreignObject><title /></svg>"),
+        format!("<svg><title><textarea />{example}</textarea></title></svg>"),
+        format!("<svg data-name='icon'/><textarea />{example}</textarea>"),
         format!("<body><!--{example}-->"),
         "<body>".into(),
     ] {
@@ -439,6 +444,23 @@ fn html_import_ignores_literal_example_tables_in_title_and_textarea() {
     }
     let unclosed = format!("<title>{example}");
     assert!(crate::clip_html::table_cells(&unclosed, 4, 4).is_empty());
+}
+
+#[test]
+fn html_import_keeps_tables_after_svg_titles_and_non_html_rcdata_names() {
+    let table = "<table><tr><td>REAL</td></tr></table>";
+    for prefix in [
+        "<svg><title /></svg>",
+        "<SVG><g><svg><title /></svg></g><TITLE /></SVG>",
+        "<svg data-name=icon/><title /></svg>",
+        "<svg><title>Artwork</title></svg>",
+        "<title\u{a0}>",
+        "<textarea\u{a0}>",
+    ] {
+        let html = format!("{prefix}{table}");
+        let (workbook, _) = open_bytes("report.html", html.as_bytes()).unwrap();
+        assert_eq!(workbook.sheets[0].value(CellRef::new(0, 0)), gridcraft_core::Value::text("REAL"), "{prefix:?}");
+    }
 }
 
 #[test]

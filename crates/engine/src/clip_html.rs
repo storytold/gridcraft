@@ -38,6 +38,7 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
     }
     let mut cell: Option<OpenCell> = None;
     let mut in_table = false;
+    let mut svg_scopes = Vec::new();
     let mut rest = html;
     while !rest.is_empty() && !grid.full {
         let Some(lt) = rest.find('<') else {
@@ -61,11 +62,11 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
         let body = tag.trim_start_matches('/');
         let name_end = body.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(body.len());
         let name = body.get(..name_end).unwrap_or_default().to_ascii_lowercase();
-        if let Some(after) = consume_rcdata(rest, &name, closing, cell.as_mut()) {
+        let attrs = body.get(name_end..).unwrap_or_default();
+        if let Some(after) = consume_rcdata(rest, &name, attrs, closing, &mut svg_scopes, cell.as_mut()) {
             rest = after;
             continue;
         }
-        let attrs = body.get(name_end..).unwrap_or_default();
         match (name.as_str(), closing) {
             ("style" | "script", false) => {
                 // Raw text: skip to the closing tag.
@@ -207,10 +208,81 @@ impl Grid {
     }
 }
 
-/// Consumes title/textarea text under the WHATWG HTML RCDATA end tag name rules.
+// The SVG root and its integration points are the only foreign scopes this scanner tracks.
+// The children of foreignObject, desc and title are parsed as HTML again.
+#[derive(PartialEq, Eq)]
+enum SvgScope {
+    Svg,
+    ForeignObject,
+    Desc,
+    Title,
+}
+
+fn update_svg_scope(scopes: &mut Vec<SvgScope>, name: &str, attrs: &str, closing: bool, in_svg: bool) {
+    let scope = match name {
+        "svg" => SvgScope::Svg,
+        "foreignobject" => SvgScope::ForeignObject,
+        "desc" => SvgScope::Desc,
+        "title" => SvgScope::Title,
+        "table" if in_svg && !closing => {
+            // A table start tag leaves foreign content before being handled as HTML.
+            while scopes.last() == Some(&SvgScope::Svg) {
+                scopes.pop();
+            }
+            return;
+        }
+        _ => return,
+    };
+    if closing {
+        if scopes.last() == Some(&scope) {
+            scopes.pop();
+        }
+    } else if (in_svg || scope == SvgScope::Svg) && !has_self_closing_flag(attrs) {
+        scopes.push(scope);
+    }
+}
+
+/// Foreign elements honor a trailing slash. In an unquoted attribute value it is literal.
+fn has_self_closing_flag(attrs: &str) -> bool {
+    let Some(mut prefix) = attrs.strip_suffix('/') else { return false };
+    let space = |c: char| c.is_ascii_whitespace();
+    loop {
+        prefix = prefix.trim_start_matches(|c: char| space(c) || c == '/');
+        if prefix.is_empty() {
+            return true;
+        }
+        let name_end = prefix.find(|c: char| space(c) || matches!(c, '=' | '/')).unwrap_or(prefix.len());
+        prefix = prefix[name_end..].trim_start_matches(space);
+        if let Some(value) = prefix.strip_prefix('=') {
+            let value = value.trim_start_matches(space);
+            if let Some(quote @ ('\'' | '"')) = value.chars().next() {
+                let Some(end) = value[1..].find(quote) else { return false };
+                prefix = &value[end + 2..];
+            } else {
+                let Some(end) = value.find(space) else { return false };
+                prefix = &value[end..];
+            }
+        }
+    }
+}
+
+/// Tracks SVG boundaries and consumes HTML title/textarea under the WHATWG RCDATA rules.
 /// Tag-shaped text only ends the element when its name matches and is properly delimited.
-fn consume_rcdata<'a>(text: &'a str, name: &str, closing: bool, cell: Option<&mut OpenCell>) -> Option<&'a str> {
-    if closing || !matches!(name, "title" | "textarea") {
+fn consume_rcdata<'a>(
+    text: &'a str,
+    name: &str,
+    attrs: &str,
+    closing: bool,
+    svg_scopes: &mut Vec<SvgScope>,
+    cell: Option<&mut OpenCell>,
+) -> Option<&'a str> {
+    // The grid scanner accepts Unicode whitespace for tag names, but HTML RCDATA does not.
+    if attrs.chars().next().is_some_and(|c| !c.is_ascii_whitespace() && c != '/') {
+        return None;
+    }
+    let in_svg = svg_scopes.last() == Some(&SvgScope::Svg);
+    update_svg_scope(svg_scopes, name, attrs, closing, in_svg);
+    if closing || in_svg || !matches!(name, "title" | "textarea") {
         return None;
     }
     let close = format!("</{name}");
@@ -404,10 +476,23 @@ mod tests {
 
     #[test]
     fn rcdata_inside_a_cell_keeps_literal_markup_and_decodes_entities_once() {
-        let html = "<table><tr><td>before<textarea><td>literal</td> &amp;lt;</textarea> after</td><td>right</td></tr></table>";
-        let rows = table_cells(html, 1, 2);
-        assert_eq!(rows[0][0].text, "before<td>literal</td> &lt; after");
-        assert_eq!(rows[0][1].text, "right");
+        for (open, close) in [("<textarea>", "</textarea>"), ("<textarea />", "</textarea>"), ("<title />", "</title>")] {
+            let html = format!("<table><tr><td>before{open}<td>literal</td> &amp;lt;{close} after</td><td>right</td></tr></table>");
+            let rows = table_cells(&html, 1, 2);
+            assert_eq!(rows[0][0].text, "before<td>literal</td> &lt; after", "{open}");
+            assert_eq!(rows[0][1].text, "right", "{open}");
+        }
+    }
+
+    #[test]
+    fn table_leaves_svg_and_keeps_rcdata_in_the_merged_cell() {
+        let html = r#"<svg><table><tr><td colspan="2"><textarea><table>literal</table></textarea></td><td x:num="7">7</td></tr></table>"#;
+        let rows = table_cells(html, 1, 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), 3);
+        assert_eq!(rows[0][0].text, "<table>literal</table>");
+        assert_eq!(rows[0][1], HtmlCell::default());
+        assert_eq!(rows[0][2].num, Some(7.0));
     }
 
     #[test]
