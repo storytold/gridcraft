@@ -237,9 +237,19 @@ impl SheetApp {
             "data.fromClipboard" => self.import_clipboard_text(p),
             "data.fromPicture" if p.get("source").is_some() => {
                 let clipboard = p.get("source").and_then(Json::as_str) == Some("clipboard");
-                match self.pick_picture(clipboard) {
-                    Ok(()) => Ok(Json::Null),
-                    Err(error) => Err(format!("From Picture: {error}")),
+                if let Some(error) = self.refuse_macro_replacement() {
+                    return Some(Err(error));
+                }
+                // Acquisition and preview creation go through the same dialog lifecycle as a
+                // ribbon command: reference picks end before the destination is captured.
+                let mut error = None;
+                self.replace_dialog(|app| {
+                    error = app.pick_picture(clipboard).err();
+                    app.dialog.take()
+                });
+                match error {
+                    Some(error) => Err(format!("From Picture: {error}")),
+                    None => Ok(Json::Null),
                 }
             }
             "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
@@ -528,13 +538,7 @@ impl SheetApp {
 
     /// Shows the dialog `make` builds in place of the one that is open.
     pub(super) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
-        // The macro step editor stays until it closes itself (its draft, overlays and debug
-        // run go with it), so another dialog can't replace it.
-        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
-            self.message = Some((
-                "Macro".into(),
-                "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".into(),
-            ));
+        if self.refuse_macro_replacement().is_some() {
             return;
         }
         // A dialog replaced while one of its reference boxes picks (a ribbon command opening
@@ -545,6 +549,19 @@ impl SheetApp {
             let _ = old.end_pick(self);
         }
         self.dialog = make(self);
+    }
+
+    /// The macro step editor keeps its window and unsaved draft until it closes itself; another
+    /// dialog may not replace it. Returns the error so command callers see the refusal too.
+    fn refuse_macro_replacement(&mut self) -> Option<String> {
+        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
+            let error =
+                "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".to_string();
+            self.message = Some(("Macro".into(), error.clone()));
+            Some(error)
+        } else {
+            None
+        }
     }
 
     /// Opens the File tab's Backstage view on `page`, committing a cell still being edited first

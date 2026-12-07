@@ -145,10 +145,12 @@ fn parse_table(answer: &str) -> std::result::Result<Table, String> {
     if cells > MAX_PREVIEW_CELLS {
         return Err(format!("the table has {cells} cells; at most {MAX_PREVIEW_CELLS} can be previewed"));
     }
-    let header = header.unwrap_or_else(|| looks_like_header(&rows));
     for row in rows.iter_mut() {
         row.resize(width, String::new());
     }
+    // Infer from the same rectangular cells the preview and insertion see: a missing trailing
+    // cell and an explicit empty one must give the same header.
+    let header = header.unwrap_or_else(|| looks_like_header(&rows));
     Ok(Table { rows, header, width })
 }
 
@@ -443,5 +445,17 @@ mod tests {
         let at = CellRef::parse("A1").expect("cell");
         assert_eq!(sh.value(at).display(), "Item");
         assert!(!d.wb.styles.get(sh.style_id(at)).font.bold, "format_cells is not allowed");
+    }
+
+    #[test]
+    fn header_guess_is_the_same_for_ragged_and_explicit_empty_cells() {
+        let preview = |answer: &str| {
+            let mut s = session(Ok(answer.into()));
+            s.execute("data.fromPicture", picture()).expect("preview")
+        };
+        let ragged = preview(r#"{"rows":[["Item"],["Pens","4"]]}"#);
+        let explicit = preview(r#"{"rows":[["Item",""],["Pens","4"]]}"#);
+        assert_eq!(ragged["rows"], explicit["rows"]);
+        assert_eq!(ragged["header"], explicit["header"], "padding must not change the header decision");
     }
 }
