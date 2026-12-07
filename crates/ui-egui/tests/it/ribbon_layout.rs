@@ -1,9 +1,10 @@
 //! Ribbon layout: the big split button, the scroll arrows of an overflowing tab, and every tab
 //! fitting the card's height.
 
-use egui::vec2;
+use egui::{accesskit::Role, vec2};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
+use gridcraft_ui_egui::i18n::Language;
 use gridcraft_ui_egui::icons::Icon;
 use gridcraft_ui_egui::ribbon::{RibbonOverflow, TABS};
 use gridcraft_ui_egui::{SheetApp, widgets};
@@ -92,6 +93,27 @@ fn the_scroll_arrows_stay_inside_a_narrow_window() {
         h.get_by_label("Scroll ribbon right").click();
         h.run_steps(3);
         assert!(RibbonOverflow::get(&h.ctx).offset > 0.0, "{width}: the right arrow scrolls");
+    }
+}
+
+#[test]
+fn ribbon_size_menu_sets_model_paper_names() {
+    let mut h = app_at(1440.0, "Page Layout");
+    h.state_mut().run("app.language.set", serde_json::json!({"language": Language::Fr.code()})).unwrap();
+    h.run_steps(3);
+    let size = Language::Fr.tr("Size");
+    assert_eq!(size, "Taille");
+    for paper in ["Ledger", "Statement", "Envelope #10", "Envelope DL", "B6 (ISO)", "Letter"] {
+        let button = h.get_by_role_and_label(Role::Button, size);
+        button.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, Language::Fr.tr(paper)).scroll_to_me();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, Language::Fr.tr(paper)).click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.active().unwrap().wb.sheets[0].print.paper, paper);
     }
 }
 

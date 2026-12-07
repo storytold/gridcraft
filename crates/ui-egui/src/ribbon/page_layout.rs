@@ -48,37 +48,16 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     });
     let s = big_button(ui, Icon::Paper, "Size", "Paper Size", true);
     control_keytip(app, ui, &s, "pageLayout.size");
-    egui::Popup::menu(&s).show(|ui| {
-        // B4/B5/B6 are the JIS sizes Japanese Excel uses; the ISO ones stay selectable by name.
-        for p in [
-            "Letter",
-            "Legal",
-            "Tabloid",
-            "Executive",
-            "A0",
-            "A1",
-            "A2",
-            "A3",
-            "A4",
-            "A5",
-            "A6",
-            "B4",
-            "B5",
-            "B6",
-            "Japanese Postcard",
-            "Japanese Double Postcard",
-            "Japanese Envelope #3",
-            "Japanese Envelope #4",
-            "Japanese Envelope Kaku #2",
-            "Japanese Envelope Kaku #3",
-            "B4 (ISO)",
-            "B5 (ISO)",
-            "B6 (ISO)",
-        ] {
-            if ui.button(p).clicked() {
-                act(app, "pageLayout.size", json!({"paper": p}));
+    egui::Popup::menu(&s).max_height_from_constrain(true).show(|ui| {
+        let lang = app.ui.language;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (paper, _, _) in gridcraft_engine::model::paper::PAPERS {
+                if ui.button(lang.tr(paper)).clicked() {
+                    ui.close();
+                    act(app, "pageLayout.size", json!({"paper": paper}));
+                }
             }
-        }
+        });
     });
     let pa = big_button(ui, Icon::PrintArea, "Print\nArea", "Print Area", true);
     anchor_keytip(app, ui, &pa, &["pageLayout.printArea"]);

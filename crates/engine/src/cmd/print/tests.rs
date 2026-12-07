@@ -1628,9 +1628,7 @@ fn a_sheet_qualifier_on_a_later_area_does_not_swallow_the_earlier_ones() {
     assert_eq!(preview_ranges(&mut s, json!({"range": "A1:B2,'a,b'!D4:E5"})), ["A1:B2", "D4:E5"]);
 }
 
-/// XLSX id 34 is ISO B5 (176 × 250 mm), not the Letter fallback of the old name.
-#[test]
-fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
+fn xlsx_with_paper_id(id: u16) -> Vec<u8> {
     use std::io::{Cursor, Read, Write};
     let mut wb = gridcraft_model::Workbook::new();
     wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), gridcraft_core::Value::Text("x".into()));
@@ -1647,21 +1645,52 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
             let xml = String::from_utf8(data).unwrap();
             assert!(xml.contains(r#"paperSize="5""#));
             // Set the input id independently of the shared paper-name mapping under test.
-            data = xml.replace(r#"paperSize="5""#, r#"paperSize="34""#).into_bytes();
+            data = xml.replace(r#"paperSize="5""#, &format!(r#"paperSize="{id}""#)).into_bytes();
         }
         output.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
         output.write_all(&data).unwrap();
     }
-    let bytes = output.finish().unwrap().into_inner();
+    output.finish().unwrap().into_inner()
+}
+
+fn check_imported_paper(id: u16, paper: &str, width: f64, height: f64) {
+    let bytes = xlsx_with_paper_id(id);
     let mut s = Session::new();
-    s.execute("file.open", json!({"name": "iso-b5.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    s.execute("file.open", json!({"name": "paper.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(s.execute("pageLayout.pageSetup", json!({})).unwrap()["paper"], paper);
     let preview = s.execute("file.printPreview", json!({})).unwrap();
     let page = &preview["pageList"][0];
-    assert!((page["width"].as_f64().unwrap() - 498.90).abs() < 0.01, "{page}");
-    assert!((page["height"].as_f64().unwrap() - 708.66).abs() < 0.01, "{page}");
+    assert!((page["width"].as_f64().unwrap() - width).abs() < 0.01, "{page}");
+    assert!((page["height"].as_f64().unwrap() - height).abs() < 0.01, "{page}");
     let (pdf, pages) = pdf_of(&mut s, json!({}));
     assert_eq!(pages, 1);
-    assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
+    assert!(contains(&pdf, &format!("/MediaBox [0 0 {width} {height}]")), "paper id {id}");
+}
+
+/// XLSX id 34 is ISO B5 (176 x 250 mm), not the Letter fallback of the old name.
+#[test]
+fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
+    check_imported_paper(34, "B5 (ISO)", 498.90, 708.66);
+}
+
+#[test]
+fn imported_statement_and_envelopes_print_at_their_xlsx_paper_sizes() {
+    check_imported_paper(6, "Statement", 396.0, 612.0);
+    check_imported_paper(20, "Envelope #10", 297.0, 684.0);
+    check_imported_paper(27, "Envelope DL", 311.81, 623.62);
+    check_imported_paper(999, "Letter", 612.0, 792.0);
+}
+
+#[test]
+fn paper_command_help_lists_the_model_catalog() {
+    let commands = s().commands();
+    let papers = gridcraft_model::paper::PAPERS.map(|(name, _, _)| name);
+    for (id, prefix) in [("pageLayout.size", "paper: "), ("pageLayout.pageSetup", "paper?: ")] {
+        let params = commands.iter().find(|command| command.id == id).unwrap().params;
+        let (_, options) = params.split_once(prefix).unwrap();
+        let (choices, _) = options.split_once(" (B4/B5/B6 are the JIS sizes)").unwrap();
+        assert!(choices.split('|').eq(papers), "{id}: {params}");
+    }
 }
 
 #[test]

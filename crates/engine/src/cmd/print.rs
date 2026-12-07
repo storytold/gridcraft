@@ -62,6 +62,21 @@ use objects::{PicCache, draw_objects};
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
 
+pub(super) struct PaperCommandParams {
+    pub(super) size: String,
+    setup: String,
+}
+
+pub(super) static PAPER_COMMAND_PARAMS: std::sync::LazyLock<PaperCommandParams> = std::sync::LazyLock::new(|| {
+    let papers = gridcraft_model::paper::PAPERS.map(|(name, _, _)| name).join("|");
+    PaperCommandParams {
+        size: format!("{{paper: {papers} (B4/B5/B6 are the JIS sizes)}}"),
+        setup: format!(
+            "{{sheet?, orientation?: portrait|landscape, paper?: {papers} (B4/B5/B6 are the JIS sizes), margins?: {{left,right,top,bottom,header,footer}} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)}} → the sheet's print settings"
+        ),
+    }
+});
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -91,15 +106,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             print_preview
         ),
-        cmd!(
-            "pageLayout.pageSetup",
-            "Page Setup…",
-            ["Page Layout", "Page Setup"],
-            None,
-            "{sheet?, orientation?: portrait|landscape, paper?: Letter|Legal|A0|A1|A2|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3|Statement|Envelope #10|Envelope DL (B4/B5/B6 are the JIS sizes), margins?: {left,right,top,bottom,header,footer} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)} → the sheet's print settings",
-            has_doc,
-            page_setup
-        ),
+        cmd!("pageLayout.pageSetup", "Page Setup…", ["Page Layout", "Page Setup"], None, PAPER_COMMAND_PARAMS.setup.as_str(), has_doc, page_setup),
     ]
 }
 
