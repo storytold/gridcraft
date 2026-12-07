@@ -296,7 +296,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         gridlines: !matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Funnel),
         minor_gridlines: false,
         minor_category_gridlines: false,
-        style: 1,
+        style: Chart::DEFAULT_STYLE,
         hole_size: 75,
         first_slice_angle: 0,
         x_title: None,
