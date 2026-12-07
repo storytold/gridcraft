@@ -634,7 +634,17 @@ fn draw_bar_series(
             if let Some(fx) = fx {
                 ctx.out.extend(effects::backdrop(&shape, fill, fx));
             }
-            ctx.fill_rect(rect, picture, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
+            let filtered = fx
+                .filter(|_| picture.is_none() && bar_pattern.is_none() && gradient.is_none())
+                .and_then(|fx| effects::filtered_fill(&shape, fill, fx));
+            if let Some(prim) = filtered {
+                ctx.out.push(prim);
+                if let Some((color, width)) = edge(stroke, rect.w, rect.h) {
+                    ctx.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+                }
+            } else {
+                ctx.fill_rect(rect, picture, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
+            }
             if let Some(fx) = fx {
                 ctx.out.extend(effects::overlay(&shape, fill, fx));
             }

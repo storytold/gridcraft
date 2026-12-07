@@ -158,6 +158,10 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), &mut pictures);
             }
             Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
+                // The outer shadow and glow are pre-expanded into text copies by the chart
+                // renderer. Inner shadow, soft edge, reflection and blur need a glyph mask; the
+                // standard PDF fonts expose no outline to build one from, so they are omitted
+                // here (documented in docs/chart-parity.md), not approximated with a box.
                 let font = Font::styled(Font::family_for(format.name.as_deref().unwrap_or("Helvetica")), *bold, format.italic.unwrap_or(false));
                 let size = size * k;
                 let w = gridcraft_pdf::text_width(font, size, text);

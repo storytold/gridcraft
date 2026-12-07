@@ -422,8 +422,16 @@ fn wedge(
     }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
+    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, fill, fx));
     if a1 <= TAU {
-        ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke });
+        if let Some(prim) = filtered {
+            ctx.out.push(prim);
+            if let Some((color, width)) = stroke {
+                ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
+            }
+        } else {
+            ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke });
+        }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, fill, fx));
         }
@@ -431,8 +439,12 @@ fn wedge(
     }
     // The halves are filled without a stroke: each would outline its own radial edge at 12
     // o'clock, painting the white separator straight through the slice.
-    ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: TAU, fill, stroke: None });
-    ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: 0.0, a1: a1 - TAU, fill, stroke: None });
+    if let Some(prim) = filtered {
+        ctx.out.push(prim);
+    } else {
+        ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1: TAU, fill, stroke: None });
+        ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: 0.0, a1: a1 - TAU, fill, stroke: None });
+    }
     if let Some(fx) = fx {
         ctx.out.extend(effects::overlay(&shape, fill, fx));
     }

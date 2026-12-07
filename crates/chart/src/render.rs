@@ -22,6 +22,7 @@ mod legend;
 mod lines;
 mod pattern;
 mod points;
+mod rasterfx;
 mod table;
 mod trend;
 
@@ -387,7 +388,17 @@ impl Ctx<'_> {
                 .unwrap_or([0, 0, 0, 0]);
             self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
             let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
-            self.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), fill, stroke);
+            let filtered = (surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none())
+                .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or(backdrop), &surface.effects))
+                .flatten();
+            if let Some(prim) = filtered {
+                self.out.push(prim);
+                if let Some((color, width)) = stroke {
+                    self.out.push(Prim::Rect { x: x0, y: y0, w, h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+                }
+            } else {
+                self.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), fill, stroke);
+            }
             self.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
         }
         self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref());
@@ -603,15 +614,27 @@ pub fn render_drawing_with_labels(
         .or_else(|| area_style.pattern.as_ref().and_then(pattern::mid_color))
         .or_else(|| area_style.gradient.as_ref().map(fill::mid_color))
         .unwrap_or(WHITE);
-    ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: 0.0, y: 0.0, w, h }, chart_fill, &area_style.effects));
-    ctx.fill_rect(
-        Bx { x: 0.0, y: 0.0, w, h },
-        area_style.picture.as_ref(),
-        area_style.pattern.as_ref(),
-        area_style.gradient.as_ref(),
-        Some(area_style.fill.unwrap_or(WHITE)),
-        (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border)),
-    );
+    let area_shape = effects::Shape::Rect { x: 0.0, y: 0.0, w, h };
+    ctx.out.extend(effects::backdrop(&area_shape, chart_fill, &area_style.effects));
+    let area_stroke = (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border));
+    let filtered = (area_style.picture.is_none() && area_style.pattern.is_none() && area_style.gradient.is_none())
+        .then(|| effects::filtered_fill(&area_shape, chart_fill, &area_style.effects))
+        .flatten();
+    if let Some(prim) = filtered {
+        ctx.out.push(prim);
+        if let Some((color, width)) = area_stroke {
+            ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+        }
+    } else {
+        ctx.fill_rect(
+            Bx { x: 0.0, y: 0.0, w, h },
+            area_style.picture.as_ref(),
+            area_style.pattern.as_ref(),
+            area_style.gradient.as_ref(),
+            Some(area_style.fill.unwrap_or(WHITE)),
+            area_stroke,
+        );
+    }
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {

@@ -24,6 +24,7 @@ mod cell_pictures;
 pub mod channel;
 #[cfg(test)]
 mod chart_font_tests;
+mod chart_text_fx;
 mod chart_tools;
 mod chartcache;
 pub mod chartview;

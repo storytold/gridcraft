@@ -164,14 +164,18 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
         .unwrap_or(WHITE);
     let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
     ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects));
-    ctx.fill_rect(
-        plot,
-        style.picture.as_ref(),
-        style.pattern.as_ref(),
-        style.gradient.as_ref(),
-        style.fill,
-        (width > 0.0).then_some((style.border.unwrap_or(GRID), width)),
-    );
+    let stroke = (width > 0.0).then_some((style.border.unwrap_or(GRID), width));
+    let filtered = (style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none())
+        .then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(WHITE), &style.effects))
+        .flatten();
+    if let Some(prim) = filtered {
+        ctx.out.push(prim);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+        }
+    } else {
+        ctx.fill_rect(plot, style.picture.as_ref(), style.pattern.as_ref(), style.gradient.as_ref(), style.fill, stroke);
+    }
     ctx.out.extend(effects::overlay(&shape, fill_color, &style.effects));
 }
 

@@ -156,7 +156,17 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     let backdrop = fill_color.unwrap_or(TEXT);
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
-    ctx.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
+    let filtered = (surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none())
+        .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or(backdrop), &surface.effects))
+        .flatten();
+    if let Some(prim) = filtered {
+        ctx.out.push(prim);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+        }
+    } else {
+        ctx.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
+    }
     ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
 }
 

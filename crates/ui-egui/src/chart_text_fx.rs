@@ -1,0 +1,451 @@
+//! Glyph-mask text effects for chart text: inner shadow, soft edge, reflection and blur.
+//!
+//! Other painters get effects as extra primitives, but those are copies of the whole glyph run:
+//! they can fake an outer shadow or a glow and nothing that needs the glyph coverage itself. This
+//! module builds that coverage for the text egui just laid out:
+//!
+//! 1. each glyph quad in the galley mesh is sampled from egui's font atlas into an 8-bit coverage
+//!    mask (so the mask is the real shaped glyphs, not a box),
+//! 2. the mask is blurred with a separable Gaussian (`radius / 2 = σ`), feathered, mirrored, or
+//!    cut against a shifted copy for an inner shadow,
+//! 3. the tinted RGBA result is uploaded as a texture and drawn under the same transform as the
+//!    text.
+//!
+//! The effect layers are cached by pixel content, so a steady chart reuses its textures. Outer
+//! shadow and glow stay in the chart renderer's pre-expanded copies; this module returns `false`
+//! (and draws nothing) when none of its four effects is set, leaving effect-free text untouched.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use egui::epaint::Vertex;
+use egui::{Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
+use gridcraft_engine::model::{ChartEffects, ChartReflection, ChartShadow, ChartTextFormat};
+
+/// Most pixels one text mask may allocate.
+const MAX_PIXELS: usize = 4 * 1024 * 1024;
+/// Textures kept for reuse before the oldest is evicted.
+const CACHE_SIZE: usize = 32;
+
+/// A coverage mask in mask pixels.
+struct Mask {
+    w: usize,
+    h: usize,
+    alpha: Vec<f32>,
+}
+
+impl Mask {
+    fn at(&self, x: i64, y: i64) -> f32 {
+        let xi = x.clamp(0, self.w as i64 - 1) as usize;
+        let yi = y.clamp(0, self.h as i64 - 1) as usize;
+        self.alpha[yi * self.w + xi]
+    }
+
+    fn blurred(&self, sigma: f32) -> Mask {
+        if sigma <= 0.05 {
+            return Mask { w: self.w, h: self.h, alpha: self.alpha.clone() };
+        }
+        let reach = (sigma * 3.0).ceil().clamp(1.0, 256.0) as usize;
+        let mut kernel: Vec<f32> =
+            (0..=reach * 2).map(|i| (-((i as f32 - reach as f32).powi(2)) / (2.0 * sigma * sigma)).exp()).collect();
+        let sum: f32 = kernel.iter().sum();
+        if sum > 0.0 {
+            for k in &mut kernel {
+                *k /= sum;
+            }
+        }
+        let (w, h) = (self.w, self.h);
+        let mut tmp = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut s = 0.0;
+                for (k, weight) in kernel.iter().enumerate() {
+                    s += weight * self.at(x as i64 + k as i64 - reach as i64, y as i64);
+                }
+                tmp[y * w + x] = s;
+            }
+        }
+        let mut out = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut s = 0.0;
+                for (k, weight) in kernel.iter().enumerate() {
+                    s += weight * tmp[(y as i64 + k as i64 - reach as i64).clamp(0, h as i64 - 1) as usize * w + x];
+                }
+                out[y * w + x] = s;
+            }
+        }
+        Mask { w, h, alpha: out }
+    }
+
+    fn shifted(&self, dx: i64, dy: i64) -> Mask {
+        let mut alpha = vec![0.0f32; self.w * self.h];
+        for y in 0..self.h as i64 {
+            for x in 0..self.w as i64 {
+                let sx = x - dx;
+                let sy = y - dy;
+                if (0..self.w as i64).contains(&sx) && (0..self.h as i64).contains(&sy) {
+                    alpha[y as usize * self.w + x as usize] = self.alpha[sy as usize * self.w + sx as usize];
+                }
+            }
+        }
+        Mask { w: self.w, h: self.h, alpha }
+    }
+
+    fn multiply(&self, other: &Mask) -> Mask {
+        Mask { w: self.w, h: self.h, alpha: (0..self.w * self.h).map(|i| self.alpha[i] * other.alpha[i]).collect() }
+    }
+
+    fn inner_shadow(&self, dx: i64, dy: i64, sigma: f32) -> Mask {
+        let shifted = self.shifted(dx, dy).blurred(sigma);
+        Mask { w: self.w, h: self.h, alpha: (0..self.w * self.h).map(|i| (self.alpha[i] * (1.0 - shifted.alpha[i])).clamp(0.0, 1.0)).collect() }
+    }
+
+    /// Mirror below the text, scaled to `size` and fading from `start` to `end`.
+    fn reflected(&self, size: f32, start: f32, end: f32) -> Mask {
+        let size = size.clamp(0.0, 1.0);
+        let h = (self.h as f32 * size).round() as usize;
+        if h == 0 {
+            return Mask { w: self.w, h: 0, alpha: Vec::new() };
+        }
+        let mut alpha = vec![0.0f32; self.w * h];
+        for row in 0..h {
+            let t = (row as f32 + 0.5) / h as f32;
+            let fade = start + (end - start) * t;
+            let last = (h - 1) as f32;
+            let src = if last <= 0.0 { self.h as f32 - 1.0 } else { (self.h as f32 - 1.0) * (1.0 - row as f32 / last) };
+            let sy = src.round().clamp(0.0, self.h as f32 - 1.0) as usize;
+            for col in 0..self.w {
+                alpha[row * self.w + col] = self.alpha[sy * self.w + col] * fade;
+            }
+        }
+        Mask { w: self.w, h, alpha }
+    }
+
+    /// The tinted RGBA image, with an extra per-pixel alpha from `shadow`.
+    fn rgba(&self, color: Color32, shadow: Option<&Mask>) -> ColorImage {
+        let mut pixels = Vec::with_capacity(self.w * self.h);
+        for (i, cov) in self.alpha.iter().enumerate() {
+            let s = shadow.map_or(0.0, |s| s.alpha[i].min(1.0));
+            // Inner shadow over the text: shadow colour where the mask is cut, text elsewhere.
+            let (r, g, b, a) = if s > 0.0 {
+                let text = (cov * (1.0 - s) * (color.a() as f32 / 255.0)).clamp(0.0, 1.0);
+                let shadow_a = s * (color.a() as f32 / 255.0);
+                let alpha = (text + shadow_a * (1.0 - text)).clamp(0.0, 1.0);
+                (color.r(), color.g(), color.b(), (alpha * 255.0).round() as u8)
+            } else {
+                (color.r(), color.g(), color.b(), (cov.clamp(0.0, 1.0) * color.a() as f32).round() as u8)
+            };
+            pixels.push(Color32::from_rgba_unmultiplied(r, g, b, a));
+        }
+        ColorImage { size: [self.w, self.h], source_size: egui::vec2(self.w as f32, self.h as f32), pixels }
+    }
+}
+
+/// The effect layer's chart-space rectangle and RGBA image.
+struct Layer {
+    rect: Rect,
+    image: ColorImage,
+}
+
+/// A bounded texture cache keyed by pixel content, kept in egui's temporary data.
+#[derive(Default, Clone)]
+struct Cache {
+    entries: HashMap<u64, TextureHandle>,
+    order: VecDeque<u64>,
+}
+
+/// Paints the mask-based effects for one text primitive. Returns `true` when it painted the text
+/// itself (through the mask), so the caller must skip its normal galley; `false` leaves the text
+/// to the caller.
+pub(crate) fn paint(
+    p: &Painter,
+    galley: &Arc<egui::Galley>,
+    top_left: Pos2,
+    pivot: Pos2,
+    rotation: f32,
+    color: Color32,
+    format: &ChartTextFormat,
+    z: f32,
+) -> bool {
+    let effects = &format.effects;
+    if effects.inner_shadow.is_none() && effects.soft_edge.is_none() && effects.reflection.is_none() && effects.blur.is_none() {
+        return false;
+    }
+    let scale = z.clamp(1.0, 3.0);
+    let Some((glyph, glyph_origin)) = glyph_mask(p, galley, top_left, scale) else { return false };
+    let pad = effect_padding(effects);
+    let border = (pad * scale).ceil() as usize;
+    let mask = expand(&glyph, border);
+    if mask.w * mask.h > MAX_PIXELS {
+        return false;
+    }
+    let layer_origin = glyph_origin - vec2(border as f32 / scale, border as f32 / scale);
+    let text_rect = Rect::from_min_size(glyph_origin, vec2(glyph.w as f32 / scale, glyph.h as f32 / scale));
+
+    let base = if let Some(blur) = &effects.blur {
+        mask.blurred(blur.radius * 0.5 * scale)
+    } else if let Some(soft) = &effects.soft_edge {
+        let sigma = soft.radius * 0.5 * scale;
+        mask.multiply(&mask.blurred(sigma))
+    } else {
+        Mask { w: mask.w, h: mask.h, alpha: mask.alpha.clone() }
+    };
+
+    let shadow = effects.inner_shadow.as_ref().and_then(|s| {
+        let (dx, dy) = shadow_xy(s, rotation);
+        let sigma = s.blur.unwrap_or(0.0).max(0.0) * 0.5 * scale;
+        (dx != 0.0 || dy != 0.0 || sigma > 0.0).then(|| base.inner_shadow((dx * scale).round() as i64, (dy * scale).round() as i64, sigma))
+    });
+
+    let layer = Layer {
+        rect: Rect::from_min_size(layer_origin, vec2(mask.w as f32 / scale, mask.h as f32 / scale)),
+        image: base.rgba(color, shadow.as_ref()),
+    };
+    if layer.rect.width() <= 0.0 || layer.rect.height() <= 0.0 {
+        return false;
+    }
+    draw_layer(p, &layer, pivot, rotation);
+
+    if let Some(reflection) = effects.reflection.as_ref() {
+        if let Some(refl) = reflection_layer(&glyph, glyph_origin, text_rect, reflection, color, scale) {
+            draw_layer(p, &refl, pivot, rotation);
+        }
+    }
+    true
+}
+
+/// How far an effect may reach outside the text box, in chart points.
+fn effect_padding(effects: &ChartEffects) -> f32 {
+    let mut pad: f32 = 0.0;
+    if let Some(blur) = &effects.blur {
+        pad = pad.max(blur.radius);
+    }
+    if let Some(soft) = &effects.soft_edge {
+        pad = pad.max(soft.radius);
+    }
+    if let Some(shadow) = &effects.inner_shadow {
+        pad = pad.max(shadow.blur.unwrap_or(0.0) + shadow.distance.unwrap_or(0.0));
+    }
+    if let Some(reflection) = &effects.reflection {
+        pad = pad.max(reflection.distance.unwrap_or(0.0) + reflection.blur.unwrap_or(0.0));
+    }
+    (pad * 2.0 + 2.0).clamp(0.0, 256.0)
+}
+
+/// The mirrored reflection image below the text.
+#[allow(clippy::too_many_arguments)]
+fn reflection_layer(
+    glyph: &Mask,
+    glyph_origin: Pos2,
+    text_rect: Rect,
+    reflection: &ChartReflection,
+    color: Color32,
+    scale: f32,
+) -> Option<Layer> {
+    let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
+    let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
+    let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
+    let distance = reflection.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+    let mirrored = glyph.reflected(size, start, end);
+    if mirrored.h == 0 {
+        return None;
+    }
+    let mirrored = if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
+        mirrored.blurred(blur * 0.5 * scale)
+    } else {
+        mirrored
+    };
+    let rect = Rect::from_min_size(
+        pos2(glyph_origin.x, text_rect.bottom() + distance),
+        vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale),
+    );
+    Some(Layer { rect, image: mirrored.rgba(color, None) })
+}
+
+/// Draws one effect image under the text transform. `below` marks the reflection, which is
+/// already mirrored by the mask and only needs the text's own rotation.
+fn draw_layer(p: &Painter, layer: &Layer, pivot: Pos2, rotation: f32) {
+    let key = texture_key(&layer.image);
+    let texture = with_cache(p, key, || layer.image.clone());
+    let Some(texture) = texture else { return };
+    if rotation == 0.0 {
+        p.image(texture.id(), layer.rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        return;
+    }
+    let rot = egui::emath::Rot2::from_angle(rotation);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let corners = [
+        (layer.rect.left_top(), pos2(0.0, 0.0)),
+        (layer.rect.right_top(), pos2(1.0, 0.0)),
+        (layer.rect.right_bottom(), pos2(1.0, 1.0)),
+        (layer.rect.left_bottom(), pos2(0.0, 1.0)),
+    ];
+    for (pos, uv) in corners {
+        let offset = rot * (pos - pivot);
+        mesh.vertices.push(Vertex { pos: pivot + offset, uv, color: Color32::WHITE });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(mesh));
+}
+
+fn texture_key(image: &ColorImage) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    image.size.hash(&mut hasher);
+    for pixel in &image.pixels {
+        pixel.to_array().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn with_cache(p: &Painter, key: u64, make: impl FnOnce() -> ColorImage) -> Option<TextureHandle> {
+    let id = egui::Id::unique(("chart_text_fx_cache", p.ctx().viewport_id()));
+    let mut cache = p.ctx().data_mut(|d| d.get_persisted::<Cache>(id)).unwrap_or_default();
+    if let Some(texture) = cache.entries.get(&key) {
+        return Some(texture.clone());
+    }
+    let image = make();
+    let texture = p.ctx().load_texture(format!("chart-text-fx-{key}"), image, TextureOptions::LINEAR);
+    if cache.order.len() >= CACHE_SIZE
+        && let Some(old) = cache.order.pop_front()
+    {
+        cache.entries.remove(&old);
+    }
+    cache.order.push_back(key);
+    cache.entries.insert(key, texture.clone());
+    p.ctx().data_mut(|d| d.insert_persisted(id, cache));
+    Some(texture)
+}
+
+/// Grows a mask by `border` transparent pixels on every side.
+fn expand(mask: &Mask, border: usize) -> Mask {
+    if border == 0 {
+        return Mask { w: mask.w, h: mask.h, alpha: mask.alpha.clone() };
+    }
+    let (w, h) = (mask.w + border * 2, mask.h + border * 2);
+    let mut alpha = vec![0.0f32; w * h];
+    for y in 0..mask.h {
+        alpha[(y + border) * w + border..(y + border) * w + border + mask.w].copy_from_slice(&mask.alpha[y * mask.w..(y + 1) * mask.w]);
+    }
+    Mask { w, h, alpha }
+}
+
+/// Samples the galley's glyph quads out of egui's font atlas into a coverage mask.
+fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f32) -> Option<(Mask, Pos2)> {
+    let atlas = p.ctx().fonts(|f| f.image());
+    let (aw, ah) = (atlas.size[0], atlas.size[1]);
+    let w = (galley.rect.width() * scale).ceil() as usize + 2;
+    let h = (galley.rect.height() * scale).ceil() as usize + 2;
+    if w == 0 || h == 0 || w * h > MAX_PIXELS || aw == 0 || ah == 0 {
+        return None;
+    }
+    // Pixel (0,0) sits one mask pixel up-left of the galley's top-left corner.
+    let origin = top_left - vec2(1.0 / scale, 1.0 / scale);
+    let mut alpha = vec![0.0f32; w * h];
+    let mut any = false;
+    for placed in &galley.rows {
+        let mesh = &placed.row.visuals.mesh;
+        for tri in mesh.indices.chunks_exact(3) {
+            let Some(v0) = mesh.vertices.get(tri[0] as usize) else { continue };
+            let Some(v1) = mesh.vertices.get(tri[1] as usize) else { continue };
+            let Some(v2) = mesh.vertices.get(tri[2] as usize) else { continue };
+            let pts = [v0, v1, v2].map(|v| {
+                let chart = top_left + placed.pos.to_vec2() + v.pos.to_vec2();
+                let local = chart - origin;
+                pos2(local.x * scale, local.y * scale)
+            });
+            let uvs = [v0, v1, v2].map(|v| v.uv);
+            let min_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
+            let max_x = pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max).ceil().clamp(0.0, w as f32) as usize;
+            let min_y = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
+            let max_y = pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max).ceil().clamp(0.0, h as f32) as usize;
+            let area = (pts[1].x - pts[0].x) * (pts[2].y - pts[0].y) - (pts[2].x - pts[0].x) * (pts[1].y - pts[0].y);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            for y in min_y..max_y {
+                for x in min_x..max_x {
+                    let px = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    let b0 = ((pts[1].x - px.x) * (pts[2].y - px.y) - (pts[2].x - px.x) * (pts[1].y - px.y)) / area;
+                    let b1 = ((pts[2].x - px.x) * (pts[0].y - px.y) - (pts[0].x - px.x) * (pts[2].y - px.y)) / area;
+                    let b2 = 1.0 - b0 - b1;
+                    if b0 < -0.02 || b1 < -0.02 || b2 < -0.02 {
+                        continue;
+                    }
+                    let uv = pos2(b0 * uvs[0].x + b1 * uvs[1].x + b2 * uvs[2].x, b0 * uvs[0].y + b1 * uvs[1].y + b2 * uvs[2].y);
+                    let sx = (uv.x.round() as i64).clamp(0, aw as i64 - 1) as usize;
+                    let sy = (uv.y.round() as i64).clamp(0, ah as i64 - 1) as usize;
+                    let cov = atlas.pixels[sy * aw + sx].a() as f32 / 255.0;
+                    let i = y * w + x;
+                    if cov > alpha[i] {
+                        alpha[i] = cov;
+                    }
+                    any |= cov > 0.0;
+                }
+            }
+        }
+    }
+    any.then_some((Mask { w, h, alpha }, origin))
+}
+
+/// The shadow offset, honouring `align` and `rotateWithShape`.
+fn shadow_xy(shadow: &ChartShadow, rotation: f32) -> (f32, f32) {
+    let distance = shadow.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+    let align = shadow.align.as_deref().map(|a| a.to_ascii_lowercase()).and_then(|a| match a.as_str() {
+        "l" => Some(180.0),
+        "t" => Some(270.0),
+        "r" => Some(0.0),
+        "b" => Some(90.0),
+        "tl" => Some(225.0),
+        "tr" => Some(315.0),
+        "bl" => Some(135.0),
+        "br" => Some(45.0),
+        _ => None,
+    });
+    let degrees = align.unwrap_or_else(|| shadow.direction.filter(|v| v.is_finite()).unwrap_or(0.0));
+    let rotation = if shadow.rotate_with_shape.unwrap_or(true) { rotation } else { 0.0 };
+    let angle = degrees.to_radians() + rotation;
+    (distance * angle.cos(), distance * angle.sin())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn impulse(w: usize, h: usize, x: usize, y: usize) -> Mask {
+        let mut alpha = vec![0.0; w * h];
+        alpha[y * w + x] = 1.0;
+        Mask { w, h, alpha }
+    }
+
+    #[test]
+    fn blur_is_a_normalized_gaussian() {
+        let mask = impulse(41, 41, 20, 20).blurred(2.0);
+        let center = mask.alpha[20 * 41 + 20];
+        let one = mask.alpha[20 * 41 + 21];
+        let two = mask.alpha[20 * 41 + 22];
+        assert!((one / center - (-1.0f32 / 8.0).exp()).abs() < 0.01);
+        assert!((two / center - (-4.0f32 / 8.0).exp()).abs() < 0.01);
+        let sum: f32 = mask.alpha.iter().sum();
+        assert!((sum - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn inner_shadow_darkens_the_edge_and_clears_the_middle() {
+        let mut alpha = vec![1.0f32; 21 * 21];
+        for y in 0..21 {
+            for x in 0..21 {
+                if x < 2 || y < 2 || x > 18 || y > 18 {
+                    alpha[y * 21 + x] = 0.0;
+                }
+            }
+        }
+        let mask = Mask { w: 21, h: 21, alpha };
+        let inner = mask.inner_shadow(2, 0, 2.0);
+        assert!(inner.alpha[10 * 21 + 10] < 0.01, "clear interior");
+        assert!(inner.alpha[10 * 21 + 2] > 0.2, "shadowed edge");
+    }
+}

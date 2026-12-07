@@ -862,16 +862,33 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     VAlign::Bottom => 1.0,
                 };
                 let anchor = pt(*x, *y);
-                if *rotation == 0.0 {
-                    p.galley(pos2(anchor.x - sz.x * ax, anchor.y - sz.y * ay), galley, rgba(*color));
+                // Rotate about the anchor: offset the galley origin by the rotated alignment.
+                let top_left = if *rotation == 0.0 {
+                    pos2(anchor.x - sz.x * ax, anchor.y - sz.y * ay)
                 } else {
-                    // Rotate about the anchor: offset the galley origin by the rotated alignment.
                     let (s, c) = rotation.sin_cos();
                     let off = vec2(-sz.x * ax, -sz.y * ay);
-                    let rot = vec2(off.x * c - off.y * s, off.x * s + off.y * c);
-                    let mut shape = egui::epaint::TextShape::new(anchor + rot, galley, rgba(*color));
-                    shape.angle = *rotation;
-                    p.add(shape);
+                    anchor + vec2(off.x * c - off.y * s, off.x * s + off.y * c)
+                };
+                // Inner shadow, soft edge, reflection and blur are painted from the glyph mask.
+                // The module returns false (drawing nothing) when none of them apply.
+                if !crate::chart_text_fx::paint(
+                    p,
+                    &galley,
+                    top_left,
+                    top_left,
+                    *rotation,
+                    rgba(*color),
+                    format,
+                    z,
+                ) {
+                    if *rotation == 0.0 {
+                        p.galley(top_left, galley, rgba(*color));
+                    } else {
+                        let mut shape = egui::epaint::TextShape::new(top_left, galley, rgba(*color));
+                        shape.angle = *rotation;
+                        p.add(shape);
+                    }
                 }
             }
         }

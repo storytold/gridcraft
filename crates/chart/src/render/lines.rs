@@ -438,9 +438,13 @@ pub(super) fn draw_area_run(
         }
         return;
     }
-    let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
-    if poly.len() >= 3 {
-        ctx.out.push(Prim::Polygon { pts: poly, fill: color, stroke: None });
+    if let Some(prim) = fx.and_then(|fx| effects::filtered_fill(&shape, color, fx)) {
+        ctx.out.push(prim);
+    } else {
+        let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
+        if poly.len() >= 3 {
+            ctx.out.push(Prim::Polygon { pts: poly, fill: color, stroke: None });
+        }
     }
     if let Some(fx) = fx {
         ctx.out.extend(effects::overlay(&shape, color, fx));

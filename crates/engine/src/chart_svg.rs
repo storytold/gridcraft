@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_chart::{HAlign, Prim, Rgba, VAlign};
-use gridcraft_model::{Chart, Workbook};
+use gridcraft_model::{Chart, ChartEffects, ChartReflection, ChartShadow, Workbook};
 
 use crate::io::esc;
 
@@ -92,7 +92,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
         defs.push_str("</defs>");
         out.push_str(&defs);
     }
-    for p in prims {
+    for (index, p) in prims.iter().enumerate() {
         if out.len() > budget {
             return None;
         }
@@ -209,7 +209,18 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                     HAlign::Center => "middle",
                     HAlign::Right => "end",
                 };
-                let _ = write!(out, "<text x=\"{}\" y=\"{}\" font-size=\"{}\" text-anchor=\"{anchor}\"", num(*x), num(y + dy), num(*size));
+                // Inner shadow, soft edge and blur are true SVG filters; the outer shadow and glow
+                // arrive as pre-expanded text copies from the chart renderer. A reflection is a
+                // mirrored `<use>` below the baseline with a fading mask.
+                let fx_id = format!("chart-text-fx-{index}");
+                let text_id = format!("chart-text-{index}");
+                let filter = text_filter(&mut out, &format.effects, &fx_id);
+                let reflection = format.effects.reflection.as_ref();
+                let _ = write!(out, "<text");
+                if reflection.is_some() {
+                    let _ = write!(out, " id=\"{text_id}\"");
+                }
+                let _ = write!(out, " x=\"{}\" y=\"{}\" font-size=\"{}\" text-anchor=\"{anchor}\"", num(*x), num(y + dy), num(*size));
                 if *bold {
                     out.push_str(" font-weight=\"bold\"");
                 }
@@ -222,12 +233,132 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 if rotation.is_finite() && *rotation != 0.0 {
                     let _ = write!(out, " transform=\"rotate({} {} {})\"", num(rotation.to_degrees()), num(*x), num(*y));
                 }
+                if filter {
+                    let _ = write!(out, " filter=\"url(#{fx_id})\"");
+                }
                 let _ = write!(out, " fill=\"{}\"{}>{}</text>", hex(*color), opacity("fill", *color), esc(text));
+                if let Some(reflection) = reflection {
+                    write_reflection(&mut out, &text_id, index, *y + dy, *size, reflection);
+                }
             }
         }
     }
     out.push_str("</svg>");
     (out.len() <= budget).then_some(out)
+}
+
+/// The Gaussian σ for a DrawingML blur/soft-edge radius (the radius is two standard deviations).
+fn text_sigma(radius: f32) -> f32 {
+    (radius * 0.5).max(0.0)
+}
+
+/// The shadow offset, honouring `align` and `rotateWithShape`, in chart points.
+fn shadow_xy(shadow: &ChartShadow, rotation: f32) -> (f32, f32) {
+    let distance = shadow.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+    let align = shadow.align.as_deref().map(|a| a.to_ascii_lowercase()).and_then(|a| match a.as_str() {
+        "l" => Some(180.0),
+        "t" => Some(270.0),
+        "r" => Some(0.0),
+        "b" => Some(90.0),
+        "tl" => Some(225.0),
+        "tr" => Some(315.0),
+        "bl" => Some(135.0),
+        "br" => Some(45.0),
+        _ => None,
+    });
+    let degrees = align.unwrap_or_else(|| shadow.direction.filter(|v| v.is_finite()).unwrap_or(0.0));
+    let rotation = if shadow.rotate_with_shape.unwrap_or(true) { rotation } else { 0.0 };
+    let angle = degrees.to_radians() + rotation;
+    (distance * angle.cos(), distance * angle.sin())
+}
+
+/// Emits `<defs>` with true SVG filters for the text effects the renderer does not pre-expand
+/// (inner shadow, soft edge, blur). Returns whether the `<text>` element should reference one.
+fn text_filter(out: &mut String, effects: &ChartEffects, id: &str) -> bool {
+    let inner = effects.inner_shadow.as_ref().filter(|s| {
+        let (dx, dy) = shadow_xy(s, 0.0);
+        let blur = s.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+        dx != 0.0 || dy != 0.0 || blur > 0.0
+    });
+    let soft = effects.soft_edge.as_ref().filter(|s| s.radius > 0.0);
+    let blur = effects.blur.as_ref().filter(|b| b.radius > 0.0);
+    if inner.is_none() && soft.is_none() && blur.is_none() {
+        return false;
+    }
+    let _ = write!(out, "<defs><filter id=\"{id}\" x=\"-60%\" y=\"-60%\" width=\"220%\" height=\"220%\" color-interpolation-filters=\"sRGB\">");
+    // A soft edge feathers the alpha: mask the source by its blurred alpha.
+    if let Some(soft) = soft {
+        let _ = write!(
+            out,
+            "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"soft-a\"/><feComposite in=\"SourceGraphic\" in2=\"soft-a\" operator=\"in\" result=\"soft-text\"/>",
+            num(text_sigma(soft.radius))
+        );
+    }
+    if let Some(blur) = blur {
+        let _ = write!(out, "<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"{}\" result=\"blur-text\"/>", num(text_sigma(blur.radius)));
+    }
+    // An inner shadow is the source alpha minus a shifted, blurred copy, filled with the shadow
+    // colour and clipped to the glyph interior.
+    if let Some(inner) = inner {
+        let (dx, dy) = shadow_xy(inner, 0.0);
+        let radius = inner.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+        let color = inner.color.unwrap_or([0, 0, 0, 255]);
+        let alpha = inner.alpha.unwrap_or(100).min(100) as f32 / 100.0;
+        let _ = write!(
+            out,
+            "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"ish-a\"/><feOffset in=\"ish-a\" dx=\"{}\" dy=\"{}\" result=\"ish-off\"/><feComposite in=\"ish-off\" in2=\"SourceAlpha\" operator=\"out\" result=\"ish-cut\"/><feFlood flood-color=\"{}\" flood-opacity=\"{:.2}\" result=\"ish-color\"/><feComposite in=\"ish-color\" in2=\"ish-cut\" operator=\"in\" result=\"ish\"/>",
+            num(text_sigma(radius)),
+            num(dx),
+            num(dy),
+            hex(color),
+            alpha
+        );
+    }
+    out.push_str("<feMerge>");
+    if inner.is_some() {
+        out.push_str("<feMergeNode in=\"ish\"/>");
+    }
+    if soft.is_some() {
+        out.push_str("<feMergeNode in=\"soft-text\"/>");
+    } else if blur.is_some() {
+        out.push_str("<feMergeNode in=\"blur-text\"/>");
+    } else {
+        out.push_str("<feMergeNode in=\"SourceGraphic\"/>");
+    }
+    out.push_str("</feMerge></filter></defs>");
+    true
+}
+
+/// Emits the mirrored, fading `<use>` below a text baseline for `a:reflection`.
+fn write_reflection(out: &mut String, text_id: &str, index: usize, baseline: f32, size: f32, reflection: &ChartReflection) {
+    let size_y = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
+    let distance = reflection.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+    let height = (size * size_y + distance).max(0.0);
+    if height <= 0.0 {
+        return;
+    }
+    let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
+    let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
+    let gradient = format!("chart-reflect-g-{index}");
+    let mask = format!("chart-reflect-m-{index}");
+    let blur = format!("chart-reflect-b-{index}");
+    let _ = write!(
+        out,
+        "<defs><linearGradient id=\"{gradient}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\"{start:.2}\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"{end:.2}\"/></linearGradient><mask id=\"{mask}\" maskUnits=\"userSpaceOnUse\"><rect x=\"-1e5\" y=\"{}\" width=\"2e5\" height=\"{}\" fill=\"url(#{gradient})\"/></mask>",
+        num(baseline + distance),
+        num(height)
+    );
+    if let Some(radius) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
+        let _ = write!(out, "<filter id=\"{blur}\"><feGaussianBlur stdDeviation=\"{}\"/></filter>", num(text_sigma(radius)));
+        out.push_str("</defs>");
+    } else {
+        out.push_str("</defs>");
+    }
+    let _ = write!(out, "<use href=\"#{text_id}\" transform=\"translate(0 {}) scale(1 -1)\" mask=\"url(#{mask})\"", num(2.0 * baseline));
+    if reflection.blur.filter(|v| v.is_finite()).unwrap_or(0.0) > 0.0 {
+        let _ = write!(out, " filter=\"url(#{blur})\"");
+    }
+    out.push_str("/>");
 }
 
 /// Fill and stroke attributes of an open shape element; the caller closes it.
@@ -528,5 +659,57 @@ mod tests {
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
+    }
+
+    fn effect_text(effects: ChartEffects) -> Prim {
+        Prim::Text {
+            role: "title".into(),
+            format: Box::new(gridcraft_model::ChartTextFormat { effects, ..Default::default() }),
+            x: 5.0,
+            y: 20.0,
+            text: "Effects".into(),
+            size: 12.0,
+            color: [0, 0, 0, 255],
+            bold: false,
+            align: HAlign::Center,
+            valign: VAlign::Top,
+            rotation: 0.0,
+        }
+    }
+
+    #[test]
+    fn text_inner_shadow_soft_edge_and_blur_become_svg_filters() {
+        let effects = ChartEffects {
+            inner_shadow: Some(ChartShadow {
+                color: Some([255, 0, 0, 255]),
+                alpha: Some(60),
+                distance: Some(2.0),
+                direction: Some(90.0),
+                blur: Some(3.0),
+                ..Default::default()
+            }),
+            soft_edge: Some(gridcraft_model::ChartSoftEdge { radius: 4.0 }),
+            ..Default::default()
+        };
+        let svg = prims_svg(&[effect_text(effects)], 100.0, 50.0, "");
+        for part in ["<filter id=\"chart-text-fx-0\"", "feGaussianBlur", "feComposite", "feFlood", "feMerge", "filter=\"url(#chart-text-fx-0)\""] {
+            assert!(svg.contains(part), "missing {part}: {svg}");
+        }
+
+        let blurred = ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 5.0 }), ..Default::default() };
+        let svg = prims_svg(&[effect_text(blurred)], 100.0, 50.0, "");
+        assert!(svg.contains("feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"2.5\""), "{svg}");
+    }
+
+    #[test]
+    fn text_reflection_is_a_mirrored_use_with_a_fading_mask() {
+        let effects = ChartEffects {
+            reflection: Some(ChartReflection { distance: Some(2.0), size_y: Some(50.0), start_alpha: Some(80), end_alpha: Some(10), ..Default::default() }),
+            ..Default::default()
+        };
+        let svg = prims_svg(&[effect_text(effects)], 100.0, 50.0, "");
+        for part in ["<text id=\"chart-text-0\"", "scale(1 -1)", "mask=\"url(#chart-reflect-m-0)\"", "stop-opacity=\"0.80\"", "stop-opacity=\"0.10\""] {
+            assert!(svg.contains(part), "missing {part}: {svg}");
+        }
     }
 }
