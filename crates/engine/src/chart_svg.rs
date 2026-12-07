@@ -704,11 +704,18 @@ mod tests {
     #[test]
     fn text_reflection_is_a_mirrored_use_with_a_fading_mask() {
         let effects = ChartEffects {
-            reflection: Some(ChartReflection { distance: Some(2.0), size_y: Some(50.0), start_alpha: Some(80), end_alpha: Some(10), ..Default::default() }),
+            reflection: Some(ChartReflection {
+                distance: Some(2.0),
+                size_y: Some(50.0),
+                start_alpha: Some(80),
+                end_alpha: Some(10),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let svg = prims_svg(&[effect_text(effects)], 100.0, 50.0, "");
-        for part in ["<text id=\"chart-text-0\"", "scale(1 -1)", "mask=\"url(#chart-reflect-m-0)\"", "stop-opacity=\"0.80\"", "stop-opacity=\"0.10\""] {
+        for part in ["<text id=\"chart-text-0\"", "scale(1 -1)", "mask=\"url(#chart-reflect-m-0)\"", "stop-opacity=\"0.80\"", "stop-opacity=\"0.10\""]
+        {
             assert!(svg.contains(part), "missing {part}: {svg}");
         }
     }

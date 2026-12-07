@@ -48,8 +48,7 @@ impl Mask {
             return Mask { w: self.w, h: self.h, alpha: self.alpha.clone() };
         }
         let reach = (sigma * 3.0).ceil().clamp(1.0, 256.0) as usize;
-        let mut kernel: Vec<f32> =
-            (0..=reach * 2).map(|i| (-((i as f32 - reach as f32).powi(2)) / (2.0 * sigma * sigma)).exp()).collect();
+        let mut kernel: Vec<f32> = (0..=reach * 2).map(|i| (-((i as f32 - reach as f32).powi(2)) / (2.0 * sigma * sigma)).exp()).collect();
         let sum: f32 = kernel.iter().sum();
         if sum > 0.0 {
             for k in &mut kernel {
@@ -237,14 +236,7 @@ fn effect_padding(effects: &ChartEffects) -> f32 {
 
 /// The mirrored reflection image below the text.
 #[allow(clippy::too_many_arguments)]
-fn reflection_layer(
-    glyph: &Mask,
-    glyph_origin: Pos2,
-    text_rect: Rect,
-    reflection: &ChartReflection,
-    color: Color32,
-    scale: f32,
-) -> Option<Layer> {
+fn reflection_layer(glyph: &Mask, glyph_origin: Pos2, text_rect: Rect, reflection: &ChartReflection, color: Color32, scale: f32) -> Option<Layer> {
     let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
@@ -253,15 +245,9 @@ fn reflection_layer(
     if mirrored.h == 0 {
         return None;
     }
-    let mirrored = if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
-        mirrored.blurred(blur * 0.5 * scale)
-    } else {
-        mirrored
-    };
-    let rect = Rect::from_min_size(
-        pos2(glyph_origin.x, text_rect.bottom() + distance),
-        vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale),
-    );
+    let mirrored =
+        if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) { mirrored.blurred(blur * 0.5 * scale) } else { mirrored };
+    let rect = Rect::from_min_size(pos2(glyph_origin.x, text_rect.bottom() + distance), vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale));
     Some(Layer { rect, image: mirrored.rgba(color, None) })
 }
 

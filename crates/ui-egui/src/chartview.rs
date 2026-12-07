@@ -872,16 +872,7 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                 };
                 // Inner shadow, soft edge, reflection and blur are painted from the glyph mask.
                 // The module returns false (drawing nothing) when none of them apply.
-                if !crate::chart_text_fx::paint(
-                    p,
-                    &galley,
-                    top_left,
-                    top_left,
-                    *rotation,
-                    rgba(*color),
-                    format,
-                    z,
-                ) {
+                if !crate::chart_text_fx::paint(p, &galley, top_left, top_left, *rotation, rgba(*color), format, z) {
                     if *rotation == 0.0 {
                         p.galley(top_left, galley, rgba(*color));
                     } else {

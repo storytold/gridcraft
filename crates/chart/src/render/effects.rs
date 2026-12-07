@@ -270,13 +270,8 @@ fn align_direction(align: &str) -> Option<f32> {
 /// element's own transform) rotates the offset when `rotateWithShape` is on (DrawingML's default).
 fn shadow_offset(shadow: &ChartShadow, rotation: f32) -> ShadowOffset {
     let distance = length(shadow.distance);
-    let degrees = shadow
-        .align
-        .as_deref()
-        .and_then(align_direction)
-        .or_else(|| shadow.direction.filter(|v| v.is_finite()))
-        .unwrap_or(0.0)
-        .to_radians();
+    let degrees =
+        shadow.align.as_deref().and_then(align_direction).or_else(|| shadow.direction.filter(|v| v.is_finite())).unwrap_or(0.0).to_radians();
     let rotation = if shadow.rotate_with_shape.unwrap_or(true) { rotation } else { 0.0 };
     let angle = degrees + rotation;
     ShadowOffset { dx: distance * angle.cos(), dy: distance * angle.sin(), blur: length(shadow.blur) }
@@ -333,9 +328,8 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, out: &mut Vec<Prim>) {
     // A real raster Gaussian when the padded mask fits the budget; the primitive fan below is
     // the bounded fallback for very large shapes.
     let pad = blur * 2.0 + dx.abs() + dy.abs() + 1.0;
-    if let Some(prim) = rasterfx::coverage(&shape_outline(shape), pad)
-        .map(|mask| mask.shifted(dx, dy).blurred(blur))
-        .and_then(|mask| mask.image(color, opacity))
+    if let Some(prim) =
+        rasterfx::coverage(&shape_outline(shape), pad).map(|mask| mask.shifted(dx, dy).blurred(blur)).and_then(|mask| mask.image(color, opacity))
     {
         out.push(prim);
         return;
@@ -375,9 +369,8 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
     if opacity <= 0.0 {
         return;
     }
-    if let Some(prim) = rasterfx::coverage(&shape_outline(shape), radius * 2.0 + 1.0)
-        .map(|mask| mask.blurred(radius))
-        .and_then(|mask| mask.image(color, opacity))
+    if let Some(prim) =
+        rasterfx::coverage(&shape_outline(shape), radius * 2.0 + 1.0).map(|mask| mask.blurred(radius)).and_then(|mask| mask.image(color, opacity))
     {
         out.push(prim);
         return;
