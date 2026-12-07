@@ -30,7 +30,17 @@ pub(super) struct PassHost<'a> {
     /// Used range per sheet: the workbook doesn't change during a pass, and working it out walks
     /// every row, so once per sheet rather than once per range read.
     used: HashMap<usize, Option<RangeRef>>,
-    rng: &'a mut u64,
+    /// The calculation's seed, from which each number is drawn with the formula being evaluated,
+    /// the iteration and the number of the draw in that evaluation ([`PassHost::random`]).
+    seed: u64,
+    /// The formulas being evaluated, innermost last, each with the draws its evaluation has made.
+    drawing: Vec<(Key, u64)>,
+    /// Draws made outside any formula's evaluation: the cell a one-shot evaluation is for, and the
+    /// draws so far.
+    pub(super) outside: (Key, u64),
+    /// The iteration of iterative calculation being evaluated: 0 for the first pass over the
+    /// round's formulas, and always without iterative calculation.
+    iteration: u64,
     /// Who held a spill before the calculation; unset: every formula did (reading order decides).
     pub(super) standing: Option<&'a super::Standing>,
     now: f64,
@@ -102,7 +112,7 @@ pub(super) struct PassHost<'a> {
 }
 
 impl<'a> PassHost<'a> {
-    pub(super) fn new(wb: &'a Workbook, exprs: &'a HashMap<Key, std::sync::Arc<Expr>>, rng: &'a mut u64, now: f64) -> Self {
+    pub(super) fn new(wb: &'a Workbook, exprs: &'a HashMap<Key, std::sync::Arc<Expr>>, seed: u64, now: f64) -> Self {
         PassHost {
             wb,
             exprs,
@@ -112,7 +122,10 @@ impl<'a> PassHost<'a> {
             spills: HashMap::default(),
             spill_index: SpillIndex::default(),
             used: HashMap::default(),
-            rng,
+            seed,
+            drawing: Vec::new(),
+            outside: ((usize::MAX, CellRef::new(0, 0)), 0),
+            iteration: 0,
             standing: None,
             now,
             cycle: false,
@@ -365,10 +378,13 @@ impl PassHost<'_> {
         }
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
+        // An evaluation started again (after a suspension, in a later round) draws from the start.
+        self.drawing.push((k, 0));
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
         };
+        self.drawing.pop();
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
             // It ran out of the stack left below the formulas that read it: it is calculated
@@ -543,6 +559,7 @@ impl PassHost<'_> {
                 self.spills.remove(&a);
                 self.spill_index.remove(a);
             }
+            self.iteration = u64::from(passes);
             for k in &again {
                 self.calculate(*k);
             }
@@ -842,13 +859,27 @@ impl Host for PassHost<'_> {
     fn now_serial(&self) -> f64 {
         self.now
     }
+    /// A draw comes from the calculation's seed, the formula being evaluated (a one-shot
+    /// evaluation's cell outside any), the iteration (0 without iterative calculation) and the
+    /// draw's number within that evaluation. A formula evaluated again in the same calculation and
+    /// iteration (a later round, a restart after a suspension) draws the same numbers, so an array
+    /// drawn from them stays as it is; each iteration and each new calculation draw new ones.
     fn random(&mut self) -> f64 {
-        // xorshift64*
-        let mut x = *self.rng;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        *self.rng = x;
-        (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+        let ((sheet, at), count) = self.drawing.last_mut().unwrap_or(&mut self.outside);
+        let draw = *count;
+        *count += 1;
+        let mut x = mix(self.seed ^ mix(*sheet as u64));
+        x = mix(x ^ ((u64::from(at.row) << 32) | u64::from(at.col)));
+        x = mix(x ^ self.iteration);
+        x = mix(x ^ draw);
+        (x >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// splitmix64's finaliser: spreads every bit of `x` over the result.
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }

@@ -4,6 +4,7 @@ use gridcraft_model::{Cell, Formula, Workbook};
 use crate::Calc;
 
 mod iterative_names;
+mod keyed_draws;
 mod name_forms;
 mod names;
 mod reference_order;
@@ -2453,18 +2454,32 @@ fn sum_count_average_over_spilled_values() {
 
 #[test]
 fn aggregate_arguments_are_read_in_order() {
-    // Volatile cells draw a random number each time they are calculated, so the order in which
-    // the arguments are read decides which draw each one gets. `B1:B2` comes first, so B2 must
-    // draw before the `RAND()` argument does. (Reading the plain `RAND()` first once gave
-    // 7.9043 here.) The expected values are what the array path gave; they depend on the random
-    // generator and its seed, and must be updated if either changes.
-    let mut t = T::new();
-    t.set("B1", "1");
-    t.set("B2", "=RAND()*10");
-
-    t.set("A1", "=SUM(B1:B2,RAND())");
-
-    assert_eq!((t.num("A1"), t.num("B2")), (4.968520165759784, 3.3112028100185356));
+    // SUM, COUNT and AVERAGE fold their ranges in place, but evaluate their arguments one after
+    // another, as the array path does. A draw is keyed to its formula and its number within the
+    // formula's evaluation, so the order shows in the formula's own draws: each aggregate in A1
+    // gives what the same arguments written out with `+` in the same order give, and the
+    // arguments reordered give another value. (A range's formulas draw under their own keys,
+    // whenever the aggregate calculates them.)
+    let book = |formula: &str| {
+        let mut t = T::new();
+        t.set("B1", "1");
+        t.set("B2", "=RAND()*10");
+        t.set("B3", "text");
+        t.set("B4", "=RANDBETWEEN(1,1000000)");
+        t.set("A1", formula);
+        t.num("A1")
+    };
+    let shapes = [
+        ("=SUM(RAND()*10,B1:B4,RAND()*1000,5)", "=RAND()*10+B1+B2+B4+RAND()*1000+5", "=RAND()*1000+B1+B2+B4+RAND()*10+5"),
+        ("=AVERAGE(RAND()*100,IF(RAND()<2,B1:B2),RAND())", "=(RAND()*100+IF(RAND()<2,B1)+B2+RAND())/4", "=(RAND()+IF(RAND()<2,B1)+B2+RAND()*100)/4"),
+        ("=COUNT(B4,IF(RAND()<0.5,\"x\",7),B1:B2,IF(RAND()<0.3,8,\"y\"))", "=1+(RAND()>=0.5)+2+(RAND()<0.3)", "=1+(RAND()<0.3)+2+(RAND()>=0.5)"),
+    ];
+    for (aggregate, in_order, _) in shapes {
+        let (folded, written) = (book(aggregate), book(in_order));
+        assert!((folded - written).abs() <= 1e-9 * written.abs().max(1.0), "{aggregate}: {folded}, {in_order}: {written}");
+    }
+    let differ = shapes.iter().filter(|(_, in_order, reordered)| book(in_order) != book(reordered)).count();
+    assert!(differ >= 2, "the order decides the draws in at least two shapes, {differ} did");
 }
 
 #[test]

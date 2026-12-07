@@ -42,7 +42,9 @@ use pass_host::{PassHost, spills_as_before};
 #[derive(Clone, Debug)]
 pub struct Calc {
     pub graph: Graph,
-    rng: u64,
+    /// The seed of the last calculation's random draws; each calculation takes the next
+    /// (`mix_seed`, `PassHost::random`).
+    seed: u64,
     /// Fixed "now" for deterministic tests; `None` = system clock.
     pub fixed_now: Option<f64>,
     /// Cells whose formulas have errors from cycles.
@@ -166,7 +168,7 @@ impl Default for Calc {
     fn default() -> Self {
         Calc {
             graph: Graph::default(),
-            rng: 0x9E37_79B9_7F4A_7C15,
+            seed: 0x9E37_79B9_7F4A_7C15,
             fixed_now: None,
             circular: vec![],
             last_recalc_cells: 0,
@@ -679,6 +681,9 @@ impl Calc {
     }
 
     /// Evaluates the dirty set and writes results (and spills) back.
+    ///
+    /// Random draws are keyed to the calculation (`PassHost::random`), so a formula evaluated again
+    /// in a later round of the same calculation draws the same numbers.
     fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
@@ -686,6 +691,9 @@ impl Calc {
         if !full {
             self.standing = Standing::default();
         }
+        // A new seed for each calculation: within it a formula draws the same numbers however many
+        // rounds run it (`PassHost::random`).
+        self.seed = mix_seed(self.seed);
         for _round in 0..8 {
             if dirty.is_empty() {
                 break;
@@ -723,10 +731,9 @@ impl Calc {
                 .filter_map(|k| wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref()).and_then(|p| p.result_value()).map(|v| (*k, v)))
                 .collect();
             let now = self.now();
-            let mut rng = self.rng;
             let tp = prof_now();
             let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+                let mut host = PassHost::new(wb, &exprs, self.seed, now).with_python(python);
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
@@ -740,7 +747,6 @@ impl Calc {
                 }
                 (host.results, host.spills, host.cycles)
             };
-            self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
                 eprintln!("  eval {} formulas {:.1} ms", results.len(), prof_now() - tp);
             }
@@ -940,6 +946,12 @@ fn fill_spill(sheet: &mut gridcraft_model::Sheet, anchor: CellRef, range: RangeR
     sheet.spill_ranges.insert(anchor, range);
 }
 
+/// The seed of the calculation after one seeded with `seed` (a Weyl sequence; `PassHost::random`
+/// mixes it with the formula and the draw).
+fn mix_seed(seed: u64) -> u64 {
+    seed.wrapping_add(0x9E37_79B9_7F4A_7C15)
+}
+
 /// Current date-time as a serial (1900 system), from the system clock (browser clock on wasm).
 /// UTC; the local offset isn't available without platform calls. Falls back to a fixed date only
 /// when no clock is available.
@@ -965,11 +977,15 @@ pub fn evaluate_inner_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr
     evaluate_expr_at(wb, sheet, at, expr, false)
 }
 
+/// The seed of a one-shot evaluation's draws (a conditional format, a validation), which are keyed
+/// to the cell it is evaluated for: every call for one cell draws the same numbers.
+const ONE_SHOT_SEED: u64 = 0x1234_5678_9ABC_DEF0;
+
 fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root: bool) -> Value {
     let exprs = HashMap::default();
-    let mut rng = 0x1234_5678_9ABC_DEF0u64;
-    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    let mut host = PassHost::new(wb, &exprs, ONE_SHOT_SEED, now_serial());
     host.one_shot = true;
+    host.outside = ((sheet, at), 0);
     let mut ev = Evaluator::new(&mut host, sheet, at);
     if root { ev.value_root(expr) } else { ev.value(expr) }
 }
@@ -992,9 +1008,9 @@ pub fn evaluate_bounded(wb: &Workbook, sheet: usize, at: CellRef, formula: &str,
     let body = formula.strip_prefix('=').unwrap_or(formula);
     let Ok(expr) = gridcraft_formula::parse(body) else { return Bounded::Value(Value::Error(CellError::Name)) };
     let exprs = HashMap::default();
-    let mut rng = 0x1234_5678_9ABC_DEF0u64;
-    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    let mut host = PassHost::new(wb, &exprs, ONE_SHOT_SEED, now_serial());
     host.one_shot = true;
+    host.outside = ((sheet, at), 0);
     let mut ev = Evaluator::new(&mut host, sheet, at).with_work(work);
     let r = ev.eval(&expr);
     if ev.is_exhausted() {
@@ -1067,8 +1083,7 @@ pub(crate) mod tests {
         sh.set_cell(at("A40001"), Cell::value(Value::Number(1.0)));
 
         let exprs = HashMap::default();
-        let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
         let mut ev = Evaluator::new(&mut host, 0, at("S1"));
         for (src, expected) in [("B2.:.Q40001", "C3:N39999"), ("TRIMRANGE(B2:Q40001,1,2)", "B3:N40001")] {
             let expr = gridcraft_formula::parse(src).unwrap();
@@ -1098,15 +1113,14 @@ pub(crate) mod tests {
         // Extend the read area before the new spill has been committed to the sheet.
         sh.set_cell(at("H5"), Cell::value(Value::Number(1.0)));
 
-        let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
         host.calculate(anchor);
         host.calculate((0, target));
         assert_eq!(host.results.get(&(0, target)), Some(&Value::Number(5.0)), "new spill in the current pass");
 
         Calc::new().recalc_all(&mut wb);
         let exprs = HashMap::default();
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
         let consumer = gridcraft_formula::parse("COLUMNS(TRIMRANGE(C2:G4))").unwrap();
         let result = Evaluator::new(&mut host, 0, target).value(&consumer);
         assert_eq!(result, Value::Number(5.0), "stored spill from a completed recalculation");
@@ -1137,8 +1151,7 @@ pub(crate) mod tests {
     fn a_read_beside_a_large_spill_walks_none_of_it() {
         let (wb, python) = big_python_spill();
         let exprs = HashMap::default();
-        let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0).with_python(python);
+        let mut host = PassHost::new(&wb, &exprs, 1, 0.0).with_python(python);
         assert_eq!(host.cell_value(0, CellRef::new(0, 0)), Value::Number(0.0));
         // Beside the spill (column ALM, the 1,001st), over the rows it covers.
         let beside = RangeRef::parse("ALM1:ALM1000").unwrap();
@@ -1176,8 +1189,7 @@ pub(crate) mod tests {
             let mut python = HashMap::default();
             python.insert((0, anchor), Value::Array(std::sync::Arc::new(array)));
             let exprs = HashMap::default();
-            let mut rng = 1u64;
-            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0).with_python(python);
+            let mut host = PassHost::new(&wb, &exprs, 1, 0.0).with_python(python);
             assert_eq!(host.cell_value(0, anchor), Value::Number(1.0));
             let all = RangeRef::parse("A1:C3").unwrap();
             let sum: f64 = host.range_values(0, all).iter().map(|v| if let Value::Number(n) = v { *n } else { 0.0 }).sum();
@@ -1534,8 +1546,7 @@ pub(crate) mod tests {
         for r in 1..=WIDTH {
             put(&mut wb, format!("B{r}"), format!("={r}*2"));
         }
-        let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, 1, 0.0);
         host.calculate((0, CellRef::parse("A1").unwrap()));
         let total = (WIDTH * (WIDTH + 1)) as f64;
         assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(total + 63.0)));
@@ -1556,8 +1567,7 @@ pub(crate) mod tests {
         // A cell in `pending` is calculated the first time something reads it, which is the state
         // of a real pass partway through; `visit_range` has to cope with the formulas it reads
         // being calculated under it.
-        let mut rng = 1u64;
-        let mut host = PassHost::new(wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(wb, &exprs, 1, 0.0);
 
         let mut seen = Vec::new();
         host.visit_range(0, range, &mut |v| {
