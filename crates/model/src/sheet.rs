@@ -510,11 +510,14 @@ impl Sheet {
     }
     /// Y offset (points) of the top of `row`.
     pub fn row_top(&self, row: u32) -> f64 {
-        let mut y = row as f64 * self.default_row_height as f64;
+        // A sheet read without an explicit default keeps Excel's 15 pt rows; a zero default
+        // would otherwise put every anchor above row 1 at y = 0.
+        let default = if self.default_row_height > 0.0 { self.default_row_height } else { 15.0 };
+        let mut y = row as f64 * default as f64;
         for (r, info) in self.rows.range(..row) {
             let _ = r;
-            let h = if info.hidden { 0.0 } else { info.size.unwrap_or(self.default_row_height) };
-            y += h as f64 - self.default_row_height as f64;
+            let h = if info.hidden { 0.0 } else { info.size.unwrap_or(default) };
+            y += h as f64 - default as f64;
         }
         y
     }

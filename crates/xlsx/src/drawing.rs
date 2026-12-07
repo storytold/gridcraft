@@ -883,6 +883,9 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     );
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
+    } else if sh.kind == ShapeKind::WordArt {
+        // An explicit noFill keeps Excel from giving a 3-D WordArt a card.
+        s.push_str("<a:noFill/>");
     }
     let line_c = srgb(&sh.line, theme);
     if sh.format.no_line {

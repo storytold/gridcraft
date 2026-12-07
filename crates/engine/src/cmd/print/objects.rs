@@ -194,6 +194,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
         }
     }
+    pg.restore();
+    // Floating shapes are not clipped to the print block: Excel lets a WordArt's projected card
+    // and text run past the last used column instead of cutting them at the block edge.
+    pg.save();
+    pg.clip_rect(0.0, 0.0, pg.width(), pg.height());
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
         if !visible(r) {
@@ -221,6 +226,9 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         }
         draw_shape(pg, wb, shp, b, (x, y, w, h));
     }
+    pg.restore();
+    pg.save();
+    pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     for (chi, ch) in sh.charts.iter().enumerate() {
         let r = anchor_rect(sh, &ch.anchor);
         if !visible(r) {
@@ -310,11 +318,11 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
     // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
     // applied to the card outline here; the shared extruder has no projection of its own.
-    let card = shp.format.three_d.as_ref().filter(|_| matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
+    let card = shp.format.three_d.as_ref().filter(|_| fill.is_some() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
     let mut card_front = None;
     if let Some(td) = card {
         let (shape, scene) = drawing_3d(td);
-        let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
+        let base = fill.unwrap_or([0xFF, 0xFF, 0xFF]);
         let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).clamp(0.0, 200.0);
         if depth > 0.0 {
             let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
@@ -351,7 +359,10 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         ShapeTextAnchor::Top => y + 2.0 * b.k,
         ShapeTextAnchor::Middle => y + (h - block_h) / 2.0,
         ShapeTextAnchor::Bottom => y + h - 2.0 * b.k - block_h,
-    } + size * 0.8;
+    } + size * 0.95;
+    let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
+    let camera_pos = |p: [f32; 2]| camera.map_or(p, |r| rotate_card(p, [cx, cy], (r.x, r.y, r.z)));
+    let camera_angle = camera.map_or(0.0, |r| -f32::atan(f32::sin(r.x.to_radians()) * 0.35));
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
@@ -362,8 +373,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // WordArt's drop shadow: the line again, offset, in the shadow colour (under the text).
         if let Some(sc) = fm.text_shadow.and_then(|c| rgb_of(c, wb)) {
             let off = (size * 0.06).max(0.5);
-            let [sx, sy] = turn([lx + off, yy + off]);
-            pg.text_rotated_with_direction(Baseline { origin: Point::new(sx, sy), angle }, size, font, sc, &l.text, l.direction);
+            let [sx, sy] = turn(camera_pos([lx + off, yy + off]));
+            pg.text_rotated_with_direction(Baseline { origin: Point::new(sx, sy), angle: angle + camera_angle }, size, font, sc, &l.text, l.direction);
         }
         // WordArt's text outline, as on screen: the line in the outline colour, offset in eight
         // directions by half the outline width, under the filled text.
@@ -372,15 +383,15 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         {
             let d = (ow * b.scale / 2.0).clamp(0.25, 20.0);
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                let [ox, oy] = turn([lx + dx * d, yy + dy * d]);
-                pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle }, size, font, oc, &l.text, l.direction);
+                let [ox, oy] = turn(camera_pos([lx + dx * d, yy + dy * d]));
+                pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle: angle + camera_angle }, size, font, oc, &l.text, l.direction);
             }
         }
-        let [tx, ty] = turn([lx, yy]);
+        let [tx, ty] = turn(camera_pos([lx, yy]));
         // A 3-D WordArt's letters are hollow: the front text is the card colour inside the
         // outline the copies above drew, as Excel paints a:noFill run text.
-        let front = card_front.unwrap_or(color);
-        pg.text_rotated_with_direction(Baseline { origin: Point::new(tx, ty), angle }, size, font, front, &l.text, l.direction);
+        let front = card_front.unwrap_or([0xFF, 0xFF, 0xFF]);
+        pg.text_rotated_with_direction(Baseline { origin: Point::new(tx, ty), angle: angle + camera_angle }, size, font, front, &l.text, l.direction);
         yy += size * 1.2;
     }
 }
@@ -396,7 +407,7 @@ fn rotate_card([px, py]: [f32; 2], [cx, cy]: [f32; 2], (rx, ry, rz): (f32, f32, 
     let (sx, sy) = (px - cx, py - cy);
     let (sx, sy) = (sx * cz - sy * sz, sx * sz + sy * cz);
     let (sinx, siny) = (rx.to_radians().sin(), ry.to_radians().sin());
-    [cx + sx * cyr.abs().max(0.1) - sy * siny * 0.35, cy + sy * cxr.abs().max(0.1) + sx * sinx * 0.35]
+    [cx + sx * cyr.abs().max(0.1) + sy * siny * 0.35, cy + sy * cxr.abs().max(0.1) - sx * sinx * 0.35]
 }
 
 /// The shape's `a:sp3d`/`a:scene3d` as the shared chart 3-D renderer's types.
