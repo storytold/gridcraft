@@ -413,7 +413,7 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
             // Formulas are renamed while the old name is still defined, so a chart series named
             // by it is still read as a reference.
             if !old_name.eq_ignore_ascii_case(&name) {
-                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name)?;
+                cx.rewrite_formulas_in_place(|wb| rename_name_in_formulas(wb, old_name, *old_scope, &name))?;
             }
             cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
         }

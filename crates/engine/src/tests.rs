@@ -3401,6 +3401,76 @@ fn cutting_an_entered_external_formula_recalculates_its_destination() {
     assert_eq!(session.execute("cell.get", json!({"cell": "C2"})).unwrap()["value"].as_f64(), Some(2.0));
 }
 
+#[test]
+fn structural_rewrites_keep_entered_external_formulas_calculating() {
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheet_mut(0).unwrap().cells.set(
+        CellRef::parse("C1").unwrap(),
+        gridcraft_model::Cell {
+            value: Value::Number(99.0),
+            ..gridcraft_model::Cell::formula(gridcraft_model::Formula::new("=IF(FALSE,'[Source.xlsx]Sheet1'!A1,Sheet1!A1)"))
+        },
+    );
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"name": "linked.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,Sheet1!A1)"})).unwrap();
+    session.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    assert_eq!(v(&session, "B2").as_f64(), Some(2.0));
+    assert_eq!(v(&session, "C2").as_f64(), Some(99.0));
+    session.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&session, "C2").as_f64(), Some(99.0));
+    session.execute("sheet.rename", json!({"name": "Renamed"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "3"})).unwrap();
+    assert_eq!(v(&session, "B2").as_f64(), Some(3.0));
+    session.execute("edit.undo", json!({"steps": 2})).unwrap();
+    session.execute("edit.redo", json!({})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "4"})).unwrap();
+    assert_eq!(v(&session, "B2").as_f64(), Some(4.0));
+    assert_eq!(v(&session, "C2").as_f64(), Some(99.0));
+    session.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=Renamed!$A$2"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B2", "input": "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,Rate)"})).unwrap();
+    session.execute("formulas.defineName", json!({"name": "Fee", "oldName": "Rate", "refersTo": "=Renamed!$A$2"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "5"})).unwrap();
+    assert_eq!(v(&session, "B2").as_f64(), Some(5.0));
+    assert_eq!(v(&session, "C2").as_f64(), Some(99.0));
+}
+
+#[test]
+fn moving_a_local_precedent_keeps_an_entered_external_formula_calculating() {
+    let mut session = s();
+    session.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)"})).unwrap();
+    session.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    session.execute("edit.paste", json!({"at": "A2"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    assert_eq!(v(&session, "B1").as_f64(), Some(2.0));
+}
+
+#[test]
+fn sorting_an_entered_external_formula_keeps_it_calculating() {
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheet_mut(0).unwrap().cells.set(
+        CellRef::parse("C1").unwrap(),
+        gridcraft_model::Cell {
+            value: Value::Number(99.0),
+            ..gridcraft_model::Cell::formula(gridcraft_model::Formula::new("=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)"))
+        },
+    );
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"name": "linked.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "1"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)"})).unwrap();
+    session.execute("data.sort", json!({"range": "A1:C2", "header": false, "keys": [{"column": "A"}]})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "3"})).unwrap();
+    assert_eq!(v(&session, "B2").as_f64(), Some(3.0));
+    assert_eq!(v(&session, "C2").as_f64(), Some(99.0));
+}
+
 /// The target of the linked workbook in a saved file.
 fn link_target(path: &std::path::Path) -> String {
     use std::io::Read;

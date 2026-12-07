@@ -323,6 +323,20 @@ impl Calc {
         }
     }
 
+    /// Whether formula rewrites need to retain entered-formula identities.
+    pub fn has_entered_formulas(&self) -> bool {
+        !self.entered_external.is_empty()
+    }
+
+    /// Transfers entered status across formula rewrites, keeping saved formulas separate.
+    pub fn follow_formula_rewrites(&mut self, rewrites: &[(Arc<gridcraft_model::Formula>, Arc<gridcraft_model::Formula>)]) {
+        for (old, new) in rewrites {
+            if self.entered_external.contains(&EnteredFormula(Arc::downgrade(old))) {
+                self.entered_external.insert(EnteredFormula(Arc::downgrade(new)));
+            }
+        }
+    }
+
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
         self.prune_entered_external();

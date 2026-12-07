@@ -395,6 +395,8 @@ pub struct Ctx<'a> {
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
+    track_formula_rewrites: bool,
+    formula_rewrites: Vec<(std::sync::Arc<gridcraft_model::Formula>, std::sync::Arc<gridcraft_model::Formula>)>,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
@@ -429,9 +431,24 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
+        track_formula_rewrites: d.calc.has_entered_formulas(),
+        formula_rewrites: Vec::new(),
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, entry, .. } = ctx;
+    let Ctx {
+        mut wb,
+        mut changed,
+        structural,
+        recalc_all,
+        mut fit_rows,
+        protection_checked,
+        edits,
+        rebuild_deps,
+        grown,
+        entry,
+        formula_rewrites,
+        ..
+    } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -460,6 +477,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
+    d.calc.follow_formula_rewrites(&formula_rewrites);
     if structural || recalc_all {
         if entry {
             d.calc.register_changed_formulas(&d.wb, &wb, &changed);
@@ -926,6 +944,34 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
 }
 
 impl Ctx<'_> {
+    pub(crate) fn track_formula_rewrite(&mut self, old: std::sync::Arc<gridcraft_model::Formula>, new: std::sync::Arc<gridcraft_model::Formula>) {
+        if self.track_formula_rewrites {
+            self.formula_rewrites.push((old, new));
+        }
+    }
+
+    fn rewrite_formulas_in_place<R>(&mut self, f: impl FnOnce(&mut Workbook) -> R) -> R {
+        if !self.track_formula_rewrites {
+            return f(&mut self.wb);
+        }
+        let before = self.wb.clone();
+        let result = f(&mut self.wb);
+        // The wrapped rewrite keeps cells in place, so identities cannot be confused with moves.
+        for (old, new) in before.sheets.iter().zip(&self.wb.sheets) {
+            if std::sync::Arc::ptr_eq(old, new) {
+                continue;
+            }
+            for at in old.cells.diff(&new.cells) {
+                if let (Some(a), Some(b)) = (old.cell(at).and_then(|cell| cell.formula.as_ref()), new.cell(at).and_then(|cell| cell.formula.as_ref()))
+                    && !std::sync::Arc::ptr_eq(a, b)
+                {
+                    self.formula_rewrites.push((a.clone(), b.clone()));
+                }
+            }
+        }
+        result
+    }
+
     pub fn sheet_index(&self) -> usize {
         self.wb.active_sheet()
     }
