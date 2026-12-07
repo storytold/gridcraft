@@ -142,7 +142,7 @@ fn scale_3d(lo: f64, hi: f64, percent: bool) -> Scale {
     }
     lo = lo.min(0.0);
     hi = hi.max(0.0);
-    if !(hi > lo) {
+    if !hi.is_finite() || !lo.is_finite() || hi <= lo {
         return fixed_scale(0.0, 1.0, 0.2);
     }
     let step = nice_step((hi - lo) / 10.0);
@@ -228,10 +228,10 @@ fn layout(
     cats: &[String],
     scale: &Scale,
     fmt: &Fmt,
-    unit: AxisUnit,
-    horizontal: bool,
     td: &Chart3d,
 ) -> Option<(Bx, render::Projection)> {
+    let unit = AxisUnit::of(&chart.format.y_axis);
+    let horizontal = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
     let model_view = view(td);
     let reserve = render::depth_offset(&model_view, f64::from(area.w), f64::from(area.h));
     let plot = frame(ctx, recess(area, reserve), CatAxis::Labels(cats, &[]), &ValAxis { scale: *scale, fmt, unit }, None, horizontal, chart);
@@ -305,7 +305,7 @@ pub(super) fn spans(data: &ChartData, n: usize, kind: ChartKind) -> (Vec<Vec<(f6
             })
             .collect();
         for (si, s) in data.series.iter().take(nser).enumerate() {
-            for j in 0..n {
+            for (j, slot) in out[si].iter_mut().enumerate().take(n) {
                 let v = clean(s.values.get(j).copied().flatten().unwrap_or(0.0));
                 let v = if pct {
                     if v >= 0.0 && totals[j].0 > 0.0 {
@@ -327,16 +327,16 @@ pub(super) fn spans(data: &ChartData, n: usize, kind: ChartKind) -> (Vec<Vec<(f6
                     negative[j] = base + v;
                     (base, negative[j])
                 };
-                out[si][j] = (base, top);
+                *slot = (base, top);
                 lo = lo.min(base).min(top);
                 hi = hi.max(base).max(top);
             }
         }
     } else {
         for (si, s) in data.series.iter().take(nser).enumerate() {
-            for j in 0..n {
+            for (j, slot) in out[si].iter_mut().enumerate().take(n) {
                 let v = clean(s.values.get(j).copied().flatten().unwrap_or(0.0));
-                out[si][j] = (0.0, v);
+                *slot = (0.0, v);
                 lo = lo.min(v);
                 hi = hi.max(v);
             }
@@ -364,7 +364,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     let scale = scale_3d(lo, hi, is_100(chart.kind));
     let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
     let cats = labels(data, n);
-    let Some((plot, projection)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), horizontal, td) else {
+    let Some((plot, projection)) = layout(ctx, chart, area, &cats, &scale, &fmt, td) else {
         return;
     };
     let model_view = view(td);
@@ -420,7 +420,7 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let stacked_spans = stacked.then(|| normalized(data, chart, n, &scale));
     let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
     let cats = labels(data, n);
-    let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), false, td) else { return };
+    let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, td) else { return };
     let model_view = view(td);
     let projection = render::Projection::new(&model_view, rect(plot));
     // A gap starts a new run. Every run keeps its source series' depth: the shared line_faces
@@ -468,7 +468,7 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let scale = nice_scale(lo, hi, true);
     let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
     let cats = labels(data, n);
-    let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), false, td) else {
+    let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, td) else {
         return;
     };
     let model_view = view(td);
