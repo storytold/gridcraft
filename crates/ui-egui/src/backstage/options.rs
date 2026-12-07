@@ -21,6 +21,10 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     }
     ui.add_space(18.0);
     section(ui, lang, "Options|Editing");
+    let mut edit_directly = app.ui.edit_directly_in_cells;
+    if ui.checkbox(&mut edit_directly, lang.tr("Edit cells on double-click")).changed() {
+        app.run_or_alert("options.editDirectlyInCells", json!({"on": edit_directly}));
+    }
     let mut autocomplete = app.ui.autocomplete;
     if ui.checkbox(&mut autocomplete, lang.tr("Enable AutoComplete for cell values")).changed() {
         app.run_or_alert("options.autoComplete", json!({"on": autocomplete}));

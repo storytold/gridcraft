@@ -631,8 +631,15 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
                 }
             }
         }
-        // Following a hyperlink requires a single click in Excel; double-click edits.
-        app.begin_edit(None, false);
+        if app.ui.edit_directly_in_cells {
+            app.begin_edit(None, false);
+        } else {
+            let anchor = sh.merge_at(c).map_or(c, |range| range.start);
+            // No precedent is an ordinary no-op for a double-click.
+            if app.run("formulas.selectPrecedents", json!({"cell": anchor.a1()})).is_ok() {
+                app.grid.ensure_visible = true;
+            }
+        }
         return true;
     }
     false
