@@ -1247,3 +1247,18 @@ fn round_as_displayed_matches_excel() {
     assert_eq!(r("0", f64::MAX), f64::MAX);
     assert_eq!(r("0.0E+0", f64::MIN_POSITIVE), 2.2e-308);
 }
+
+#[test]
+fn general_negative_keeps_digit_budget() {
+    for n in [2.0 / 3.0, std::f64::consts::FRAC_PI_4, 12345678901.0, 123456789012.0] {
+        assert_eq!(f("General", -n), format!("-{}", f("General", n)));
+    }
+    assert_eq!(f("General", -std::f64::consts::FRAC_PI_4), "-0.785398163");
+    assert_eq!(f("General", -0.0), "0");
+    assert_eq!(f("[Red]General", -2.0 / 3.0), format!("-{}", f("[Red]General", 2.0 / 3.0)));
+    assert_eq!(f("General\" units\"", -2.0 / 3.0), format!("-{}", f("General\" units\"", 2.0 / 3.0)));
+    assert_eq!(f("General;-General", -2.0 / 3.0), format!("-{}", f("General;-General", 2.0 / 3.0)));
+    assert_eq!(f("General;(General)", -2.0 / 3.0), format!("({})", f("General;(General)", 2.0 / 3.0)));
+    assert_eq!(f("@", -2.0 / 3.0), format!("-{}", f("@", 2.0 / 3.0)));
+    assert_eq!(text_function(&Value::Number(-2.0 / 3.0), "General", S), Ok("-0.666666667".into()));
+}

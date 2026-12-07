@@ -17,10 +17,16 @@ pub use decimal::format_general_fit;
 use parse::{DatePart, SecKind, Section, Tok};
 use render::Out;
 
-/// Width (in characters) of General output in a cell.
+/// Width (in characters, excluding a leading minus sign) of General output in a cell.
 const GENERAL_WIDTH: usize = 11;
 /// What Excel paints when a date is out of range.
 const OVERFLOW: &str = "########";
+
+/// Default character budget for a number formatted as General, keeping a leading minus sign from
+/// displacing a digit.
+pub fn general_default_width(n: f64) -> usize {
+    GENERAL_WIDTH + usize::from(n < 0.0)
+}
 
 /// Colour from a `[Red]` or `[ColorN]` section tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -296,18 +302,21 @@ impl NumberFormat {
     /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
     fn format_number(&self, n: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
         let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
-        let general =
-            |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
+        let general = |n: f64| Formatted {
+            text: general_text(n, general_default_width(n)).unwrap_or_else(|| OVERFLOW.into()),
+            color: None,
+            fill: None,
+            numeric: true,
+        };
         if self.is_general() {
             return (general(n), false);
         }
         let Some((sec, drop_sign)) = self.select(n) else { return (general(n), false) };
         let minus = n < 0.0 && !drop_sign;
         let out: Option<Out> = match sec.kind {
-            SecKind::Text => Some(render::render_text(sec, &general_text(n, GENERAL_WIDTH).unwrap_or_default())),
+            SecKind::Text => Some(render::render_text(sec, &general_text(n, general_default_width(n)).unwrap_or_default())),
             SecKind::General => {
-                let width = if minus { GENERAL_WIDTH - 1 } else { GENERAL_WIDTH };
-                let text = general_text(n.abs(), width).unwrap_or_else(|| "#".repeat(width.clamp(1, 11)));
+                let text = general_text(n.abs(), GENERAL_WIDTH).unwrap_or_else(|| "#".repeat(GENERAL_WIDTH));
                 Some(render::render_general(sec, &text))
             }
             SecKind::Date => {
