@@ -25,7 +25,7 @@ impl SheetApp {
             let Some(pick) = self.services.pick_picture.as_ref() else {
                 return Err("This build cannot open a picture file.".into());
             };
-            let Some(path) = pick() else { return Ok(()) };
+            let Some(path) = pick() else { return Err("No picture was chosen.".into()) };
             let file = std::fs::File::open(&path).map_err(|error| format!("The picture could not be read: {error}"))?;
             let mut bytes = Vec::new();
             file.take(MAX_PICTURE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("The picture could not be read: {error}"))?;

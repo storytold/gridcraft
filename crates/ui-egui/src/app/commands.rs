@@ -240,16 +240,20 @@ impl SheetApp {
                 if let Some(error) = self.refuse_macro_replacement() {
                     return Some(Err(error));
                 }
-                // Acquisition and preview creation go through the same dialog lifecycle as a
-                // ribbon command: reference picks end before the destination is captured.
-                let mut error = None;
-                self.replace_dialog(|app| {
-                    error = app.pick_picture(clipboard).err();
-                    app.dialog.take()
-                });
-                match error {
-                    Some(error) => Err(format!("From Picture: {error}")),
-                    None => Ok(Json::Null),
+                // End any reference pick before recognition captures the destination, but keep
+                // the open preview if acquisition is cancelled or fails: its edits are unsaved.
+                let mut previous = self.dialog.take();
+                if let Some(dialog) = previous.as_mut() {
+                    let _ = dialog.end_pick(self);
+                }
+                let picked = self.pick_picture(clipboard);
+                if self.dialog.is_none() {
+                    self.dialog = previous;
+                }
+                match picked {
+                    Ok(()) if self.dialog.is_some() => Ok(Json::Null),
+                    Ok(()) => Err("From Picture: no picture was chosen".into()),
+                    Err(error) => Err(format!("From Picture: {error}")),
                 }
             }
             "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),

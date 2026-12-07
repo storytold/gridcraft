@@ -66,3 +66,15 @@ fn added_rows_and_columns_survive_until_ok_and_have_accessible_names() {
     assert!(values[0][2].is_null(), "the unused added column is trimmed from the insert");
     assert!(values[2][0].is_null(), "the unused added row is trimmed from the insert");
 }
+
+#[test]
+fn a_failed_import_keeps_the_open_preview_edits() {
+    let mut h = blank_harness(4);
+    h.state_mut().open_dialog("fromPicture", json!({"rows": [["Item", "Qty"]], "at": "A1"}));
+    h.run_steps(4);
+    h.state_mut().dialog.as_mut().expect("preview").values.insert("rows".into(), json!([["Edited", "Qty"]]));
+    let error = h.state_mut().run("data.fromPicture", json!({"source": "clipboard"})).expect_err("no clipboard image");
+    assert!(error.contains("clipboard"), "{error}");
+    let dialog = h.state().dialog.as_ref().expect("the open preview is kept");
+    assert_eq!(dialog.values["rows"], json!([["Edited", "Qty"]]));
+}
