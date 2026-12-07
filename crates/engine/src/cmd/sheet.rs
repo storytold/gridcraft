@@ -305,7 +305,12 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
             let sh = cx.sheet_mut(sheet)?;
             match axis {
                 Axis::Rows => sh.cells.shift_rows(at, count as i64),
-                Axis::Cols => sh.cells.shift_cols(at, count as i64),
+                Axis::Cols => {
+                    sh.cells.shift_cols(at, count as i64);
+                    if at < sh.csv_min_columns {
+                        sh.csv_min_columns = sh.csv_min_columns.saturating_add(count).min(MAX_COLS);
+                    }
+                }
             }
             shift_sheet_features(sh, axis, at, count, true);
             // New lines take the format of the line before (Excel's "Format Same As Above").
@@ -367,7 +372,12 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
             let ascending: Vec<(u32, u32)> = areas.iter().rev().copied().collect();
             match axis {
                 Axis::Rows => sh.cells.delete_rows(&ascending),
-                Axis::Cols => sh.cells.delete_cols(&ascending),
+                Axis::Cols => {
+                    sh.cells.delete_cols(&ascending);
+                    for &(at, count) in &areas {
+                        sh.csv_min_columns -= count.min(sh.csv_min_columns.saturating_sub(at));
+                    }
+                }
             }
             // Last area first, so the earlier ones keep their positions.
             for &(at, count) in &areas {
