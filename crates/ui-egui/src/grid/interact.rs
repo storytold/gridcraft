@@ -164,16 +164,17 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
             if obj.kind == ObjKind::Chart
                 && let Some(chart) = sh.charts.iter().find(|c| c.id == obj.id)
             {
-                // Hit-testing runs in logical coordinates but the chart is painted at its
-                // displayed (mirrored on a right-to-left sheet) rectangle without flipping its
-                // contents: test in the same chart-local space the contents were drawn in.
-                let element = crate::chartview::element_at(input.ui, wb, wb.active_sheet(), chart, geo.mirror_rect(rect), geo.mirror_pos(p));
+                let element = crate::chartview::element_at(input.ui, wb, wb.active_sheet(), chart, rect, p);
                 crate::chartview::select_element(input.ui.ctx(), obj.id, element);
                 use crate::chartview::ChartElement;
                 let legend = element == ChartElement::Legend;
                 if primary_drag && handle.is_none() && (element == ChartElement::TrendlineText || (legend && chart.format.legend_overlay)) {
-                    let bounds_key = crate::chartview::bounds_id(input.ui.ctx(), obj.id);
-                    let bounds = input.ui.ctx().data_mut(|d| d.get_temp::<(ChartElement, Rect)>(bounds_key)).map(|(_, r)| r.min).unwrap_or_default();
+                    let bounds = input
+                        .ui
+                        .ctx()
+                        .data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", obj.id))))
+                        .map(|(_, r)| r.min)
+                        .unwrap_or_default();
                     let position = if legend { chart.format.legend_position } else { chart.format.trendline_label_position }
                         .unwrap_or([bounds.x / chart.anchor.width.max(1.0), bounds.y / chart.anchor.height.max(1.0)]);
                     label_drag = Some(Drag::ChartLabel {
@@ -233,8 +234,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
         if obj.kind == ObjKind::Chart
             && let Some(chart) = sh.charts.iter().find(|c| c.id == obj.id)
         {
-            // As above: the chart is painted at its displayed rectangle, so hit-test there.
-            let element = crate::chartview::element_at(input.ui, wb, wb.active_sheet(), chart, geo.mirror_rect(rect), geo.mirror_pos(p));
+            let element = crate::chartview::element_at(input.ui, wb, wb.active_sheet(), chart, rect, p);
             crate::chartview::select_element(input.ui.ctx(), obj.id, element);
         }
         app.grid.object_menu = Some((geo.mirror_pos(p), obj.kind.name(), obj.id));
@@ -851,10 +851,7 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
             Drag::ChartLabel { id, legend, start, position, size, edited } => {
                 if let Some(chart) = sh.charts.iter().find(|c| c.id == id) {
                     let delta = p - start;
-                    // The drag runs in logical coordinates while `position` maps into the chart
-                    // as painted: on a right-to-left sheet the x delta points the other way.
-                    let (dx, dy) = if geo.rtl { (-delta.x, delta.y) } else { (delta.x, delta.y) };
-                    let new = [(position[0] + dx / size[0]).clamp(0.0, 1.0), (position[1] + dy / size[1]).clamp(0.0, 1.0)];
+                    let new = [(position[0] + delta.x / size[0]).clamp(0.0, 1.0), (position[1] + delta.y / size[1]).clamp(0.0, 1.0)];
                     let mut format = chart.format.clone();
                     if legend {
                         format.legend_position = Some(new);
@@ -975,30 +972,6 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
             Drag::MoveCols { source, before: Some(before) } => {
                 if let Err(e) = app.run("sheet.moveColumns", json!({"cols": source.a1(), "before": before})) {
                     app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
-                }
-            }
-            // The release can be the first frame to report the pointer's final position, so the
-            // label's last move lands here exactly as the drag frames computed it. Esc already
-            // dropped a cancelled drag before this arm is reached.
-            Drag::ChartLabel { id, legend, start, position, size, edited } => {
-                if resp.drag_stopped()
-                    && let Some(p) = pos
-                    && let Some(chart) = sh.charts.iter().find(|c| c.id == id)
-                {
-                    let delta = p - start;
-                    // The drag runs in logical coordinates while `position` maps into the chart
-                    // as painted: on a right-to-left sheet the x delta points the other way.
-                    let (dx, dy) = if geo.rtl { (-delta.x, delta.y) } else { (delta.x, delta.y) };
-                    let new = [(position[0] + dx / size[0]).clamp(0.0, 1.0), (position[1] + dy / size[1]).clamp(0.0, 1.0)];
-                    let mut format = chart.format.clone();
-                    if legend {
-                        format.legend_position = Some(new);
-                    } else {
-                        format.trendline_label_position = Some(new);
-                    }
-                    if app.run("chart.set", json!({"chart":id,"format":format})).is_ok() && edited {
-                        coalesce_last_undo(app);
-                    }
                 }
             }
             _ => {}
@@ -1400,21 +1373,7 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
                 format.vertical_gridlines = false;
                 app.run_or_alert("chart.set", json!({"chart":id,"gridlines":false,"format":format}));
             }
-            ChartElement::Series(i) if i < chart.series.len() && chart.series.len() > 1 => {
-                match app.run("chart.selectData", json!({"chart":id,"removeSeries":[i]})) {
-                    Ok(_) => {
-                        // The remaining series each shifted down one index: the selection no
-                        // longer names a series. Park it beyond every index so a repeated
-                        // Delete is consumed by the out-of-range arm instead of removing the
-                        // series that just moved into this one's place.
-                        crate::chartview::select_element(ctx, id, ChartElement::Series(usize::MAX));
-                    }
-                    Err(e) => app.alert(e), // the command failed: keep the series selected
-                }
-            }
-            ChartElement::Series(i) if i >= chart.series.len() => {
-                // A series that has already been removed: nothing left to target, consumed.
-            }
+            ChartElement::Series(i) if chart.series.len() > 1 => app.run_or_alert("chart.selectData", json!({"chart":id,"removeSeries":[i]})),
             ChartElement::Series(_) => {
                 app.message = Some(("Data Series".into(), "The last series cannot be removed. To delete the entire chart, select Chart Area.".into()))
             }
@@ -1425,8 +1384,7 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
         if crate::chartview::selected_element(ctx, id) != ChartElement::ChartArea {
             // Keep the element selected: a repeated Delete must not fall through to deleting
             // the entire chart after the first key press removed its title or legend.
-            let key = crate::chartview::bounds_id(ctx, id);
-            ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(key));
+            ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", id))));
             return true;
         }
     }
