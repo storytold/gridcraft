@@ -615,6 +615,22 @@ fn lambda_helpers_check_shapes_and_parameters() {
 }
 
 #[test]
+fn lambda_helpers_propagate_callback_errors() {
+    let mut t = T::new();
+    // The callback expression exhausts the tail-call limit before it can produce a LAMBDA.
+    t.set("A1", "=MAP({1},LET(f,LAMBDA(g,g(g)),f(f)))");
+    assert_eq!(t.get("A1"), Value::Error(CellError::Num));
+
+    for formula in ["=MAP({1},#N/A)", "=REDUCE(0,{1},#N/A)", "=SCAN(0,{1},#N/A)", "=BYROW({1},#N/A)", "=BYCOL({1},#N/A)", "=MAKEARRAY(1,1,#N/A)"] {
+        t.set("A1", formula);
+        assert_eq!(t.get("A1"), Value::Error(CellError::NA), "{formula}");
+    }
+
+    t.set("A1", "=MAP({1},42)");
+    assert_eq!(t.get("A1"), Value::Error(CellError::Value));
+}
+
+#[test]
 fn lambda_calls_spend_one_work_budget_per_cell() {
     // #2382: lambda nesting multiplies invocations, and the budget meters every one of them.
     // Exhaustion itself is tested on a mock host in `eval::fuel_tests` (burning the real 16M

@@ -152,17 +152,18 @@ impl<'h> Evaluator<'h> {
         r
     }
 
-    /// The function argument of a LAMBDA helper; a function given by name takes `arity`
-    /// arguments.
-    fn lambda_arg(&mut self, e: Option<&Expr>, arity: usize) -> Option<Arc<Lambda>> {
-        if let Some(f) = e.and_then(|x| self.function_by_name(x)) {
+    /// Resolves a helper's callback, preserving errors from evaluating it. A function given by
+    /// name takes `arity` arguments.
+    fn lambda_arg(&mut self, e: &Expr, arity: usize) -> Result<Arc<Lambda>, CellError> {
+        if let Some(f) = self.function_by_name(e) {
             let params: Vec<String> = (0..arity).map(|i| format!("_xleta.{i}")).collect();
             let body = Expr::Call(f, params.iter().map(|p| Expr::Name(p.clone())).collect());
-            return Some(Arc::new(Lambda { params, body, env: Vec::new(), shift: (0, 0) }));
+            return Ok(Arc::new(Lambda { params, body, env: Vec::new(), shift: (0, 0) }));
         }
-        match e.map(|x| self.eval(x)) {
-            Some(Ev::L(l)) => Some(l),
-            _ => None,
+        match self.eval(e) {
+            Ev::L(l) => Ok(l),
+            Ev::V(Value::Error(e)) => Err(e),
+            _ => Err(CellError::Value),
         }
     }
 
@@ -178,8 +179,12 @@ impl<'h> Evaluator<'h> {
                 if args.len() < 2 {
                     return err(CellError::Value);
                 }
-                let Some(l) = self.lambda_arg(args.last(), args.len() - 1) else { return err(CellError::Value) };
-                let arrays: Vec<Arc<Array>> = args[..args.len() - 1].iter().map(|a| as_array(self.value(a))).collect();
+                let arity = args.len() - 1;
+                let l = match self.lambda_arg(&args[arity], arity) {
+                    Ok(l) => l,
+                    Err(e) => return err(e),
+                };
+                let arrays: Vec<Arc<Array>> = args[..arity].iter().map(|a| as_array(self.value(a))).collect();
                 let rows = arrays.iter().map(|a| a.rows).max().unwrap_or(1);
                 let cols = arrays.iter().map(|a| a.cols).max().unwrap_or(1);
                 let Some(n) = broadcast_len(rows, cols) else { return err(CellError::Num) };
@@ -204,7 +209,10 @@ impl<'h> Evaluator<'h> {
                 }
                 let mut acc = self.value(&args[0]);
                 let arr = as_array(self.value(&args[1]));
-                let Some(l) = self.lambda_arg(args.get(2), 2) else { return err(CellError::Value) };
+                let l = match self.lambda_arg(&args[2], 2) {
+                    Ok(l) => l,
+                    Err(e) => return err(e),
+                };
                 if l.params.len() != 2 {
                     return err(CellError::Value);
                 }
@@ -229,7 +237,10 @@ impl<'h> Evaluator<'h> {
                     return err(CellError::Value);
                 }
                 let arr = as_array(self.value(&args[0]));
-                let Some(l) = self.lambda_arg(args.get(1), 1) else { return err(CellError::Value) };
+                let l = match self.lambda_arg(&args[1], 1) {
+                    Ok(l) => l,
+                    Err(e) => return err(e),
+                };
                 let Some(p) = l.params.first().cloned() else { return err(CellError::Value) };
                 if l.params.len() != 1 {
                     return err(CellError::Value);
@@ -262,7 +273,10 @@ impl<'h> Evaluator<'h> {
                 if rows < 1.0 || cols < 1.0 || rows * cols > MAX_CELLS as f64 {
                     return err(CellError::Value);
                 }
-                let Some(l) = self.lambda_arg(args.get(2), 2) else { return err(CellError::Value) };
+                let l = match self.lambda_arg(&args[2], 2) {
+                    Ok(l) => l,
+                    Err(e) => return err(e),
+                };
                 if l.params.len() != 2 {
                     return err(CellError::Value);
                 }
