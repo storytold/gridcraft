@@ -515,6 +515,43 @@ impl StyleTable {
 
 static DEFAULT_STYLE: std::sync::LazyLock<Style> = std::sync::LazyLock::new(Style::default);
 
+/// Space-character advance (fraction of em) from each face's `hmtx` table, used to compute
+/// Excel's indent step (three spaces of the workbook's Normal style font, ECMA-376 §18.8.1).
+/// Unknown faces fall back to Calibri's space advance (`0.2261 em`).
+fn space_advance_em(font_name: &str) -> f32 {
+    let name = font_name.trim();
+    const TABLE: &[(&str, f32)] = &[
+        ("calibri", 0.2261),
+        ("carlito", 0.2261),
+        ("arial", 0.2778),
+        ("helvetica", 0.2778),
+        ("liberation sans", 0.2778),
+        ("arimo", 0.2778),
+        ("times new roman", 0.25),
+        ("liberation serif", 0.25),
+        ("tinos", 0.25),
+        ("courier new", 0.6001),
+        ("liberation mono", 0.6001),
+        ("cousine", 0.6001),
+        ("consolas", 0.5498),
+        ("verdana", 0.3516),
+        ("georgia", 0.2412),
+        ("trebuchet ms", 0.3013),
+    ];
+    TABLE.iter().find(|(k, _)| name.eq_ignore_ascii_case(k)).map_or(0.2261, |(_, em)| *em)
+}
+
+/// Width of one cell indent level, in 96-dpi sheet pixels: three spaces of the workbook's Normal
+/// style font (`StyleId::DEFAULT`), each space rounded to a whole pixel with a 1 px floor.
+///
+/// Calibri 11 yields `9.0` px; Arial 10 yields `12.0` px. Unlisted faces fall back to Calibri's
+/// space advance (`0.2261 em`).
+pub fn indent_width(normal: &Font) -> f32 {
+    let size = if normal.size.is_finite() { normal.size.clamp(0.0, 409.0) } else { crate::DEFAULT_FONT_SIZE };
+    let space_px = (space_advance_em(&normal.name) * size * (96.0 / 72.0)).round().max(1.0);
+    3.0 * space_px
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +671,18 @@ mod tests {
         assert!(json.contains("major_font_ea") && json.contains("游ゴシック"), "{json}");
         assert_eq!(serde_json::from_str::<Theme>(&json)?, t);
         Ok(())
+    }
+
+    #[test]
+    fn indent_width_is_three_spaces_of_the_normal_font() {
+        let font = |name: &str, size: f32| Font { name: name.into(), size, ..Font::default() };
+        assert_eq!(indent_width(&font("Calibri", 11.0)), 9.0);
+        assert_eq!(indent_width(&font("Arial", 10.0)), 12.0);
+        assert_eq!(indent_width(&font("Times New Roman", 12.0)), 12.0);
+        assert_eq!(indent_width(&font("Courier New", 10.0)), 24.0);
+        assert_eq!(indent_width(&font("Unknown Face", 11.0)), 9.0);
+        assert_eq!(indent_width(&font("Calibri", 0.0)), 3.0);
+        assert_eq!(indent_width(&font("Calibri", f32::NAN)), 9.0);
+        assert_eq!(indent_width(&font("Calibri", f32::INFINITY)), 9.0);
     }
 }
