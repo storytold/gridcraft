@@ -69,17 +69,53 @@ impl ChartElement {
     }
 }
 
+/// The (workbook, window) pair the chart-element selection and its bounds are scoped to: two
+/// windows on one sheet, or two workbooks that both contain chart `1`, keep their own choices.
+/// Published by `SheetApp::follow_active_window`; `(0, 0)` outside the app (tests).
+fn element_scope(ctx: &egui::Context) -> (u64, u64) {
+    ctx.data_mut(|d| d.get_temp(egui::Id::unique("chart_element_scope"))).unwrap_or_default()
+}
+
+/// Publishes the workbook/window scope the element storage is keyed under this frame.
+pub(crate) fn set_element_scope(ctx: &egui::Context, scope: (u64, u64)) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("chart_element_scope"), scope));
+}
+
+/// The element-selection key for `id` in the current workbook and window.
+pub(crate) fn element_id(ctx: &egui::Context, id: u32) -> egui::Id {
+    let (wb, window) = element_scope(ctx);
+    egui::Id::unique(("chart_element", wb, window, id))
+}
+
+/// The cached-bounds key, scoped with the element selection it belongs to.
+pub(crate) fn bounds_id(ctx: &egui::Context, id: u32) -> egui::Id {
+    let (wb, window) = element_scope(ctx);
+    egui::Id::unique(("chart_element_bounds", wb, window, id))
+}
+
+/// Drops an element selection and its bounds: a chart inserted over a deleted one may reuse
+/// the id, and must not inherit the previous chart's selection.
+pub(crate) fn clear_element(ctx: &egui::Context, id: u32) {
+    let (element, bounds) = (element_id(ctx, id), bounds_id(ctx, id));
+    ctx.data_mut(|d| {
+        d.remove::<ChartElement>(element);
+        d.remove::<(ChartElement, Rect)>(bounds);
+    });
+}
+
 /// Reads transient chart-element selection without changing the worksheet's data selection.
 pub(crate) fn selected_element(ctx: &egui::Context, id: u32) -> ChartElement {
-    ctx.data_mut(|d| d.get_temp(egui::Id::unique(("chart_element", id)))).unwrap_or_default()
+    let key = element_id(ctx, id);
+    ctx.data_mut(|d| d.get_temp(key)).unwrap_or_default()
 }
 
 /// Changes the selected group and invalidates geometry cached for the previous group.
 pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement) {
+    let (key, bounds_key) = (element_id(ctx, id), bounds_id(ctx, id));
     if selected_element(ctx, id) != element {
-        ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", id))));
+        ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(bounds_key));
     }
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element", id)), element));
+    ctx.data_mut(|d| d.insert_temp(key, element));
 }
 
 /// The colours series `i` is drawn with: its palette colour plus any explicit formatting overrides.
@@ -251,7 +287,8 @@ fn refresh_element_bounds(
     previous: Rect,
 ) -> Rect {
     let bounds = element_bounds(painter, chart, data, drawing, element, previous);
-    painter.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
+    let key = bounds_id(painter.ctx(), chart.id);
+    painter.ctx().data_mut(|d| d.insert_temp(key, (element, bounds)));
     bounds
 }
 
@@ -264,7 +301,7 @@ fn selected_element_bounds(
     drawing: &Drawing,
 ) -> Option<(ChartElement, Rect)> {
     let element = selected_element(painter.ctx(), chart.id);
-    let id = egui::Id::unique(("chart_element_bounds", chart.id));
+    let id = bounds_id(painter.ctx(), chart.id);
     let cached = painter
         .ctx()
         .data_mut(|d| d.get_temp::<(ChartElement, Rect)>(id))
@@ -334,10 +371,11 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             _ => Rect::NOTHING,
         };
+        let bounds_key = bounds_id(ui.ctx(), chart.id);
         let remember = |element| {
             let bounds = element_bounds(ui.painter(), chart, &data, &drawing, element, bounds);
             select_element(ui.ctx(), chart.id, element);
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
+            ui.ctx().data_mut(|d| d.insert_temp(bounds_key, (element, bounds)));
             element
         };
         // Whether the point landed on this primitive: the arms below test that before yielding a
@@ -507,20 +545,48 @@ fn series_selection_marks(drawing: &Drawing, colors: &[[u8; 4]], series: usize) 
 }
 
 /// Merged boxes of one picture's tiles: tiles that touch become one box, so a tiled fill is marked
-/// as the shape it covers rather than as a grid of frames.
-fn merge_tiles(mut tiles: Vec<Rect>) -> Vec<Rect> {
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in 0..tiles.len() {
-            let Some(j) = (i + 1..tiles.len()).find(|&j| tiles[i].expand(0.01).intersects(tiles[j])) else { continue };
-            tiles[i] = tiles[i].union(tiles[j]);
-            tiles.remove(j);
-            changed = true;
-            break;
-        }
+/// as the shape it covers rather than as a grid of frames. A sweep in x only compares tiles that
+/// can still touch, so a series of 10,000 disjoint picture-filled bars costs one comparison each
+/// instead of the 50 million of an all-pairs scan.
+fn merge_tiles(tiles: Vec<Rect>) -> Vec<Rect> {
+    if tiles.len() < 2 {
+        return tiles;
     }
-    tiles
+    let mut order: Vec<usize> = (0..tiles.len()).collect();
+    order.sort_by(|&a, &b| tiles[a].min.x.total_cmp(&tiles[b].min.x));
+    // Active clusters, each with the lowest input index it covers; closed ones keep that order.
+    let mut active: Vec<(Rect, usize)> = Vec::new();
+    let mut closed: Vec<(Rect, usize)> = Vec::new();
+    for index in order {
+        let mut rect = tiles[index];
+        let mut first = index;
+        // The sweep has passed a cluster whose right edge is left of this tile's left edge: no
+        // later tile can touch it, so it can be closed out of the comparison set.
+        let mut k = 0;
+        while k < active.len() {
+            if active[k].0.max.x + 0.01 < rect.min.x {
+                closed.push(active.swap_remove(k));
+            } else {
+                k += 1;
+            }
+        }
+        let mut i = 0;
+        while i < active.len() {
+            if active[i].0.expand(0.01).intersects(rect) {
+                let (other, other_first) = active.swap_remove(i);
+                rect = rect.union(other);
+                first = first.min(other_first);
+                // The union may now reach a cluster it did not touch before.
+                i = 0;
+            } else {
+                i += 1;
+            }
+        }
+        active.push((rect, first));
+    }
+    closed.append(&mut active);
+    closed.sort_by_key(|(_, first)| *first);
+    closed.into_iter().map(|(rect, _)| rect).collect()
 }
 
 fn paint_series_selection(p: &Painter, marks: &[SeriesSelectionMark], origin: Pos2, z: f32) {
@@ -1655,6 +1721,21 @@ mod selection_tests {
     }
 
     #[test]
+    fn disjoint_tiles_keep_their_boxes_in_input_order() {
+        // One image per bar: every tile is disjoint, so no pair may be compared or merged.
+        let tiles: Vec<_> = (0..10_000).map(|k| Rect::from_min_size(pos2(k as f32 * 10.0, 0.0), vec2(4.0, 4.0))).collect();
+        assert_eq!(merge_tiles(tiles.clone()), tiles);
+        // A touching pair in the middle still coalesces, and keeps the earlier tile's position.
+        let mut with_pair = tiles.clone();
+        with_pair[5001] = with_pair[5000].translate(vec2(4.0, 0.0));
+        let joined = with_pair[5000].union(with_pair[5001]);
+        let merged = merge_tiles(with_pair);
+        assert_eq!(merged.len(), tiles.len() - 1);
+        assert!(merged.contains(&joined));
+        assert_eq!(&merged[..5000], &tiles[..5000]);
+    }
+
+    #[test]
     fn selected_legend_bounds_follow_overlay_layout_without_another_hit() {
         use super::*;
         use gridcraft_engine::Session;
@@ -1674,7 +1755,8 @@ mod selection_tests {
             let before = element_bounds(ui.painter(), &chart, &data, &render(&chart), ChartElement::Legend, Rect::NOTHING);
             assert!(before.is_finite());
             select_element(&ctx, chart.id, ChartElement::Legend);
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (ChartElement::Legend, before)));
+            let key = bounds_id(&ctx, chart.id);
+            ctx.data_mut(|d| d.insert_temp(key, (ChartElement::Legend, before)));
             chart.format.legend_overlay = true;
             chart.format.legend_position = Some([0.2, 0.25]);
             let prims = render(&chart);
@@ -1682,7 +1764,7 @@ mod selection_tests {
             assert!(after.is_finite());
             assert!((after.center() - before.center()).length() > 20.0);
             assert_eq!(selected_element(&ctx, chart.id), ChartElement::Legend);
-            assert_eq!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).unwrap().1, after);
+            assert_eq!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(key)).unwrap().1, after);
         });
         output.textures_delta.clear();
     }
@@ -1709,14 +1791,12 @@ mod selection_tests {
                 &EguiMeasure { painter: ui.painter(), z: 1.0 },
             );
             select_element(&ctx, chart.id, ChartElement::Legend);
-            assert!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).is_none());
+            let key = bounds_id(&ctx, chart.id);
+            assert!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(key)).is_none());
             let (selected, bounds) = selected_element_bounds(ui.painter(), chart, &data, &drawing).unwrap();
             assert_eq!(selected, ChartElement::Legend);
             assert!(bounds.is_finite());
-            assert_eq!(
-                ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).unwrap(),
-                (selected, bounds)
-            );
+            assert_eq!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(key)).unwrap(), (selected, bounds));
         });
         output.textures_delta.clear();
     }

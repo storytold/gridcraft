@@ -10,6 +10,9 @@ fn chart_axis_title_font_steps_from_the_displayed_default_without_changing_cells
             let id = session.execute("insert.chart", json!({"range":"A1", "type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
             let mut app = SheetApp::new(session, Default::default());
             let ctx = egui::Context::default();
+            // The element selection is scoped to the workbook and window the app publishes.
+            let scope = (app.session.active().unwrap().uid, app.session.active_window().unwrap());
+            chartview::set_element_scope(&ctx, scope);
             chartview::select_element(&ctx, id, element);
             app.chart_context = Some(ctx);
             app.select_object_id(Some(id));
@@ -31,6 +34,9 @@ fn chart_home_font_targets_text_without_touching_source_cells_and_supports_undo(
     let id = result["chart"].as_u64().unwrap() as u32;
     let mut app = SheetApp::new(session, Default::default());
     let ctx = egui::Context::default();
+    // The element selection is scoped to the workbook and window the app publishes.
+    let scope = (app.session.active().unwrap().uid, app.session.active_window().unwrap());
+    chartview::set_element_scope(&ctx, scope);
     chartview::select_element(&ctx, id, chartview::ChartElement::Title);
     app.chart_context = Some(ctx);
     app.select_object_id(Some(id));

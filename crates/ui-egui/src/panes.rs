@@ -2337,9 +2337,24 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Largest encoded picture a fill accepts, matching the cell-picture path. The picker checks it
+/// before reading, so an oversized file cannot stall the UI thread or exhaust memory ahead of the
+/// renderer's decode limits.
+const MAX_PICTURE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Reads `path` into a picture fill and the file name shown beside it.
 fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("The picture could not be read: {error}"))?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|error| format!("The picture could not be read: {error}"))?;
+    let len = file.metadata().map_err(|error| format!("The picture could not be read: {error}"))?.len();
+    if len > MAX_PICTURE_FILE_BYTES {
+        return Err(format!("Choose a picture no larger than {} MB.", MAX_PICTURE_FILE_BYTES / (1024 * 1024)));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(MAX_PICTURE_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("The picture could not be read: {error}"))?;
+    if bytes.len() as u64 > MAX_PICTURE_FILE_BYTES {
+        return Err(format!("Choose a picture no larger than {} MB.", MAX_PICTURE_FILE_BYTES / (1024 * 1024)));
+    }
     let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP or TIFF picture.".to_string())?;
     let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Picture").to_string();
     Ok((ChartPictureFill { data: std::sync::Arc::new(bytes), mime: mime.to_string(), ..Default::default() }, name))
@@ -2419,26 +2434,46 @@ fn chart_picture_controls(
     changed
 }
 
-/// Left, top, right and bottom crop insets in percent; all zero means no crop.
+/// Left, top, right and bottom crop insets from the model's `[left, top, right, bottom]` source
+/// bounds.
+fn crop_insets(source: Option<[f32; 4]>) -> [f32; 4] {
+    let source = source.map(|r| r.map(|v| v.clamp(0.0, 100.0))).unwrap_or([0.0, 0.0, 100.0, 100.0]);
+    [source[0], source[1], (100.0 - source[2]).max(0.0), (100.0 - source[3]).max(0.0)]
+}
+
+/// The model source rectangle for four insets, or `None` when every inset is zero.
+fn crop_source_rect(insets: [f32; 4]) -> Option<[f32; 4]> {
+    let crop = [insets[0], insets[1], 100.0 - insets[2], 100.0 - insets[3]];
+    (crop != [0.0, 0.0, 100.0, 100.0]).then_some(crop)
+}
+
+/// Constrains one inset so the opposing pair still leaves a sliver of the picture.
+fn clamp_crop_inset(index: usize, value: f32, insets: &[f32; 4]) -> f32 {
+    let value = value.clamp(0.0, 100.0);
+    match index {
+        0 | 1 => value.min((99.0 - insets[index + 2]).max(0.0)),
+        _ => value.min((99.0 - insets[index - 2]).max(0.0)),
+    }
+}
+
+/// Left, top, right and bottom crop insets in percent; all zero means no crop. The model stores
+/// the crop as the source rectangle the renderer reads — `[left, top, right, bottom]` bounds in
+/// percent of the picture — so the insets convert on the way in and out, and a zero inset on every
+/// side is the full picture (`None`), never a zero-area rectangle.
 fn chart_picture_crop(ui: &mut Ui, rect: &mut Option<[f32; 4]>) -> bool {
-    let mut crop = rect.map(|rect| rect.map(|value| value.clamp(0.0, 100.0))).unwrap_or([0.0; 4]);
+    let mut insets = crop_insets(*rect);
     let mut changed = false;
     for (index, label) in ["Left", "Top", "Right", "Bottom"].into_iter().enumerate() {
-        let mut value = Some(crop[index]);
+        let mut value = Some(insets[index]);
         if chart_number_f32(ui, &format!("Crop {label} (%)"), &mut value) {
-            let mut value = value.unwrap_or(0.0).clamp(0.0, 100.0);
-            // Opposite insets are the source rectangle's two edges: a pair that meets or crosses
-            // leaves no source area, so the edited edge keeps a sliver of the picture.
-            value = match index {
-                0 | 1 => value.clamp(0.0, (crop[index + 2] - 1.0).max(0.0)),
-                _ => value.clamp((crop[index - 2] + 1.0).min(100.0), 100.0),
-            };
-            crop[index] = value;
+            // The four insets are independent, but opposing insets must leave a sliver of the
+            // picture visible: left + right and top + bottom stay under 100.
+            insets[index] = clamp_crop_inset(index, value.unwrap_or(0.0), &insets);
             changed = true;
         }
     }
     if changed {
-        *rect = (crop != [0.0; 4]).then_some(crop);
+        *rect = crop_source_rect(insets);
     }
     changed
 }
@@ -3024,6 +3059,33 @@ fn chart_number_f32(ui: &mut Ui, label: &str, value: &mut Option<f32>) -> bool {
 mod chart_numeric_tests {
     use super::*;
     use egui_kittest::kittest::Queryable as _;
+
+    #[test]
+    fn crop_insets_convert_to_the_source_rectangle_and_back() {
+        assert_eq!(crop_source_rect([0.0, 0.0, 0.0, 0.0]), None, "no crop is the full picture");
+        assert_eq!(crop_source_rect([0.0, 0.0, 10.0, 0.0]), Some([0.0, 0.0, 90.0, 100.0]), "a right inset keeps a drawable source");
+        assert_eq!(crop_source_rect([10.0, 0.0, 0.0, 0.0]), Some([10.0, 0.0, 100.0, 100.0]), "a left inset on a new picture is kept");
+        assert_eq!(crop_insets(Some([10.0, 5.0, 90.0, 95.0])), [10.0, 5.0, 10.0, 5.0]);
+        assert_eq!(crop_insets(None), [0.0; 4]);
+    }
+
+    #[test]
+    fn picture_picker_rejects_an_oversized_file_before_reading_it() {
+        let path = std::env::temp_dir().join(format!("gridcraft-oversized-picture-{}.png", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_PICTURE_FILE_BYTES + 1).unwrap();
+        let error = chart_picture_from_path(path.to_str().unwrap()).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(error.contains("no larger than 16 MB"), "{error}");
+    }
+
+    #[test]
+    fn opposing_crop_insets_still_leave_visible_area() {
+        assert_eq!(clamp_crop_inset(0, 10.0, &[0.0; 4]), 10.0, "a new picture accepts a left inset alone");
+        assert_eq!(clamp_crop_inset(0, 10.0, &[0.0, 0.0, 95.0, 0.0]), 4.0);
+        assert_eq!(clamp_crop_inset(2, 10.0, &[95.0, 0.0, 0.0, 0.0]), 4.0);
+        assert_eq!(clamp_crop_inset(1, 200.0, &[0.0; 4]), 99.0);
+    }
     #[test]
     fn chart_f32_width_displays_short_decimal_and_steps_from_it() {
         let mut h = egui_kittest::Harness::builder().build_ui_state(

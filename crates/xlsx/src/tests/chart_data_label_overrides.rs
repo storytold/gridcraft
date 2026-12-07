@@ -112,12 +112,38 @@ fn point_position_number_format_fill_and_text_round_trip() {
 }
 
 #[test]
-fn series_point_labels_win_over_the_chart_group() {
+fn series_point_labels_stay_in_their_series() {
     let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="0"/><c:dLblPos val="inEnd"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="1"/><c:dLblPos val="outEnd"/></c:dLbl><c:dLbl><c:idx val="2"/><c:showSerName val="1"/></c:dLbl><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
-    let labels = read(xml).format.data_label_options.expect("data label options");
-    assert_eq!(labels.points[&1].show_value, Some(false), "the series block is more specific");
-    assert_eq!(labels.points[&1].position.as_deref(), Some("insideEnd"));
+    let chart = read(xml);
+    let labels = chart.format.data_label_options.expect("data label options");
+    assert_eq!(labels.points[&1].show_value, Some(true), "the group block keeps its own override");
+    assert_eq!(labels.points[&1].position.as_deref(), Some("outsideEnd"));
     assert_eq!(labels.points[&2].show_series_name, Some(true), "a group-only point still reads");
+    let series = chart.format.series.get(&0).expect("the series' own labels");
+    assert_eq!(series.label_points[&1].show_value, Some(false), "the series block belongs to this series");
+    assert_eq!(series.label_points[&1].position.as_deref(), Some("insideEnd"));
+    assert!(!series.label_points.contains_key(&2), "a group-only point is not copied into the series");
+}
+
+#[test]
+fn a_series_point_label_round_trips_inside_its_series() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            label_points: std::iter::once((1, ChartPointLabels { delete: true, ..Default::default() })).collect(),
+            ..Default::default()
+        },
+    );
+    let xml = written(&ch);
+    let block = "<c:dLbls><c:dLbl><c:idx val=\"1\"/><c:delete val=\"1\"/></c:dLbl></c:dLbls>";
+    assert!(xml.contains(block), "the series block is written inside its series: {xml}");
+    let chart_part = &xml[xml.find("<c:ser>").expect("a series")..xml.find("</c:ser>").expect("the series ends")];
+    assert!(chart_part.contains(block), "the label block belongs to the series: {chart_part}");
+    let back = read(&xml);
+    assert!(back.format.series.get(&0).expect("series labels").label_points[&1].delete);
+    assert!(back.format.data_label_options.is_none_or(|labels| labels.points.is_empty()), "the series override stays out of the chart group");
 }
 
 #[test]

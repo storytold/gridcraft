@@ -1729,3 +1729,26 @@ mod agent_input_frames {
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
     }
 }
+
+/// A command addressed to another window reads that window's chart selection, not the one the
+/// request came from: window B has no chart selected, so Home's font command must leave the
+/// chart selected in window A untouched and restore A's UI state afterwards.
+#[test]
+fn a_targeted_font_command_uses_the_target_windows_chart_selection() {
+    let mut app = test_app();
+    app.run("range.setValues", json!({"range": "A1", "values": [["X"], [1.0]]})).unwrap();
+    app.run("insert.chart", json!({"type": "columnClustered", "range": "A1:A2"})).unwrap();
+    let first = app.session.active_window().unwrap();
+    let chart = app.selected_chart().expect("the new chart is selected");
+    let second = app.session.new_window().unwrap();
+    app.follow_active_window();
+    assert_eq!(app.selected_chart(), None, "a new window has no chart selected");
+    app.run("window.activate", json!({"window": first})).unwrap();
+    app.follow_active_window();
+    assert_eq!(app.selected_chart(), Some(chart));
+    let before = app.session.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+    run_in(&mut app, gridcraft_engine::Target::Window(second), "home.bold", json!({})).expect("the command runs");
+    let after = &app.session.active().unwrap().wb.active().unwrap().charts[0].format;
+    assert_eq!(before.text.get("chart"), after.text.get("chart"), "window B's empty selection must not format A's chart");
+    assert_eq!(app.selected_chart(), Some(chart), "window A's UI state comes back");
+}

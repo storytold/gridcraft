@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 use gridcraft_model::{
-    Chart, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos, LineDash, QuartileMethod, Theme,
-    TrendlineKind,
+    Chart, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartPointLabels, ChartSurface, ChartTextFormat, LegendPos, LineDash,
+    QuartileMethod, Theme, TrendlineKind,
 };
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
@@ -107,42 +107,49 @@ pub(crate) struct PointLabel<'a> {
     pub legend_key: bool,
 }
 
-/// Joins the data-label parts the effective (chart-wide plus point) options enable. `None` means
-/// the point deletes its label or every shown part is empty, so nothing is drawn.
+/// Joins the data-label parts the effective (chart-wide, chart-group point, and series point)
+/// options enable. `None` means the point deletes its label or every shown part is empty, so
+/// nothing is drawn.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn point_label<'a>(
     chart: &'a Chart,
+    series_index: usize,
     index: usize,
     value: f64,
     series_number_format: &str,
-    series: &str,
+    series_name: &str,
     category: Option<&str>,
     percentage: Option<f64>,
 ) -> Option<PointLabel<'a>> {
     let options = chart.format.data_label_options.as_ref();
-    let point = options.and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i)));
-    if point.is_some_and(|p| p.delete) {
+    let point_index = u16::try_from(index).ok();
+    // The chart group's `c:dLbls/c:dLbl` applies to this index in every series; a series' own
+    // block is more specific and only changes the series that defined it.
+    let group = options.and_then(|o| point_index.and_then(|i| o.points.get(&i)));
+    let point = chart.format.series.get(&series_index).and_then(|s| point_index.and_then(|i| s.label_points.get(&i)));
+    if point.is_some_and(|p| p.delete) || group.is_some_and(|p| p.delete) {
         return None;
     }
-    let (show_value, show_series_name, show_category_name, show_percentage, show_legend_key) = match (options, point) {
-        (Some(o), Some(p)) => (
-            p.show_value.unwrap_or(o.show_value),
-            p.show_series_name.unwrap_or(o.show_series_name),
-            p.show_category_name.unwrap_or(o.show_category_name),
-            p.show_percentage.unwrap_or(o.show_percentage),
-            p.show_legend_key.unwrap_or(o.show_legend_key),
-        ),
-        (Some(o), None) => (o.show_value, o.show_series_name, o.show_category_name, o.show_percentage, o.show_legend_key),
-        (None, _) => (true, false, false, false, false),
-    };
-    let number_format = point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()));
+    let flag = |get: fn(&ChartPointLabels) -> Option<bool>| point.and_then(get).or_else(|| group.and_then(get));
+    let (show_value, show_series_name, show_category_name, show_percentage, show_legend_key) = (
+        flag(|p| p.show_value).or_else(|| options.map(|o| o.show_value)).unwrap_or(true),
+        flag(|p| p.show_series_name).or_else(|| options.map(|o| o.show_series_name)).unwrap_or(false),
+        flag(|p| p.show_category_name).or_else(|| options.map(|o| o.show_category_name)).unwrap_or(false),
+        flag(|p| p.show_percentage).or_else(|| options.map(|o| o.show_percentage)).unwrap_or(false),
+        flag(|p| p.show_legend_key).or_else(|| options.map(|o| o.show_legend_key)).unwrap_or(false),
+    );
+    let number_format = point
+        .and_then(|p| p.number_format.as_deref())
+        .or_else(|| group.and_then(|p| p.number_format.as_deref()))
+        .or_else(|| options.and_then(|o| o.number_format.as_deref()));
     let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
     let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();
     if show_value {
         parts.push(fmt.format(value, None));
     }
-    if show_series_name && !series.is_empty() {
-        parts.push(series.to_string());
+    if show_series_name && !series_name.is_empty() {
+        parts.push(series_name.to_string());
     }
     if show_category_name && let Some(category) = category.filter(|c| !c.is_empty()) {
         parts.push(category.to_string());
@@ -155,11 +162,19 @@ pub(crate) fn point_label<'a>(
     if text.is_empty() {
         return None;
     }
+    let fill = point.map(|p| &p.fill).filter(|surface| !surface.is_default()).or_else(|| group.map(|p| &p.fill).filter(|s| !s.is_default()));
+    let text_format = point
+        .map(|p| &p.text)
+        .filter(|text| **text != ChartTextFormat::default())
+        .or_else(|| group.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default()));
     Some(PointLabel {
         text,
-        position: point.and_then(|p| p.position.as_deref()).or_else(|| options.and_then(|o| o.position.as_deref())),
-        fill: point.map(|p| &p.fill).filter(|surface| !surface.is_default()),
-        text_format: point.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default()),
+        position: point
+            .and_then(|p| p.position.as_deref())
+            .or_else(|| group.and_then(|p| p.position.as_deref()))
+            .or_else(|| options.and_then(|o| o.position.as_deref())),
+        fill,
+        text_format,
         legend_key: show_legend_key,
     })
 }

@@ -360,6 +360,22 @@ fn clip_polygon(pts: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
 /// visible part, its `source` reduced to the same part of the picture. `None` when the picture cannot be rendered at all (so the caller keeps the
 /// solid fill); an empty vector when it is valid but paints nothing, such as a zero tile scale.
 pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFill, clip: Option<&[[f32; 2]]>) -> Option<Vec<Prim>> {
+    let mut remaining = MAX_IMAGE_TILES as usize;
+    picture_prims_within(rect, picture, clip, &mut remaining)
+}
+
+/// [`picture_prims`] drawing at most `remaining` images in total and decrementing it by what it
+/// emitted. Callers that share one budget across many shapes (a pie's slices) thus bound the whole
+/// chart's picture primitives, not just one fill's.
+pub(crate) fn picture_prims_within(
+    rect: Bx,
+    picture: &gridcraft_model::ChartPictureFill,
+    clip: Option<&[[f32; 2]]>,
+    remaining: &mut usize,
+) -> Option<Vec<Prim>> {
+    if *remaining == 0 {
+        return None;
+    }
     let picture = picture.clone().sanitized()?;
     if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) || rect.w <= 0.0 || rect.h <= 0.0 {
         return Some(Vec::new());
@@ -383,6 +399,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         clip,
     };
     let Some(tile) = picture.tile.as_ref() else {
+        *remaining -= 1;
         return Some(vec![image(rect.x, rect.y, rect.w, rect.h, (crop != full).then_some(crop), clip)]);
     };
     let scale = |v: Option<f32>| v.map_or(1.0, |pct| (pct / 100.0).clamp(0.0, 1.0));
@@ -400,6 +417,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     let k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
     let l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
     let l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
+    let cap = (*remaining).min(MAX_IMAGE_TILES as usize);
     let mut out = Vec::new();
     for j in l0..l1 {
         let ty = oy + j as f32 * th;
@@ -411,7 +429,8 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         let v0 = ((y0 - ty) / th).clamp(0.0, 1.0);
         let v1 = ((y1 - ty) / th).clamp(0.0, 1.0);
         for k in k0..k1 {
-            if out.len() >= MAX_IMAGE_TILES as usize {
+            if out.len() >= cap {
+                *remaining -= out.len();
                 return Some(out);
             }
             let tx = ox + k as f32 * tw;
@@ -432,6 +451,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
             out.push(image(x0, y0, x1 - x0, y1 - y0, cropped.then_some(source), clip.clone()));
         }
     }
+    *remaining -= out.len();
     Some(out)
 }
 

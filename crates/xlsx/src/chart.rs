@@ -1156,6 +1156,17 @@ fn read_format(
             series_index += 1;
         }
     }
+    // A series' own `c:dLbls` block belongs to that series alone: keep it distinct from the
+    // chart group's overrides, or a deleted/restyled label in one series would apply to every
+    // series at the same point index.
+    for (ordinal, ser) in xml_series.iter().enumerate() {
+        let Some(dl) = ser.child("dLbls") else { continue };
+        let mut points = std::collections::BTreeMap::new();
+        read_point_labels(&mut points, dl, pictures);
+        if !points.is_empty() {
+            format.series.entry(model_index(ordinal)).or_default().label_points = points;
+        }
+    }
     let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
     format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
     format.overlap = bar_chart.and_then(|group| {
@@ -1249,8 +1260,8 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
 }
 
 /// Reads chart-group data-label options into the format. Only a `dLbls` that shows labels
-/// speaks for the group options; per-point overrides are read from the chart group and from
-/// each series. A disabled group leaves the extension's stored options untouched.
+/// speaks for the group options; per-point overrides in the group's block apply chart-wide. Each
+/// series' own block is read separately into that series' `ChartSeriesFormat::label_points`.
 fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>) {
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
@@ -1259,11 +1270,6 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
     let mut points = std::collections::BTreeMap::new();
     for g in &groups {
         if let Some(dl) = g.child("dLbls") {
-            read_point_labels(&mut points, dl, pictures);
-        }
-    }
-    for series in groups.iter().flat_map(|g| g.children.iter()).filter(|e| e.name == "ser") {
-        if let Some(dl) = series.child("dLbls") {
             read_point_labels(&mut points, dl, pictures);
         }
     }
@@ -2407,6 +2413,19 @@ fn sanitize_effects(effects: &mut ChartEffects) {
     });
 }
 
+fn sanitize_point_label(label: &mut gridcraft_model::ChartPointLabels) {
+    label.position = label.position.take().and_then(|position| label_position_to_model(&position).map(str::to_string));
+    label.number_format = label.number_format.take().filter(|format| !format.is_empty() && format.len() <= 256);
+    label.fill.gradient = label.fill.gradient.take().and_then(|gradient| gradient.sanitized());
+    label.fill.pattern = label.fill.pattern.take().and_then(|pattern| pattern.sanitized());
+    label.fill.picture = label.fill.picture.take().and_then(|picture| picture.sanitized());
+    sanitize_effects(&mut label.fill.effects);
+    label.text.gradient = label.text.gradient.take().and_then(|gradient| gradient.sanitized());
+    label.text.pattern = label.text.pattern.take().and_then(|pattern| pattern.sanitized());
+    label.text.picture = label.text.picture.take().and_then(|picture| picture.sanitized());
+    sanitize_effects(&mut label.text.effects);
+}
+
 /// Normalizes imported formatting to the bounds accepted by chart editing commands.
 /// Call after native properties have been merged over an optional GridCraft extension.
 pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
@@ -2471,6 +2490,15 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             kept += 1;
             kept <= MAX_POINT_FORMATS
         });
+        let mut kept = 0;
+        style.label_points.retain(|_, label| {
+            sanitize_point_label(label);
+            if *label == gridcraft_model::ChartPointLabels::default() {
+                return false;
+            }
+            kept += 1;
+            kept <= MAX_POINT_FORMATS
+        });
     }
     format.series.retain(|_, style| *style != gridcraft_model::ChartSeriesFormat::default());
 
@@ -2527,6 +2555,10 @@ fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&st
     }
     for style in format.series.values_mut() {
         clear(&mut style.picture);
+        for label in style.label_points.values_mut() {
+            clear(&mut label.fill.picture);
+            clear(&mut label.text.picture);
+        }
     }
 }
 
@@ -3316,6 +3348,13 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
             }
         }
     }
+    // A series' own label overrides sit after its points and before its trendlines in every
+    // series type that carries `dLbls` (radar has none).
+    if !matches!(g, G::Radar)
+        && let Some(labels) = stored.or(spec)
+    {
+        x.push_str(&series_labels_xml(&labels.label_points, sink));
+    }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
     if !matches!(g, G::Pie | G::Doughnut | G::Radar) {
@@ -3548,6 +3587,24 @@ fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink:
         }
     }
     s.push_str("</c:dLbl>");
+    s
+}
+
+/// A series' own `c:dLbls` with only its point overrides: the block is scoped to this series, so
+/// the same index in another series keeps its label.
+fn series_labels_xml(points: &std::collections::BTreeMap<u16, gridcraft_model::ChartPointLabels>, sink: &mut dyn PictureSink) -> String {
+    let mut s = String::new();
+    for (index, label) in points {
+        if *label != gridcraft_model::ChartPointLabels::default() {
+            if s.is_empty() {
+                s.push_str("<c:dLbls>");
+            }
+            s.push_str(&point_labels_xml(*index, label, sink));
+        }
+    }
+    if !s.is_empty() {
+        s.push_str("</c:dLbls>");
+    }
     s
 }
 

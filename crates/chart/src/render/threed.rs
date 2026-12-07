@@ -371,7 +371,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         "pyramid" => render::BarShape::Pyramid,
         _ => render::BarShape::Box,
     };
-    let mesh = render::bar_faces(&render::Bars {
+    let spec = render::Bars {
         plot: rect(plot),
         view: &model_view,
         shading: render::Shading::new(model_shape.as_ref(), model_scene.as_ref()),
@@ -379,7 +379,11 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         colors: &colors,
         horizontal,
         shape: bar_shape,
-    });
+    };
+    // The shared cylinder assumes Excel's vertical bar: its ellipse lives in the category/depth
+    // plane and its body runs along the value axis. A horizontal bar's value is the `u` axis, so
+    // use the mirrored geometry there rather than stretching the shared cap along the bar.
+    let mesh = if horizontal && bar_shape == render::BarShape::Cylinder { horizontal_cylinder_faces(&spec) } else { render::bar_faces(&spec) };
     emit(ctx, mesh);
     // Data labels ride on the end face's centre.
     if chart.data_labels && n <= 200 {
@@ -398,6 +402,65 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
             }
         }
     }
+}
+
+/// Horizontal bars' cylinders: the shared `render::bar_faces` cylinder puts its elliptical caps
+/// in the `u`–depth plane and runs its body along `w`, which is Excel's vertical-column layout.
+/// For a horizontal bar the value runs along `u`, so the caps belong in the `w`–depth plane at
+/// the value endpoint and the body along `u`. The colours, depths and slot geometry match the
+/// shared path, so only the axis assignment changes.
+fn horizontal_cylinder_faces(spec: &render::Bars<'_>) -> render::Mesh {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let mut mesh = render::Mesh::default();
+    let nser = spec.spans.len().min(spec.colors.len().max(1));
+    let n = spec.spans.iter().map(Vec::len).max().unwrap_or(0);
+    if n == 0 || nser == 0 {
+        return mesh;
+    }
+    let projection = render::Projection::new(spec.view, spec.plot);
+    let depth = projection.depth_extent(spec.view);
+    let slot = depth / nser as f64;
+    for si in (0..nser).rev() {
+        let Some(spans) = spec.spans.get(si) else { continue };
+        let color = spec.colors.get(si).copied().unwrap_or([64, 64, 64, 255]);
+        let z0 = 0.02 + slot * si as f64;
+        let z1 = z0 + slot * 0.8;
+        let front = spec.shading.color(color, render::FaceKind::Front);
+        let top_fill = spec.shading.color(color, render::FaceKind::Top);
+        let side_fill = spec.shading.color(color, render::FaceKind::Side);
+        for (j, &(base, top)) in spans.iter().enumerate() {
+            let (c0, c1) = ((j as f64 + 0.16) / n as f64, (j as f64 + 0.84) / n as f64);
+            let (u0, u1) = (base.min(top), base.max(top));
+            let (w0, w1) = (c0, c1);
+            if u1 - u0 <= 0.0 || w1 - w0 <= 0.0 {
+                continue;
+            }
+            let (wc, zc) = ((w0 + w1) / 2.0, (z0 + z1) / 2.0);
+            let (rw, rz) = ((w1 - w0) / 2.0, (z1 - z0) / 2.0);
+            // An ellipse in the category/depth plane at a constant value coordinate.
+            let arc = |from: f64, to: f64, u: f64, steps: usize| -> Vec<render::Point> {
+                (0..=steps)
+                    .map(|k| {
+                        let a = from + (to - from) * k as f64 / steps as f64;
+                        projection.project(u, wc + rw * a.cos(), zc + rz * a.sin())
+                    })
+                    .collect()
+            };
+            // The cap at the value endpoint, mirrored around the bar's thickness and depth.
+            mesh.push(render::Face::Polygon { points: arc(0.0, TAU, u1, 24), fill: top_fill, stroke: None, depth: projection.depth(u1, wc, z1) });
+            // The far sliver of the curved wall, from the top silhouette to the back.
+            let mut band = arc(0.0, FRAC_PI_2, u1, 6);
+            band.push(projection.project(u0, wc, z1));
+            band.append(&mut arc(FRAC_PI_2, 0.0, u0, 6));
+            mesh.push(render::Face::Polygon { points: band, fill: side_fill, stroke: None, depth: projection.depth(u0, wc, z1) });
+            // The near half of the base rim, up the top silhouette, then the near half of the
+            // value-end rim: the body stays a cylinder along the value axis.
+            let mut body = arc(-PI, 0.0, u0, 24);
+            body.extend(arc(0.0, -PI, u1, 24));
+            mesh.push(render::Face::Polygon { points: body, fill: front, stroke: None, depth: projection.depth(u0, wc, zc) });
+        }
+    }
+    mesh.finish()
 }
 
 fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {
@@ -548,5 +611,37 @@ mod tests {
         let data = data(&[&[Some(30.0)], &[Some(70.0)]]);
         let (spans, _, _) = spans(&data, 1, ChartKind::LineStacked100Markers);
         assert!((spans[1][0].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][0]);
+    }
+
+    /// A horizontal bar's cylinder caps its value endpoint: the cap ellipse varies only across
+    /// the bar's thickness and depth, while the body spans the bar's value length. The shared
+    /// (vertical) cylinder instead lays the cap along the value axis.
+    #[test]
+    fn horizontal_cylinder_caps_the_value_endpoint() {
+        let view = craft_drawingml::chart3d::View3D::default();
+        let spans = vec![vec![(0.0, 1.0)]];
+        let colors = vec![[20, 96, 130, 255]];
+        let spec = render::Bars {
+            plot: render::Rect::new(0.0, 0.0, 400.0, 300.0),
+            view: &view,
+            shading: render::Shading::new(None, None),
+            spans: &spans,
+            colors: &colors,
+            horizontal: true,
+            shape: render::BarShape::Cylinder,
+        };
+        let mesh = horizontal_cylinder_faces(&spec);
+        let width = |face: &render::Face| match face {
+            render::Face::Polygon { points, .. } => {
+                let min = points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+                let max = points.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+                max - min
+            }
+            _ => 0.0,
+        };
+        let cap = width(mesh.faces.first().expect("a cap and body"));
+        let body = mesh.faces.iter().map(width).fold(0.0f64, f64::max);
+        assert!(body > 300.0, "the body spans the value axis: {body}");
+        assert!(cap < body * 0.25, "the cap sits across the bar, not along it: cap {cap}, body {body}");
     }
 }

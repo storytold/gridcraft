@@ -77,7 +77,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             if chart.format.data_label_options.is_none() {
                 // Without options a histogram's labels are the raw counts, not series-formatted.
                 ctx.data_label(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
-            } else if let Some(label) = point_label(chart, b, *c as f64, "General", &s.name, labels.get(b).map(String::as_str), None) {
+            } else if let Some(label) = point_label(chart, 0, b, *c as f64, "General", &s.name, labels.get(b).map(String::as_str), None) {
                 ctx.data_label_point(x + cw / 2.0, top - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, s.color);
             }
         }
@@ -258,7 +258,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         if chart.data_labels
             && ncat <= MAX_LABELS
             && let Some(label) =
-                point_label(chart, j, if *kind == 0 { *t } else { t - b }, &s.number_format, &s.name, labels.get(j).map(String::as_str), None)
+                point_label(chart, 0, j, if *kind == 0 { *t } else { t - b }, &s.number_format, &s.name, labels.get(j).map(String::as_str), None)
         {
             ctx.data_label_point(x + bw / 2.0, yb.min(yt) - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, color);
         }
@@ -300,7 +300,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             let yc = y + bh / 2.0;
             if chart.data_labels {
                 let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
-                if let Some(label) = point_label(chart, j, value, &s.number_format, &s.name, labels.get(j).map(String::as_str), None) {
+                if let Some(label) = point_label(chart, 0, j, value, &s.number_format, &s.name, labels.get(j).map(String::as_str), None) {
                     let color = if ctx.tw(&label.text, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
                     ctx.data_label_point(plot.cx(), yc, &label, LABEL_SIZE, color, HAlign::Center, VAlign::Middle, s.color);
                 }
@@ -313,6 +313,11 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
 }
 
 // ---------------------------------------------------------------- pie, doughnut, sunburst
+
+/// Most picture primitives a pie or doughnut draws across every slice. The per-fill tile limit
+/// alone multiplies by the slice count (up to [`MAX_WEDGES`]), so one chart-wide allowance bounds
+/// the total; slices past it fall back to their flat colour.
+const MAX_PIE_PICTURE_TILES: usize = 4096;
 
 /// At most `cap` of the largest values, in category order. When a ring has more categories than
 /// its share of the wedge budget allows, the big slices survive rather than the first ones.
@@ -353,6 +358,7 @@ fn wedge(
     gradient: Option<&gridcraft_model::ChartGradient>,
     pattern: Option<&gridcraft_model::ChartPattern>,
     fx: Option<&gridcraft_model::ChartEffects>,
+    picture_tiles: &mut usize,
 ) {
     let Ring { cx, cy, outer, inner, stroke } = *ring;
     if sweep <= 1e-4 {
@@ -363,11 +369,15 @@ fn wedge(
     let start = a0.rem_euclid(TAU);
     let fx = fx.filter(|e| !e.is_default());
     let a1 = start + sweep;
-    let mut clip = wedge_outline(cx, cy, outer, inner, start, a1);
-    clip.pop();
     let picture_prims = picture.and_then(|p| {
+        // Do not build the clip polygon for a slice whose picture cannot emit anything.
+        if *picture_tiles == 0 {
+            return None;
+        }
+        let mut clip = wedge_outline(cx, cy, outer, inner, start, a1);
+        clip.pop();
         let rect = fill::polygon_rect(&clip)?;
-        fill::picture_prims(rect, p, Some(&clip))
+        fill::picture_prims_within(rect, p, Some(&clip), picture_tiles)
     });
     let pattern = pattern.filter(|p| pattern::renderable(p));
     let pattern_prims =
@@ -528,6 +538,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
     let fx = chart.format.series.get(&0).map(|f| &f.effects);
     let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
+    let mut picture_tiles = MAX_PIE_PICTURE_TILES;
     let mut labels: Vec<(f32, f32, Option<PointLabel<'_>>, String, Rgba, Rgba)> = Vec::new();
     let from = ctx.out.len();
     for (j, v) in vals.iter().enumerate() {
@@ -545,13 +556,13 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                 _ => fill,
             };
             let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
-            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx);
+            wedge(ctx, &Ring { cx, cy, outer: r, inner: ri, stroke }, a, sweep, fill, picture, gradient, pattern, fx, &mut picture_tiles);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let mut label = if names {
                     None
                 } else {
                     let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
-                    point_label(chart, j, value, &s.number_format, &s.name, Some(&cat_label(data, j)), Some(*v / total))
+                    point_label(chart, 0, j, value, &s.number_format, &s.name, Some(&cat_label(data, j)), Some(*v / total))
                 };
                 if names || label.is_some() {
                     let t = label.as_ref().map_or_else(|| cat_label(data, j), |label| label.text.clone());
@@ -632,6 +643,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         .collect();
     let mut budget = MAX_WEDGES;
     let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
+    let mut picture_tiles = MAX_PIE_PICTURE_TILES;
     let mut labels: Vec<(f32, f32, PointLabel<'_>, Rgba, Rgba)> = Vec::new();
     for (k, (si, s, outer, inner)) in rings.iter().enumerate() {
         let from = ctx.out.len();
@@ -662,11 +674,12 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
                 };
                 let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
-                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
+                wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx, &mut picture_tiles);
                 if chart.data_labels
                     && n <= MAX_LABELS
                     && let Some(mut label) = point_label(
                         chart,
+                        *si,
                         j,
                         s.values.get(j).copied().flatten().unwrap_or(0.0),
                         &s.number_format,
@@ -790,7 +803,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
             if chart.data_labels
                 && b.h > LABEL_SIZE * 3.2
-                && let Some(mut label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
+                && let Some(mut label) = point_label(chart, 0, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
             {
                 label.text = ctx.fit(&label.text, LABEL_SIZE, b.w - 8.0);
                 ctx.data_label_point(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &label, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top, fill);

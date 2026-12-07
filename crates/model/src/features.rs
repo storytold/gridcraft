@@ -1169,6 +1169,11 @@ pub struct ChartSeriesFormat {
     /// Per-point overrides (`c:dPt`), keyed by the point's position in the series data.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub points: std::collections::BTreeMap<u16, ChartPointFormat>,
+    /// Per-point data-label overrides (`c:dLbls/c:dLbl`) that belong to this series alone. The
+    /// same point index in another series keeps its own label; a chart-group `c:dLbls` remains
+    /// in [`ChartDataLabels::points`].
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub label_points: std::collections::BTreeMap<u16, ChartPointLabels>,
 }
 
 impl ChartSeriesFormat {
@@ -1228,7 +1233,9 @@ pub struct ChartDataLabels {
     pub number_format: Option<String>,
     pub fill: ChartSurface,
     pub text: ChartTextFormat,
-    /// Per-point label overrides (`c:dLbl`), keyed by the point's index in the series data.
+    /// Per-point label overrides (`c:dLbl`), keyed by the point's index in the series data. These
+    /// are the chart group's overrides, which apply to that index in every series of the group;
+    /// a series' own block lives in [`ChartSeriesFormat::label_points`].
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub points: std::collections::BTreeMap<u16, ChartPointLabels>,
 }

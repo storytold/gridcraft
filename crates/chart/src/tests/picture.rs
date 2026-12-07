@@ -267,3 +267,31 @@ fn a_clipped_image_shows_the_matching_part_of_its_source() {
     assert!((source[2] - source[0]).abs() - 0.5 < 0.01, "only the visible half of the payload: {source:?}");
     assert!(*w - 10.0 < 0.01, "the destination is the visible half: {w}");
 }
+
+#[test]
+fn tiled_pie_pictures_share_one_chart_wide_budget() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.x_title = None;
+    c.y_title = None;
+    c.first_slice_angle = 0;
+    let values = vec![1.0; 1000];
+    let data = ChartData {
+        categories: (0..values.len()).map(|i| i.to_string()).collect(),
+        series: vec![series("S", &values, BAR, ChartKind::Pie)],
+        ..Default::default()
+    };
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            picture: Some(red_picture(Some(ChartTile { scale_x: Some(1.0), scale_y: Some(1.0), ..Default::default() }))),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 400.0, 400.0, &ApproxMeasure);
+    let count = images(&prims).len();
+    assert!(count > 0, "the pie draws its tiled picture");
+    assert!(count <= 4096, "the tile budget is shared across the whole pie, not applied per slice: {count}");
+}

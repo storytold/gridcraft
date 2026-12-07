@@ -3970,6 +3970,31 @@ fn deleted_point_label_is_not_drawn() {
 }
 
 #[test]
+fn a_series_point_label_override_does_not_reach_another_series() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([]));
+    c.format.series.insert(
+        1,
+        gridcraft_model::ChartSeriesFormat {
+            label_points: [(1u16, ChartPointLabels { delete: true, ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let data = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![
+            series("North", &[10.0, 20.0, 30.0], [20, 96, 130, 255], c.kind),
+            series("South", &[11.0, 21.0, 31.0], [200, 80, 30, 255], c.kind),
+        ],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10", "20", "30", "11", "31"], "only series 1 loses point 1's label");
+}
+
+#[test]
 fn point_flags_replace_the_chart_wide_parts() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.title = None;

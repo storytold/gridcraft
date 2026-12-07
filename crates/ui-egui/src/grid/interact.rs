@@ -169,12 +169,8 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                 use crate::chartview::ChartElement;
                 let legend = element == ChartElement::Legend;
                 if primary_drag && handle.is_none() && (element == ChartElement::TrendlineText || (legend && chart.format.legend_overlay)) {
-                    let bounds = input
-                        .ui
-                        .ctx()
-                        .data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", obj.id))))
-                        .map(|(_, r)| r.min)
-                        .unwrap_or_default();
+                    let bounds_key = crate::chartview::bounds_id(input.ui.ctx(), obj.id);
+                    let bounds = input.ui.ctx().data_mut(|d| d.get_temp::<(ChartElement, Rect)>(bounds_key)).map(|(_, r)| r.min).unwrap_or_default();
                     let position = if legend { chart.format.legend_position } else { chart.format.trendline_label_position }
                         .unwrap_or([bounds.x / chart.anchor.width.max(1.0), bounds.y / chart.anchor.height.max(1.0)]);
                     label_drag = Some(Drag::ChartLabel {
@@ -1373,7 +1369,21 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
                 format.vertical_gridlines = false;
                 app.run_or_alert("chart.set", json!({"chart":id,"gridlines":false,"format":format}));
             }
-            ChartElement::Series(i) if chart.series.len() > 1 => app.run_or_alert("chart.selectData", json!({"chart":id,"removeSeries":[i]})),
+            ChartElement::Series(i) if i < chart.series.len() && chart.series.len() > 1 => {
+                match app.run("chart.selectData", json!({"chart":id,"removeSeries":[i]})) {
+                    Ok(_) => {
+                        // The remaining series each shifted down one index: the selection no
+                        // longer names a series. Park it beyond every index so a repeated
+                        // Delete is consumed by the out-of-range arm instead of removing the
+                        // series that just moved into this one's place.
+                        crate::chartview::select_element(ctx, id, ChartElement::Series(usize::MAX));
+                    }
+                    Err(e) => app.alert(e), // the command failed: keep the series selected
+                }
+            }
+            ChartElement::Series(i) if i >= chart.series.len() => {
+                // A series that has already been removed: nothing left to target, consumed.
+            }
             ChartElement::Series(_) => {
                 app.message = Some(("Data Series".into(), "The last series cannot be removed. To delete the entire chart, select Chart Area.".into()))
             }
@@ -1384,7 +1394,8 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
         if crate::chartview::selected_element(ctx, id) != ChartElement::ChartArea {
             // Keep the element selected: a repeated Delete must not fall through to deleting
             // the entire chart after the first key press removed its title or legend.
-            ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", id))));
+            let key = crate::chartview::bounds_id(ctx, id);
+            ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(key));
             return true;
         }
     }
