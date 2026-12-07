@@ -110,6 +110,11 @@ pub(super) fn mdeterm(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 /// of the identity, like Excel (and LAPACK). Only an exactly zero pivot is singular (#NUM!): a
 /// matrix that is singular on paper but leaves a tiny non-zero pivot after rounding, such as
 /// {1,2,3;4,5,6;7,8,9}, gives a huge inverse as in Excel.
+///
+/// The substitutions only visit non-zero factors (and a forward step only starts at the row
+/// where the identity column has its 1), so identity, diagonal and other sparse matrices cost
+/// about O(n^2) instead of O(n^3), and a zero factor never multiplies an overflowed value
+/// (`0 * inf`), which would turn unrelated inverse entries into #NUM!.
 pub(super) fn minverse(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let (n, mut m) = square(a)?;
     let scale = m.iter().fold(0.0f64, |acc, x| acc.max(x.abs())).max(1e-300);
@@ -142,37 +147,120 @@ pub(super) fn minverse(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             }
         }
     }
-    let at = |i: usize, j: usize| m.get(i * n + j).copied().unwrap_or(0.0);
-    let mut inv = vec![0.0; n * n];
+    let lower = Factors::lower_columns(&m, n);
+    let upper = Factors::upper_rows(&m, n);
+    // Row of the identity column `c` that holds its 1 after the row swaps.
+    let mut one_row = vec![0; n];
+    for (row, &c) in perm.iter().enumerate() {
+        if let Some(x) = one_row.get_mut(c) {
+            *x = row;
+        }
+    }
+    // Column `c` of the inverse is row `c` here, so each result is one contiguous copy.
+    let mut inv_t = vec![0.0; n * n];
     let mut y = vec![0.0; n];
-    for c in 0..n {
-        for i in 0..n {
-            let mut v = if perm.get(i) == Some(&c) { 1.0 } else { 0.0 };
-            for (j, yj) in y.iter().enumerate().take(i) {
-                v -= at(i, j) * yj;
+    for (c, &start) in one_row.iter().enumerate() {
+        y.fill(0.0);
+        if let Some(x) = y.get_mut(start) {
+            *x = 1.0;
+        }
+        // L y = P e_c: every row above `start` stays 0, and a zero y[j] changes nothing.
+        for j in start..n {
+            let yj = y.get(j).copied().unwrap_or(0.0);
+            if yj == 0.0 {
+                continue;
             }
+            for &(i, l) in lower.line(j) {
+                if let Some(x) = y.get_mut(i) {
+                    *x -= l * yj;
+                }
+            }
+        }
+        // U x = y, from the last row up.
+        for i in (0..n).rev() {
+            let mut v = y.get(i).copied().unwrap_or(0.0);
+            for &(j, u) in upper.line(i) {
+                v -= u * y.get(j).copied().unwrap_or(0.0);
+            }
+            v /= m.get(i * n + i).copied().unwrap_or(1.0);
             if let Some(x) = y.get_mut(i) {
                 *x = v;
             }
         }
-        for i in (0..n).rev() {
-            let mut v = y.get(i).copied().unwrap_or(0.0);
-            for (j, yj) in y.iter().enumerate().skip(i + 1) {
-                v -= at(i, j) * yj;
-            }
-            v /= at(i, i);
-            if let Some(x) = y.get_mut(i) {
-                *x = v;
-            }
-            if let Some(x) = inv.get_mut(i * n + c) {
-                *x = v;
-            }
+        if let Some(col) = inv_t.get_mut(c * n..(c + 1) * n) {
+            col.copy_from_slice(&y);
         }
     }
     // Rounding noise in the inverse scales with 1/scale of the input matrix.
     let noise = 1e-15 / scale;
-    let inv = inv.into_iter().map(|x| if x.abs() < noise { 0.0 } else { x }).collect();
+    let mut inv = vec![0.0; n * n];
+    for (c, col) in inv_t.chunks_exact(n.max(1)).enumerate() {
+        for (i, &x) in col.iter().enumerate() {
+            if let Some(o) = inv.get_mut(i * n + c) {
+                *o = if x.abs() < noise { 0.0 } else { x };
+            }
+        }
+    }
     to_value_array(n, n, inv)
+}
+
+/// The non-zero entries of one triangle of an LU matrix, line by line, each line in ascending
+/// order of the other index.
+struct Factors {
+    start: Vec<usize>,
+    entries: Vec<(usize, f64)>,
+}
+
+impl Factors {
+    /// Rows of the strict upper triangle: line `i` holds `(column, value)`.
+    fn upper_rows(m: &[f64], n: usize) -> Self {
+        let mut start = Vec::with_capacity(n + 1);
+        let mut entries = Vec::new();
+        for (i, row) in m.chunks_exact(n.max(1)).enumerate() {
+            start.push(entries.len());
+            let right = row.get(i + 1..).unwrap_or_default();
+            entries.extend(right.iter().enumerate().filter(|(_, v)| **v != 0.0).map(|(k, &v)| (i + 1 + k, v)));
+        }
+        start.push(entries.len());
+        Self { start, entries }
+    }
+
+    /// Columns of the strict lower triangle: line `j` holds `(row, value)`. Two sequential passes
+    /// over the rows (count, then fill) instead of one strided walk down each column.
+    fn lower_columns(m: &[f64], n: usize) -> Self {
+        let mut start = vec![0; n + 1];
+        for (i, row) in m.chunks_exact(n.max(1)).enumerate() {
+            for (j, _) in row.iter().take(i).enumerate().filter(|(_, v)| **v != 0.0) {
+                if let Some(c) = start.get_mut(j + 1) {
+                    *c += 1;
+                }
+            }
+        }
+        for j in 0..n {
+            let prev = start.get(j).copied().unwrap_or(0);
+            if let Some(c) = start.get_mut(j + 1) {
+                *c += prev;
+            }
+        }
+        let mut next: Vec<usize> = start.iter().take(n).copied().collect();
+        let mut entries = vec![(0, 0.0); start.last().copied().unwrap_or(0)];
+        for (i, row) in m.chunks_exact(n.max(1)).enumerate() {
+            for (j, &v) in row.iter().take(i).enumerate().filter(|(_, v)| **v != 0.0) {
+                if let Some(pos) = next.get_mut(j)
+                    && let Some(e) = entries.get_mut(*pos)
+                {
+                    *e = (i, v);
+                    *pos += 1;
+                }
+            }
+        }
+        Self { start, entries }
+    }
+
+    fn line(&self, line: usize) -> &[(usize, f64)] {
+        let range = self.start.get(line).copied().unwrap_or(0)..self.start.get(line + 1).copied().unwrap_or(0);
+        self.entries.get(range).unwrap_or_default()
+    }
 }
 
 /// Swaps columns `from..n` of rows `a` and `b` of the row-major `n`-wide matrix `data`.

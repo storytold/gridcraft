@@ -352,34 +352,114 @@ fn minverse_scale_relative() {
     close_tol(r[0][0].clone(), 1e20, 1e10);
 }
 
-#[test]
-fn minverse_times_matrix_is_identity() {
-    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-    let mut next = || {
+fn minverse_numbers(m: &[f64], n: usize) -> Vec<f64> {
+    let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
+    rows_of(&ev("MINVERSE", vec![av(grid)]))
+        .concat()
+        .iter()
+        .map(|v| match v {
+            Value::Number(x) => *x,
+            other => panic!("size {n}: {other:?}"),
+        })
+        .collect()
+}
+
+fn assert_inverse(m: &[f64], n: usize) {
+    let inv = minverse_numbers(m, n);
+    for i in 0..n {
+        for j in 0..n {
+            let dot: f64 = (0..n).map(|k| m[i * n + k] * inv[k * n + j]).sum();
+            let want = if i == j { 1.0 } else { 0.0 };
+            assert!((dot - want).abs() < 1e-8, "size {n} at {i},{j}: {dot}");
+        }
+    }
+}
+
+fn xorshift(seed: u64) -> impl FnMut() -> f64 {
+    let mut seed = seed;
+    move || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
-        seed
-    };
-    for n in (1..=24).chain([40, 64]) {
-        let m: Vec<f64> = (0..n * n).map(|_| (next() >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0).collect();
-        let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
-        let inv: Vec<f64> = rows_of(&ev("MINVERSE", vec![av(grid)]))
-            .concat()
-            .iter()
-            .map(|v| match v {
-                Value::Number(x) => *x,
-                other => panic!("size {n}: {other:?}"),
-            })
-            .collect();
-        for i in 0..n {
-            for j in 0..n {
-                let dot: f64 = (0..n).map(|k| m[i * n + k] * inv[k * n + j]).sum();
-                let want = if i == j { 1.0 } else { 0.0 };
-                assert!((dot - want).abs() < 1e-8, "size {n} at {i},{j}: {dot}");
-            }
-        }
+        (seed >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0
     }
+}
+
+#[test]
+fn minverse_times_matrix_is_identity() {
+    let mut next = xorshift(0x2545_f491_4f6c_dd1d);
+    for n in (1..=24).chain([40, 64]) {
+        let m: Vec<f64> = (0..n * n).map(|_| next()).collect();
+        assert_inverse(&m, n);
+    }
+}
+
+#[test]
+fn minverse_sparse_times_matrix_is_identity() {
+    // Mostly zero entries, so the substitutions skip most factors: a shifted permutation (forces row
+    // swaps and keeps the matrix invertible) plus a few small random entries.
+    let mut next = xorshift(0x9e37_79b9_7f4a_7c15);
+    for n in [2, 3, 5, 8, 13, 30, 64] {
+        let mut m = vec![0.0; n * n];
+        for i in 0..n {
+            m[i * n + (i + n / 2) % n] = 2.0 + next().abs();
+        }
+        for _ in 0..n / 2 {
+            let (i, j) = ((next().abs() * 1e3) as usize % n, (next().abs() * 1e3) as usize % n);
+            m[i * n + j] += next() * 0.02;
+        }
+        assert_inverse(&m, n);
+    }
+}
+
+#[test]
+fn minverse_tiny_pivot_keeps_unrelated_entries() {
+    // The pivot 1E-309 overflows its own inverse entry (#NUM!), but a zero factor must not
+    // multiply that infinity (0 * inf = NaN): every other entry stays a finite number.
+    let tiny = arr(vec![vec![nv(2.0), nv(0.0), nv(0.0)], vec![nv(0.0), nv(1e-309), nv(0.0)], vec![nv(0.0), nv(0.0), nv(4.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(tiny)]));
+    assert_eq!(r[0], vec![nv(0.5), nv(0.0), nv(0.0)]);
+    assert_eq!(r[1], vec![nv(0.0), Value::Error(Num), nv(0.0)]);
+    assert_eq!(r[2], vec![nv(0.0), nv(0.0), nv(0.25)]);
+    // Same with a non-zero entry next to the tiny pivot: the entries it does not touch stay finite.
+    let mixed = arr(vec![vec![nv(2.0), nv(0.0), nv(1.0)], vec![nv(0.0), nv(1e-309), nv(0.0)], vec![nv(0.0), nv(0.0), nv(4.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(mixed)]));
+    assert_eq!(r[0], vec![nv(0.5), nv(0.0), nv(-0.125)]);
+    assert_eq!(r[1], vec![nv(0.0), Value::Error(Num), nv(0.0)]);
+    assert_eq!(r[2], vec![nv(0.0), nv(0.0), nv(0.25)]);
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)] // a native test: the clock is there
+fn minverse_diagonal_and_identity_stay_quadratic() {
+    // A diagonal matrix needs about n^2 work (zero factors are skipped); a substitution that visits
+    // every factor needs n^3, about 25x a dense 150x150 inversion at this size. The diagonal one must
+    // stay within 5x of that dense run. Both are timed in the same process, so the ratio holds on
+    // slow machines and in debug builds.
+    let time = |m: &[f64], n: usize| {
+        let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
+        let args = vec![av(grid)];
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(ev("MINVERSE", args.clone()));
+                start.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let n = 500;
+    let mut diagonal = vec![0.0; n * n];
+    for i in 0..n {
+        diagonal[i * n + i] = 1.0 + i as f64;
+    }
+    let inv = minverse_numbers(&diagonal, n);
+    assert!((0..n).all(|i| inv[i * n + i] == 1.0 / (1.0 + i as f64)));
+    assert_eq!(inv.iter().filter(|&&x| x != 0.0).count(), n);
+    let mut next = xorshift(0x1234_5678_9abc_def1);
+    let dense: Vec<f64> = (0..150 * 150).map(|_| next()).collect();
+    let (sparse, dense) = (time(&diagonal, n), time(&dense, 150));
+    assert!(sparse < dense * 5, "diagonal {n}x{n} took {sparse:?}, dense 150x150 took {dense:?}");
 }
 
 #[test]
@@ -412,12 +492,13 @@ fn matrices() {
     let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e-16)]]))]));
     assert_eq!(r, vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e16)]]);
     let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(4e8), nv(2.0)], vec![nv(2.0), nv(3e-8)]]))]));
-    close(r[0][0].clone(), 3.75e-9);
+    let Value::Number(x) = r[0][0] else { panic!("not a number: {:?}", r[0][0]) };
+    assert!((x - 3.75e-9).abs() <= 3.75e-9 * 1e-9, "{x}");
     close(r[0][1].clone(), -0.25);
     close(r[1][0].clone(), -0.25);
     close(r[1][1].clone(), 5e7);
-    // Excel returns a huge inverse for this matrix, not #NUM!. Its values are shown to five
-    // significant digits, so they are compared to a relative 1e-3.
+    // Excel returns a huge inverse for this matrix, not #NUM!. Excel shows these values rounded
+    // to 2 to 5 significant digits, so they are compared to a relative 1e-3.
     let nine = arr(vec![vec![nv(1.0), nv(2.0), nv(3.0)], vec![nv(4.0), nv(5.0), nv(6.0)], vec![nv(7.0), nv(8.0), nv(9.0)]]);
     let r = rows_of(&ev("MINVERSE", vec![av(nine)]));
     let excel = [[-4.5036e15, 9.01e15, -4.5e15], [9.0072e15, -1.8e16, 9.01e15], [-4.5036e15, 9.01e15, -4.5e15]];
