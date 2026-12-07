@@ -29,7 +29,7 @@ fn first_len(data: &ChartData) -> usize {
     data.series.first().map(|s| s.values.len()).unwrap_or(0)
 }
 
-/// Label of category `j`: its name, or its number when the chart has no category names.
+/// Label of category `j`: its name, or its number when the chart has no name for it.
 pub(super) fn cat_label(data: &ChartData, j: usize) -> Cow<'_, str> {
     data.categories.get(j).map_or_else(|| Cow::Owned((j + 1).to_string()), |c| Cow::Borrowed(c.as_str()))
 }
@@ -60,6 +60,13 @@ pub fn legend_entries(chart: &Chart, data: &ChartData) -> Vec<(String, Rgba, Swa
 
 /// [`legend_entries`] with interface strings supplied by the UI.
 pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels<'_>) -> Vec<(String, Rgba, Swatch)> {
+    legend_entries_capped(chart, data, labels, usize::MAX)
+}
+
+/// [`legend_entries_with`] for a caller that draws at most `cap` entries (see [`legend_capacity`]):
+/// a pie-family legend lists one entry per point, up to 100,000, so it builds only `cap` of them.
+/// Other charts list at most one entry per series and trendline.
+pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &ChartLabels<'_>, cap: usize) -> Vec<(String, Rgba, Swatch)> {
     if chart.legend == LegendPos::None {
         return vec![];
     }
@@ -67,7 +74,7 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
         // Pie, doughnut (Excel's default `varyColors=1`, so every ring repeats the category colours
         // and the legend names categories rather than series), treemap and sunburst.
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
-            let n = first_len(data).min(points_per_series(data.series.len()));
+            let n = first_len(data).min(points_per_series(data.series.len())).min(cap);
             (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(data, j), Swatch::Box)).collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
@@ -127,12 +134,30 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
     }
 }
 
+/// Legend sizes: label size, row height, swatch size, swatch-to-text gap and gap between entries.
+fn legend_metrics() -> (f32, f32, f32, f32, f32) {
+    (LABEL_SIZE, LABEL_SIZE * 1.6, LABEL_SIZE * 0.8, 4.0, LABEL_SIZE * 1.3)
+}
+
+/// Most entries `draw_legend` can draw in `area` at `pos`, whatever their text: as many rows as
+/// fit, and in a top or bottom legend as many entries per row as the narrowest entry (a box
+/// swatch and no text) leaves room for.
+pub(super) fn legend_capacity(pos: LegendPos, area: Bx) -> usize {
+    let (_, row_h, s, gap, spacing) = legend_metrics();
+    match pos {
+        LegendPos::None => 0,
+        LegendPos::Top | LegendPos::Bottom => {
+            let rows = ((area.h * 0.3 / row_h).floor() as usize).max(1);
+            // The small slack covers the rounding of the running sum `draw_legend` fits rows with.
+            let per_row = (((area.w + spacing) / (swatch_w(Swatch::Box, s) + gap + spacing) + 1e-3).floor() as usize).max(1);
+            rows.saturating_mul(per_row)
+        }
+        LegendPos::Left | LegendPos::Right => ((area.h / row_h).floor() as usize).max(1),
+    }
+}
+
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx) -> Bx {
-    let size = LABEL_SIZE;
-    let row_h = size * 1.6;
-    let s = size * 0.8;
-    let gap = 4.0;
-    let spacing = size * 1.3;
+    let (size, row_h, s, gap, spacing) = legend_metrics();
     let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw(&e.0, size);
     match pos {
         LegendPos::None => area,

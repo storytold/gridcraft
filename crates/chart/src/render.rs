@@ -23,8 +23,8 @@ use frame::{Bx, axis_titles, chart_title};
 #[cfg(test)]
 pub(crate) use kinds::UNMERGED;
 use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
-use legend::draw_legend;
 pub use legend::{ChartLabels, Swatch, legend_entries, legend_entries_with};
+use legend::{draw_legend, legend_capacity, legend_entries_capped};
 pub use trend::supports_trendline;
 
 pub(crate) const TEXT: Rgba = [0x59, 0x59, 0x59, 0xFF];
@@ -47,8 +47,8 @@ pub(crate) const MAX_MARKERS: usize = 5000;
 const MAX_LABELS: usize = 200;
 /// Columns and bars narrower than this (in pixels) are merged per pixel column into one rectangle.
 const MIN_BAR_PX: f32 = 0.25;
-/// Most wedges a doughnut draws for the whole chart. The per-series and per-category limits do not
-/// bound their product: 255 series of 20,000 categories would be millions of wedges. Every drawable
+/// Most wedges a doughnut draws for the whole chart. The per-series point budget does not bound
+/// the rings' product: 255 series of up to 100,000 points would be millions of wedges. Every drawable
 /// ring shares this budget, so the innermost ring keeps its largest slices and the outer rings are
 /// capped instead of the chart dropping rings wholesale.
 pub(crate) const MAX_WEDGES: usize = 2_048;
@@ -238,7 +238,7 @@ pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &d
         area.y += used;
         area.h -= used;
     }
-    let entries = legend_entries_with(chart, &data, labels);
+    let entries = legend_entries_capped(chart, &data, labels, legend_capacity(chart.legend, area));
     if !entries.is_empty() && area.ok() {
         area = draw_legend(&mut ctx, &entries, chart.legend, area);
     }

@@ -211,5 +211,36 @@ fn merged_bars_leave_data_labels_visible() {
                 prims[i + 1..].iter().any(|q| matches!(q, Prim::Rect { x, y, w, h, .. } if (*x..=x + w).contains(tx) && (*y..=y + h).contains(ty)));
             assert!(!covered, "{kind:?}: a bar drawn later covers the label at {tx}, {ty}");
         }
+        // A label is wider than a pixel column, so it can also run under a bar of a later column:
+        // every bar of every column comes before the first data label (the axis labels precede the bars).
+        let first_bar = prims.iter().position(|p| matches!(p, Prim::Rect { w, .. } if *w < 5.0)).expect("bars");
+        let last_bar = prims.iter().rposition(|p| matches!(p, Prim::Rect { w, .. } if *w < 5.0)).expect("bars");
+        let labels = prims.iter().enumerate().filter(|(i, p)| *i > first_bar && matches!(p, Prim::Text { .. })).map(|(i, _)| i);
+        let (count, before) = labels.fold((0, 0), |(n, b), i| (n + 1, b + usize::from(i < last_bar)));
+        assert!(count >= n / 2, "{kind:?}: only {count} data labels");
+        assert_eq!(before, 0, "{kind:?}: {before} data labels are drawn before the last bar");
+    }
+}
+
+#[test]
+fn a_pie_legend_measures_only_the_entries_it_can_draw() {
+    // One legend entry per slice, 100,000 of them, short enough that none reaches the column cap:
+    // only the rows that fit are drawn, so only they are built and measured.
+    struct Counting(std::cell::Cell<usize>);
+    impl Measure for Counting {
+        fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
+            self.0.set(self.0.get() + 1);
+            ApproxMeasure.text_width(text, size, bold)
+        }
+    }
+    let d = data(vec![series("P", &vec![1.0; 100_000], BLUE, ChartKind::Pie)]);
+    for pos in [LegendPos::Right, LegendPos::Left, LegendPos::Bottom, LegendPos::Top] {
+        let mut c = plain(ChartKind::Pie);
+        c.legend = pos;
+        let m = Counting(std::cell::Cell::new(0));
+        let prims = render(&c, &d, W as f32, H as f32, &m);
+        let entries = prims.iter().filter(|p| matches!(p, Prim::Text { .. })).count();
+        assert!(entries > 10, "{pos:?}: {entries} legend entries drawn");
+        assert!(m.0.get() < 2_000, "{pos:?}: {} measurements for {entries} drawn entries", m.0.get());
     }
 }

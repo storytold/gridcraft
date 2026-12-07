@@ -42,9 +42,9 @@ impl Run {
 /// Per-pixel merging for charts that draw one shape per category and style (a colour, a candle
 /// body, a close tick). With `merge` off (categories at least a pixel apart) every shape is drawn
 /// at once, exactly as given. With it on, a shape in the current pixel column joins a run of its
-/// style whose span across the axis it touches, or starts a new one (a disjoint shape would be
-/// joined by a filled gap); the runs are drawn when the column changes, and the column's data
-/// labels after them, so a merged run never covers a label.
+/// style whose span across the axis it touches (and joins the runs it bridges), or starts a new one (a disjoint shape would be
+/// joined by a filled gap); the runs are drawn when the column changes, and every data label
+/// only after the last run, so no merged run, of any column, covers a label.
 struct PixelRuns<const N: usize> {
     merge: bool,
     column: f32,
@@ -64,10 +64,10 @@ impl<const N: usize> PixelRuns<N> {
         let merge = merge && !UNMERGED.with(std::cell::Cell::get);
         PixelRuns { merge, column: f32::NAN, runs: std::array::from_fn(|_| Vec::new()), labels: Vec::new() }
     }
-    /// Moves on to the category at `pos` along the axis; a new pixel column draws every run.
+    /// Moves on to the category at `pos` along the axis; a new pixel column draws its runs.
     fn at(&mut self, ctx: &mut Ctx, pos: f32, draw: &impl Fn(&mut Ctx, usize, &Run)) {
         if self.merge && pos.floor() != self.column {
-            self.flush(ctx, draw);
+            self.flush_runs(ctx, draw);
             self.column = pos.floor();
         }
     }
@@ -80,19 +80,25 @@ impl<const N: usize> PixelRuns<N> {
             return;
         }
         let Some(runs) = self.runs.get_mut(style) else { return };
-        match runs.iter_mut().find(|r| lo <= r.hi && hi >= r.lo) {
-            Some(r) => {
-                r.merged = true;
-                r.a0 = r.a0.min(a);
-                r.a1 = r.a1.max(a);
-                r.lo = r.lo.min(lo);
-                r.hi = r.hi.max(hi);
-            }
-            None => runs.push(run),
+        // The runs of a style are disjoint and sorted across the axis: the ones the shape touches
+        // are found by bisection, and a shape that bridges several joins them into one.
+        let idx = runs.partition_point(|r| r.hi < lo);
+        let touched = runs.get(idx..).map_or(0, |rest| rest.iter().take_while(|r| r.lo <= hi).count());
+        if touched == 0 {
+            runs.insert(idx, run);
+            return;
         }
+        let mut joined = Run { merged: true, ..run };
+        for r in runs.drain(idx..idx + touched) {
+            joined.a0 = joined.a0.min(r.a0);
+            joined.a1 = joined.a1.max(r.a1);
+            joined.lo = joined.lo.min(r.lo);
+            joined.hi = joined.hi.max(r.hi);
+        }
+        runs.insert(idx, joined);
     }
-    /// A data label centred at `x`, `y`: drawn at once, or with merging on after the runs of its
-    /// pixel column.
+    /// A data label centred at `x`, `y`: drawn at once, or with merging on kept until `finish`,
+    /// after every run.
     fn label(&mut self, ctx: &mut Ctx, (x, y): (f32, f32), text: String, valign: VAlign) {
         if self.merge {
             self.labels.push((x, y, text, valign));
@@ -100,13 +106,17 @@ impl<const N: usize> PixelRuns<N> {
             ctx.text(x, y, &text, LABEL_SIZE, TEXT, (HAlign::Center, valign));
         }
     }
-    /// Draws every pending run, then the pending labels.
-    fn flush(&mut self, ctx: &mut Ctx, draw: &impl Fn(&mut Ctx, usize, &Run)) {
+    /// Draws the pending runs of the current pixel column.
+    fn flush_runs(&mut self, ctx: &mut Ctx, draw: &impl Fn(&mut Ctx, usize, &Run)) {
         for (style, runs) in self.runs.iter_mut().enumerate() {
             for r in runs.drain(..) {
                 draw(ctx, style, &r);
             }
         }
+    }
+    /// Draws the last column's runs, then every kept label.
+    fn finish(&mut self, ctx: &mut Ctx, draw: &impl Fn(&mut Ctx, usize, &Run)) {
+        self.flush_runs(ctx, draw);
         for (x, y, t, valign) in self.labels.drain(..) {
             ctx.text(x, y, &t, LABEL_SIZE, TEXT, (HAlign::Center, valign));
         }
@@ -248,7 +258,7 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let y0 = plot.bottom() - ys.frac(0.0) * plot.h;
     let mut pts = Vec::with_capacity(n);
     let mut cum = 0.0;
-    // Columns closer than a pixel are merged per pixel column (all of them rise from the zero line).
+    // Columns closer than a pixel are merged per pixel column (every one of them starts at the zero line).
     let mut runs = PixelRuns::<1>::new(cw < 1.0);
     let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bw, false, s.color, None);
     for (j, v) in vals.iter().enumerate() {
@@ -271,7 +281,7 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             pts.push([x, plot.bottom() - frac * plot.h]);
         }
     }
-    runs.flush(ctx, &draw);
+    runs.finish(ctx, &draw);
     if pts.len() >= 2 {
         let color = pareto_line_color(data);
         // Keep the line and markers bounded on category-heavy charts, as the other renderers do.
@@ -342,7 +352,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             runs.label(ctx, (x + bw / 2.0, yb.min(yt) - 2.0), f.format(v, None), VAlign::Bottom);
         }
     }
-    runs.flush(ctx, &draw);
+    runs.finish(ctx, &draw);
 }
 
 // ---------------------------------------------------------------- funnel
@@ -389,7 +399,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             ctx.text(plot.x - 6.0, yc, &l, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Middle));
         }
     }
-    runs.flush(ctx, &draw);
+    runs.finish(ctx, &draw);
 }
 
 // ---------------------------------------------------------------- pie, doughnut, sunburst
@@ -902,7 +912,7 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             _ => {}
         }
     }
-    runs.flush(ctx, &draw);
+    runs.finish(ctx, &draw);
 }
 
 #[cfg(test)]

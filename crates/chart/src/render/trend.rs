@@ -23,7 +23,7 @@ fn forecast(v: f64) -> f64 {
 }
 
 /// Most empty category slots a forward forecast may add after `ncat` categories: four times the
-/// data (at least 32), and never past `MAX_POINTS` (the most points a series keeps) in total. A
+/// data (at least 32), and never past `MAX_POINTS` (the most points a series can keep) in total. A
 /// larger forecast would shrink every column to nothing.
 pub(super) fn max_forward_slots(ncat: usize) -> f64 {
     (ncat.saturating_mul(4).max(32)).min(MAX_POINTS.saturating_sub(ncat)) as f64
