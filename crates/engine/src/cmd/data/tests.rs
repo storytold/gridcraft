@@ -797,3 +797,15 @@ fn autofilter_is_refused_inside_a_pivot_report() {
     assert!(s.execute("data.filter", json!({})).is_err());
     assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
 }
+
+#[test]
+fn autofilter_next_to_an_out_of_date_pivot_report_is_refused() {
+    let (mut s, report, _) = report_with_side_column();
+    // Every source row is East now, so the report on the sheet has a row a refresh would drop.
+    s.execute("range.setValues", json!({"range": "Sheet1!A4", "values": [["East"], ["East"]]})).unwrap();
+    let below = CellRef::new(report.end.row, report.end.col + 1);
+    s.execute("selection.set", json!({"range": below.a1()})).unwrap();
+    let e = s.execute("data.filter", json!({})).unwrap_err().to_string();
+    assert!(e.contains("refresh"), "{e}");
+    assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
+}

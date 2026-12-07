@@ -115,7 +115,7 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if p.get("range").is_none() && sh.table_at(d.selection.active).is_none() && d.selection.current().is_single() {
             r = crate::selection::current_region_outside_tables(sh, d.selection.active);
-            r = below_pivot_captions(&d.wb, d.wb.active_sheet(), sh, r);
+            r = below_pivot_captions(&d.wb, d.wb.active_sheet(), sh, r)?;
         }
         // A selected header row filters the data below it (#201).
         if p.get("range").is_none() && r.height() == 1 {
@@ -159,24 +159,33 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// A region that takes in the top of a PivotTable report starts at the report's last header row,
-/// the one with its column labels, as in Excel: the report filters, the blank row and the caption
-/// rows above it are not the filter's header.
-fn below_pivot_captions(wb: &Workbook, sheet: usize, sh: &Sheet, r: RangeRef) -> RangeRef {
+/// A region that takes in a PivotTable report starts at the report's last header row, the one
+/// with its column labels, as in Excel: the report filters, the blank row and the caption rows
+/// above it are not the filter's header.
+///
+/// An error when that row can't be told: the report no longer has the height its last refresh
+/// wrote, or it can't be computed. Guessing would put a caption row in the header's place.
+fn below_pivot_captions(wb: &Workbook, sheet: usize, sh: &Sheet, r: RangeRef) -> Result<RangeRef> {
     // Only the topmost report the region takes in: a lower one sits below rows already in it.
     let Some((pt, lr)) =
         sh.pivots.iter().filter_map(|pt| Some((pt, pt.last_range.filter(|lr| lr.intersects(&r))?))).min_by_key(|(_, lr)| lr.start.row)
     else {
-        return r;
+        return Ok(r);
     };
-    // The header rows as laid out now; a report whose height has changed since its last refresh
-    // may have them elsewhere on the sheet, so the region is left as it is.
-    let Ok(out) = crate::pivot::compute(wb, pt, sheet) else { return r };
-    let Some(last) = out.row_kinds.iter().rposition(|k| *k == crate::pivot::RowKind::Header).filter(|_| out.height() == lr.height()) else {
-        return r;
+    // How many header rows a report has comes from its layout, which only a refresh changes, so
+    // a report of the height it was written with still has its column labels on the same row.
+    let last = crate::pivot::compute(wb, pt, sheet)
+        .ok()
+        .filter(|out| out.height().max(1) == lr.height())
+        .and_then(|out| out.row_kinds.iter().rposition(|k| *k == crate::pivot::RowKind::Header));
+    let Some(last) = last else {
+        return Err(bad(
+            "data.filter",
+            "the PivotTable report in this range is out of date; refresh it first, or select the range to filter",
+        ));
     };
     let header = lr.start.row + last as u32;
-    if header > r.start.row && header < r.end.row { RangeRef::new(CellRef::new(header, r.start.col), r.end) } else { r }
+    Ok(if header > r.start.row && header < r.end.row { RangeRef::new(CellRef::new(header, r.start.col), r.end) } else { r })
 }
 
 /// Applies, updates, or clears an AutoFilter criterion on a column.
