@@ -16,7 +16,7 @@ use crate::{ChartData, Drawing, HAlign, Measure, Prim, Rgba, SeriesData, TextFil
 mod cartesian;
 mod effects;
 mod fill;
-pub(crate) use fill::{color_at, stop_rgba};
+pub(crate) use fill::{color_at, direction, linear, renderable, stop_rgba};
 mod frame;
 mod kinds;
 mod legend;

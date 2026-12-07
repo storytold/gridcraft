@@ -6,7 +6,7 @@
 //! [`LinearTextGradient::end`] into their native shading; the rasteriser samples
 //! [`LinearTextGradient::at`] per pixel through the glyph mask.
 
-use gridcraft_model::{ChartGradient, ChartGradientPath, ChartGradientStop};
+use gridcraft_model::{ChartGradient, ChartGradientStop};
 use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, MetadataProvider};
@@ -27,9 +27,7 @@ pub struct LinearTextGradient {
 impl LinearTextGradient {
     /// Whether `gradient` has a linear rendering (two or more stops and no radial path).
     pub fn renderable(gradient: &ChartGradient) -> bool {
-        gradient
-            .sanitized()
-            .is_some_and(|gradient| !matches!(gradient.path, Some(ChartGradientPath::Circle | ChartGradientPath::Rect | ChartGradientPath::Shape)))
+        crate::render::renderable(gradient)
     }
 
     /// Lays `gradient` over a `w` × `h` box. `None` when the gradient cannot render or the box has
@@ -38,14 +36,8 @@ impl LinearTextGradient {
         if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
             return None;
         }
-        let gradient = gradient.sanitized()?;
-        if matches!(gradient.path, Some(ChartGradientPath::Circle | ChartGradientPath::Rect | ChartGradientPath::Shape)) {
-            return None;
-        }
-        // Angles follow DrawingML and the chart's y-down coordinates: 0° runs left→right,
-        // 90° top→bottom.
-        let angle = gradient.angle.unwrap_or(0.0).to_radians();
-        let dir = [angle.cos(), angle.sin()];
+        let (angle, stops) = crate::render::linear(gradient)?;
+        let dir = crate::render::direction(angle);
         let centre = [w / 2.0, h / 2.0];
         // Half the box's projection on the direction: the gradient spans the box's extent along it.
         let half = 0.5 * (dir[0].abs() * w + dir[1].abs() * h);
@@ -55,7 +47,7 @@ impl LinearTextGradient {
         Some(Self {
             start: [centre[0] - dir[0] * half, centre[1] - dir[1] * half],
             end: [centre[0] + dir[0] * half, centre[1] + dir[1] * half],
-            stops: gradient.stops,
+            stops,
         })
     }
 
@@ -314,6 +306,7 @@ pub fn rotate_about(p: [f32; 2], anchor: [f32; 2], angle: f32) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gridcraft_model::ChartGradientPath;
 
     fn gradient(angle: f32) -> ChartGradient {
         let mut gradient = ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);

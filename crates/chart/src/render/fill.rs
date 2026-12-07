@@ -165,7 +165,7 @@ pub(crate) fn mid_color(gradient: &ChartGradient) -> Rgba {
 }
 
 /// The sanitized stops and angle of a linear gradient; `None` for a radial/rect/shape path.
-fn linear(gradient: &ChartGradient) -> Option<(f32, Vec<ChartGradientStop>)> {
+pub(crate) fn linear(gradient: &ChartGradient) -> Option<(f32, Vec<ChartGradientStop>)> {
     let g = gradient.sanitized()?;
     if matches!(g.path, Some(ChartGradientPath::Circle | ChartGradientPath::Rect | ChartGradientPath::Shape)) {
         return None;
@@ -175,7 +175,7 @@ fn linear(gradient: &ChartGradient) -> Option<(f32, Vec<ChartGradientStop>)> {
 
 /// Unit direction a band position grows along (screen coordinates, y down): DrawingML angles,
 /// measured clockwise from 3 o'clock.
-fn direction(angle: f32) -> [f32; 2] {
+pub(crate) fn direction(angle: f32) -> [f32; 2] {
     let r = angle.to_radians();
     [r.cos(), r.sin()]
 }
