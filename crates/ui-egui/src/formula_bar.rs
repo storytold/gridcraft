@@ -1227,7 +1227,7 @@ mod tests {
         for align in [Align::LEFT, Align::Center, Align::RIGHT] {
             let ctx = egui::Context::default();
             let mut laid_out = None;
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.with_layout(egui::Layout::top_down(Align::Center).with_cross_justify(true), |ui| {
                     let mut job = egui::text::LayoutJob::simple(text.into(), FontId::default(), Color32::WHITE, f32::INFINITY);
                     job.halign = align;
@@ -1236,6 +1236,7 @@ mod tests {
                     laid_out = Some((formula_display_origin(ui.layout(), response.rect, &galley), galley));
                 });
             });
+            output.textures_delta.clear(); // This headless test only inspects shapes.
             let (origin, galley) = laid_out.unwrap();
             let painted = output
                 .shapes
