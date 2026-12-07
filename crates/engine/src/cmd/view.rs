@@ -86,7 +86,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             status_bar
         ),
-        cmd!(noundo "view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?}", has_doc, zoom_selection),
+        cmd!(noundo "view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?, fitZoomMultiplier?: a factor in (0,1] applied after fitting}", has_doc, zoom_selection),
         cmd!("pageLayout.orientation", "Orientation", ["Page Layout", "Page Setup"], None, "{orientation: portrait|landscape}", has_doc, orientation),
         cmd!(
             "pageLayout.size",
@@ -340,7 +340,10 @@ fn zoom_selection(s: &mut Session, p: &Json) -> Result<Json> {
     let vw = f64_param(p, "viewWidth").unwrap_or(1200.0);
     let vh = f64_param(p, "viewHeight").unwrap_or(700.0);
     let z = ((vw / w).min(vh / h) * 100.0).clamp(10.0, 400.0).floor();
-    zoom(s, &json!({"percent": z}))
+    // Apply display compensation after the fit clamp: a result capped at 400% used to
+    // draw at 320% of a 1:1 grid. This input remains explicit when a command is replayed.
+    let display = f64_param(p, "fitZoomMultiplier").filter(|v| *v > 0.0 && *v <= 1.0).unwrap_or(1.0);
+    zoom(s, &json!({"percent": z * display}))
 }
 
 fn orientation(s: &mut Session, p: &Json) -> Result<Json> {
@@ -603,6 +606,16 @@ mod tests {
         s.execute("view.zoom", json!({"percent": 150})).unwrap();
         assert_eq!(s.execute("view.zoom100", json!({})).unwrap()["zoom"], 100);
         assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 100);
+    }
+
+    #[test]
+    fn zoom_to_selection_applies_display_compensation_after_capping_fit() {
+        let mut s = Session::new();
+        s.new_workbook();
+        for (params, expected) in [(json!({}), 400), (json!({"fitZoomMultiplier": 0.8}), 320), (json!({"fitZoomMultiplier": 1e308}), 400)] {
+            assert_eq!(s.execute("view.zoomToSelection", params).unwrap()["zoom"], expected);
+        }
+        assert_eq!(s.execute("view.zoom", json!({"percent": 400})).unwrap()["zoom"], 400);
     }
 
     #[test]
