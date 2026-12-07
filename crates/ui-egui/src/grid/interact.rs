@@ -612,7 +612,10 @@ fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p
         [current] if *current == data || *current == whole => whole,
         _ => data,
     };
-    let _ = app.session.run("selection.set", json!({"range": range.a1()}));
+    if app.session.run("selection.set", json!({"range": range.a1()})).is_ok() {
+        // The edge click is already complete, so there is no selection drag to finish later.
+        format_painter_apply(app);
+    }
     app.grid.last_click = None;
     input.response.request_focus();
     true

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use egui::{CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_engine::model::Sheet;
@@ -180,6 +181,55 @@ fn table_header_edge_selects_data_then_the_whole_table_column() {
         click(&mut h, top);
         assert_eq!(h.state().editor.as_ref().unwrap().text, "=SUM(C3");
         assert_eq!(h.state().session.active().unwrap().selection.a1(), "F8");
+    }
+}
+
+#[test]
+fn table_header_edge_applies_the_format_painter_to_the_selected_data() {
+    for sticky in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D8", &["Region", "Units"]);
+        s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+        s.execute("home.bold", json!({"range": "A1", "on": true})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A1", "color": "#FFFF00"})).unwrap();
+        s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        let style = |h: &Harness, at: &str| {
+            let doc = h.state().session.active().unwrap();
+            let sh = doc.wb.active().unwrap();
+            doc.wb.styles.get(sh.style_id(CellRef::parse(at).unwrap())).clone()
+        };
+        let source = style(&h, "A1");
+        let before = style(&h, "D4");
+        let header = style(&h, "C3");
+        let totals = style(&h, "C9");
+        assert!(source.font.bold);
+        assert_ne!(style(&h, "C4"), source);
+        assert_ne!(before, source);
+        if sticky {
+            h.state_mut().session.execute("edit.formatPainter", json!({"sticky": true})).unwrap();
+        } else {
+            h.get_by_label("Format Painter").click();
+        }
+        h.run_steps(2);
+        assert!(h.state().session.format_painter.is_some());
+
+        let sh = sheet(&h.state().session);
+        let geo = h.state().grid.geo.clone().unwrap();
+        let rect = geo.cell_rect(&sh, CellRef::parse("C3").unwrap());
+        click(&mut h, pos2(rect.center().x, rect.top() + geo.z));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C4:C8");
+        for row in 4..=8 {
+            assert_eq!(style(&h, &format!("C{row}")), source, "data row {row} must be painted");
+        }
+        assert_eq!(style(&h, "C3"), header, "the table header is outside the selection");
+        assert_eq!(style(&h, "C9"), totals, "the totals row is outside the selection");
+        assert_eq!(style(&h, "D4"), before, "the adjacent column was not painted");
+        assert_eq!(h.state().session.format_painter.is_some(), sticky);
+
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("D4").unwrap()).center());
+        assert_eq!(style(&h, "D4"), if sticky { source } else { before }, "only the sticky painter can paint another click");
     }
 }
 
