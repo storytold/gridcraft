@@ -149,6 +149,20 @@ fn newly_entered_external_scalar_recalculates_after_graph_rebuilds() {
 }
 
 #[test]
+fn registering_structural_entries_leaves_existing_empty_caches_untouched() {
+    let mut t = T::new();
+    t.wb.sheet_mut(0).unwrap().cells.set(c("A1"), Cell::formula(Formula::new("=IFERROR('[Source.xlsx]Sheet1'!A1,42)")));
+    let before = t.wb.clone();
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=IFERROR('[Source.xlsx]Sheet1'!A1,42)")));
+
+    t.calc.register_changed_formulas(&before, &t.wb, &[(0, c("A1")), (0, c("B1"))]);
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Empty);
+    assert_eq!(t.num("B1"), 42.0);
+}
+
+#[test]
 fn rebuilding_restored_formulas_keeps_entered_and_saved_external_results_distinct() {
     let mut t = T::new();
     t.set("A1", "1");

@@ -299,6 +299,30 @@ impl Calc {
         self.entered_external_prune_at = self.entered_external.len().saturating_mul(2).saturating_add(1024);
     }
 
+    fn register_uncached_external(&mut self, cell: &gridcraft_model::Cell) {
+        if let Some(formula) = &cell.formula
+            && cell.value.is_empty()
+            && formula_has_external_reference(formula)
+        {
+            if self.entered_external.len() >= self.entered_external_prune_at {
+                self.prune_entered_external();
+            }
+            self.entered_external.insert(EnteredFormula(Arc::downgrade(formula)));
+        }
+    }
+
+    /// Registers newly installed formulas before a structural edit rebuilds the graph.
+    pub fn register_changed_formulas(&mut self, before: &Workbook, after: &Workbook, changed: &[Key]) {
+        for &(sheet, at) in changed {
+            let Some(cell) = after.sheet(sheet).and_then(|s| s.cell(at)) else { continue };
+            let Some(formula) = &cell.formula else { continue };
+            let previous = before.sheet(sheet).and_then(|s| s.cell(at)).and_then(|cell| cell.formula.as_ref());
+            if previous.is_none_or(|old| !Arc::ptr_eq(old, formula)) {
+                self.register_uncached_external(cell);
+            }
+        }
+    }
+
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
         self.prune_entered_external();
@@ -432,12 +456,7 @@ impl Calc {
             }
             let precedent = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|cell| {
                 let formula = cell.formula.as_ref()?;
-                if cell.value.is_empty() && formula_has_external_reference(formula) {
-                    if self.entered_external.len() >= self.entered_external_prune_at {
-                        self.prune_entered_external();
-                    }
-                    self.entered_external.insert(EnteredFormula(Arc::downgrade(formula)));
-                }
+                self.register_uncached_external(cell);
                 if self.entered_external.contains(&EnteredFormula(Arc::downgrade(formula))) {
                     formula.with_expr(|expr| precedents(wb, k.0, expr))
                 } else {

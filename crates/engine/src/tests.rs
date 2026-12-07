@@ -3364,6 +3364,24 @@ fn newly_entered_external_formula_keeps_recalculating_after_calculate_now() {
     assert_eq!(session.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"].as_f64(), Some(3.0));
 }
 
+#[test]
+fn cutting_an_entered_external_formula_recalculates_its_destination() {
+    let mut session = s();
+    session.execute("cell.set", json!({"cell": "A1", "input": "=IFERROR('[Source.xlsx]Sheet1'!$A$1,42)"})).unwrap();
+    session.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    session.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"].as_f64(), Some(42.0));
+    session.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"].as_f64(), Some(42.0));
+
+    session.execute("cell.set", json!({"cell": "A2", "input": "1"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B2", "input": "=IF(FALSE,'[Source.xlsx]Sheet1'!$A$1,A2)"})).unwrap();
+    session.execute("edit.cut", json!({"range": "B2"})).unwrap();
+    session.execute("edit.paste", json!({"at": "C2"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell": "C2"})).unwrap()["value"].as_f64(), Some(2.0));
+}
+
 /// The target of the linked workbook in a saved file.
 fn link_target(path: &std::path::Path) -> String {
     use std::io::Read;
