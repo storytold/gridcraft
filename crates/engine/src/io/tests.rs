@@ -1268,3 +1268,30 @@ fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<
     assert_eq!(wb.macros, saved.macros);
     Ok(())
 }
+
+#[test]
+fn image_size_reads_every_enabled_picture_format() {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend_from_slice(&7u16.to_le_bytes());
+    gif.extend_from_slice(&9u16.to_le_bytes());
+    assert_eq!(super::image_size(&gif), Some((7, 9)));
+
+    let mut bmp = b"BM".to_vec();
+    bmp.extend_from_slice(&[0; 16]);
+    bmp.extend_from_slice(&11i32.to_le_bytes());
+    bmp.extend_from_slice(&13i32.to_le_bytes());
+    assert_eq!(super::image_size(&bmp), Some((11, 13)));
+
+    // Little-endian TIFF IFD0 with ImageWidth/ImageLength as SHORT values.
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    for (tag, value) in [(256u16, 21u16), (257, 29)] {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&value.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+    }
+    assert_eq!(super::image_size(&tiff), Some((21, 29)));
+}

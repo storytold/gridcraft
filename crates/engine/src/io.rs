@@ -1228,7 +1228,7 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     gridcraft_model::b64::decode(s)
 }
 
-/// Pixel size of a PNG or JPEG from its header.
+/// Pixel size from a PNG/JPEG/GIF/BMP/TIFF header, with no full decode.
 pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     if data.starts_with(&[0x89, b'P', b'N', b'G']) {
         let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
@@ -1251,6 +1251,44 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
             }
             i += 2 + len;
         }
+    }
+    if data.starts_with(b"GIF8") {
+        let w = u16::from_le_bytes(data.get(6..8)?.try_into().ok()?);
+        let h = u16::from_le_bytes(data.get(8..10)?.try_into().ok()?);
+        return Some((u32::from(w), u32::from(h)));
+    }
+    if data.starts_with(b"BM") {
+        let w = i32::from_le_bytes(data.get(18..22)?.try_into().ok()?);
+        let h = i32::from_le_bytes(data.get(22..26)?.try_into().ok()?);
+        return (w > 0 && h != 0).then(|| (w as u32, h.unsigned_abs()));
+    }
+    if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
+        let le = data[0] == b'I';
+        let u16at = |at: usize| -> Option<u16> {
+            let bytes: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
+            Some(if le { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
+        };
+        let u32at = |at: usize| -> Option<u32> {
+            let bytes: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+            Some(if le { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
+        };
+        let ifd = u32at(4)? as usize;
+        let entries = (u16at(ifd)? as usize).min(64);
+        let mut size = None;
+        for i in 0..entries {
+            let at = ifd + 2 + i * 12;
+            let (tag, kind, count) = (u16at(at)?, u16at(at + 2)?, u32at(at + 4)?);
+            if !matches!(tag, 256 | 257) || count != 1 || !matches!(kind, 3 | 4) {
+                continue;
+            }
+            let value = if kind == 3 { u32::from(u16at(at + 8)?) } else { u32at(at + 8)? };
+            if tag == 256 {
+                size = Some((value, size.map_or(0, |(_, h)| h)));
+            } else {
+                size = Some((size.map_or(0, |(w, _)| w), value));
+            }
+        }
+        return size.filter(|(w, h)| *w > 0 && *h > 0);
     }
     None
 }
