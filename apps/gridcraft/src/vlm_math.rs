@@ -52,8 +52,8 @@ fn request_problem(endpoint: &str, detail: &str) -> String {
 /// Parses the configured loopback endpoint into host and port, defaulting by scheme like a URL.
 fn endpoint_socket(endpoint: &str) -> Option<(&str, u16)> {
     let (scheme, rest) = endpoint.trim().split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next()?;
+    let authority = rest.split(['/', '?', '#']).next()?.trim();
+    let host_port = authority.rsplit('@').next()?.trim();
     let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
     if let Some(inner) = host_port.strip_prefix('[') {
         let (host, tail) = inner.split_once(']')?;
@@ -105,11 +105,7 @@ struct VlmMath {
     verified: AtomicBool,
 }
 
-impl MathRecognizer for VlmMath {
-    fn model_name(&self) -> String {
-        self.local.manifest().name.clone()
-    }
-
+impl VlmMath {
     /// Checks files and runtime without touching the flag: every direct caller owns its check.
     fn verify(&self) -> MathModelStatus {
         let status = self.local.status();
@@ -130,6 +126,12 @@ impl MathRecognizer for VlmMath {
             ready,
             problem: (!problem.is_empty()).then_some(problem),
         }
+    }
+}
+
+impl MathRecognizer for VlmMath {
+    fn model_name(&self) -> String {
+        self.local.manifest().name.clone()
     }
 
     fn status(&self) -> MathModelStatus {
