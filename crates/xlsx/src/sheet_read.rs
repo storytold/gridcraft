@@ -12,8 +12,8 @@ use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRe
 use gridcraft_formula::Expr;
 use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, EditRange, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo,
-    NoteBox, NoteCorner, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn,
-    Validation, ValidationKind, XmlColumnPr,
+    NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table,
+    TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
 };
 
 use crate::IoError;
@@ -615,6 +615,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             let h = ps.fit_to_height.unwrap_or(1).min(32767) as u16;
             sheet.print.fit_to = Some((w, h));
         }
+        sheet.print.note_print_mode = ps.cell_comments.as_deref().and_then(NotePrintMode::parse);
     }
     if let Some(hf) = &print.header_footer {
         let pr = &mut sheet.print;
