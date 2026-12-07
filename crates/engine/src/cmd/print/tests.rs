@@ -1777,3 +1777,24 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+fn chart_text_gradient_exports_as_a_pdf_shading_pattern() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 1234], ["Q2", 5678]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3", "at": "D2", "type": "column", "title": "Sales"})).unwrap();
+    s.execute(
+        "chart.set",
+        json!({"format": {"text": {"title": {"gradient": {"stops": [
+            {"pos": 0, "color": [255, 0, 0, 255]},
+            {"pos": 1000, "color": [0, 0, 255, 255]}
+        ], "angle": 90}}}}}),
+    )
+    .unwrap();
+    let (pdf, pages) = pdf_of(&mut s, json!({"fitToPage": true}));
+    assert_eq!(pages, 1);
+    assert!(contains(&pdf, "/ShadingType 2"), "the title's gradient is a PDF shading");
+    assert!(contains(&pdf, "/PatternType 2"));
+    assert!(contains(&pdf, "/Pattern cs /P1 scn"), "the title paints through the pattern");
+    assert!(contains(&pdf, "/Extend [true true]"));
+}

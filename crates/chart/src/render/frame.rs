@@ -1,6 +1,6 @@
 use super::{
-    AXIS, AXIS_TITLE_SIZE, Chart, ChartData, ChartKind, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE,
-    display_unit_name, effects, fill, pattern,
+    AXIS, AXIS_TITLE_SIZE, Chart, ChartData, ChartKind, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, TextFill, VAlign,
+    WHITE, display_unit_name, effects, fill, pattern,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -98,10 +98,12 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
             let t = if format.caps { t.to_uppercase() } else { t };
             let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
             ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref());
+            let fill = TextFill::from_format(&format);
             ctx.text_prim(Prim::Text {
                 role: "y_axis_title".into(),
                 size,
                 color: format.color.unwrap_or(TEXT),
+                fill,
                 bold: format.bold.unwrap_or(false),
                 format: Box::new(format),
                 x: area.x,

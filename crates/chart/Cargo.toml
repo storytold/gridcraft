@@ -16,3 +16,7 @@ gridcraft-numfmt = { workspace = true }
 image = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
+# Glyph outlines for the toolkit-free rasteriser, and its embedded face; both are already the
+# versions the UI uses (epaint's default font bytes), so the workspace gains no second copy.
+skrifa = { workspace = true }
+epaint_default_fonts = { workspace = true }

@@ -11,11 +11,12 @@ use gridcraft_model::{
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
 use crate::trend::{auto_name, fit_trendline, moving_average};
-use crate::{ChartData, Drawing, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
+use crate::{ChartData, Drawing, HAlign, Measure, Prim, Rgba, SeriesData, TextFill, VAlign};
 
 mod cartesian;
 mod effects;
 mod fill;
+pub(crate) use fill::{color_at, stop_rgba};
 mod frame;
 mod kinds;
 mod legend;
@@ -270,12 +271,14 @@ impl Ctx<'_> {
         let text = if format.caps { s.to_uppercase() } else { s.to_string() };
         let size = format.size.unwrap_or(size);
         self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref());
+        let fill = TextFill::from_format(&format);
         self.text_prim(Prim::Text {
             x,
             y,
             text,
             size,
             color: format.color.unwrap_or(color),
+            fill,
             bold: format.bold.unwrap_or(false),
             align,
             valign,
@@ -391,12 +394,14 @@ impl Ctx<'_> {
             self.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
         }
         self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref());
+        let fill = TextFill::from_format(&style);
         self.text_prim(Prim::Text {
             x,
             y,
             text,
             size,
             color,
+            fill,
             bold: style.bold.unwrap_or(false),
             align,
             valign,
@@ -811,11 +816,24 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                         clip,
                     })
                 }
-                Prim::Text { x, y, text, size, color, bold, align, valign, rotation, role, format } => {
+                Prim::Text { x, y, text, size, color, fill, bold, align, valign, rotation, role, format } => {
                     if !(fin(x) && fin(y) && fin(size) && fin(rotation)) || text.is_empty() {
                         return None;
                     }
-                    Some(Prim::Text { x: cx(x), y: cy(y), text, size: size.clamp(1.0, 200.0), color, bold, align, valign, rotation, role, format })
+                    Some(Prim::Text {
+                        x: cx(x),
+                        y: cy(y),
+                        text,
+                        size: size.clamp(1.0, 200.0),
+                        color,
+                        fill: fill.clone(),
+                        bold,
+                        align,
+                        valign,
+                        rotation,
+                        role,
+                        format,
+                    })
                 }
             }
             .map(|prim| (prim, before))

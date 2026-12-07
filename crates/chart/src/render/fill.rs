@@ -5,8 +5,8 @@
 //! each strip the colour the gradient has at its midpoint. No renderer needs gradient support.
 //!
 //! Shapes this module cannot band:
-//! - **Text** is one `Prim::Text` with a single colour, so a text gradient keeps the solid
-//!   fallback (the role's `color`).
+//! - **Text** is not banded here: a text gradient stays on the primitive as [`TextFill`] and each
+//!   painter fills the glyph mask with it natively (see `crate::text`).
 //! - **Pie/doughnut sectors** are banded as their sector polygon clipped by the gradient slabs.
 //! - **Other non-rectangular prims** (funnels, radar/tree-map polygons) stay on their solid
 //!   series colour; rectangles (surfaces, columns/bars), area strips and pie/doughnut sectors
@@ -14,7 +14,10 @@
 //! - **Non-linear gradient paths** (`Circle`/`Rect`/`Shape`) have no linear angle to tessellate;
 //!   the caller falls back to its solid fill.
 //!
-//! Angles follow the chart's y-down coordinates: 0° runs left→right, 90° bottom→top.
+//! Angles follow DrawingML and the chart's y-down coordinates: 0° runs left→right, 90°
+//! top→bottom (clockwise), 270° bottom→top.
+//!
+//! [`TextFill`]: crate::TextFill
 
 use gridcraft_model::{ChartGradient, ChartGradientPath, ChartGradientStop};
 
@@ -170,10 +173,11 @@ fn linear(gradient: &ChartGradient) -> Option<(f32, Vec<ChartGradientStop>)> {
     Some((g.angle.unwrap_or(0.0), g.stops))
 }
 
-/// Unit direction a band position grows along (screen coordinates, y down).
+/// Unit direction a band position grows along (screen coordinates, y down): DrawingML angles,
+/// measured clockwise from 3 o'clock.
 fn direction(angle: f32) -> [f32; 2] {
     let r = angle.to_radians();
-    [r.cos(), -r.sin()]
+    [r.cos(), r.sin()]
 }
 
 /// The projection interval of the rectangle's corners onto `dir`.
@@ -280,7 +284,7 @@ fn sampled_indices(n: usize, height: &[f32], centre: &[f32]) -> Vec<usize> {
 }
 
 /// The gradient's RGBA at `u` in 0..=1, interpolating stops linearly in premultiplied-free RGBA.
-fn color_at(stops: &[ChartGradientStop], u: f32) -> Rgba {
+pub(crate) fn color_at(stops: &[ChartGradientStop], u: f32) -> Rgba {
     let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return [0, 0, 0, 255] };
     let pos = u.clamp(0.0, 1.0) * 1000.0;
     if pos <= first.pos as f32 {
@@ -301,7 +305,7 @@ fn color_at(stops: &[ChartGradientStop], u: f32) -> Rgba {
 }
 
 /// A stop's colour with its percentage opacity folded into the alpha channel.
-fn stop_rgba(stop: &ChartGradientStop) -> Rgba {
+pub(crate) fn stop_rgba(stop: &ChartGradientStop) -> Rgba {
     let alpha = stop.alpha.map_or(stop.color[3], |pct| ((u16::from(stop.color[3]) * u16::from(pct.min(100))) / 100) as u8);
     [stop.color[0], stop.color[1], stop.color[2], alpha]
 }
@@ -483,14 +487,14 @@ mod tests {
         }
         let distinct: std::collections::BTreeSet<[u8; 4]> = colors.iter().copied().collect();
         assert!(distinct.len() > 10, "{} distinct colours", distinct.len());
-        // 90° grows bottom-to-top: the first band sits at the bottom.
+        // 90° grows top-to-bottom: the first band sits at the top.
         for p in &prims {
             if let Prim::Rect { y: _, h, w, .. } = p {
                 assert_eq!(*w, 100.0);
                 assert!((*h - 50.0 / BANDS as f32).abs() < 0.01);
             }
         }
-        assert!(matches!(prims.first(), Some(Prim::Rect { y, .. }) if *y > 45.0));
+        assert!(matches!(prims.first(), Some(Prim::Rect { y, .. }) if *y < 5.0));
     }
 
     #[test]

@@ -3019,6 +3019,7 @@ dependencies = [
 name = "gridcraft-chart"
 version = "0.20.0"
 dependencies = [
+ "epaint_default_fonts",
  "gridcraft-calc",
  "gridcraft-core",
  "gridcraft-model",
@@ -3026,6 +3027,7 @@ dependencies = [
  "image",
  "log",
  "serde",
+ "skrifa 0.44.0",
 ]
 
 [[package]]

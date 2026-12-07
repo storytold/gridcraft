@@ -62,7 +62,12 @@ fn prim_bytes(p: &Prim) -> usize {
     std::mem::size_of::<Prim>()
         + match p {
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => pts.len().saturating_mul(std::mem::size_of::<[f32; 2]>()),
-            Prim::Text { text, .. } => text.len(),
+            Prim::Text { text, fill, .. } => {
+                text.len()
+                    + fill
+                        .gradient()
+                        .map_or(0, |gradient| gradient.stops.len().saturating_mul(std::mem::size_of::<gridcraft_engine::model::ChartGradientStop>()))
+            }
             // Picture fills keep their encoded bytes in the prim. Tiles share one allocation, so
             // the payload is charged once for the entry (see `entry_bytes`), never per tile.
             Prim::Image { .. } => 0,

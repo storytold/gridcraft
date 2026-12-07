@@ -4048,3 +4048,105 @@ fn empty_point_map_keeps_the_previous_output() {
     explicit.format.data_label_options = Some(ChartDataLabels::default());
     assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
 }
+
+/// A red→blue gradient, top to bottom, for text-fill tests.
+fn text_gradient() -> crate::ChartGradient {
+    let mut gradient = crate::ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);
+    gradient.angle = Some(90.0);
+    gradient
+}
+
+#[test]
+fn chart_text_gradients_reach_every_role() {
+    use gridcraft_model::ChartTextFormat;
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = Some("Sales".into());
+    c.x_title = Some("Month".into());
+    c.y_title = Some("Value".into());
+    c.data_labels = true;
+    c.legend = LegendPos::Bottom;
+    for role in ["title", "x_axis_title", "y_axis_title", "x_axis", "y_axis", "legend", "data_labels"] {
+        c.format.text.insert(role.into(), ChartTextFormat { gradient: Some(text_gradient()), ..Default::default() });
+    }
+    let d = sample(ChartKind::ColumnClustered);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    for role in ["title", "x_axis_title", "y_axis_title", "x_axis", "y_axis", "legend", "data_labels"] {
+        let text = prims.iter().find(|p| matches!(p, Prim::Text { role: actual, .. } if actual == role)).unwrap_or_else(|| panic!("no {role} text"));
+        let Prim::Text { fill, .. } = text else { panic!("not text") };
+        assert!(fill.is_gradient(), "{role} keeps its solid colour instead: {text:?}");
+    }
+    // A radial path has no linear rendering, so the role keeps its solid colour everywhere.
+    let mut radial = text_gradient();
+    radial.angle = None;
+    radial.path = Some(gridcraft_model::ChartGradientPath::Circle);
+    c.format.text.insert("title".into(), ChartTextFormat { gradient: Some(radial), ..Default::default() });
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let title = prims.iter().find(|p| matches!(p, Prim::Text { role, .. } if role == "title")).expect("title");
+    assert!(matches!(title, Prim::Text { fill: TextFill::Solid, .. }), "{title:?}");
+}
+
+#[test]
+fn gradient_text_rasters_in_several_colours_while_solid_text_does_not() {
+    let prim = |fill: TextFill| Prim::Text {
+        role: "title".into(),
+        format: Box::new(gridcraft_model::ChartTextFormat::default()),
+        x: 8.0,
+        y: 4.0,
+        text: "HAMBURG".into(),
+        size: 44.0,
+        color: [255, 0, 0, 255],
+        fill,
+        bold: true,
+        align: HAlign::Left,
+        valign: VAlign::Top,
+        rotation: 0.0,
+    };
+    let (w, h) = (320u32, 64u32);
+    let solid = rasterize(&[prim(TextFill::Solid)], w, h, [255, 255, 255, 255]);
+    let gradient = rasterize(&[prim(TextFill::Gradient(Box::new(text_gradient())))], w, h, [255, 255, 255, 255]);
+    // The glyphs were actually drawn: a good part of the box is no longer background.
+    let ink = |img: &[u8]| img.chunks_exact(4).filter(|p| p[..3] != [255, 255, 255]).count();
+    assert!(ink(&solid) > 200, "solid text drew {} pixels", ink(&solid));
+    assert_eq!(ink(&solid), ink(&gradient), "the fill does not change glyph coverage");
+    // A solid red run never has a pixel where red is low and blue high; the gradient's top does.
+    let has = |img: &[u8], f: &dyn Fn(&[u8]) -> bool| img.chunks_exact(4).any(f);
+    assert!(has(&solid, &|p| p[0] > 200 && p[2] < 100), "solid text is red");
+    assert!(!has(&solid, &|p| p[2] > 200 && p[0] < 100), "solid text is never blue");
+    assert!(has(&gradient, &|p| p[0] > 200 && p[2] < 100), "the gradient starts red");
+    assert!(has(&gradient, &|p| p[2] > 200 && p[0] < 100), "the gradient ends blue");
+    // 90° runs top→bottom (DrawingML's clockwise angle): red is above blue.
+    let first_row = |img: &[u8], f: &dyn Fn(&[u8]) -> bool| img.chunks_exact(4).enumerate().find(|(_, p)| f(p)).map(|(i, _)| i / w as usize);
+    let red_row = first_row(&gradient, &|p| p[0] > 200 && p[2] < 100).expect("red");
+    let blue_row = first_row(&gradient, &|p| p[2] > 200 && p[0] < 100).expect("blue");
+    assert!(red_row < blue_row, "red at row {red_row} is above blue at {blue_row}");
+    // Distinct colour triples: the ramp spans many, the solid run only its blends to the background.
+    let triples = |img: &[u8]| {
+        let mut set = std::collections::HashSet::new();
+        for p in img.chunks_exact(4).filter(|p| p[3] > 0 && p[..3] != [255, 255, 255]) {
+            set.insert([p[0], p[1], p[2]]);
+        }
+        set.len()
+    };
+    assert!(triples(&gradient) > triples(&solid) + 25, "gradient {} vs solid {}", triples(&gradient), triples(&solid));
+}
+
+#[test]
+fn a_rotated_gradient_run_stays_inside_its_box() {
+    let prim = Prim::Text {
+        role: "y_axis_title".into(),
+        format: Box::new(gridcraft_model::ChartTextFormat::default()),
+        x: 20.0,
+        y: 160.0,
+        text: "Value".into(),
+        size: 12.0,
+        color: [0, 0, 0, 255],
+        fill: TextFill::Gradient(Box::new(text_gradient())),
+        bold: false,
+        align: HAlign::Center,
+        valign: VAlign::Top,
+        rotation: -std::f32::consts::FRAC_PI_2,
+    };
+    let img = rasterize(&[prim], 40, 200, [255, 255, 255, 255]);
+    assert_eq!(img.len(), 40 * 200 * 4);
+    assert!(img.chunks_exact(4).any(|p| p[..3] != [255, 255, 255]), "the rotated run was drawn");
+}

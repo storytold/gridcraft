@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::epaint::{PathShape, PathStroke, Vertex};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
-use gridcraft_chart::{Drawing, HAlign, Prim, VAlign};
+use gridcraft_chart::{Drawing, HAlign, LinearTextGradient, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
@@ -847,7 +847,7 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     p.image(texture.id(), Rect::from_min_size(pt(*x, *y), vec2(w * z, h * z)), uv, tint);
                 }
             }
-            Prim::Text { x, y, text, size, color, bold, align, valign, rotation, format, .. } => {
+            Prim::Text { x, y, text, size, color, fill, bold, align, valign, rotation, format, .. } => {
                 let font = text_font(format, size * z, *bold);
                 let galley = p.layout_no_wrap(text.clone(), font, rgba(*color));
                 let sz = galley.size();
@@ -862,19 +862,61 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     VAlign::Bottom => 1.0,
                 };
                 let anchor = pt(*x, *y);
-                if *rotation == 0.0 {
-                    p.galley(pos2(anchor.x - sz.x * ax, anchor.y - sz.y * ay), galley, rgba(*color));
+                let (s, c) = rotation.sin_cos();
+                let off = vec2(-sz.x * ax, -sz.y * ay);
+                let origin = if *rotation == 0.0 { anchor + off } else { anchor + vec2(off.x * c - off.y * s, off.x * s + off.y * c) };
+                // The gradient spans the glyphs (cap top to baseline), not the whole line box.
+                let ascent = size * z * gridcraft_chart::ASCENT;
+                let baseline = sz.y * ay + gridcraft_chart::baseline_offset(size * z, *valign);
+                if let Some(gradient) = fill.gradient().and_then(|g| LinearTextGradient::new(g, sz.x, ascent)) {
+                    paint_gradient_text(p, &galley, origin, *rotation, &gradient, baseline - ascent);
+                } else if *rotation == 0.0 {
+                    p.galley(origin, galley, rgba(*color));
                 } else {
                     // Rotate about the anchor: offset the galley origin by the rotated alignment.
-                    let (s, c) = rotation.sin_cos();
-                    let off = vec2(-sz.x * ax, -sz.y * ay);
-                    let rot = vec2(off.x * c - off.y * s, off.x * s + off.y * c);
-                    let mut shape = egui::epaint::TextShape::new(anchor + rot, galley, rgba(*color));
+                    let mut shape = egui::epaint::TextShape::new(origin, galley, rgba(*color));
                     shape.angle = *rotation;
                     p.add(shape);
                 }
             }
         }
+    }
+}
+
+/// Paints a laid-out galley with each glyph vertex tinted by `gradient`, whose coordinates are the
+/// galley's own (unrotated) box. The font atlas supplies the glyph coverage mask, so a linear
+/// gradient gets one colour per vertex and interpolates inside each glyph exactly as the screen
+/// paints solid text. `origin` is the galley's top-left after alignment; `angle` rotates the run
+/// about its chart anchor, and the gradient rotates with it.
+fn paint_gradient_text(p: &Painter, galley: &egui::Galley, origin: Pos2, angle: f32, gradient: &LinearTextGradient, box_top: f32) {
+    let [fw, fh] = p.ctx().fonts(|fonts| fonts.font_image_size());
+    if fw == 0 || fh == 0 {
+        return;
+    }
+    let inv = vec2(1.0 / fw as f32, 1.0 / fh as f32);
+    let (s, c) = angle.sin_cos();
+    let rotate = |v: egui::Vec2| if angle == 0.0 { v } else { vec2(v.x * c - v.y * s, v.x * s + v.y * c) };
+    let mut mesh = egui::Mesh::with_texture(egui::TextureId::default());
+    for row in &galley.rows {
+        if row.visuals.mesh.is_empty() {
+            continue;
+        }
+        let row_origin = origin + rotate(row.pos.to_vec2());
+        let base = mesh.vertices.len() as u32;
+        for vertex in &row.visuals.mesh.vertices {
+            // The gradient lives in the galley's unrotated coordinates.
+            let local = row.pos + vertex.pos.to_vec2();
+            let color = gradient.at([local.x, local.y - box_top]);
+            mesh.vertices.push(Vertex {
+                pos: row_origin + rotate(vertex.pos.to_vec2()),
+                uv: pos2(vertex.uv.x * inv.x, vertex.uv.y * inv.y),
+                color: rgba(color),
+            });
+        }
+        mesh.indices.extend(row.visuals.mesh.indices.iter().map(|index| index + base));
+    }
+    if !mesh.is_empty() {
+        p.add(egui::Shape::mesh(mesh));
     }
 }
 
@@ -2074,6 +2116,56 @@ mod chart_image_tests {
         let shared = image_cache(&ctx);
         let cache = shared.lock().unwrap();
         assert_eq!((cache.resolves, cache.uploads), (1, 1), "one decode and one upload for the paint");
+    }
+
+    #[test]
+    fn gradient_text_paints_a_font_atlas_mesh_in_several_colours() {
+        let mut gradient = gridcraft_chart::ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);
+        gradient.angle = Some(90.0);
+        let prim = Prim::Text {
+            role: "title".into(),
+            format: Default::default(),
+            x: 10.0,
+            y: 10.0,
+            text: "Gradient".into(),
+            size: 24.0,
+            color: [0, 0, 0, 255],
+            fill: gridcraft_chart::TextFill::Gradient(Box::new(gradient)),
+            bold: false,
+            align: HAlign::Left,
+            valign: VAlign::Top,
+            rotation: 0.0,
+        };
+        let shapes = paint(&egui::Context::default(), &[prim]);
+        let mesh = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) => Some(&**mesh),
+                _ => None,
+            })
+            .expect("gradient text is a vertex-coloured mesh");
+        assert_eq!(mesh.texture_id, egui::TextureId::default(), "the glyph mask is the font atlas");
+        assert!(!mesh.indices.is_empty() && !mesh.vertices.is_empty());
+        let red = mesh.vertices.iter().any(|v| v.color.r() > 200 && v.color.b() < 100);
+        let blue = mesh.vertices.iter().any(|v| v.color.b() > 200 && v.color.r() < 100);
+        assert!(red && blue, "the run ramps from red to blue: {mesh:?}");
+        // A solid run keeps the ordinary galley path (no mesh).
+        let solid = Prim::Text {
+            role: "title".into(),
+            format: Default::default(),
+            x: 10.0,
+            y: 10.0,
+            text: "Gradient".into(),
+            size: 24.0,
+            color: [0, 0, 0, 255],
+            fill: gridcraft_chart::TextFill::Solid,
+            bold: false,
+            align: HAlign::Left,
+            valign: VAlign::Top,
+            rotation: 0.0,
+        };
+        let solid_shapes = paint(&egui::Context::default(), &[solid]);
+        assert!(!solid_shapes.iter().any(|shape| matches!(shape, egui::Shape::Mesh(_))), "solid text stays a galley");
     }
 
     #[test]

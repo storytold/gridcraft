@@ -203,3 +203,39 @@ fn native_gradient_overrides_the_extension_gradient() {
     assert_eq!(chart.format.chart_area.gradient, stored.chart_area.gradient.as_ref().and_then(|gradient| gradient.sanitized()));
     assert_eq!(chart.format.series[&0].gradient, stored.series[&0].gradient.as_ref().and_then(|gradient| gradient.sanitized()));
 }
+
+#[test]
+fn the_title_gradient_is_written_inside_txpr_and_a_native_one_reads_back() {
+    let mut ch = chart();
+    ch.title = Some("T".into());
+    let gradient = two_stop([0xAB, 0x00, 0x00], [0x00, 0x00, 0xCD], 90.0);
+    ch.format.text.insert("title".into(), ChartTextFormat { gradient: Some(gradient.clone()), ..Default::default() });
+    let xml = write(&ch);
+    let title = xml.find("<c:title>").expect("title part");
+    let txpr = xml[title..].find("<c:txPr>").map(|i| title + i).expect("title txPr");
+    let end = xml[txpr..].find("</c:txPr>").map(|i| txpr + i).expect("title txPr end");
+    assert!(xml[txpr..end].contains("<a:gradFill>"), "the gradient is in the title's text properties: {xml}");
+    assert!(xml[txpr..end].contains(r#"<a:gs pos="0"><a:srgbClr val="AB0000"/></a:gs>"#), "{xml}");
+    assert!(xml[txpr..end].contains(r#"<a:lin ang="5400000"/>"#), "{xml}");
+    assert_eq!(read(&xml).format.text["title"].gradient, gradient.sanitized());
+
+    // A native title whose txPr defRPr states a gradFill (as Excel writes it) reads into the model.
+    let native = native_chart("", "", None).replace(
+        "<c:plotArea>",
+        concat!(
+            "<c:title><c:tx><c:rich><a:p><a:r><a:t>T</a:t></a:r></a:p></c:rich></c:tx>",
+            "<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr>",
+            r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="12AB34"/></a:gs><a:gs pos="100000"><a:srgbClr val="5678CD"><a:alpha val="50000"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="2700000"/></a:gradFill>"#,
+            "</a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr></c:title><c:plotArea>"
+        ),
+    );
+    let back = read(&native);
+    assert_eq!(
+        back.format.text["title"].gradient,
+        Some(ChartGradient {
+            stops: vec![stop(0, [0x12, 0xAB, 0x34], None), stop(1000, [0x56, 0x78, 0xCD], Some(50))],
+            angle: Some(45.0),
+            path: Some(ChartGradientPath::Linear),
+        })
+    );
+}

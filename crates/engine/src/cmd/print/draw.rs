@@ -5,6 +5,7 @@ use super::{
     BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rect, Rgb, Sheet, Style, StyleId, Underline, Value,
     Workbook, split_sheet,
 };
+use gridcraft_chart::LinearTextGradient;
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------- drawing
@@ -157,8 +158,9 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 }
                 draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), &mut pictures);
             }
-            Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
+            Prim::Text { x, y, text, size, color, fill, bold, format, align, valign, rotation, .. } => {
                 let font = Font::styled(Font::family_for(format.name.as_deref().unwrap_or("Helvetica")), *bold, format.italic.unwrap_or(false));
+                let chart_size = *size;
                 let size = size * k;
                 let w = gridcraft_pdf::text_width(font, size, text);
                 let dx = match align {
@@ -173,6 +175,29 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 };
                 let (sn, cs) = if rotation.is_finite() { rotation.sin_cos() } else { (0.0, 1.0) };
                 let (ax, ay) = xf.p(*x, *y);
+                // A gradient is laid over the text's own unrotated box, then rotated with the run
+                // and mapped to the page; the PDF writer fills the glyphs through a shading pattern.
+                let box_w = w / k;
+                let [bx, by, bw, bh] = gridcraft_chart::glyph_fill_box(*x, *y, box_w, chart_size, *align, *valign);
+                if let Some(local) = fill.gradient().and_then(|gradient| LinearTextGradient::new(gradient, bw, bh)) {
+                    let place = |p: [f32; 2]| {
+                        let p = gridcraft_chart::rotate_text_point([p[0] + bx, p[1] + by], [*x, *y], *rotation);
+                        let (px, py) = xf.p(p[0], p[1]);
+                        Point::new(px, py)
+                    };
+                    let stops: Vec<gridcraft_pdf::GradientStop> = local
+                        .stops()
+                        .iter()
+                        .map(|stop| gridcraft_pdf::GradientStop {
+                            offset: stop.pos as f32 / 1000.0,
+                            color: blend(LinearTextGradient::stop_color(stop)),
+                        })
+                        .collect();
+                    let origin = Point::new(ax + dx * cs - dy * sn, ay + dx * sn + dy * cs);
+                    if pg.text_rotated_gradient(origin, size, font, text, *rotation, place(local.start()), place(local.end()), &stops) {
+                        continue;
+                    }
+                }
                 pg.text_rotated(Point::new(ax + dx * cs - dy * sn, ay + dx * sn + dy * cs), size, font, blend(*color), text, *rotation);
             }
         }

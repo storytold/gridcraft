@@ -15,13 +15,16 @@ mod raster;
 mod render;
 mod resolve;
 mod sparkline;
+mod text;
 mod trend;
 
 #[cfg(test)]
 mod tests;
 
-pub use gridcraft_model::{Chart, ChartKind, LegendPos, SparklineKind, Trendline, TrendlineKind};
+pub use gridcraft_model::{Chart, ChartGradient, ChartKind, LegendPos, SparklineKind, Trendline, TrendlineKind};
 use serde::{Deserialize, Serialize};
+pub use text::rotate_about as rotate_text_point;
+pub use text::{ASCENT, LinearTextGradient, baseline_offset, glyph_fill_box};
 
 /// Picture-fill decode limits, shared by every path that paints an embedded picture (the chart
 /// rasteriser, the UI texture cache and the PDF export) so a picture one path shows, another can
@@ -53,6 +56,48 @@ pub enum VAlign {
     Top,
     Middle,
     Bottom,
+}
+
+/// How a text primitive's glyphs are filled.
+///
+/// [`TextFill::Solid`] uses the primitive's `color`; a gradient lays the stops over the text's own
+/// box (its measured width by its line height). Only linear gradients render on glyphs: a
+/// radial/rect/shape path has no angle to lay over a run, so [`TextFill::from`] keeps the solid
+/// colour for it, matching how shape gradients fall back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum TextFill {
+    /// The primitive's `color`.
+    #[default]
+    Solid,
+    /// A linear gradient across the text box. Sanitized when the primitive is built.
+    Gradient(Box<ChartGradient>),
+}
+
+impl TextFill {
+    /// The fill a resolved [`gridcraft_model::ChartTextFormat`] asks for.
+    pub fn from_format(format: &gridcraft_model::ChartTextFormat) -> Self {
+        // One fill slot: a picture or pattern wins over a gradient, as it does for shapes.
+        if format.picture.is_some() || format.pattern.is_some() {
+            return Self::Solid;
+        }
+        match &format.gradient {
+            Some(gradient) if LinearTextGradient::renderable(gradient) => Self::Gradient(Box::new(gradient.sanitized().unwrap_or_default())),
+            _ => Self::Solid,
+        }
+    }
+
+    /// The gradient that paints this fill, or `None` for the solid colour.
+    pub fn gradient(&self) -> Option<&ChartGradient> {
+        match self {
+            Self::Solid => None,
+            Self::Gradient(gradient) => Some(gradient),
+        }
+    }
+
+    /// Whether this is a gradient fill.
+    pub fn is_gradient(&self) -> bool {
+        matches!(self, Self::Gradient(_))
+    }
 }
 
 /// A drawing primitive in chart coordinates (origin top-left, y down, units = points/pixels).
@@ -127,7 +172,12 @@ pub enum Prim {
         y: f32,
         text: String,
         size: f32,
+        /// The solid colour: the fill itself for [`TextFill::Solid`], and the colour effects
+        /// (shadow, glow) and hit testing use otherwise.
         color: Rgba,
+        /// Glyph fill; defaults to [`TextFill::Solid`] so older drawings keep their colour.
+        #[serde(default)]
+        fill: TextFill,
         bold: bool,
         align: HAlign,
         valign: VAlign,

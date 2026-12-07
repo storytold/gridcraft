@@ -2,7 +2,8 @@
 //! scan-converted with 4 vertical sub-samples and exact horizontal coverage (anti-aliased).
 //! Text is not drawn (tests check geometry, the UI draws real glyphs).
 
-use crate::{Prim, Rgba};
+use crate::text::{self, LinearTextGradient};
+use crate::{HAlign, Prim, Rgba, TextFill, VAlign};
 
 /// Largest image we allocate (pixels).
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
@@ -60,6 +61,12 @@ impl Canvas {
 
     /// Fills a multi-contour path with the even-odd rule.
     fn fill(&mut self, path: &Path, color: Rgba) {
+        self.fill_with(path, |_, _| color);
+    }
+
+    /// Fills a multi-contour path with the even-odd rule, the colour chosen per pixel for text
+    /// gradients. `color(px, py)` gets the pixel's column and row.
+    fn fill_with(&mut self, path: &Path, color: impl Fn(usize, usize) -> Rgba) {
         // Out of work, or more geometry than the allowance could ever scan: no edge list is built.
         if self.work == 0 || path.iter().map(Vec::len).fold(0usize, usize::saturating_add) > MAX_FILL_POINTS {
             return;
@@ -156,7 +163,7 @@ impl Canvas {
             for px in x0..x1 {
                 let cov = self.acc.get(px - x0).copied().unwrap_or(0.0);
                 if cov > 0.0 {
-                    self.blend(px, py, color, cov);
+                    self.blend(px, py, color(px, py), cov);
                 }
             }
         }
@@ -460,10 +467,67 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                     draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_deref());
                 }
             }
-            Prim::Text { .. } => {}
+            Prim::Text { x, y, text, size, color, fill, bold, align, valign, rotation, .. } => {
+                draw_text(
+                    &mut cv,
+                    TextSpec {
+                        x: *x,
+                        y: *y,
+                        text,
+                        size: *size,
+                        color: *color,
+                        fill,
+                        bold: *bold,
+                        align: *align,
+                        valign: *valign,
+                        rotation: *rotation,
+                    },
+                );
+            }
         }
     }
     cv.buf
+}
+
+/// One text primitive, unpacked for [`draw_text`].
+struct TextSpec<'a> {
+    x: f32,
+    y: f32,
+    text: &'a str,
+    size: f32,
+    color: Rgba,
+    fill: &'a TextFill,
+    bold: bool,
+    align: HAlign,
+    valign: VAlign,
+    rotation: f32,
+}
+
+/// Draws a text run: glyph outlines from the embedded face, filled with the solid colour or a
+/// gradient sampled per pixel through the glyph mask. Bold is emboldened in [`text::raster_run`];
+/// the face has no italic, so italic requests rasterise upright.
+fn draw_text(cv: &mut Canvas, spec: TextSpec<'_>) {
+    let TextSpec { x, y, text, size, color, fill, bold, align, valign, rotation } = spec;
+    let Some((width, contours)) = text::raster_run(text, size, bold) else { return };
+    if width <= 0.0 || contours.is_empty() {
+        return;
+    }
+    let [bx, by, bw, bh] = text::glyph_fill_box(x, y, width, size, align, valign);
+    let baseline = by + bh;
+    let anchor = [x, y];
+    let paths: Path =
+        contours.iter().map(|contour| contour.iter().map(|p| text::rotate_about([bx + p[0], baseline + p[1]], anchor, rotation)).collect()).collect();
+    let gradient = fill.gradient().and_then(|g| LinearTextGradient::new(g, bw, bh));
+    match gradient {
+        Some(gradient) => {
+            cv.fill_with(&paths, |px, py| {
+                // Undo the text rotation and the box offset to sample the gradient in text space.
+                let p = text::rotate_about([px as f32 + 0.5, py as f32 + 0.5], anchor, -rotation);
+                gradient.at([p[0] - bx, p[1] - by])
+            });
+        }
+        None => cv.fill(&paths, color),
+    }
 }
 
 #[cfg(test)]

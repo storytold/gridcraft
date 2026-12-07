@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use gridcraft_chart::{HAlign, Prim, Rgba, VAlign};
+use gridcraft_chart::{HAlign, LinearTextGradient, Prim, Rgba, VAlign};
 use gridcraft_model::{Chart, Workbook};
 
 use crate::io::esc;
@@ -92,7 +92,43 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
         defs.push_str("</defs>");
         out.push_str(&defs);
     }
-    for p in prims {
+    // Text gradients use `userSpaceOnUse` over the run's own box, so the SVG gradient spans the
+    // measured text and rotates with the `<text>` transform exactly like the screen fill.
+    let text_gradients = text_gradients(prims);
+    let mut text_gradients_emitted = false;
+    if !text_gradients.is_empty() {
+        let mut defs = String::from("<defs>");
+        for (index, gradient, box_) in &text_gradients {
+            let [x0, y0, w, h] = *box_;
+            let Some(local) = LinearTextGradient::new(gradient, w, h) else { continue };
+            let start = local.start();
+            let end = local.end();
+            let _ = write!(
+                defs,
+                "<linearGradient id=\"chart-text-grad-{index}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">",
+                num(x0 + start[0]),
+                num(y0 + start[1]),
+                num(x0 + end[0]),
+                num(y0 + end[1])
+            );
+            for stop in local.stops() {
+                let color = LinearTextGradient::stop_color(stop);
+                let _ = write!(defs, "<stop offset=\"{:.4}\" stop-color=\"{}\"", stop.pos as f32 / 1000.0, hex(color));
+                if color[3] != 255 {
+                    let _ = write!(defs, " stop-opacity=\"{:.2}\"", color[3] as f32 / 255.0);
+                }
+                defs.push_str("/>");
+            }
+            defs.push_str("</linearGradient>");
+        }
+        defs.push_str("</defs>");
+        // Past the budget the run keeps its solid colour rather than referencing a missing def.
+        if out.len().saturating_add(defs.len()) <= budget {
+            out.push_str(&defs);
+            text_gradients_emitted = true;
+        }
+    }
+    for (index, p) in prims.iter().enumerate() {
         if out.len() > budget {
             return None;
         }
@@ -222,12 +258,33 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 if rotation.is_finite() && *rotation != 0.0 {
                     let _ = write!(out, " transform=\"rotate({} {} {})\"", num(rotation.to_degrees()), num(*x), num(*y));
                 }
-                let _ = write!(out, " fill=\"{}\"{}>{}</text>", hex(*color), opacity("fill", *color), esc(text));
+                if text_gradients_emitted && text_gradient_index(&text_gradients, index) {
+                    let _ = write!(out, " fill=\"url(#chart-text-grad-{index})\">{}</text>", esc(text));
+                } else {
+                    let _ = write!(out, " fill=\"{}\"{}>{}</text>", hex(*color), opacity("fill", *color), esc(text));
+                }
             }
         }
     }
     out.push_str("</svg>");
     (out.len() <= budget).then_some(out)
+}
+
+/// The text primitives with a linear gradient, their measured box, and the run's gradient.
+fn text_gradients(prims: &[Prim]) -> Vec<(usize, gridcraft_chart::ChartGradient, [f32; 4])> {
+    let mut out = Vec::new();
+    for (index, prim) in prims.iter().enumerate() {
+        let Prim::Text { x, y, text, size, fill, bold, align, valign, .. } = prim else { continue };
+        let Some(gradient) = fill.gradient().filter(|gradient| LinearTextGradient::renderable(gradient)).cloned() else { continue };
+        let width = gridcraft_pdf::text_width(if *bold { gridcraft_pdf::Font::HelveticaBold } else { gridcraft_pdf::Font::Helvetica }, *size, text);
+        let box_ = gridcraft_chart::glyph_fill_box(*x, *y, width, *size, *align, *valign);
+        out.push((index, gradient, box_));
+    }
+    out
+}
+
+fn text_gradient_index(gradients: &[(usize, gridcraft_chart::ChartGradient, [f32; 4])], index: usize) -> bool {
+    gradients.iter().any(|(i, _, _)| *i == index)
 }
 
 /// Fill and stroke attributes of an open shape element; the caller closes it.
@@ -355,6 +412,7 @@ mod tests {
                 text: "A<B".into(),
                 size: 10.0,
                 color: red,
+                fill: Default::default(),
                 bold: true,
                 align: HAlign::Center,
                 valign: VAlign::Top,
@@ -528,5 +586,51 @@ mod tests {
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
+    }
+    #[test]
+    fn gradient_text_writes_a_linear_gradient_and_fills_with_it() {
+        let mut gradient = gridcraft_chart::ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 128]);
+        gradient.angle = Some(90.0);
+        let text = Prim::Text {
+            role: "title".into(),
+            format: Default::default(),
+            x: 100.0,
+            y: 20.0,
+            text: "Sales".into(),
+            size: 20.0,
+            color: [0, 0, 0, 255],
+            fill: gridcraft_chart::TextFill::Gradient(Box::new(gradient)),
+            bold: false,
+            align: HAlign::Center,
+            valign: VAlign::Top,
+            rotation: 0.0,
+        };
+        let svg = prims_svg(&[text], 200.0, 60.0, "");
+        assert!(svg.contains("<linearGradient id=\"chart-text-grad-0\" gradientUnits=\"userSpaceOnUse\""), "{svg}");
+        assert!(svg.contains("stop-color=\"#ff0000\""), "{svg}");
+        assert!(svg.contains("stop-color=\"#0000ff\""), "{svg}");
+        assert!(svg.contains("stop-opacity=\"0.50\""), "the stop alpha survives: {svg}");
+        assert!(svg.contains("fill=\"url(#chart-text-grad-0)\""), "{svg}");
+        assert!(!svg.contains("fill=\"#000000\""), "the solid fill is replaced: {svg}");
+        // A radial path keeps the solid fill and emits no definition.
+        let mut radial = gridcraft_chart::ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);
+        radial.path = Some(gridcraft_model::ChartGradientPath::Circle);
+        let radial = Prim::Text {
+            role: "title".into(),
+            format: Default::default(),
+            x: 100.0,
+            y: 20.0,
+            text: "Sales".into(),
+            size: 20.0,
+            color: [7, 8, 9, 255],
+            fill: gridcraft_chart::TextFill::Gradient(Box::new(radial)),
+            bold: false,
+            align: HAlign::Center,
+            valign: VAlign::Top,
+            rotation: 0.0,
+        };
+        let plain = prims_svg(&[radial], 200.0, 60.0, "");
+        assert!(!plain.contains("<linearGradient"), "{plain}");
+        assert!(plain.contains("fill=\"#070809\""), "{plain}");
     }
 }

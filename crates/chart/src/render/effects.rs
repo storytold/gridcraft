@@ -37,8 +37,8 @@
 //! - **Text** effects are a stack of offset copies of the same [`Prim::Text`](crate::Prim) drawn
 //!   behind the real one (see [`text_effects`]): the outer shadow as copies offset by
 //!   `direction`/`distance` (a Gaussian-weighted fan along `direction` when it has a blur), and the
-//!   glow as copies around a circle at `radius`. A text gradient keeps its solid colour: the
-//!   primitive holds one colour per copy.
+//!   glow as copies around a circle at `radius`. Effect copies are solid (the effect colour); the
+//!   base primitive keeps its own gradient fill, painted by the renderer.
 //! - Series effects cover the shapes a series fills — columns/bars, area strips and pie/doughnut
 //!   wedges. Line series, point markers, funnel/treemap shapes and legend swatches have no effects
 //!   draw site and render unchanged.
@@ -540,7 +540,7 @@ pub(super) fn text_effects(base: &Prim) -> Vec<Prim> {
 
 /// The same text at `(dx, dy)`, in `color`, with its effects cleared so copies never recurse.
 fn text_copy(base: &Prim, dx: f32, dy: f32, color: Rgba) -> Prim {
-    let Prim::Text { x, y, text, size, bold, align, valign, rotation, role, format, color: _ } = base else {
+    let Prim::Text { x, y, text, size, bold, align, valign, rotation, role, format, color: _, .. } = base else {
         return base.clone();
     };
     let mut format = format.clone();
@@ -551,6 +551,7 @@ fn text_copy(base: &Prim, dx: f32, dy: f32, color: Rgba) -> Prim {
         text: text.clone(),
         size: *size,
         color,
+        fill: crate::TextFill::Solid,
         bold: *bold,
         align: *align,
         valign: *valign,
@@ -646,6 +647,7 @@ mod tests {
             text: "Hi".into(),
             size: 12.0,
             color: [0, 0, 0, 255],
+            fill: crate::TextFill::Solid,
             bold: false,
             align: crate::HAlign::Center,
             valign: crate::VAlign::Top,
