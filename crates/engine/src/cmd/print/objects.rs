@@ -306,7 +306,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // arrow preset) draws the head on its final segment; closed block-arrow presets
         // already contain their own head.
         if shp.kind == ShapeKind::Arrow
-            && let Some(path) = paths.iter().filter(|p| !p.closed).last()
+            && let Some(path) = paths.iter().rev().find(|p| !p.closed)
             && path.points.len() >= 2
         {
             let from = path.points[path.points.len() - 2];

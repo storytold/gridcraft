@@ -1026,7 +1026,7 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
         // arrow preset) draws the head on its final segment; closed block-arrow presets
         // already contain their own head.
         if sp.kind == ShapeKind::Arrow
-            && let Some(path) = paths.iter().filter(|p| !p.closed).last()
+            && let Some(path) = paths.iter().rev().find(|p| !p.closed)
             && path.points.len() >= 2
         {
             let origin = r.left_top();
