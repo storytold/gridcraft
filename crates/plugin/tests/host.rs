@@ -77,6 +77,7 @@ fn hangs_and_crashes_cost_an_error_value_and_restart_the_process() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // the spawned host process and its clock exist off wasm
 fn status_and_stop_do_not_wait_for_a_running_request() {
     let _g = serial();
     let dir = std::env::temp_dir().join(format!("gridcraft-plugin-test-slow-{}", std::process::id()));
