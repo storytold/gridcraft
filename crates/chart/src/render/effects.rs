@@ -283,7 +283,13 @@ fn shadow_offset(shadow: &ChartShadow, rotation: f32) -> ShadowOffset {
 /// requested opacity. Samples come from the shared [`rasterfx::gaussian_kernel`], so this multi-
 /// layer approximation and the raster Gaussian use one definition.
 fn layer_weights(radius: f32, sigma: f32) -> [f32; BLUR_LAYERS] {
-    let kernel = rasterfx::gaussian_kernel(sigma);
+    // The raster kernel clamps its reach to 512 points, which would give the outer samples
+    // past that reach the kernel's tail value and flatten the outermost layers. The Gaussian is
+    // scale invariant, so scale radius and sigma down together: their ratio, and therefore the
+    // weight ratios, are unchanged while the samples stay inside the kernel's reach.
+    let scale = if sigma * 3.0 > 512.0 { 512.0 / (sigma * 3.0) } else { 1.0 };
+    let kernel = rasterfx::gaussian_kernel(sigma * scale);
+    let radius = radius * scale;
     let centre = (kernel.len() / 2) as f32;
     let mut weights = [0.0; BLUR_LAYERS];
     let mut sum = 0.0;
@@ -990,5 +996,18 @@ mod tests {
         let (far, far_bottom) = edges(30.0, 50.0);
         assert!(far > 0, "a distant, halved reflection still draws: {far} strips");
         assert!((far_bottom - 45.0).abs() < 0.5, "half the height below a 30pt gap: {far_bottom}");
+    }
+
+    /// A permitted blur of 1024 points is three times the raster kernel's 512-point reach:
+    /// without normalizing radius and sigma together, the outer layers would all sample the
+    /// kernel's clamped tail and share one weight instead of continuing to fall off.
+    #[test]
+    fn blur_weights_keep_falling_beyond_the_kernel_reach() {
+        let weights = layer_weights(1024.0, 512.0);
+        for pair in weights.windows(2) {
+            assert!(pair[0] > pair[1], "weights must decrease outwards: {weights:?}");
+        }
+        let sum: f32 = weights.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-4, "normalized weights sum to 1: {sum}");
     }
 }

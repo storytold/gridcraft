@@ -192,9 +192,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some(fallback)))
             };
             format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
-            format.horizontal_gridline = role_axis(true)
-                .and_then(|axis| axis.child("majorGridlines"))
-                .map(|grid| {
+            // The same stroke read as the value axis, applied to the category axis: the writer
+            // emits `vertical_gridline` into the category majorGridlines.
+            let grid_stroke = |axis: Option<&El>| -> Option<gridcraft_model::ChartStroke> {
+                axis.and_then(|axis| axis.child("majorGridlines")).map(|grid| {
                     let sp = grid.child("spPr");
                     let mut surface = crate::chart::read_surface(sp);
                     if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
@@ -206,10 +207,11 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     if surface.border_width == Some(0.75) {
                         surface.border_width = None;
                     }
-                    surface
+                    gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width }
                 })
-                .map(|surface| gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width })
-                .unwrap_or_else(|| format.horizontal_gridline.clone());
+            };
+            format.vertical_gridline = grid_stroke(role_axis(false)).unwrap_or_else(|| format.vertical_gridline.clone());
+            format.horizontal_gridline = grid_stroke(role_axis(true)).unwrap_or_else(|| format.horizontal_gridline.clone());
             let native_series: Vec<&El> = plot
                 .path(&["plotAreaRegion"])
                 .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
@@ -295,9 +297,18 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         }
         crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
         // Native text properties belong to the chart-wide role, exactly as in the classic part:
-        // copying them into the options would mask role edits (Home ▸ Font) after a reopen.
+        // copying them into the options would mask role edits (Home ▸ Font) after a reopen. The
+        // native txPr is the *effective* style — the role with the options override merged in —
+        // while the extension keeps both. When the stored pair already reproduces it, leave the
+        // role alone: importing it would overwrite a 9 pt role with its 20 pt override and stick
+        // after the override is cleared. With no extension the stored role is empty and the
+        // native style imports as before.
         let native_text = crate::chart::text_props_from_part(dl);
-        crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
+        let mut effective = format.text.get("data_labels").cloned().unwrap_or_default();
+        crate::chart::merge_text_props(&mut effective, &options.text);
+        if native_text != effective {
+            crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
+        }
         if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
             options.text.effects = Default::default();
         }
@@ -305,11 +316,15 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     }
     crate::chart::sanitize_chart_format(&mut format);
     // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
-    // emitted; the parsed chart's default would otherwise turn them on after every save.
+    // emitted; the parsed chart's default would otherwise turn them on after every save. Pick the
+    // axis the same way `role_axis(true)` does — a scaling child first, the id fallback only
+    // when no value-scaling axis exists — so a category axis with id 1 cannot win the visibility
+    // read while the stroke reader reads the value axis.
     let gridlines = match root.and_then(|r| r.path(&["chart", "plotArea"])) {
         Some(plot) => plot
             .kids("axis")
-            .find(|axis| axis.child("valScaling").is_some() || axis.attr("id") == Some("1"))
+            .find(|axis| axis.child("valScaling").is_some())
+            .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some("1")))
             .is_some_and(|axis| axis.child("majorGridlines").is_some()),
         None => dc.gridlines,
     };
@@ -468,124 +483,104 @@ fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
     }
     format
 }
-/// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
-/// `names` (see [`NAME_PREFIX`]).
-pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
-    let hierarchy = matches!(ch.kind, ChartKind::Treemap | ChartKind::Sunburst);
-    let mut s = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cx:chartSpace xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chartData>",
-    );
-    for (i, ser) in ch.series.iter().enumerate() {
-        let _ = write!(s, "<cx:data id=\"{i}\">");
-        if let Some(c) = ser.categories.as_deref().filter(|_| ch.kind != ChartKind::Histogram) {
-            let _ = write!(s, "<cx:strDim type=\"cat\">{}</cx:strDim>", f_xml(wb, si, c, names));
-        }
-        let _ = write!(s, "<cx:numDim type=\"{}\">{}</cx:numDim>", if hierarchy { "size" } else { "val" }, f_xml(wb, si, &ser.values, names));
-        s.push_str("</cx:data>");
-    }
-    s.push_str("</cx:chartData><cx:chart>");
-    if let Some(t) = ch.title.as_deref().filter(|t| !t.is_empty()) {
-        let _ = write!(s, "<cx:title pos=\"t\" align=\"ctr\" overlay=\"0\"><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx></cx:title>", esc(t));
-    }
-    s.push_str("<cx:plotArea><cx:plotAreaRegion>");
-    let layout = match ch.kind {
-        ChartKind::BoxWhisker => "boxWhisker",
-        ChartKind::Waterfall => "waterfall",
-        ChartKind::Funnel => "funnel",
-        ChartKind::Treemap => "treemap",
-        ChartKind::Sunburst => "sunburst",
-        _ => "clusteredColumn",
-    };
-    let pareto = ch.kind == ChartKind::Pareto;
+/// One `<cx:series>` element: its name, native fill, point overrides, data labels, layout and —
+/// for a Pareto — the `paretoLine` pair mirrored beside it.
+fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pareto: bool, names: &mut Vec<String>) -> String {
     // Excel stores one clusteredColumn series per value column and a paretoLine for each,
     // hiding every column after the first. Opening a Pareto made from two value columns in
     // Excel 365 and saving it keeps that shape (observed 2026-10-18); the hidden series are
     // part of Excel's own file, so they stay here too.
-    for (i, ser) in ch.series.iter().enumerate() {
-        // Excel shows the first Pareto series and hides the rest.
-        let hidden = if pareto && i > 0 { " hidden=\"1\"" } else { "" };
-        let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\"{hidden}>", ch.id);
-        if let Some(n) = &ser.name {
-            s.push_str(&tx_xml(n, wb, si, names));
+    let ser = &ch.series[i];
+    let mut s = String::new();
+    // Excel shows the first Pareto series and hides the rest.
+    let hidden = if pareto && i > 0 { " hidden=\"1\"" } else { "" };
+    let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\"{hidden}>", ch.id);
+    if let Some(n) = &ser.name {
+        s.push_str(&tx_xml(n, wb, si, names));
+    }
+    // Fills are written out: they don't come from the style part. Waterfall decreases and
+    // treemap/sunburst boxes get their own colours.
+    let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
+    let custom_fill = ch.format.series.get(&i).map(|style| gridcraft_model::ChartSurface {
+        fill: style.fill_color,
+        gradient: style.gradient.clone(),
+        pattern: style.pattern.clone(),
+        ..Default::default()
+    });
+    let plain_custom_fill =
+        custom_fill.as_ref().is_some_and(|surface| surface.pattern.is_none() && surface.gradient.is_none() && surface.picture.is_none());
+    if let Some(mut xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
+        // Box-whisker series always carry their outline (`a:ln`); a plain custom fill keeps it.
+        if ch.kind == ChartKind::BoxWhisker && plain_custom_fill && !xml.contains("<a:ln ") {
+            let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
+            xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
         }
-        // Fills are written out: they don't come from the style part. Waterfall decreases and
-        // treemap/sunburst boxes get their own colours.
-        let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
-        let custom_fill = ch.format.series.get(&i).map(|style| gridcraft_model::ChartSurface {
-            fill: style.fill_color,
-            gradient: style.gradient.clone(),
-            pattern: style.pattern.clone(),
-            ..Default::default()
-        });
-        let plain_custom_fill =
-            custom_fill.as_ref().is_some_and(|surface| surface.pattern.is_none() && surface.gradient.is_none() && surface.picture.is_none());
-        if let Some(mut xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
-            // Box-whisker series always carry their outline (`a:ln`); a plain custom fill keeps it.
-            if ch.kind == ChartKind::BoxWhisker && plain_custom_fill && !xml.contains("<a:ln ") {
-                let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
-                xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
-            }
-            s.push_str(&xml);
-        } else {
-            s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
-        }
-        let points = || crate::chart::ref_values(wb, si, &ser.values).unwrap_or_default().into_iter().take(10_000).enumerate();
-        match ch.kind {
-            ChartKind::Waterfall => {
-                for (j, v) in points() {
-                    if v.as_f64().is_some_and(|n| n < 0.0) {
-                        let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(i + 1), false));
-                    }
+        s.push_str(&xml);
+    } else {
+        s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
+    }
+    let points = || crate::chart::ref_values(wb, si, &ser.values).unwrap_or_default().into_iter().take(10_000).enumerate();
+    match ch.kind {
+        ChartKind::Waterfall => {
+            for (j, v) in points() {
+                if v.as_f64().is_some_and(|n| n < 0.0) {
+                    let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(i + 1), false));
                 }
             }
-            ChartKind::Treemap | ChartKind::Sunburst if ser.color.is_none() => {
-                for (j, _) in points() {
-                    let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(j), false));
-                }
+        }
+        ChartKind::Treemap | ChartKind::Sunburst if ser.color.is_none() => {
+            for (j, _) in points() {
+                let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(j), false));
             }
-            _ => {}
         }
-        if ch.data_labels {
-            s.push_str(&data_labels_xml(ch));
-        }
-        let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
-        match ch.kind {
-            ChartKind::Histogram => s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>"),
-            ChartKind::BoxWhisker => {
-                let method = match ser.quartiles {
-                    QuartileMethod::Exclusive => "exclusive",
-                    QuartileMethod::Inclusive => "inclusive",
-                };
-                let _ = write!(
-                    s,
-                    "<cx:layoutPr><cx:visibility meanLine=\"0\" meanMarker=\"1\" nonoutliers=\"0\" outliers=\"1\"/><cx:statistics quartileMethod=\"{method}\"/></cx:layoutPr>"
-                );
-            }
-            ChartKind::Treemap => s.push_str("<cx:layoutPr><cx:parentLabelLayout val=\"overlapping\"/></cx:layoutPr>"),
-            ChartKind::Pareto => {
-                if ser.categories.is_some() {
-                    s.push_str("<cx:layoutPr><cx:aggregation/></cx:layoutPr>");
-                } else {
-                    s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>");
-                }
-            }
-            _ => {}
-        }
-        if pareto {
-            s.push_str("<cx:axisId val=\"1\"/>");
-        }
-        s.push_str("</cx:series>");
-        if pareto {
+        _ => {}
+    }
+    if ch.data_labels {
+        s.push_str(&data_labels_xml(ch));
+    }
+    let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
+    match ch.kind {
+        ChartKind::Histogram => s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>"),
+        ChartKind::BoxWhisker => {
+            let method = match ser.quartiles {
+                QuartileMethod::Exclusive => "exclusive",
+                QuartileMethod::Inclusive => "inclusive",
+            };
             let _ = write!(
                 s,
-                "<cx:series layoutId=\"paretoLine\" ownerIdx=\"{}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{:04X}}}\"><cx:axisId val=\"2\"/></cx:series>",
-                i * 2,
-                ch.id,
-                0x8000 + i
+                "<cx:layoutPr><cx:visibility meanLine=\"0\" meanMarker=\"1\" nonoutliers=\"0\" outliers=\"1\"/><cx:statistics quartileMethod=\"{method}\"/></cx:layoutPr>"
             );
         }
+        ChartKind::Treemap => s.push_str("<cx:layoutPr><cx:parentLabelLayout val=\"overlapping\"/></cx:layoutPr>"),
+        ChartKind::Pareto => {
+            if ser.categories.is_some() {
+                s.push_str("<cx:layoutPr><cx:aggregation/></cx:layoutPr>");
+            } else {
+                s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>");
+            }
+        }
+        _ => {}
     }
-    s.push_str("</cx:plotAreaRegion>");
+    if pareto {
+        s.push_str("<cx:axisId val=\"1\"/>");
+    }
+    s.push_str("</cx:series>");
+    if pareto {
+        let _ = write!(
+            s,
+            "<cx:series layoutId=\"paretoLine\" ownerIdx=\"{}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{:04X}}}\"><cx:axisId val=\"2\"/></cx:series>",
+            i * 2,
+            ch.id,
+            0x8000 + i
+        );
+    }
+    s
+}
+
+/// The `plotArea`'s axes: gap, titles and gridlines on the category and value axes, the
+/// plot-area surface, and Pareto's fixed percentage axis.
+fn axes_xml(ch: &Chart, pareto: bool) -> String {
+    let mut s = String::new();
     let gap = match ch.kind {
         ChartKind::Histogram | ChartKind::Pareto => Some("0"),
         ChartKind::BoxWhisker => Some("1"),
@@ -620,6 +615,12 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
     }
     s.push_str("</cx:plotArea>");
+    s
+}
+
+/// The `<cx:legend>` element, empty when the chart has no legend.
+fn legend_xml(ch: &Chart) -> String {
+    let mut s = String::new();
     let pos = match ch.legend {
         LegendPos::None => None,
         LegendPos::Bottom => Some("b"),
@@ -635,6 +636,44 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\">{surface}</cx:legend>", u8::from(ch.format.legend_overlay));
         }
     }
+    s
+}
+
+/// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
+/// `names` (see [`NAME_PREFIX`]).
+pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
+    let hierarchy = matches!(ch.kind, ChartKind::Treemap | ChartKind::Sunburst);
+    let mut s = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cx:chartSpace xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chartData>",
+    );
+    for (i, ser) in ch.series.iter().enumerate() {
+        let _ = write!(s, "<cx:data id=\"{i}\">");
+        if let Some(c) = ser.categories.as_deref().filter(|_| ch.kind != ChartKind::Histogram) {
+            let _ = write!(s, "<cx:strDim type=\"cat\">{}</cx:strDim>", f_xml(wb, si, c, names));
+        }
+        let _ = write!(s, "<cx:numDim type=\"{}\">{}</cx:numDim>", if hierarchy { "size" } else { "val" }, f_xml(wb, si, &ser.values, names));
+        s.push_str("</cx:data>");
+    }
+    s.push_str("</cx:chartData><cx:chart>");
+    if let Some(t) = ch.title.as_deref().filter(|t| !t.is_empty()) {
+        let _ = write!(s, "<cx:title pos=\"t\" align=\"ctr\" overlay=\"0\"><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx></cx:title>", esc(t));
+    }
+    s.push_str("<cx:plotArea><cx:plotAreaRegion>");
+    let layout = match ch.kind {
+        ChartKind::BoxWhisker => "boxWhisker",
+        ChartKind::Waterfall => "waterfall",
+        ChartKind::Funnel => "funnel",
+        ChartKind::Treemap => "treemap",
+        ChartKind::Sunburst => "sunburst",
+        _ => "clusteredColumn",
+    };
+    let pareto = ch.kind == ChartKind::Pareto;
+    for i in 0..ch.series.len() {
+        s.push_str(&series_xml(wb, si, ch, i, layout, pareto, names));
+    }
+    s.push_str("</cx:plotAreaRegion>");
+    s.push_str(&axes_xml(ch, pareto));
+    s.push_str(&legend_xml(ch));
     s.push_str("</cx:chart>");
     // A white chart area with a light border, like other charts.
     if ch.format.chart_area == Default::default() {
@@ -663,29 +702,32 @@ fn data_labels_xml(ch: &Chart) -> String {
         let _ = write!(s, " pos=\"{position}\"");
     }
     s.push('>');
-    match options {
-        Some(options) => {
-            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
-                let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
-            }
-            s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
-            let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
-            crate::chart::merge_text_props(&mut merged, &options.text);
-            if crate::chart::text_has_props(&merged) {
-                s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
-            }
-            let _ = write!(
-                s,
-                "<cx:visibility seriesName=\"{}\" categoryName=\"{}\" value=\"{}\"/>",
-                u8::from(options.show_series_name),
-                u8::from(options.show_category_name),
-                u8::from(options.show_value)
-            );
-            if let Some(separator) = &options.separator {
-                let _ = write!(s, "<cx:separator>{}</cx:separator>", esc(separator));
-            }
+    if let Some(options) = options {
+        if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+            let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
         }
-        None => s.push_str("<cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/>"),
+        s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
+    }
+    // The role's own text properties are written whether or not options exist, so a role-only
+    // style (size 18 with no override) survives natively, not just in the extension.
+    let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+    if let Some(options) = options {
+        crate::chart::merge_text_props(&mut merged, &options.text);
+    }
+    if crate::chart::text_has_props(&merged) {
+        s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
+    }
+    let (series_name, category_name, value) =
+        options.map(|options| (options.show_series_name, options.show_category_name, options.show_value)).unwrap_or((false, false, true));
+    let _ = write!(
+        s,
+        "<cx:visibility seriesName=\"{}\" categoryName=\"{}\" value=\"{}\"/>",
+        u8::from(series_name),
+        u8::from(category_name),
+        u8::from(value)
+    );
+    if let Some(separator) = options.and_then(|options| options.separator.as_deref()) {
+        let _ = write!(s, "<cx:separator>{}</cx:separator>", esc(separator));
     }
     s.push_str("</cx:dataLabels>");
     s

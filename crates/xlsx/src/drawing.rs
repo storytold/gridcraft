@@ -284,7 +284,12 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                     ch.id = cx.next_object_id();
                                     // GridCraft's own frame states the requested size; Excel's
                                     // save zeroes it, leaving the anchor extents as the size.
-                                    let (ext_width, ext_height) = frame_size(obj);
+                                    // A two-cell anchor already carries its span in the from/to
+                                    // markers: a conflicting third-party frame must not win.
+                                    let (ext_width, ext_height) = match craft_a.placement {
+                                        CraftPlacement::TwoCell { .. } => (None, None),
+                                        _ => frame_size(obj),
+                                    };
                                     ch.anchor = anchor;
                                     if let Some(width) = ext_width {
                                         ch.anchor.width = width;

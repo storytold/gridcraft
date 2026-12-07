@@ -363,11 +363,14 @@ fn wedge(
     let start = a0.rem_euclid(TAU);
     let fx = fx.filter(|e| !e.is_default());
     let a1 = start + sweep;
-    let mut clip = wedge_outline(cx, cy, outer, inner, start, a1);
-    clip.pop();
+    // The clip is only needed by the picture path; ordinary slices skip the outline trigonometry.
     let picture_prims = picture.and_then(|p| {
+        let mut clip = wedge_outline(cx, cy, outer, inner, start, a1);
+        clip.pop();
         let rect = fill::polygon_rect(&clip)?;
-        fill::picture_prims(rect, p, Some(&clip))
+        // A crop that produces no pixels is not a picture fill: fall through to the other fills
+        // instead of letting an empty result suppress them.
+        fill::picture_prims(rect, p, Some(&clip)).filter(|prims| !prims.is_empty())
     });
     let pattern = pattern.filter(|p| pattern::renderable(p));
     let pattern_prims =
@@ -392,31 +395,31 @@ fn wedge(
     }
     if let Some(prims) = picture_prims {
         ctx.out.extend(prims);
-        if let Some((color, width)) = stroke {
-            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
-        }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
         }
         return;
     }
     if let Some(prims) = pattern_prims {
         ctx.out.extend(prims);
-        if let Some((color, width)) = stroke {
-            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
-        }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
         }
         return;
     }
     if let Some(bands) = bands {
         ctx.out.extend(bands);
-        if let Some((color, width)) = stroke {
-            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
-        }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, fill, fx));
+        }
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
         }
         return;
     }
@@ -458,14 +461,16 @@ fn wedge(
 const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
 
 /// Places an `outsideEnd` label inside `area`: shorten its text to the room on its side of the
-/// chart and keep the anchored text box within the boundary. The inside-label fit rule is
-/// unchanged, and a label with no position never reaches here.
-fn fit_outside_label(ctx: &Ctx, text: &str, (x, y): (f32, f32), area: Bx) -> (String, f32, f32) {
+/// chart and keep the anchored text box within the boundary, measuring at the size and weight
+/// the label is actually drawn with and leaving room for its legend-key swatch. The inside-label
+/// fit rule is unchanged, and a label with no position never reaches here.
+fn fit_outside_label(ctx: &Ctx, text: &str, size: f32, bold: bool, legend_key: bool, (x, y): (f32, f32), area: Bx) -> (String, f32, f32) {
     let room = if x >= area.cx() { area.right() - x } else { x - area.x };
-    let text = ctx.fit(text, LABEL_SIZE, (2.0 * room - 6.0).max(0.0));
-    let half = ctx.tw(&text, LABEL_SIZE) / 2.0 + 1.0;
+    let key = if legend_key { (size * 0.85).max(1.0) + 2.0 } else { 0.0 };
+    let text = ctx.fit_weight(text, size, (2.0 * room - 6.0 - 2.0 * key).max(0.0), bold);
+    let half = ctx.tw_weight(&text, size, bold) / 2.0 + 1.0 + key / 2.0;
     let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
-    let y = if area.h > 2.0 * LABEL_SIZE { y.clamp(area.y + LABEL_SIZE, area.bottom() - LABEL_SIZE) } else { area.cy() };
+    let y = if area.h > 2.0 * size { y.clamp(area.y + size, area.bottom() - size) } else { area.cy() };
     (text, x, y)
 }
 
@@ -578,7 +583,14 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     let room = sweep * base;
                     let outside = !names && position == Some("outsideEnd");
                     let (t, x, y) = if outside {
-                        let (text, x, y) = fit_outside_label(ctx, &t, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        // Fit at the size, weight and case the label is drawn with; the swatch
+                        // for an enabled legend key shares the same room.
+                        let style = label.as_ref().map_or_else(|| ctx.format.text_style("data_labels"), |l| ctx.label_style(Some(l)));
+                        let size = style.size.unwrap_or(LABEL_SIZE);
+                        let t = if style.caps { t.to_uppercase() } else { t };
+                        let key = label.as_ref().is_some_and(|l| l.legend_key);
+                        let (text, x, y) =
+                            fit_outside_label(ctx, &t, size, style.bold.unwrap_or(false), key, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
                         // The label primitive renders `label.text`, not the measured copy.
                         if let Some(label) = label.as_mut() {
                             label.text = text.clone();
@@ -644,7 +656,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         .collect();
     let mut budget = MAX_WEDGES;
     let mut band_budget = MAX_GRADIENT_WEDGE_BANDS;
-    let mut labels: Vec<(f32, f32, PointLabel<'_>, Rgba, Rgba)> = Vec::new();
+    let mut labels: Vec<(f32, f32, PointLabel<'_>, usize, Rgba, Rgba)> = Vec::new();
     for (k, (si, s, outer, inner)) in rings.iter().enumerate() {
         let from = ctx.out.len();
         // The white separator is 1.5 units wide, wider than a one-pixel band: on a thin ring it
@@ -696,11 +708,22 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     };
                     let room = sweep * base;
                     if label.position == Some("outsideEnd") {
-                        let (text, x, y) = fit_outside_label(ctx, &label.text, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        let style = ctx.label_style(Some(&label));
+                        let size = style.size.unwrap_or(LABEL_SIZE);
+                        let text_in = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+                        let (text, x, y) = fit_outside_label(
+                            ctx,
+                            &text_in,
+                            size,
+                            style.bold.unwrap_or(false),
+                            label.legend_key,
+                            (cx + rr * mid.sin(), cy - rr * mid.cos()),
+                            area,
+                        );
                         label.text = text;
-                        labels.push((x, y, label, color, label_fill));
+                        labels.push((x, y, label, *si, color, label_fill));
                     } else if ctx.tw(&label.text, LABEL_SIZE) <= room.max(outer - inner) && room >= LABEL_SIZE {
-                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, color, label_fill));
+                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, *si, color, label_fill));
                     }
                 }
             }
@@ -708,8 +731,12 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         }
         ctx.mark_series(from, *si);
     }
-    for (x, y, label, c, key) in labels {
+    for (x, y, label, si, c, key) in labels {
+        // Each deferred label gets its own ownership range; the ring ranges all closed before
+        // these primitives were emitted.
+        let from = ctx.out.len();
         ctx.data_label_point(x, y, &label, LABEL_SIZE, c, HAlign::Center, VAlign::Middle, key);
+        ctx.mark_series(from, si);
     }
 }
 

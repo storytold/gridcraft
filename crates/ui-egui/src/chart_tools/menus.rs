@@ -42,11 +42,21 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
         }
     });
     ui.menu_button(lang.tr("Gridlines"), |ui| {
-        if ui.selectable_label(chart.gridlines, lang.tr("Primary Horizontal")).clicked() {
+        // `chart.gridlines` draws the lines across the category axis: vertical on a column
+        // chart, horizontal on bars. The labels follow the orientation the Format pane shows.
+        let bars = matches!(
+            chart.kind,
+            gridcraft_engine::model::ChartKind::BarClustered
+                | gridcraft_engine::model::ChartKind::BarStacked
+                | gridcraft_engine::model::ChartKind::BarStacked100
+        );
+        let (gridlines_label, vertical_label) =
+            if bars { ("Primary Vertical", "Primary Horizontal") } else { ("Primary Horizontal", "Primary Vertical") };
+        if ui.selectable_label(chart.gridlines, lang.tr(gridlines_label)).clicked() {
             app.run_or_alert("chart.set", json!({"chart":id,"gridlines":!chart.gridlines}));
             ui.close();
         }
-        if ui.selectable_label(chart.format.vertical_gridlines, lang.tr("Primary Vertical")).clicked() {
+        if ui.selectable_label(chart.format.vertical_gridlines, lang.tr(vertical_label)).clicked() {
             let mut f = chart.format.clone();
             f.vertical_gridlines = !f.vertical_gridlines;
             app.run_or_alert("chart.set", json!({"chart":id,"format":f}));

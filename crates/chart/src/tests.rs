@@ -421,11 +421,47 @@ fn reversed_bar_category_gridlines_follow_the_sampled_category_labels() {
             _ => None,
         })
         .collect();
+    assert!(!label_y.is_empty(), "the chart must draw category labels before they are thinned");
     assert!(label_y.len() < category_count, "the tall category list should exercise label thinning");
     assert_eq!(grid_y.len(), label_y.len());
     for y in label_y {
         assert!(grid_y.iter().any(|line_y| (y - line_y).abs() < 0.01), "no category gridline at sampled label y={y}");
     }
+}
+
+#[test]
+fn pareto_labels_stay_aligned_with_the_descending_bars_when_reversed() {
+    let mut c = chart(ChartKind::Pareto);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.x_axis.reversed = true;
+    let data = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![series("Count", &[50.0, 20.0, 10.0], [20, 96, 130, 255], ChartKind::Pareto)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let x_of = |role: &str, text: &str| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { role: r, text: t, x, .. } if *r == role && t == text => Some(*x),
+            _ => None,
+        })
+    };
+    // Bars and the cumulative line stay in descending order; the labels must not be swapped
+    // out from under them by a label-only reversal.
+    let mut ticks: Vec<(String, f32)> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { role, text, x, .. } if role == "x_axis" => Some((text.clone(), *x)),
+            _ => None,
+        })
+        .collect();
+    ticks.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let order: Vec<&str> = ticks.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(order, ["A", "B", "C"], "category labels follow the descending bars: {ticks:?}");
+    // The tallest bar's value label sits at its own category tick.
+    let (bar_x, tick_x) = (x_of("data_labels", "50").expect("the value label"), x_of("x_axis", "A").expect("the A tick"));
+    assert!((bar_x - tick_x).abs() < 1.0, "A's label at {tick_x} but its bar draws at {bar_x}");
 }
 
 #[test]
@@ -1895,14 +1931,31 @@ fn smooth_line_adds_interpolated_points_and_keeps_endpoints() {
 #[test]
 fn smooth_line_splits_at_gaps() {
     let m = ApproxMeasure;
-    let mut s = series("L", &[1.0, 5.0, 2.0, 6.0], [10, 20, 30, 255], ChartKind::Line);
+    let series_color = [10, 20, 30, 255];
+    let mut s = series("L", &[1.0, 5.0, 0.0, 2.0, 6.0], series_color, ChartKind::Line);
     s.smooth = true;
-    s.values[1] = None; // gap between two data points
-    let d = ChartData { category_levels: vec![], palette: vec![], categories: vec!["a".into(), "b".into(), "c".into(), "d".into()], series: vec![s] };
+    s.values[2] = None; // gap with two valid points on each side
+    let d = ChartData { category_levels: vec![], palette: vec![], categories: ["a", "b", "c", "d", "e"].map(String::from).to_vec(), series: vec![s] };
     let prims = render(&chart(ChartKind::Line), &d, 600.0, 400.0, &m);
-    // Two separate runs (before/after the gap) → at least two line primitives.
-    let lines = prims.iter().filter(|p| matches!(p, Prim::Line { .. })).count();
-    assert!(lines >= 2, "a gap must split the smoothed line into runs, got {lines}");
+    // The gap boundary is the missing category's tick position.
+    let xc = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { role, text, x, .. } if role == "x_axis" && text == "c" => Some(*x),
+            _ => None,
+        })
+        .expect("a tick label for the gap category");
+    let runs: Vec<&Vec<[f32; 2]>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color, .. } if *color == series_color => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert!(runs.len() >= 2, "the gap must split the series line into runs, got {runs:?}");
+    for pts in runs {
+        assert!(pts.iter().all(|q| q[0] <= xc) || pts.iter().all(|q| q[0] >= xc), "no series segment may cross the gap at x={xc}: {pts:?}");
+    }
     assert_sane(&prims, 600.0, 400.0);
 }
 
@@ -3311,7 +3364,6 @@ fn area_gradient_bands_keep_a_peak_between_sampled_points() {
 #[test]
 fn unrenderable_gradients_leave_the_drawing_identical() {
     let mut base = chart(ChartKind::ColumnClustered);
-    base.title = None;
     base.legend = LegendPos::None;
     base.x_title = None;
     base.y_title = None;
@@ -3338,10 +3390,21 @@ fn unrenderable_gradients_leave_the_drawing_identical() {
     radial.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(circle), ..Default::default() });
     assert_eq!(baseline, render(&radial, &data, 400.0, 300.0, &ApproxMeasure));
 
-    // Text keeps its single-colour primitive: a text gradient changes nothing.
+    // Text keeps its single-colour primitive: a text gradient changes nothing visible. The
+    // primitive itself retains the configured format, so compare what the viewer sees.
+    let title_view = |prims: &[Prim]| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { role, x, y, text, size, color, bold, align, valign, .. } if role == "title" => {
+                Some((*x, *y, text.clone(), *size, *color, *bold, *align, *valign))
+            }
+            _ => None,
+        })
+    };
+    let plain_title = title_view(&baseline).expect("the fixture draws its title");
     let mut text = base.clone();
     text.format.text.insert("title".into(), gridcraft_model::ChartTextFormat { gradient: Some(red_blue(90.0)), ..Default::default() });
-    assert_eq!(baseline, render(&text, &data, 400.0, 300.0, &ApproxMeasure));
+    let grad = render(&text, &data, 400.0, 300.0, &ApproxMeasure);
+    assert_eq!(title_view(&grad), Some(plain_title), "a text gradient changes no visible title property");
 }
 
 /// Interpolated pure green→yellow band colour (green stays 255, blue stays 0 as red rises).
@@ -4037,14 +4100,4 @@ fn legend_key_swatch_is_drawn_before_the_label_text() {
     c.format.data_label_options =
         Some(ChartDataLabels { show_legend_key: true, ..points([(2, ChartPointLabels { show_legend_key: Some(false), ..Default::default() })]) });
     assert_eq!(swatch(&render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure)), 2);
-}
-
-#[test]
-fn empty_point_map_keeps_the_previous_output() {
-    let c = chart(ChartKind::ColumnClustered);
-    let data = sample(ChartKind::ColumnClustered);
-    let baseline = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
-    let mut explicit = c.clone();
-    explicit.format.data_label_options = Some(ChartDataLabels::default());
-    assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
 }

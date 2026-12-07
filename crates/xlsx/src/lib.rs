@@ -13,7 +13,9 @@
 
 mod array_formula;
 mod chart;
-mod chartex;
+/// The ChartEx writers' shared helpers; `is_chartex` tells engine commands which chart kinds a
+/// save routes through the ChartEx path.
+pub mod chartex;
 mod controls;
 mod crypto;
 mod csv;

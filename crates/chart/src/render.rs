@@ -152,7 +152,7 @@ pub(crate) fn point_label<'a>(
         parts.push(Fmt::new(code).format(percentage, None));
     }
     let text = parts.join(separator);
-    if text.is_empty() {
+    if text.is_empty() && !show_legend_key {
         return None;
     }
     Some(PointLabel {
@@ -224,7 +224,11 @@ impl Ctx<'_> {
     /// A label with a line break is not monotone (the ellipsis moves to a new line and the widest
     /// line can get shorter), so it takes the linear scan, longest prefix first.
     fn fit(&self, s: &str, size: f32, maxw: f32) -> String {
-        if self.tw(s, size) <= maxw {
+        self.fit_weight(s, size, maxw, false)
+    }
+    /// [`fit`], measuring each candidate at `bold` weight for text drawn bold.
+    fn fit_weight(&self, s: &str, size: f32, maxw: f32, bold: bool) -> String {
+        if self.tw_weight(s, size, bold) <= maxw {
             return s.to_string();
         }
         // Byte offset where each of the first 400 characters starts; a prefix of `k` characters
@@ -236,7 +240,7 @@ impl Ctx<'_> {
             let mut t = String::with_capacity(end + 3);
             t.push_str(s.get(..end).unwrap_or(""));
             t.push('…');
-            self.tw(&t, size) <= maxw
+            self.tw_weight(&t, size, bold) <= maxw
         };
         if s.contains('\n') {
             let k = (1..=top).rev().find(|&k| fits(k));
@@ -434,6 +438,7 @@ impl Ctx<'_> {
     ) {
         if let Some(picture) = picture
             && let Some(mut prims) = fill::picture_prims(rect, picture, None)
+            && !prims.is_empty()
         {
             if let Some(stroke) = stroke {
                 prims.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
@@ -628,11 +633,17 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
             area_stroke,
         );
     }
+    // Inner shadows and the overlay fallback draw over the fill, as plot_surface does.
+    ctx.out.extend(effects::overlay(&area_shape, chart_fill, &area_style.effects));
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {
         let size = ctx.font_size("title", TITLE_SIZE.min(h * 0.12)).max(4.0);
-        let t = ctx.fit(&t, size, area.w);
+        // Fit the title as text_role will draw it: capitalized and at the role's weight, so a
+        // bold run wider than its regular measurement still clips to the layout budget.
+        let style = ctx.format.text_style("title");
+        let t = if style.caps { t.to_uppercase() } else { t };
+        let t = ctx.fit_weight(&t, size, area.w, style.bold.unwrap_or(false));
         ctx.text_role("title", w / 2.0, area.y, &t, size, TEXT, HAlign::Center, VAlign::Top);
         let used = size * 1.3 + 4.0;
         area.y += used;

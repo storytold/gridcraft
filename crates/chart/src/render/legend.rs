@@ -157,7 +157,8 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
     let filtered = (surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none())
-        .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or(backdrop), &surface.effects))
+        // No solid fill: a transparent blur must not paint a panel the legend never asked for.
+        .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or([0, 0, 0, 0]), &surface.effects))
         .flatten();
     if let Some(prim) = filtered {
         ctx.out.push(prim);
@@ -177,6 +178,8 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
     // Category entries do not correspond to series indices.
     let series_count = match chart.kind {
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Waterfall => 0,
+        // The cumulative entry is not a source series, so only the first series box takes a format.
+        ChartKind::Pareto => series_count.min(1),
         _ => series_count,
     };
     let marker_size = if series_count > 0 { chart.format.series.values().filter_map(|s| s.marker_size).fold(0.0f32, f32::max) } else { 0.0 };
@@ -184,7 +187,12 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
     let s = (size * 0.8).max(marker_size / 2.0);
     let gap = 4.0;
     let spacing = size * 1.3;
-    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw(&e.0, size);
+    // Entries are drawn through text_role, which applies the legend's weight and capitals:
+    // size every slot with the text as it will be rendered.
+    let style = ctx.format.text_style("legend");
+    let bold = style.bold.unwrap_or(false);
+    let drawn = |e: &str| if style.caps { e.to_uppercase() } else { e.to_string() };
+    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw_weight(&drawn(&e.0), size, bold);
     match pos {
         LegendPos::None => area,
         LegendPos::Top | LegendPos::Bottom => {
@@ -221,7 +229,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                             style_series(ctx, start, chart.format.series.get(&i), e.1);
                         }
                         let sx = swatch_w(e.2, s) + gap;
-                        let t = ctx.fit(&e.0, size, (iw - sx).max(0.0) + 0.5);
+                        let t = ctx.fit_weight(&drawn(&e.0), size, (iw - sx).max(0.0) + 0.5, bold);
                         ctx.text_role("legend", x + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
                     }
                     x += iw + spacing;
@@ -255,7 +263,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                     style_series(ctx, start, chart.format.series.get(&i), e.1);
                 }
                 let sx = swatch_w(e.2, s) + gap;
-                let t = ctx.fit(&e.0, size, (colw - sx).max(0.0) + 0.5);
+                let t = ctx.fit_weight(&drawn(&e.0), size, (colw - sx).max(0.0) + 0.5, bold);
                 ctx.text_role("legend", x0 + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
             }
             let used = colw + 8.0;

@@ -108,6 +108,10 @@ impl SheetApp {
             && let Some(chart) = r.get("chart").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok())
         {
             self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
+            // A replaced chart may reuse the id: the element selected on the old one is not its.
+            if let Some(ctx) = self.chart_context.clone() {
+                crate::chartview::clear_element(&ctx, chart);
+            }
         }
         if id == "file.exportPdf"
             && let Ok(r) = &r

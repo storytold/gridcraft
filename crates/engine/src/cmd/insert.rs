@@ -320,6 +320,47 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     {
         return Err(bad(cmd, "Invalid line width, marker size or marker type."));
     }
+    // A picture must decode before it replaces the current fill: the fill has priority over the
+    // gradient and solid colours at paint and PDF export, so a signature-only or truncated file
+    // would leave the element with no fill at all.
+    for picture in format_pictures(f) {
+        validate_picture(cmd, picture)?;
+    }
+    Ok(())
+}
+
+/// Every picture fill a format stores, wherever it hides: role texts, the legend and area
+/// surfaces, data-label options (including per-point labels) and series fills.
+fn format_pictures(f: &ChartFormat) -> impl Iterator<Item = &gridcraft_model::ChartPictureFill> {
+    let options = f.data_label_options.iter().flat_map(|o| {
+        o.points
+            .values()
+            .flat_map(|p| p.fill.picture.as_ref().into_iter().chain(p.text.picture.as_ref()))
+            .chain(o.fill.picture.as_ref())
+            .chain(o.text.picture.as_ref())
+    });
+    f.text
+        .values()
+        .filter_map(|t| t.picture.as_ref())
+        .chain(f.legend.picture.as_ref().into_iter().chain(f.chart_area.picture.as_ref()).chain(f.plot_area.picture.as_ref()))
+        .chain(f.series.values().filter_map(|s| s.picture.as_ref()))
+        .chain(options)
+}
+
+/// Decode-validates one picture fill, the way `insert.picture` does: a signature alone does not
+/// prove the pixels decode. Vector-only EMF/WMF has no raster decode to prove and passes on the
+/// model's own `sanitized` rule.
+fn validate_picture(cmd: &str, picture: &gridcraft_model::ChartPictureFill) -> Result<()> {
+    let picture =
+        picture.clone().sanitized().ok_or_else(|| bad(cmd, "The picture is not a supported PNG, JPEG, GIF, BMP, TIFF, EMF or WMF image"))?;
+    let Some(format) = image::ImageFormat::from_mime_type(&picture.mime) else { return Ok(()) };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(picture.data.as_slice()), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
+    reader.limits(limits);
+    reader.decode().map_err(|_| bad(cmd, "The picture's pixels do not decode; the current fill was kept"))?;
     Ok(())
 }
 

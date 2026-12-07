@@ -1327,13 +1327,21 @@ impl ChartFormat {
     pub fn text_style(&self, role: &str) -> ChartTextFormat {
         let base = self.text.get("chart").cloned().unwrap_or_default();
         let local = self.text.get(role).cloned().unwrap_or_default();
+        // The four fill choices are one choice: a role that supplies its own colour, gradient,
+        // pattern, or picture must not also inherit the chart's picture behind it.
+        let local_fill = local.color.is_some() || local.gradient.is_some() || local.pattern.is_some() || local.picture.is_some();
+        let (color, gradient, pattern, picture) = if local_fill {
+            (local.color, local.gradient, local.pattern, local.picture)
+        } else {
+            (base.color, base.gradient, base.pattern, base.picture)
+        };
         ChartTextFormat {
             name: local.name.or(base.name),
             size: local.size.or(base.size),
-            color: local.color.or(base.color),
-            gradient: local.gradient.or(base.gradient),
-            pattern: local.pattern.or(base.pattern),
-            picture: local.picture.or(base.picture),
+            color,
+            gradient,
+            pattern,
+            picture,
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps || base.caps,
@@ -2255,6 +2263,23 @@ mod trendline_forecast_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The four fill fields are one choice: a chart-level picture fill must not show behind a
+    /// role that supplies its own colour, while size-only overrides still inherit.
+    #[test]
+    fn a_role_fill_wins_over_the_chart_picture() {
+        let mut f = ChartFormat::default();
+        f.text.insert("chart".into(), ChartTextFormat { picture: Some(ChartPictureFill::default()), size: Some(20.0), ..Default::default() });
+        f.text.insert("title".into(), ChartTextFormat { color: Some([1, 2, 3, 255]), ..Default::default() });
+        let style = f.text_style("title");
+        assert_eq!(style.color, Some([1, 2, 3, 255]));
+        assert!(style.picture.is_none(), "the chart picture must not show behind the title's colour");
+
+        f.text.insert("x_axis".into(), ChartTextFormat { bold: Some(true), ..Default::default() });
+        let size_only = f.text_style("x_axis");
+        assert_eq!(size_only.size, Some(20.0), "a size-only role still inherits the chart fill");
+        assert!(size_only.picture.is_some());
+    }
 
     #[test]
     fn chart_without_hole_size_keeps_the_legacy_hole() {

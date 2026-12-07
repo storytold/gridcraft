@@ -260,9 +260,11 @@ fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    // The shared picture limits every painter agrees on; the old 8192/64 MiB literals dropped
+    // pictures the UI and PDF paths accept.
+    limits.max_image_width = Some(crate::MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(crate::MAX_PICTURE_SIDE);
+    limits.max_alloc = Some(crate::MAX_PICTURE_DECODE_BYTES);
     reader.limits(limits);
     match reader.decode() {
         Ok(image) => Some(image.to_rgba8()),

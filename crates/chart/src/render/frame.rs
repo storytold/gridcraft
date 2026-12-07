@@ -355,8 +355,10 @@ fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String]
 
 /// Lays out axes, ticks and gridlines using the chart's formatting and returns the plot rectangle.
 pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, chart: &Chart) -> Bx {
-    let reverse_categories =
-        chart.format.x_axis.reversed && !matches!(chart.kind, ChartKind::Histogram | ChartKind::Waterfall | ChartKind::BoxWhisker | ChartKind::Stock);
+    let reverse_categories = chart.format.x_axis.reversed
+        // Pareto, like Histogram, sorts and draws its categories itself: reversing only the
+        // labels would detach them from the descending bars and cumulative line.
+        && !matches!(chart.kind, ChartKind::Histogram | ChartKind::Pareto | ChartKind::Waterfall | ChartKind::BoxWhisker | ChartKind::Stock);
     let grid = chart.gridlines;
     let gx = chart.format.vertical_gridline.color.unwrap_or(GRID);
     let gwx = chart.format.vertical_gridline.width.unwrap_or(0.75);

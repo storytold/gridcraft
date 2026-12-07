@@ -357,6 +357,13 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = cx.sheet_mut(si)?;
         let Some(c) = sh.charts.get_mut(ci) else { return Ok(Json::Null) };
         if let Some(f) = &format {
+            // A ChartEx chart has no native picture path and its format extension strips
+            // pictures: storing one would be silently lost on the next save, so reject the
+            // edit instead of accepting a format that cannot survive it.
+            let kind = str_param(p, "type").map(|t| chart_kind(t, str_param(p, "subtype").unwrap_or(""))).unwrap_or(c.kind);
+            if gridcraft_xlsx::chartex::is_chartex(kind) && super::format_pictures(f).next().is_some() {
+                return Err(bad("chart.set", "Picture fills cannot be saved for this chart type; the current format was kept"));
+            }
             c.format = f.clone();
         }
         if let Some(t) = str_param(p, "type") {
