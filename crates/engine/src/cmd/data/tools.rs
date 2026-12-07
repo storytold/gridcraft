@@ -152,6 +152,15 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
                 out.push((CellRef::new(dest.row + i as u32, dest.col + j as u32), part));
             }
         }
+        // Writing under a merged cell would store values the merge hides and overwrite the cells
+        // beside it: refuse the whole command before any cell changes, as Excel does.
+        for (c, _) in &out {
+            // Every merge is checked, not just `merge_at`'s first: a damaged file may overlap
+            // merges, and being one merge's anchor does not make a cell writable under another.
+            if sh.merges.iter().any(|m| m.start != *c && m.contains(*c)) {
+                return Err(EngineError::Other("You cannot change part of a merged cell.".into()));
+            }
+        }
         for (c, t) in out {
             let cell = match crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb) {
                 Ok(cell) => cell,

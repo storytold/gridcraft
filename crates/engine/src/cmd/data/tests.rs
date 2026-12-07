@@ -410,6 +410,72 @@ fn t2c_fixed_widths_are_positions_in_any_order_without_duplicates() {
     }
 }
 
+/// A destination on a merge-covered cell used to write the split values under the merge and
+/// over the cells beside it. The command is refused and the sheet is left as it was.
+#[test]
+fn text_to_columns_refuses_a_destination_on_a_covered_merge_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "'11,22,33"})).unwrap();
+    s.execute("range.setValues", json!({"range": "C1", "values": [[555, null, 902, 903]]})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "C1:D1"})).unwrap();
+    let err = s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "D1"})).unwrap_err();
+    assert!(err.to_string().contains("merged cell"), "{err}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let got: Vec<Value> = (2..=5).map(|c| sh.value(CellRef::new(0, c))).collect();
+    assert_eq!(got, [Value::Number(555.0), Value::Empty, Value::Number(902.0), Value::Number(903.0)]);
+    assert!((2..=5).all(|c| !matches!(sh.value(CellRef::new(0, c)), Value::Text(t) if t.contains("11") || t.contains("22") || t.contains("33"))));
+    assert_eq!(sh.merge_at(CellRef::new(0, 3)), Some(RangeRef::new(CellRef::new(0, 2), CellRef::new(0, 3))));
+}
+
+/// A merge anchor is the merged cell itself, so a destination there is a normal write.
+#[test]
+fn text_to_columns_allows_a_destination_on_a_merge_anchor() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "'11"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "C1:D1"})).unwrap();
+    s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "C1"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 2)).display(), "11");
+    assert_eq!(sh.value(CellRef::new(0, 3)), Value::Empty, "the covered cell is not written");
+    assert_eq!(sh.merge_at(CellRef::new(0, 3)), Some(RangeRef::new(CellRef::new(0, 2), CellRef::new(0, 3))));
+}
+
+/// A destination that contains the whole merged cell still writes its covered cells, so it is
+/// refused too, and nothing at all is written.
+#[test]
+fn text_to_columns_refuses_a_destination_covering_a_merged_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "'1,2,3,4"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "C1:D1"})).unwrap();
+    let err = s.execute("data.textToColumns", json!({"range": "A1", "delimiters": [","], "destination": "B1"})).unwrap_err();
+    assert!(err.to_string().contains("merged cell"), "{err}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!((1..=4).all(|c| sh.value(CellRef::new(0, c)) == Value::Empty), "no cell was written");
+    assert_eq!(sh.merge_at(CellRef::new(0, 3)), Some(RangeRef::new(CellRef::new(0, 2), CellRef::new(0, 3))));
+}
+
+/// The destination is checked as a whole, so a row that crosses a merge later in the range does
+/// not leave the rows before it rewritten.
+#[test]
+fn text_to_columns_refuses_atomically_when_a_later_row_crosses_a_merge() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "'1,2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "'3,4"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "B2:C2"})).unwrap();
+    let err = s.execute("data.textToColumns", json!({"range": "A1:A2", "delimiters": [","], "destination": "B1"})).unwrap_err();
+    assert!(err.to_string().contains("merged cell"), "{err}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 0..=1 {
+        for c in 1..=2 {
+            assert_eq!(sh.value(CellRef::new(r, c)), Value::Empty, "row {r} column {c} was written");
+        }
+    }
+    assert_eq!(sh.merge_at(CellRef::new(1, 2)), Some(RangeRef::new(CellRef::new(1, 1), CellRef::new(1, 2))));
+}
 #[test]
 fn split() {
     assert_eq!(split_delimited("a,b,,c", &[','], false, '"'), ["a", "b", "", "c"]);
