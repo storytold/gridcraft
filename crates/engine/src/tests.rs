@@ -3350,6 +3350,25 @@ fn opening_a_linked_workbook_keeps_scalar_results_and_warns_about_limitations() 
 }
 
 #[test]
+fn formatting_an_imported_external_formula_keeps_its_empty_cache() {
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.calc.precision_as_displayed = true;
+    wb.sheet_mut(0).unwrap().cells.set(
+        gridcraft_core::CellRef::parse("A1").unwrap(),
+        gridcraft_model::Cell::formula(gridcraft_model::Formula::new("=IFERROR('[Source.xlsx]Sheet1'!A1,42)")),
+    );
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"name": "linked.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(v(&session, "A1"), Value::Empty);
+    session.execute("home.bold", json!({"range": "A1", "on": true})).unwrap();
+    session.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&session, "A1"), Value::Empty);
+    session.execute("cell.set", json!({"cell": "A1", "input": "=IFERROR('[Source.xlsx]Sheet1'!A1,42)"})).unwrap();
+    assert_eq!(v(&session, "A1").as_f64(), Some(42.0));
+}
+
+#[test]
 fn newly_entered_external_formula_keeps_recalculating_after_calculate_now() {
     let mut session = s();
     session.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();

@@ -311,7 +311,7 @@ impl Calc {
         }
     }
 
-    /// Registers newly installed formulas before a structural edit rebuilds the graph.
+    /// Registers newly installed formulas without mistaking unchanged empty caches for entries.
     pub fn register_changed_formulas(&mut self, before: &Workbook, after: &Workbook, changed: &[Key]) {
         for &(sheet, at) in changed {
             let Some(cell) = after.sheet(sheet).and_then(|s| s.cell(at)) else { continue };
@@ -447,6 +447,21 @@ impl Calc {
 
     /// Updates the graph for cells whose content changed and recalculates what depends on them.
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
+        for &(sheet, at) in changed {
+            if let Some(cell) = wb.sheet(sheet).and_then(|s| s.cell(at)) {
+                self.register_uncached_external(cell);
+            }
+        }
+        self.update_changed(wb, changed);
+    }
+
+    /// Updates changed cells, distinguishing newly installed formulas from unchanged caches.
+    pub fn cells_changed_from(&mut self, before: &Workbook, wb: &mut Workbook, changed: &[Key]) {
+        self.register_changed_formulas(before, wb, changed);
+        self.update_changed(wb, changed);
+    }
+
+    fn update_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
         for &k in changed {
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
@@ -456,7 +471,6 @@ impl Calc {
             }
             let precedent = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|cell| {
                 let formula = cell.formula.as_ref()?;
-                self.register_uncached_external(cell);
                 if self.entered_external.contains(&EnteredFormula(Arc::downgrade(formula))) {
                     formula.with_expr(|expr| precedents(wb, k.0, expr))
                 } else {

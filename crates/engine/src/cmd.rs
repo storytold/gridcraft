@@ -468,14 +468,14 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     } else if rebuild_deps {
         d.calc.rebuild(&wb);
         if wb.calc.mode == gridcraft_model::CalcMode::Manual || grown.is_empty() {
-            d.calc.cells_changed(&mut wb, &changed);
+            d.calc.cells_changed_from(&d.wb, &mut wb, &changed);
         } else {
             let mut seeds = changed.clone();
             seeds.extend(grown);
-            d.calc.cells_changed(&mut wb, &seeds);
+            d.calc.cells_changed_from(&d.wb, &mut wb, &seeds);
         }
     } else if !changed.is_empty() {
-        d.calc.cells_changed(&mut wb, &changed);
+        d.calc.cells_changed_from(&d.wb, &mut wb, &changed);
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
