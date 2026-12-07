@@ -425,10 +425,7 @@ fn datediff_interval_keyword(arg: &Expr) -> Result<Option<String>, BindError> {
         return Ok(Some(keyword));
     }
     if let Some(word) = keyword_name(arg) {
-        return Err(BindError::new(
-            format!("unknown name `{word}`: DATEDIFF interval must be {}", DATEDIFF_INTERVALS.join(", ")),
-            arg.span,
-        ));
+        return Err(BindError::new(format!("unknown name `{word}`: DATEDIFF interval must be {}", DATEDIFF_INTERVALS.join(", ")), arg.span));
     }
     Ok(None)
 }
