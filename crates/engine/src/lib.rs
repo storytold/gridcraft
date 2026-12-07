@@ -14,6 +14,7 @@ mod clip_html;
 pub mod cmd;
 mod daxstate;
 pub mod display;
+pub mod file_access;
 pub mod fill;
 pub mod io;
 pub mod links;
