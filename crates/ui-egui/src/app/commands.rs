@@ -237,8 +237,10 @@ impl SheetApp {
             "data.fromClipboard" => self.import_clipboard_text(p),
             "data.fromPicture" if p.get("source").is_some() => {
                 let clipboard = p.get("source").and_then(Json::as_str) == Some("clipboard");
-                self.from_picture(clipboard);
-                Ok(Json::Null)
+                match self.pick_picture(clipboard) {
+                    Ok(()) => Ok(Json::Null),
+                    Err(error) => Err(format!("From Picture: {error}")),
+                }
             }
             "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
             "ui.printSubmit" => self.submit_print(p.clone()),
@@ -476,12 +478,19 @@ impl SheetApp {
             self.run_or_alert("review.unprotectSheet", json!({}));
             return;
         }
+        // These two entry points open a dialog without `replace_dialog`, so go through it here
+        // too: the macro editor's draft and any reference pick stay intact.
         if name == "fromPicture" {
-            self.from_picture_dialog(params);
+            self.replace_dialog(|app| {
+                if let Err(error) = app.show_picture_dialog(params) {
+                    app.message = Some(("From Picture".into(), error));
+                }
+                app.dialog.take()
+            });
             return;
         }
         if name == "modelPanel" {
-            self.dialog = Some(dialogs::Dialog::custom("modelPanel", "Vision Model", json!({})));
+            self.replace_dialog(|_| Some(dialogs::Dialog::custom("modelPanel", "Vision Model", json!({}))));
             return;
         }
         match name {

@@ -1834,19 +1834,25 @@
    "seq": "AF1",
    "kind": "continue",
    "excel": "Data from Picture Menu",
-   "note": "group level: feature gap; reserved until the command lands"
+   "note": "group level: C clipboard, P file"
   },
   {
    "seq": "AF1C",
    "kind": "command",
-   "target": "insert.picture",
-   "excel": "Picture from Clipboard (source TBD)"
+   "target": "data.fromPicture",
+   "params": {
+    "source": "clipboard"
+   },
+   "excel": "Picture from Clipboard"
   },
   {
    "seq": "AF1P",
    "kind": "command",
-   "target": "insert.picture",
-   "excel": "Picture from File (source TBD)"
+   "target": "data.fromPicture",
+   "params": {
+    "source": "file"
+   },
+   "excel": "Picture from File"
   },
   {
    "seq": "AFA",

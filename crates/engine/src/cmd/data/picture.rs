@@ -135,18 +135,20 @@ fn parse_table(answer: &str) -> std::result::Result<Table, String> {
         return Err("the model's table has more rows than a sheet has".into());
     }
     trim_edges(&mut rows);
-    if rows.is_empty() {
-        return Err("the model found no table in the picture".into());
-    }
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-    if width == 0 {
+    if rows.is_empty() || width == 0 {
         return Err("the model found no table in the picture".into());
     }
+    // Check the effective trimmed size before padding ragged rows: a compact answer with one
+    // very wide row must not allocate the whole rectangle before being refused.
     let cells = rows.len().saturating_mul(width);
     if cells > MAX_PREVIEW_CELLS {
         return Err(format!("the table has {cells} cells; at most {MAX_PREVIEW_CELLS} can be previewed"));
     }
     let header = header.unwrap_or_else(|| looks_like_header(&rows));
+    for row in rows.iter_mut() {
+        row.resize(width, String::new());
+    }
     Ok(Table { rows, header, width })
 }
 
@@ -168,19 +170,39 @@ fn clean_cell(text: &str) -> String {
     cleaned.trim().to_string()
 }
 
-/// Drop empty rows and columns at the edges; a table's border is visual whitespace, not data.
+/// Drop empty rows and columns at every edge; a table's border is visual whitespace, not data.
+/// Rows stay ragged until the caller has checked the preview size and pads them.
 fn trim_edges(rows: &mut Vec<Vec<String>>) {
+    let mut first = 0;
+    while first < rows.len() && rows[first].iter().all(String::is_empty) {
+        first += 1;
+    }
+    if first > 0 {
+        rows.drain(..first);
+    }
     while rows.last().is_some_and(|row| row.iter().all(String::is_empty)) {
         rows.pop();
     }
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut first_column = 0;
+    while first_column < width && rows.iter().all(|row| row.get(first_column).is_none_or(String::is_empty)) {
+        first_column += 1;
+    }
     let mut keep = width;
-    while keep > 0 && rows.iter().all(|row| row.get(keep - 1).is_none_or(String::is_empty)) {
+    while keep > first_column && rows.iter().all(|row| row.get(keep - 1).is_none_or(String::is_empty)) {
         keep -= 1;
     }
+    if first_column >= keep {
+        rows.clear();
+        return;
+    }
     for row in rows.iter_mut() {
-        row.truncate(keep);
-        row.resize(keep, String::new());
+        if first_column < row.len() {
+            row.drain(..first_column);
+        } else {
+            row.clear();
+        }
+        row.truncate(keep - first_column);
     }
 }
 
@@ -240,6 +262,9 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     let end = at.offset(rows.len() as i64 - 1, width as i64 - 1).ok_or_else(|| bad(CMD, "the table does not fit on the sheet from that cell"))?;
     let mut inserted = 0u64;
+    // A protected sheet may allow content edits but not formatting: keep the values, drop only
+    // the header's bold, as apply_style does for a protection that forbids format_cells.
+    let can_format = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.protection.as_ref()).is_none_or(|protection| protection.format_cells);
     edit(s, |cx| {
         for (ri, row) in rows.iter().enumerate() {
             for ci in 0..width {
@@ -252,7 +277,7 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
                     continue;
                 }
                 let style = cx.sheet_mut(sheet)?.style_id(address);
-                let style = if header && ri == 0 { cx.wb.styles.derive(style, |style| style.font.bold = true) } else { style };
+                let style = if header && ri == 0 && can_format { cx.wb.styles.derive(style, |style| style.font.bold = true) } else { style };
                 let value = match text.parse::<f64>() {
                     Ok(number) if number.is_finite() && number_text(text) => Value::number(number),
                     _ => gridcraft_core::cap_value(Value::Text(text.into())),
@@ -382,8 +407,41 @@ mod tests {
         let d = s.active().expect("doc");
         let sh = d.wb.active().expect("sheet");
         assert!(matches!(sh.value(CellRef::parse("A1").expect("cell")), Value::Text(_)), "a ZIP code stays text");
-        assert_eq!(sh.value(CellRef::parse("B1").expect("cell")).display(), "0.5");
-        assert_eq!(sh.value(CellRef::parse("C1").expect("cell")).display(), "-3");
+        assert!(matches!(sh.value(CellRef::parse("B1").expect("cell")), Value::Number(n) if n == 0.5));
+        assert!(matches!(sh.value(CellRef::parse("C1").expect("cell")), Value::Number(n) if n == -3.0));
         assert!(matches!(sh.value(CellRef::parse("D1").expect("cell")), Value::Text(_)), "a thousands separator stays text");
+    }
+
+    #[test]
+    fn leading_empty_borders_are_trimmed_and_header_guess_follows_the_real_table() {
+        let mut s = session(Ok(r#"{"rows":[["","",""],["","Item","Qty"],["","Pens","4"]]}"#.into()));
+        let preview = s.execute("data.fromPicture", picture()).expect("preview");
+        assert_eq!(preview["rows"], json!([["Item", "Qty"], ["Pens", "4"]]));
+        assert_eq!(preview["header"], true, "the first real row is the header");
+    }
+
+    #[test]
+    fn an_oversized_ragged_answer_is_refused_before_rows_are_padded() {
+        let wide = vec![json!("x"); gridcraft_core::MAX_COLS as usize];
+        let mut raw_rows = vec![Json::Array(wide)];
+        raw_rows.extend((1..10_000).map(|_| json!(["x"])));
+        let answer = json!({"rows": raw_rows}).to_string();
+        let mut s = session(Ok(answer));
+        let error = s.execute("data.fromPicture", picture()).expect_err("too many cells");
+        assert!(error.to_string().contains("previewed"), "{error}");
+        assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty());
+    }
+
+    #[test]
+    fn a_protected_sheet_without_format_permission_gets_values_without_bold() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("home.lockCell", json!({"range": "A1", "on": false})).expect("unlock A1");
+        s.execute("review.protectSheet", json!({})).expect("protect");
+        s.execute("data.insertPictureTable", json!({"rows": [["Item"]], "header": true, "at": "A1"})).expect("insert");
+        let d = s.active().expect("doc");
+        let sh = d.wb.active().expect("sheet");
+        let at = CellRef::parse("A1").expect("cell");
+        assert_eq!(sh.value(at).display(), "Item");
+        assert!(!d.wb.styles.get(sh.style_id(at)).font.bold, "format_cells is not allowed");
     }
 }
