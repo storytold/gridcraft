@@ -126,6 +126,7 @@ fn a_rejected_browser_pick_drops_the_earlier_accepted_picture() {
     requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("first.png".into(), bytes));
     h.run_steps(6);
     assert!(h.state().dialog.as_ref().unwrap().values.contains_key("base64"), "the accepted pick is staged");
+    h.state_mut().dialog.as_mut().unwrap().values.insert("path".into(), json!("staged.png"));
     h.get_by_label("Browse…").click();
     h.run_steps(6);
     requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("too-big.png".into(), Vec::new()));
@@ -133,6 +134,7 @@ fn a_rejected_browser_pick_drops_the_earlier_accepted_picture() {
     let d = h.state().dialog.as_ref().expect("the dialog stays open for another try");
     assert!(!d.values.contains_key("base64"), "the rejected pick clears the staged bytes");
     assert!(!d.values.contains_key("alt"), "the staged name is cleared too: {:?}", d.values.get("alt"));
+    assert!(!d.values.contains_key("path"), "a path staged before the rejected pick is cleared: {:?}", d.values.get("path"));
 }
 
 #[test]

@@ -366,7 +366,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         let imported = ink.texture.as_deref().and_then(|id| wb.ink_texture(id)).and_then(|texture| {
                             let handle = crate::ink_textures::texture(p.ctx(), texture)?;
                             let aspect = texture.height.max(1) as f32 / texture.width.max(1) as f32;
-                            Some((handle, aspect, gridcraft_engine::cmd::draw::texture_scale(ink.texture_scale)))
+                            Some((handle, aspect, gridcraft_engine::cmd::draw::texture_scale(f64::from(ink.texture_scale))))
                         });
                         match imported {
                             Some((handle, aspect, scale)) => {

@@ -98,6 +98,9 @@ fn the_pen_scale_is_kept_within_its_limits() {
     let id = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&png(4, 4))})).unwrap()["id"].as_str().unwrap().to_string();
     assert_eq!(s.execute("draw.pen", json!({"texture": id, "textureScale": 0.001})).unwrap()["textureScale"], 0.5);
     assert_eq!(s.execute("draw.pen", json!({"textureScale": 10_000})).unwrap()["textureScale"], 512.0);
+    // A finite JSON number too large for f32 reaches the maximum: narrowing first would turn it
+    // into infinity and silently fall back to the default of 8.
+    assert_eq!(s.execute("draw.pen", json!({"textureScale": 1e300})).unwrap()["textureScale"], 512.0);
     // A value of the wrong type is an error now, not silently ignored.
     assert!(s.execute("draw.pen", json!({"textureScale": "junk"})).is_err(), "a non-numeric repeat size is refused");
     assert_eq!(s.execute("draw.pen", json!({"texture": ""})).unwrap()["texture"], "", "an empty id clears the texture");
@@ -158,6 +161,21 @@ fn an_explicit_empty_stroke_texture_paints_plainly() {
     let d = s.doc().unwrap();
     let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
     assert_eq!(shape.ink.as_ref().and_then(|i| i.texture.as_deref()), None, "an explicit empty texture paints plainly");
+}
+
+/// A key restored from hand-edited JSON is compared in the canonical form the XLSX writer emits,
+/// so it still blocks a fresh lowercase GUID with the same value.
+#[test]
+fn an_uppercase_restored_key_blocks_the_same_lowercase_guid() {
+    let mut s = s();
+    s.execute("draw.stroke", json!({"points": [[0, 0], [40, 40]]})).unwrap();
+    let key = {
+        let d = s.doc().unwrap();
+        d.wb.sheets[0].shapes[0].ink.as_ref().and_then(|i| i.key.clone()).expect("a stroke has a key")
+    };
+    s.doc_mut().unwrap().wb.sheets[0].shapes[0].ink.as_mut().unwrap().key = Some(key.to_ascii_uppercase());
+    let held = crate::cmd::draw::held_ink_keys(&s.doc().unwrap().wb);
+    assert!(held.contains(&key), "the uppercase key must canonicalise to the GUID the writer writes");
 }
 
 /// Imported textures and their ids survive a save to and read from the JSON format.

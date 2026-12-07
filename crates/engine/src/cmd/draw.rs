@@ -72,9 +72,16 @@ fn is_no_effect(e: &str) -> bool {
 }
 
 /// A repeat size from a parameter or the pen's state, kept finite and within
-/// [`MIN_TEXTURE_SCALE`]–[`MAX_TEXTURE_SCALE`].
-pub fn texture_scale(v: f32) -> f32 {
-    if v.is_finite() && v > 0.0 { v.clamp(MIN_TEXTURE_SCALE, MAX_TEXTURE_SCALE) } else { DEFAULT_TEXTURE_SCALE }
+/// [`MIN_TEXTURE_SCALE`]–[`MAX_TEXTURE_SCALE`]. JSON numbers are clamped in `f64` before narrowing:
+/// a finite `1e300` must reach the maximum, not overflow to `f32::INFINITY` and fall back to 8.
+pub fn texture_scale(v: f64) -> f32 {
+    if v > 0.0 && (v >= f64::from(MAX_TEXTURE_SCALE) || v.is_infinite()) {
+        return MAX_TEXTURE_SCALE;
+    }
+    if !v.is_finite() || v <= 0.0 {
+        return DEFAULT_TEXTURE_SCALE;
+    }
+    (v as f32).clamp(MIN_TEXTURE_SCALE, MAX_TEXTURE_SCALE)
 }
 
 /// One pen of the Draw tab's gallery: its brush kind, colour, thickness in millimetres and
@@ -378,7 +385,7 @@ fn pen(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => None,
     };
-    let scale = number(p, "textureScale", "draw.pen")?.map(|v| texture_scale(v as f32));
+    let scale = number(p, "textureScale", "draw.pen")?.map(texture_scale);
 
     // Apply: a gallery pen first, then the parameters named, as before.
     s.draw_tool = if on { "pen".into() } else { String::new() };
@@ -388,7 +395,7 @@ fn pen(s: &mut Session, p: &Json) -> Result<Json> {
         s.draw_width = chosen.width;
         s.draw_effect = chosen.effect.unwrap_or_default();
         s.draw_texture = chosen.texture.unwrap_or_default();
-        s.draw_texture_scale = texture_scale(chosen.texture_scale);
+        s.draw_texture_scale = texture_scale(f64::from(chosen.texture_scale));
     }
     if let Some(tool) = brush {
         s.draw_brush = tool_name(tool).to_string();
@@ -430,7 +437,7 @@ fn pen(s: &mut Session, p: &Json) -> Result<Json> {
         "width": s.draw_width,
         "effect": effect.map(effect_name).unwrap_or(""),
         "texture": s.draw_texture,
-        "textureScale": texture_scale(s.draw_texture_scale),
+        "textureScale": texture_scale(f64::from(s.draw_texture_scale)),
     }))
 }
 
@@ -467,7 +474,7 @@ fn add_pen(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => None,
     };
-    let scale = number(p, "textureScale", "draw.addPen")?.map_or(DEFAULT_TEXTURE_SCALE, |v| texture_scale(v as f32));
+    let scale = number(p, "textureScale", "draw.addPen")?.map_or(DEFAULT_TEXTURE_SCALE, texture_scale);
     let id = s.draw_pens.iter().map(|q| q.id).max().map_or(1, |m| m.saturating_add(1));
     let pen = DrawPen {
         id,
@@ -538,7 +545,7 @@ fn update_pen(s: &mut Session, p: &Json) -> Result<Json> {
         pen.texture = (!id.is_empty()).then(|| id.to_string());
     }
     if let Some(v) = number(p, "textureScale", "draw.updatePen")? {
-        pen.texture_scale = texture_scale(v as f32);
+        pen.texture_scale = texture_scale(v);
     }
     // The pen in hand follows its gallery entry when it is the entry being changed.
     let in_hand = s.draw_tool == "pen"
@@ -547,7 +554,7 @@ fn update_pen(s: &mut Session, p: &Json) -> Result<Json> {
         && (s.draw_width - old.width).abs() < 0.01
         && s.draw_effect == old.effect.clone().unwrap_or_default()
         && s.draw_texture == old.texture.clone().unwrap_or_default()
-        && texture_scale(s.draw_texture_scale) == texture_scale(old.texture_scale);
+        && texture_scale(f64::from(s.draw_texture_scale)) == texture_scale(f64::from(old.texture_scale));
     s.draw_pens[idx] = pen.clone();
     if in_hand {
         s.draw_brush = pen.tool.clone();
@@ -587,7 +594,7 @@ fn delete_pen(s: &mut Session, p: &Json) -> Result<Json> {
         && (s.draw_width - pen.width).abs() < 0.01
         && s.draw_effect == pen.effect.clone().unwrap_or_default()
         && s.draw_texture == pen.texture.clone().unwrap_or_default()
-        && texture_scale(s.draw_texture_scale) == texture_scale(pen.texture_scale)
+        && texture_scale(f64::from(s.draw_texture_scale)) == texture_scale(f64::from(pen.texture_scale))
     {
         // Deleting the pen in hand puts the default pen back in hand.
         s.draw_brush = "pen".into();
@@ -729,13 +736,25 @@ fn texture_list(s: &mut Session, _p: &Json) -> Result<Json> {
     Ok(json!({
         "textures": textures,
         "texture": s.draw_texture,
-        "textureScale": texture_scale(s.draw_texture_scale),
+        "textureScale": texture_scale(f64::from(s.draw_texture_scale)),
     }))
 }
 
 /// The stroke's `x,y;x,y` text as points, skipping any pair that is not two numbers.
 fn parse_points(t: &str) -> Vec<[f32; 2]> {
     t.split(';').filter_map(|pt| pt.split_once(',').and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?]))).collect()
+}
+
+/// The workbook's stroke keys in the canonical form the XLSX writer emits. A key restored from a
+/// hand-edited JSON file may be uppercase; comparing it raw would let a fresh lowercase GUID
+/// collide with it in one file and share its hidden-sheet extras.
+pub(crate) fn held_ink_keys(wb: &gridcraft_model::Workbook) -> std::collections::HashSet<String> {
+    wb.sheets
+        .iter()
+        .flat_map(|sheet| sheet.shapes.iter())
+        .filter_map(|x| x.ink.as_ref())
+        .filter_map(|i| gridcraft_model::ink_guid(i.key.as_deref()?))
+        .collect()
 }
 
 /// `draw.stroke`: a freehand stroke of `points` in sheet points, with its brush and draw order.
@@ -826,8 +845,8 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     let from_session = explicit.is_none() && !no_texture;
     let mut texture = explicit.or_else(|| (!no_texture && !s.draw_texture.is_empty()).then(|| s.draw_texture.clone()));
     let texture_scale = match number(p, "textureScale", "draw.stroke")? {
-        Some(v) => texture_scale(v as f32),
-        None => texture_scale(s.draw_texture_scale),
+        Some(v) => texture_scale(v),
+        None => texture_scale(f64::from(s.draw_texture_scale)),
     };
 
     let d = s.doc()?;
@@ -853,9 +872,9 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     // negative multiples of the texture's cell); scaleFactor 0.5 is Excel's default.
     let anchor = [-minx as f32, -miny as f32];
     // A reopened workbook holds keys minted by an earlier process, whose counter started at zero,
-    // so a freshly minted key can be one the workbook already uses: mint past those.
-    let held: std::collections::HashSet<&str> =
-        d.wb.sheets.iter().flat_map(|sheet| sheet.shapes.iter()).filter_map(|x| x.ink.as_ref()).filter_map(|i| i.key.as_deref()).collect();
+    // so a freshly minted key can be one the workbook already uses: mint past those. The writer
+    // canonicalises keys to lowercase, so an uppercase one from a hand edit must block the same GUID.
+    let held = held_ink_keys(&d.wb);
     let key = gridcraft_model::ink_creation_id_free(|k| held.contains(k));
     let shape = Shape {
         math: Default::default(),

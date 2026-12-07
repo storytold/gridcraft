@@ -279,9 +279,12 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         d.picture_inbox = None;
                         // Empty bytes are a pick the browser refused to read for its size.
                         if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
-                            // The rejected pick replaces the earlier one, so OK cannot import it.
+                            // The rejected pick replaces the earlier one, so OK cannot import it:
+                            // clear the path too, or a path staged before the pick would still be
+                            // inserted while the dialog reports that no image was chosen.
                             d.values.remove("base64");
                             d.values.remove("alt");
+                            d.values.remove("path");
                             app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MB.".into()));
                         } else {
                             d.values.remove("path");

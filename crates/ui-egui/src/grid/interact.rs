@@ -355,7 +355,7 @@ pub(crate) fn pen_texture<'a>(app: &SheetApp, wb: &'a gridcraft_engine::model::W
         return None;
     }
     let texture = wb.ink_texture(id)?;
-    Some((texture, gridcraft_engine::cmd::draw::texture_scale(app.session.draw_texture_scale)))
+    Some((texture, gridcraft_engine::cmd::draw::texture_scale(f64::from(app.session.draw_texture_scale))))
 }
 
 fn handle_header_autofit(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
