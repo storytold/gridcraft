@@ -1023,8 +1023,9 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             }
         }
         // An imported line with an arrow end is `kind: Arrow` with the Line preset: the preset
-        // draws the shaft, so the head must still be drawn on its far end.
-        if sp.kind == ShapeKind::Arrow {
+        // draws the shaft, so the head must still be drawn on its far end. Block-arrow presets
+        // (rightArrow…) already contain their own closed head.
+        if sp.kind == ShapeKind::Arrow && matches!(preset, gridcraft_shapes::ShapePreset::Line | gridcraft_shapes::ShapePreset::StraightConnector1) {
             let d = (r.right_bottom() - r.left_top()).normalized();
             let n = vec2(-d.y, d.x);
             let tip = r.right_bottom();

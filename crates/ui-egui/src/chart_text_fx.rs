@@ -174,9 +174,14 @@ pub(crate) fn paint(
         return false;
     }
     let scale = z.clamp(1.0, 3.0);
+    // `scale` is the mask's sampling density (capped so the mask stays bounded); `zoom` is the
+    // chart zoom. Point-based radii and offsets scale with the zoom and are then converted to
+    // mask pixels with the density, so an effect grows with the glyphs it decorates.
+    let zoom = z;
     let Some((glyph, glyph_origin)) = glyph_mask(p, galley, top_left, scale) else { return false };
     let pad = effect_padding(effects);
-    let border = (pad * scale).ceil() as usize;
+    // The expansion must cover each effect's reach in mask pixels: pad points × zoom × density.
+    let border = (pad * zoom * scale).ceil() as usize;
     let mask = expand(&glyph, border);
     if mask.w * mask.h > MAX_PIXELS {
         return false;
@@ -185,9 +190,9 @@ pub(crate) fn paint(
     let text_rect = Rect::from_min_size(glyph_origin, vec2(glyph.w as f32 / scale, glyph.h as f32 / scale));
 
     let base = if let Some(blur) = &effects.blur {
-        mask.blurred(blur.radius * 0.5 * scale)
+        mask.blurred(blur.radius * 0.5 * zoom * scale)
     } else if let Some(soft) = &effects.soft_edge {
-        let sigma = soft.radius * 0.5 * scale;
+        let sigma = soft.radius * 0.5 * zoom * scale;
         mask.multiply(&mask.blurred(sigma))
     } else {
         Mask { w: mask.w, h: mask.h, alpha: mask.alpha.clone() }
@@ -195,8 +200,9 @@ pub(crate) fn paint(
 
     let shadow = effects.inner_shadow.as_ref().and_then(|s| {
         let (dx, dy) = shadow_xy(s, rotation);
-        let sigma = s.blur.unwrap_or(0.0).max(0.0) * 0.5 * scale;
-        (dx != 0.0 || dy != 0.0 || sigma > 0.0).then(|| base.inner_shadow((dx * scale).round() as i64, (dy * scale).round() as i64, sigma))
+        let sigma = s.blur.unwrap_or(0.0).max(0.0) * 0.5 * zoom * scale;
+        (dx != 0.0 || dy != 0.0 || sigma > 0.0)
+            .then(|| base.inner_shadow((dx * zoom * scale).round() as i64, (dy * zoom * scale).round() as i64, sigma))
     });
 
     let layer = Layer {
@@ -209,7 +215,9 @@ pub(crate) fn paint(
     draw_layer(p, &layer, pivot, rotation);
 
     if let Some(reflection) = effects.reflection.as_ref() {
-        if let Some(refl) = reflection_layer(&glyph, glyph_origin, text_rect, reflection, color, scale) {
+        // The reflection blurs from the padded mask, so its Gaussian tail has room beyond the
+        // glyph box; `layer_origin` keeps the mirror aligned with the glyph it came from.
+        if let Some(refl) = reflection_layer(&mask, layer_origin, text_rect, reflection, color, scale, zoom) {
             draw_layer(p, &refl, pivot, rotation);
         }
     }
@@ -234,9 +242,18 @@ fn effect_padding(effects: &ChartEffects) -> f32 {
     (pad * 2.0 + 2.0).clamp(0.0, 256.0)
 }
 
-/// The mirrored reflection image below the text.
+/// The mirrored reflection image below the text, blurred from `glyph` (the padded effect mask,
+/// so the Gaussian tail is not clipped by the glyph box) and scaled by the chart zoom.
 #[allow(clippy::too_many_arguments)]
-fn reflection_layer(glyph: &Mask, glyph_origin: Pos2, text_rect: Rect, reflection: &ChartReflection, color: Color32, scale: f32) -> Option<Layer> {
+fn reflection_layer(
+    glyph: &Mask,
+    glyph_origin: Pos2,
+    text_rect: Rect,
+    reflection: &ChartReflection,
+    color: Color32,
+    scale: f32,
+    zoom: f32,
+) -> Option<Layer> {
     let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
@@ -245,8 +262,11 @@ fn reflection_layer(glyph: &Mask, glyph_origin: Pos2, text_rect: Rect, reflectio
     if mirrored.h == 0 {
         return None;
     }
-    let mirrored =
-        if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) { mirrored.blurred(blur * 0.5 * scale) } else { mirrored };
+    let mirrored = if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
+        mirrored.blurred(blur * 0.5 * zoom * scale)
+    } else {
+        mirrored
+    };
     let rect = Rect::from_min_size(pos2(glyph_origin.x, text_rect.bottom() + distance), vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale));
     Some(Layer { rect, image: mirrored.rgba(color, None) })
 }

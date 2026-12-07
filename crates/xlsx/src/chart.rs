@@ -1793,7 +1793,10 @@ fn read_picture_fill(fill: Option<&El>, pictures: PictureLookup<'_>) -> Option<C
     let percent = |e: &El, name: &str| e.attr(name).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 1000.0);
     if let Some(src) = fill.child("srcRect") {
         let pct = |name: &str| percent(src, name).unwrap_or(0.0);
-        picture.source_rect = Some([pct("l"), pct("t"), pct("r"), pct("b")]);
+        // `a:srcRect` carries the insets cropped away from each edge; the model stores the
+        // source bounds the renderer reads.
+        let (l, t, r, b) = (pct("l"), pct("t"), pct("r"), pct("b"));
+        picture.source_rect = Some([l, t, (100.0 - r).max(0.0), (100.0 - b).max(0.0)]);
     }
     picture.tile = fill.child("tile").map(|tile| ChartTile {
         offset_x: percent(tile, "tx"),
@@ -2152,13 +2155,15 @@ fn blip_fill_xml(picture: &ChartPictureFill, rid: &str) -> String {
         }
     }
     if let Some([left, top, right, bottom]) = picture.source_rect {
+        // The model stores the source bounds; `a:srcRect` carries the insets cropped away
+        // from each edge.
         let _ = write!(
             s,
             "<a:srcRect l=\"{}\" t=\"{}\" r=\"{}\" b=\"{}\"/>",
             percent_attr(left),
             percent_attr(top),
-            percent_attr(right),
-            percent_attr(bottom)
+            percent_attr((100.0 - right).max(0.0)),
+            percent_attr((100.0 - bottom).max(0.0))
         );
     }
     match &picture.tile {
@@ -3339,12 +3344,17 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
         }
     }
     inner.push_str(&effects_xml(&style.effects));
+    // DrawingML requires `a:latin` after the effect list in `a:rPr`/`a:defRPr`.
+    if let Some(name) = style.name.as_deref().filter(|name| !name.is_empty()) {
+        let _ = write!(inner, "<a:latin typeface=\"{}\"/>", esc_attr(name));
+    }
     if inner.is_empty() { format!("<a:{tag}{attrs}/>") } else { format!("<a:{tag}{attrs}>{inner}</a:{tag}>") }
 }
 
 /// Whether a role sets any text property the native DrawingML can carry.
 pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
-    style.size.is_some()
+    style.name.is_some()
+        || style.size.is_some()
         || style.bold.is_some()
         || style.italic.is_some()
         || style.caps

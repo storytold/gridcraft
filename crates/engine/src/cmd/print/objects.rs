@@ -302,8 +302,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             }
         }
         // An imported line with an arrow end is `kind: Arrow` with the Line preset: the preset
-        // draws the shaft, so the head must still be drawn on its far end.
-        if shp.kind == ShapeKind::Arrow {
+        // draws the shaft, so the head must still be drawn on its far end. Block-arrow presets
+        // (rightArrow…) already contain their own closed head.
+        if shp.kind == ShapeKind::Arrow && matches!(preset, gridcraft_shapes::ShapePreset::Line | gridcraft_shapes::ShapePreset::StraightConnector1) {
             let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
             let ang = h.atan2(w);
             let al = 8.0 * b.k;

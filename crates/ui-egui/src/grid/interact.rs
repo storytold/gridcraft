@@ -983,6 +983,9 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
             Drag::ChartLabel { id, legend, start, position, size, edited } => {
                 if resp.drag_stopped()
                     && let Some(p) = pos
+                    // Escape ends the drag too: cancellation keeps the last preview instead of
+                    // committing the pointer's final frame.
+                    && !crate::framework::consume_escape(&ctx)
                     && let Some(chart) = sh.charts.iter().find(|c| c.id == id)
                 {
                     let delta = p - start;

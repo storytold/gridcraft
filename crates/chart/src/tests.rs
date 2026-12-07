@@ -435,11 +435,13 @@ fn pareto_labels_stay_aligned_with_the_descending_bars_when_reversed() {
     c.title = None;
     c.legend = LegendPos::None;
     c.format.x_axis.reversed = true;
-    let data = ChartData {
+    let mut data = ChartData {
         categories: ["A", "B", "C"].map(String::from).to_vec(),
         series: vec![series("Count", &[50.0, 20.0, 10.0], [20, 96, 130, 255], ChartKind::Pareto)],
         ..Default::default()
     };
+    // Plain counts, so the value labels match the lookup below rather than a currency format.
+    data.series[0].number_format = "General".into();
     let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
     let x_of = |role: &str, text: &str| {
         prims.iter().find_map(|p| match p {
