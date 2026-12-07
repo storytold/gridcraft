@@ -588,6 +588,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         }
     }
     if let Some(ps) = &print.setup {
+        sheet.print.draft = ps.draft.unwrap_or(false);
         if ps.orientation.as_deref() == Some("landscape") {
             sheet.print.orientation = Orientation::Landscape;
         }

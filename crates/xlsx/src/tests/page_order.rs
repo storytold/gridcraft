@@ -1,5 +1,4 @@
-//! Page Setup › Sheet › Page order: `<pageSetup pageOrder>` is read and written back. As in
-//! Excel's files, only "over, then down" is written; "down, then over" is the schema default.
+//! Worksheet page-setup settings read from XLSX and written back.
 
 use gridcraft_model::{PageOrder, Workbook};
 
@@ -60,6 +59,22 @@ fn down_then_over_writes_no_page_order() {
     assert!(sheet_xml(&write_xlsx(&wb).unwrap()).contains(r#"pageOrder="overThenDown""#));
     wb.sheet_mut(0).unwrap().print.page_order = PageOrder::DownThenOver;
     assert!(!sheet_xml(&write_xlsx(&wb).unwrap()).contains("pageOrder"));
+}
+
+#[test]
+fn draft_print_setting_is_read_and_written_back() {
+    for (attrs, draft) in [(r#" draft="1""#, true), (r#" draft="true""#, true), (r#" draft="0""#, false), ("", false)] {
+        let body = format!(r#"<sheetData/><pageSetup paperSize="9" orientation="landscape"{attrs}/>"#);
+        let (book, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+        assert_eq!(book.sheet(0).unwrap().print.draft, draft, "{body}");
+        let bytes = write_xlsx(&book).unwrap();
+        let xml = sheet_xml(&bytes);
+        let setup = page_setup(&xml);
+        assert_eq!(setup.contains(r#"draft="1""#), draft, "{setup}");
+        assert!(setup.contains(r#"paperSize="9""#) && setup.contains(r#"orientation="landscape""#), "{setup}");
+        let (reopened, _) = read_xlsx(&bytes).unwrap();
+        assert_eq!(reopened.sheet(0).unwrap().print.draft, draft);
+    }
 }
 
 #[test]
