@@ -9121,3 +9121,19 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
+
+#[test]
+fn explicitly_activating_the_current_worksheet_clears_the_imported_chart_tab() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.doc().unwrap().wb.active_sheet.set_imported_chart(Some(0));
+    s.execute("selection.set", json!({"range": "C3:D4"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet.imported_chart(), Some(0));
+    assert!(!s.doc().unwrap().is_dirty());
+
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let doc = s.doc().unwrap();
+    assert_eq!(doc.wb.active_sheet.imported_chart(), None);
+    assert_eq!(doc.selection.a1(), "C3:D4");
+    assert!(!doc.is_dirty());
+}

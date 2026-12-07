@@ -406,6 +406,16 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
     views.kids("workbookView").find(|view| view.attr("visibility").unwrap_or("visible") == "visible").or_else(|| views.child("workbookView"))
 }
 
+/// The grid opens on a worksheet. Keep a valid source chart tab for passive save when there
+/// is a visible worksheet. The all-worksheets-hidden choice is left to the writer.
+fn remember_imported_chart_tab(wb: &Workbook, active_rel: Option<&str>) {
+    let Some(id) = active_rel else { return };
+    let Some(kept) = wb.preserved.as_deref() else { return };
+    if wb.sheets.iter().any(|sheet| sheet.visibility == Visibility::Visible) {
+        wb.active_sheet.set_imported_chart(kept.sheets.iter().position(|sheet| sheet.rel_id == id && sheet.visibility == Visibility::Visible));
+    }
+}
+
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
     let functions = opts.functions;
     let known_function = opts.known_function;
@@ -654,6 +664,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
     }
     wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.as_deref());
+    let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
+    remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }
