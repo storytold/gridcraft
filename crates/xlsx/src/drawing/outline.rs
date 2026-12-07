@@ -31,6 +31,10 @@ fn stored_width(width: Option<f64>) -> Option<f64> {
 }
 
 pub(super) fn read(line: Option<&El>, reference: Option<&El>, theme: Option<&OutlineTheme>) -> Outline {
+    // Zero selects no themed outline. A direct line declaration still supplies its own paint.
+    if line.is_none() && reference.is_some_and(|r| r.attr_u32("idx") == Some(0)) {
+        return Outline { color: Color::Auto, no_line: true, width_pt: None };
+    }
     let color = line.and_then(|l| l.child("solidFill")).and_then(dml_color);
     let no_line = line.is_some_and(|l| l.child("noFill").is_some());
     let has_fill = line.is_some_and(|l| l.children.iter().any(|c| matches!(c.name.as_str(), "noFill" | "solidFill" | "gradFill" | "pattFill")));

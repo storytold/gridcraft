@@ -125,6 +125,40 @@ fn theme_outline_shade_and_width_survive_xlsx_save() {
 }
 
 #[test]
+fn zero_line_reference_suppresses_only_the_inherited_outline() {
+    let bytes = fixture(&[
+        (Some(0), ""),
+        (Some(0), r#"<a:ln w="25400"/>"#),
+        (Some(0), r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="B04020"/></a:solidFill></a:ln>"#),
+        (Some(0), "<a:ln><a:noFill/></a:ln>"),
+        (None, ""),
+        (Some(4), ""),
+    ]);
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let saved = write_xlsx(&wb).unwrap();
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    let expected = [
+        (Color::Auto, true, None),
+        (Color::Auto, false, Some(2.0)),
+        (Color::Rgb(0xB04020), false, Some(1.5)),
+        (Color::Auto, true, None),
+        (Color::Auto, false, None),
+        (Color::Auto, false, None),
+    ];
+    for workbook in [&wb, &reopened] {
+        let shapes = &workbook.sheet(0).unwrap().shapes;
+        assert_eq!(shapes.len(), expected.len());
+        for (shape, outline) in shapes.iter().zip(expected) {
+            assert_eq!((shape.line, shape.format.no_line, shape.format.stroke_width_pt()), outline);
+        }
+    }
+
+    let root = saved_drawing(&saved);
+    let outline = root.children[0].path(&["sp", "spPr", "ln"]).unwrap();
+    assert!(outline.child("noFill").is_some());
+}
+
+#[test]
 fn width_only_outline_survives_xlsx_save_with_automatic_color() {
     let bytes = fixture(&[
         (None, r#"<a:ln w="25400"/>"#),
