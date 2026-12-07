@@ -1295,7 +1295,9 @@ mod page_break_tests {
     #[test]
     fn page_breaks_are_cut_to_the_visible_cells() {
         let sh = Sheet::new("S");
-        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, 50_001.0 * DEFAULT_ROW_HEIGHT));
+        // This witness needs the viewport to be one point into a dash, at either grid density.
+        let scroll = 800_016.0 / DISPLAY_SCALE;
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, scroll));
         let rows: Vec<(u32, u32)> = (0..2000).map(|i| (i * 50, i * 50 + 49)).collect();
         let lines = page_break_lines(&sh, &geo, &rows, &[(0, 4), (5, 9)], geo.cells);
         let horizontal = lines.iter().filter(|l| l[0].y == l[1].y).count();
@@ -1308,8 +1310,8 @@ mod page_break_tests {
         }
         let full_top = geo.y(&sh, 0);
         let vertical = lines.iter().find(|l| l[0].x == l[1].x).unwrap();
-        // 50,001 rows above at 16 px each put the view's top 1 px past a dash boundary of the whole
-        // line: the cut line starts at the next boundary, 4 px down (`max` would start it at the top).
+        // The view starts 1 point into a 5-point dash period: the cut line starts at the next
+        // boundary, 4 points down (`max` would start it at the top).
         assert!((vertical[0].y - (geo.cells.top() + 4.0)).abs() < 0.15, "{:?} vs {}", vertical[0], geo.cells.top());
         let phase = (vertical[0].y - full_top) % (BREAK_DASH + BREAK_GAP);
         assert!(phase.abs() < 0.15 || (BREAK_DASH + BREAK_GAP - phase).abs() < 0.15, "phase {phase}");
