@@ -159,6 +159,7 @@ struct Cache {
 /// Paints the mask-based effects for one text primitive. Returns `true` when it painted the text
 /// itself (through the mask), so the caller must skip its normal galley; `false` leaves the text
 /// to the caller.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     p: &Painter,
     galley: &Arc<egui::Galley>,
@@ -354,7 +355,7 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
     let mut any = false;
     for placed in &galley.rows {
         let mesh = &placed.row.visuals.mesh;
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             let Some(v0) = mesh.vertices.get(tri[0] as usize) else { continue };
             let Some(v1) = mesh.vertices.get(tri[1] as usize) else { continue };
             let Some(v2) = mesh.vertices.get(tri[2] as usize) else { continue };
