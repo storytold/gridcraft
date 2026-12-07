@@ -8090,9 +8090,9 @@ fn reference_edits_reach_conditional_formats_and_validation() {
     let mut s = s();
     s.execute("home.insertSheet", json!({"name": "Lists"})).unwrap();
     s.execute("range.setValues", json!({"range": "Lists!A1:A3", "values": [["a"], ["b"], ["c"]]})).unwrap();
-    s.execute("sheet.activate", json!({"sheet": 1})).ok();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
     let sheet1 = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
-    s.execute("sheet.activate", json!({"sheet": sheet1})).ok();
+    s.execute("sheet.activate", json!({"sheet": sheet1})).unwrap();
     s.execute("formulas.defineName", json!({"name": "Opts", "refersTo": "=Lists!$A$1:$A$3"})).unwrap();
     s.execute("data.validation", json!({"range": "Sheet1!B1:B5", "type": "list", "formula1": "=Opts"})).unwrap();
     s.execute("data.validation", json!({"range": "Sheet1!E1:E5", "type": "list", "formula1": "=Lists!$A$1:$A$3"})).unwrap();
@@ -8221,7 +8221,7 @@ fn rules_moved_whole_or_left_in_place_keep_their_formulas() {
             .collect()
     };
     let rule = |s: &mut Session, range: &str, f: &str| {
-        s.execute("home.clearRules", json!({"whole": true})).ok();
+        s.execute("home.clearRules", json!({"whole": true})).unwrap();
         s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "expression", "formula": f}, "style": {"fill": "#FFC7CE"}}))
             .unwrap();
     };
@@ -8247,7 +8247,7 @@ fn rules_moved_whole_or_left_in_place_keep_their_formulas() {
     s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
     let one = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
     let two = s.doc().unwrap().wb.sheet_index("Two").unwrap();
-    s.execute("sheet.activate", json!({"sheet": one})).ok();
+    s.execute("sheet.activate", json!({"sheet": one})).unwrap();
     s.execute(
         "home.conditionalFormat",
         json!({"range": "Sheet1!A2:A4", "rule": {"type": "expression", "formula": "=B2>0"}, "style": {"fill": "#FFC7CE"}}),
