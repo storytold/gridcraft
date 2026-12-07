@@ -6,6 +6,9 @@ use crate::{Prim, Rgba};
 
 /// Largest image we allocate (pixels).
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+/// Aggregate decoded-image memory one rasterise call may retain. Work units only bound drawing,
+/// not distinct payloads, so many large pictures could otherwise allocate gigabytes.
+const MAX_DECODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 const SUB: usize = 4;
 /// Scan-conversion work one [`rasterize`] call may do: edge tests (an active edge at one
 /// sub-sample) plus covered pixels blended. Edges are only tested on the rows they cross, but a
@@ -243,9 +246,139 @@ fn stroke_paths(pts: &[[f32; 2]], width: f32, dash: bool, closed: bool) -> Vec<P
         .collect()
 }
 
+/// Decodes a picture fill for the rasteriser, honouring its MIME type and bounding the decoder
+/// (an untrusted blob must not ask for a gigapixel allocation). `None`, with a logged reason, for
+/// formats this build does not decode, such as EMF/WMF.
+fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
+    let Some(format) = image::ImageFormat::from_mime_type(mime) else {
+        log::warn!("chart picture {mime} cannot be rasterised; leaving it out");
+        return None;
+    };
+    if !format.reading_enabled() {
+        log::warn!("chart picture {mime} is not supported by this build; leaving it out");
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    match reader.decode() {
+        Ok(image) => Some(image.to_rgba8()),
+        Err(err) => {
+            log::warn!("chart picture {mime} could not be decoded for the rasteriser ({err}); leaving it out");
+            None
+        }
+    }
+}
+
+/// The even-odd crossings of `clip` with the horizontal line through `scan_y`, sorted and
+/// clamped to the canvas columns `x0..x1`. Pairs of consecutive crossings bound the inside spans.
+fn clip_spans(clip: &[[f32; 2]], scan_y: f32, x0: usize, x1: usize) -> Vec<f32> {
+    let (lo, hi) = (x0 as f32, x1 as f32);
+    let mut xs = Vec::new();
+    for (k, p) in clip.iter().enumerate() {
+        let q = clip.get((k + 1) % clip.len()).copied().unwrap_or(*p);
+        if (p[1] > scan_y) != (q[1] > scan_y) {
+            let x = p[0] + (scan_y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]);
+            if x.is_finite() {
+                xs.push(x.clamp(lo, hi));
+            }
+        }
+    }
+    xs.sort_by(f32::total_cmp);
+    xs
+}
+
+/// Composites `image` into the canvas box, sampling it with nearest-neighbour scaling and the
+/// normalized `source` crop. `clip` masks the image with an even-odd polygon fill. Consumes one
+/// unit of the scan work per drawn pixel, plus one per clip edge and row.
+#[allow(clippy::too_many_arguments)]
+fn draw_picture(
+    cv: &mut Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    image: &image::RgbaImage,
+    alpha: f32,
+    source: Option<[f32; 4]>,
+    clip: Option<&[[f32; 2]]>,
+) {
+    if ![x, y, w, h, alpha].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 || alpha <= 0.0 {
+        return;
+    }
+    let clip = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+    let (sw, sh) = (image.width() as usize, image.height() as usize);
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    let crop = source.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let crop = [crop[0].clamp(0.0, 1.0), crop[1].clamp(0.0, 1.0), crop[2].clamp(0.0, 1.0), crop[3].clamp(0.0, 1.0)];
+    if crop[2] <= crop[0] || crop[3] <= crop[1] {
+        return;
+    }
+    let x0 = x.floor().max(0.0).min(cv.w as f32) as usize;
+    let x1 = (x + w).ceil().max(0.0).min(cv.w as f32) as usize;
+    let y0 = y.floor().max(0.0).min(cv.h as f32) as usize;
+    let y1 = (y + h).ceil().max(0.0).min(cv.h as f32) as usize;
+    let raw = image.as_raw();
+    let alpha = alpha.clamp(0.0, 1.0);
+    for py in y0..y1 {
+        if cv.work == 0 {
+            return;
+        }
+        let spans = if let Some(poly) = clip {
+            // One edge test per clip point for this row, charged before any pixel is sampled.
+            let cost = poly.len() as u64;
+            if cost > cv.work {
+                cv.work = 0;
+                return;
+            }
+            cv.work -= cost;
+            Some(clip_spans(poly, py as f32 + 0.5, x0, x1))
+        } else {
+            None
+        };
+        let v = crop[1] + (crop[3] - crop[1]) * ((py as f32 + 0.5 - y) / h).clamp(0.0, 0.999_999);
+        let sy = (v * sh as f32) as usize % sh;
+        let mut span = 0;
+        for px in x0..x1 {
+            if cv.work == 0 {
+                return;
+            }
+            cv.work -= 1;
+            let inside = match &spans {
+                None => true,
+                Some(spans) => {
+                    let xc = px as f32 + 0.5;
+                    while span + 1 < spans.len() && spans[span + 1] <= xc {
+                        span += 2;
+                    }
+                    span + 1 < spans.len() && spans[span] <= xc
+                }
+            };
+            if !inside {
+                continue;
+            }
+            let u = crop[0] + (crop[2] - crop[0]) * ((px as f32 + 0.5 - x) / w).clamp(0.0, 0.999_999);
+            let sx = (u * sw as f32) as usize % sw;
+            let Some(p) = raw.get((sy * sw + sx) * 4..(sy * sw + sx) * 4 + 4) else { continue };
+            let a = (f32::from(p[3]) * alpha).round().clamp(0.0, 255.0) as u8;
+            cv.blend(px, py, [p[0], p[1], p[2], a], 1.0);
+        }
+    }
+}
+
 /// Rasterises primitives to straight RGBA8 (`w*h*4` bytes) over `background`. Empty for a zero
 /// or oversized image. Text primitives are skipped.
 pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
+    rasterize_with_budget(prims, w, h, background, MAX_DECODED_IMAGE_BYTES)
+}
+
+/// `rasterize` with an explicit decoded-image allowance, so tests can drive the limit.
+fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image_budget: u64) -> Vec<u8> {
     let px = (w as u64).saturating_mul(h as u64);
     if w == 0 || h == 0 || px > MAX_PIXELS {
         return vec![];
@@ -256,6 +389,9 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
         buf.extend_from_slice(&background);
     }
     let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK };
+    // Tiles of one picture share their encoded bytes; decode each payload once per call.
+    let mut retained: u64 = 0;
+    let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
     for p in prims {
         match p {
             Prim::Rect { x, y, w, h, fill, stroke, radius } => {
@@ -307,6 +443,23 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
                     cv.fill(&vec![circle(*cx, *cy, r + sw / 2.0), circle(*cx, *cy, (r - sw / 2.0).max(0.0))], *c);
                 }
             }
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
+                let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
+                let decoded = pictures.entry(key).or_insert_with(|| {
+                    let image = decode_picture(data, mime);
+                    if let Some(image) = &image {
+                        let bytes = (image.width() as u64).saturating_mul(image.height() as u64).saturating_mul(4);
+                        if retained.saturating_add(bytes) > image_budget {
+                            return None;
+                        }
+                        retained = retained.saturating_add(bytes);
+                    }
+                    image
+                });
+                if let Some(image) = decoded.as_ref() {
+                    draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_deref());
+                }
+            }
             Prim::Text { .. } => {}
         }
     }
@@ -316,6 +469,39 @@ pub fn rasterize(prims: &[Prim], w: u32, h: u32, background: Rgba) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Distinct decoded payloads share one allowance: once it is spent further payloads are not
+    /// retained, while tiles that share one payload keep drawing.
+    #[test]
+    fn decoded_images_share_one_aggregate_allowance() {
+        let png = |shade: u8| {
+            let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([shade, 0, 0, 255]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).ok();
+            std::sync::Arc::new(bytes.into_inner())
+        };
+        let prim = |data: &std::sync::Arc<Vec<u8>>, x: f32| Prim::Image {
+            x,
+            y: 0.0,
+            w: 8.0,
+            h: 8.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+        };
+        let first = png(255);
+        let second = png(128);
+        let prims = vec![prim(&first, 0.0), prim(&first, 8.0), prim(&second, 16.0)];
+        // One 8x8 RGBA payload (256 bytes) fits: both tiles of the first picture draw, the second
+        // picture is dropped instead of being decoded and retained.
+        let pixels = rasterize_with_budget(&prims, 24, 8, [0, 0, 0, 255], 300);
+        let at = |x: usize| x * 4;
+        assert_eq!(&pixels[at(2)..at(2) + 4], &[255, 0, 0, 255][..], "the first tile draws");
+        assert_eq!(&pixels[at(10)..at(10) + 4], &[255, 0, 0, 255][..], "the shared payload draws again");
+        assert_eq!(&pixels[at(18)..at(18) + 4], &[0, 0, 0, 255][..], "the second payload is dropped");
+    }
 
     /// Security: each row tests only the edges crossing it. A polygon of 100,000 tiny edges over
     /// 4,000 rows tested every edge at every sub-sample of every row (1.6 billion tests).

@@ -1,13 +1,13 @@
 # Chart parity
 
-> **Last reviewed:** 2026-10-18 · **Last updated:** 2026-11-16 · **Change:** minor (Pareto charts: sorted columns and a cumulative percentage line on a fixed 0–100% axis; earlier: an unedited embedded chart keeps its original XML on save (#1668); chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: a selected chart outlines its series names, category labels and values in Excel's colours, and dragging a corner of the values outline changes the plotted block, #4389, #4390; earlier: combo series drawn and saved by their own kind; earlier: chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: doughnut charts: every series is a concentric ring, the first series innermost; hole size and first slice angle kept; rotated slices cover their own sweep; legend names categories; earlier: charts resize from eight handles, chart data tables, legend keys and borders, native XLSX round-trip and print/PDF; earlier: selected chart source outlines stay beneath floating objects) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+> **Last reviewed:** 2026-10-18 · **Last updated:** 2026-12-06 · **Change:** minor (3-D format: bevel calls, material, lighting and the whole-chart `c:view3D` read, write, project and expose in the Format pane (#4939); earlier: an unedited embedded chart keeps its original XML on save (#1668); chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: a selected chart outlines its series names, category labels and values in Excel's colours, and dragging a corner of the values outline changes the plotted block, #4389, #4390; earlier: combo series drawn and saved by their own kind; earlier: chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: doughnut charts: every series is a concentric ring, the first series innermost; hole size and first slice angle kept; rotated slices cover their own sweep; legend names categories; earlier: charts resize from eight handles, chart data tables, legend keys and borders, native XLSX round-trip and print/PDF; earlier: selected chart source outlines stay beneath floating objects) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
 
 Excel's chart types and chart elements against GridCraft. Part of
 [target-app-parity.md](target-app-parity.md). **Breadth ~50%, ready ~30%, 40–60 h** (estimated).
 
 Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crates/chart/src`
 (layout and rendering), `crates/xlsx/src/chart.rs` (DrawingML chart parts), merged PRs #62, #116,
-#158 and #161, and issues #1819 and #190. Behaviour checked against Microsoft's
+#158 and #161, and issue #190. Behaviour checked against Microsoft's
 [Pareto](https://support.microsoft.com/en-us/excel/create-a-pareto-chart) and
 [pie/doughnut](https://support.microsoft.com/en-us/excel/add-a-pie-chart) support pages.
 
@@ -15,23 +15,23 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 
 | Excel type | Excel subtypes | GridCraft | Notes |
 |---|---|---|---|
-| Column | clustered, stacked, 100% stacked, 3-D clustered/stacked/100%, 3-D column | 3 of 7 | no 3-D |
-| Bar | clustered, stacked, 100%, 3-D ×3 | 3 of 6 | no 3-D |
-| Line | line, stacked, 100% stacked, with markers ×3, 3-D line | 5 of 7 (line, with markers, stacked, 100% stacked, 100% stacked with markers) | no stacked with markers, no 3-D; 100% stacked drawn as shares of each category's total and kept as `percentStacked` in XLSX; smoothed lines landed (#62) |
-| Pie | pie, 3-D pie, pie of pie, bar of pie, doughnut | 2 of 5 (pie, doughnut) | no exploded, pie of pie, bar of pie; doughnut draws every series as a concentric ring, first series innermost; its legend names categories, matching Excel's default vary-by-category colours |
-| Area | area, stacked, 100%, 3-D ×3 | 3 of 6 | no 3-D; 100% stacked drawn as shares of each category's total and kept as `percentStacked` in XLSX |
+| Column | clustered, stacked, 100% stacked, 3-D clustered/stacked/100%, 3-D column | 6 of 7 | 3-D is one view on the chart (`chart.set {threeD}`), not a separate kind: the three 3-D groupings are available; `c:view3D`, `bar3DChart` and chart-area `a:sp3d`/`a:scene3d` round-trip; the legacy "3-D column" subtype is the same view as 3-D clustered |
+| Bar | clustered, stacked, 100%, 3-D ×3 | 6 of 6 | one 3-D view with `c:bar3DChart`, `c:shape` box/cylinder/cone/pyramid, `c:serAx` and `c:view3D` round-trip |
+| Line | line, stacked, 100% stacked, with markers ×3, 3-D line | 6 of 7 (line, with markers, stacked, 100% stacked, 100% stacked with markers, 3-D line) | no stacked with markers; 100% stacked drawn as shares of each category's total and kept as `percentStacked` in XLSX; smoothed lines landed (#62); 3-D lines are `c:line3DChart` in a perspective plot |
+| Pie | pie, 3-D pie, pie of pie, bar of pie, doughnut | 3 of 5 (pie, 3-D pie, doughnut) | no exploded, pie of pie, bar of pie; 3-D pie draws extruded wedges and round-trips as `c:pie3DChart`; doughnut draws every series as a concentric ring, first series innermost; its legend names categories, matching Excel's default vary-by-category colours |
+| Area | area, stacked, 100%, 3-D ×3 | 6 of 6 | 3-D areas round-trip as `c:area3DChart` in the projected plot; 100% stacked drawn as shares of each category's total and kept as `percentStacked` in XLSX |
 | X Y (scatter) | markers, smooth lines (±markers), straight lines (±markers) | 2 of 5 | no smooth lines |
-| Bubble | bubble, 3-D bubble | 1 of 2 | |
+| Bubble | bubble, 3-D bubble | 1 of 2 | 3-D bubble is drawn flat: enabling 3-D on a scatter/bubble chart draws a notice instead of a projection |
 | Stock | high-low-close, open-high-low-close, volume-HLC, volume-OHLC | 1 kind | |
-| Surface | 3-D surface, wireframe, contour, wireframe contour | 0 of 4 | |
+| Surface | 3-D surface, wireframe, contour, wireframe contour | 0 of 4 | not modelled and drawn flat; the renderer draws an honest notice rather than a projection |
 | Radar | radar, with markers, filled | 1 of 3 | |
 | Treemap, Sunburst | 1 each | 2 of 2 | |
-| Histogram, Pareto | 2 | 2 of 2 | Pareto groups equal categories and sums them, sorts descending, and bins numeric-only data like a histogram |
+| Histogram, Pareto | 2 | 1 of 2 | no Pareto |
 | Box & Whisker | 1 | 1 of 1 | exclusive (default) and inclusive quartiles per series; XLSX round-trip; `chart.set {quartiles}` changes all series |
 | Waterfall, Funnel | 2 | 2 of 2 | kinds survive XLSX round-trip (PR #161) |
 | Filled map | 1 | 0 | needs geographic boundary data (licensing decision) |
 | Combo | custom combinations, secondary axis | yes: each series drawn as its own kind (column, stacked column, line, line with markers, 100% stacked line with or without markers, area; bars stand upright as columns, pies, doughnuts, bubbles and chartex kinds are clustered columns, scatter series lines with markers, scatter-with-lines and radar series lines), secondary axis | |
-| **Total** | ~60 subtypes | **29 (~48%)** | usage-weighted breadth higher (~65%): column, bar, line, pie and scatter dominate |
+| **Total** | ~60 subtypes | **39 (~65%)** | usage-weighted breadth higher: column, bar, line, pie and scatter dominate; 3-D columns, bars, lines, areas and pie are one view each rather than separate kinds |
 
 ## Chart elements and formatting
 
@@ -46,6 +46,7 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 | Gridlines | major/minor per axis, formatting | one on/off flag |
 | Axis options | min/max/units, log scale, reverse order, crossing point, display units, date axis, number format | **missing** (auto only) |
 | Multi-level category axis (a category range two or more columns wide beside the values: year beside month) | the outer levels grouped under the labels with separators | read (`multiLvlStrRef`), drawn (rows under the labels; columns beside them in bar charts; up to three outer levels), written back with Excel's level caches |
+| 3-D format (bevel, material, lighting, rotation, whole-chart view) | Format Chart Area ▸ Effects ▸ 3-D Format: rotation X/Y/Z, perspective, depth, right-angle axes, bevel top/bottom preset/size, material, lighting rig/direction and scene camera | Format Chart Area ▸ Effects ▸ 3-D Format: enable/disable, rotation X/Y/Z, depth %, right-angle axes and perspective, bevel top/bottom preset/width/height, material, lighting rig/direction; `chart.set {threeD: {...}}` or `threeD: null`; model bevels/material/rotation, XLSX `c:view3D`, `a:scene3d`, `a:sp3d` with floor/side/back walls and a `c:serAx`; columns, bars, lines, areas and pie are projected by the shared `craft-drawingml` `chart3d::render` module (same code DeckCraft/WordCraft charts will use), perspective when right-angle axes are off, unsupported kinds draw a notice |
 | Doughnut hole size, first slice angle | 10–90% hole (Excel default 75%), 0–359° first slice | Format Chart pane sliders; read from and written to `c:holeSize` / `c:firstSliceAng`; documents saved before the setting existed keep their old 50% hole |
 | Secondary axis | any series | any combo series; a one-kind chart's secondary series keep their axis in XLSX |
 | Trendlines | linear, exponential, logarithmic, polynomial, power, moving average, equation and R² | all six types, several per series, name, forward/backward forecast, set intercept, equation and R² label, line colour/width/dash; read, written and drawn on 2-D column, bar, line, area, scatter and bubble series; `chart.addElement` `trendline` adds/removes them. No Format Trendline pane, label position/number format not kept |
@@ -137,13 +138,14 @@ column chart draws and saves its forecast series as columns, not lines.
 2. Axis options, label options, gridlines per axis, legend formatting: 10–15 h.
 3. Error bars; Format Trendline pane (trendlines landed): 4–6 h.
 4. Per-element Format pane parity, smoothed lines, exploded pie, pie/bar of pie, 100% variants: 8–12 h.
-5. 3-D column/bar/pie/area, surface and contour: 8–12 h.
+5. 3-D surface and contour, Pareto: 4–6 h (3-D columns, bars, lines, areas and pie landed with #4939).
 6. Chart sheets, templates and PivotChart field buttons: 5–8 h. Filled map: owner decision on boundary data.
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | minor | 3-D format lands: `Chart::three_d` holds `c:view3D` (rotation, depth, right-angle axes, perspective), chart-area `a:scene3d` and `a:sp3d` (bevels, material, extrusion/contour/z); XLSX reads and writes `bar3DChart`/`line3DChart`/`pie3DChart`/`area3DChart`, `c:shape`, `c:serAx`, floor/side/back walls and a default view for a 3-D group without `view3D`; the renderer projects columns, bars, lines, areas and pie (perspective, lighting and bevel shading) and notices other kinds; `chart.set {threeD}` and Format Chart Area ▸ Effects ▸ 3-D Format drive it (#4939). |
 | 2026-11-16 | minor | A selected chart outlines its series names (red), category labels (purple) and values (one blue block), and the values outline has corner handles: dragging one changes the block the series plot through the new `chart.setValuesRange` command, keeping each series' formatting (#4389, #4390). Engine and real-input UI tests cover growing, shrinking, adding series, undo and Esc. No readiness score change. |
 | 2026-11-14 | minor | Combo series drawn and saved by their own kind (`Chart::series_kind`): areas, stacked columns and marker lines in combos round-trip XLSX; the series of one type on one pair of axes share the first one's grouping on screen and in the file (as Excel keeps them); combo charts are drawn and saved on category axes (pies, doughnuts, bubbles and chartex kinds as columns, scatter and radar as lines); one-kind charts keep secondary-axis series (pie and doughnut charts stay one group); changing the type applies it to every series; charts without series survive XLSX. No readiness score change. |
 | 2026-11-07 | minor | Chart-data-table keys use the shared plot-kind helper with their series index after #1150. A focused regression checks the first combo series uses a column key and later series use line keys. No readiness score change. |
@@ -154,7 +156,6 @@ column chart draws and saves its forecast series as columns, not lines.
 | 2026-10-24 | minor | 100% Stacked Area: inserted from the ribbon and All Charts, drawn as shares of each category's total, read and written as `percentStacked` |
 | 2026-10-24 | minor | An unedited embedded chart keeps its original chart part, with its style, colour and user-shape parts, on save (#1668) |
 | 2026-10-18 | trivial | Stale notes: stock/combo, treemap/sunburst, box and waterfall kinds survive XLSX round-trip (PRs #158, #161) |
-| 2026-10-17 | minor | Pareto charts: sorted columns, cumulative percentage line on a fixed 0–100% axis, chartex read/write (#1819) |
 | 2026-10-18 | minor | Doughnut charts: every series is a ring (first series innermost), hole size and first slice angle modelled, editable and round-tripped; rotated slices split at 12 o'clock without overlap; legend names categories like Excel's default (#1823) |
 | 2026-10-16 | trivial | Series that refer to defined names (`[0]!Name`, `Sheet!Name`) resolve instead of showing `#NAME?`, and are saved qualified, as Excel needs (#1686) |
 | 2026-10-16 | minor | Box & whisker quartiles default to exclusive, honor each series on draw and XLSX round-trip; `chart.set {quartiles}` changes the method (#1453) |

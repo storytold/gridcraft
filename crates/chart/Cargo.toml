@@ -9,8 +9,11 @@ description = "GridCraft charts: data resolution, layout into toolkit-free primi
 workspace = true
 
 [dependencies]
+craft-drawingml = { workspace = true }
 gridcraft-core = { workspace = true }
 gridcraft-model = { workspace = true }
 gridcraft-calc = { workspace = true }
 gridcraft-numfmt = { workspace = true }
+image = { workspace = true }
+log = { workspace = true }
 serde = { workspace = true }

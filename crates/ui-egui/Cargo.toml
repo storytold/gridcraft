@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 # The UI runtime that hosts this egui UI (`src/framework.rs`) and the framework dialogs, from the
 # one craft-libs revision every craft-libs dependency uses (see the root Cargo.toml).
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21" }
+craft-ui = { git = "https://github.com/alosslessdev/craft-libs", rev = "7d7c5452b38d4f4b2b830b7b00edbf1907fbbb44" }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-keymap = { workspace = true }
@@ -20,10 +20,12 @@ craft-theme = { workspace = true }
 craft-window = { workspace = true }
 gridcraft-engine = { workspace = true }
 gridcraft-chart = { workspace = true }
+gridcraft-shapes = { workspace = true }
 # `monochrome_emoji_fonts` restores the Noto Emoji and emoji-icon faces that 0.37 moved behind
 # this feature. The UI draws ✕, ◀, ↘ and 📋 as text; without these faces the strict kittest
 # harness (and a host with no symbol font) renders them as tofu.
-egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+# `bytemuck` backs `epaint::ColorImage::as_raw`, which the chart raster resizer reads.
+egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts", "bytemuck"] }
 egui_extras = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
