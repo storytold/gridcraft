@@ -420,6 +420,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     formula: None,
                     unique_name: None,
                     query_field_id: None,
+                    query_source_id: None,
                     xml: None,
                 })
                 .collect(),

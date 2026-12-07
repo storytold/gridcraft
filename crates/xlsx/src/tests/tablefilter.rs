@@ -26,6 +26,7 @@ fn table(range: &str, cols: &[&str]) -> Table {
                 formula: None,
                 unique_name: None,
                 query_field_id: None,
+                query_source_id: None,
                 xml: None,
             })
             .collect(),

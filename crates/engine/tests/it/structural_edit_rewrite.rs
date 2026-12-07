@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_engine::Session;
-use gridcraft_model::{Cell, Formula};
+use gridcraft_engine::{DocState, Session, Trust, io};
+use gridcraft_model::{Cell, Formula, Workbook};
 use serde_json::{Value as Json, json};
 
 fn run(s: &mut Session, command: &str, params: Json) {
@@ -81,4 +81,63 @@ fn deleting_an_unrelated_sheet_keeps_legacy_arrays() {
     run(&mut s, "cell.set", json!({"cell": "C1", "input": "=B1:B2*2", "array": true}));
     run(&mut s, "home.deleteSheet", json!({"sheet": "Spare"}));
     assert_eq!(formula(&s, "Sheet1", "C1").array, Some(RangeRef::parse("C1:C2").unwrap()));
+}
+
+fn open_query_workbook() -> Session {
+    let bytes = include_bytes!("../../../xlsx/src/tests/passthrough_tests/power_query/loaded_to_sheet.xlsx");
+    let (wb, _) = io::open_bytes("query.xlsx", bytes).unwrap();
+    let mut s = Session::new();
+    s.add_document(DocState::new(wb, None, "query.xlsx".into(), Trust::FromFile));
+    s
+}
+
+fn reopen_query_workbook(s: &Session) -> Workbook {
+    let bytes = io::save_bytes(&s.doc().unwrap().wb, "query.xlsx").unwrap();
+    io::open_bytes("query.xlsx", &bytes).unwrap().0
+}
+
+#[test]
+fn shifted_query_ranges_follow_a_resize_that_moves_the_left_edge() {
+    for (range, expected) in [("C1:C3", "Sheet1!$C$1:$C$3"), ("A1:C3", "Sheet1!$A$1:$C$3")] {
+        let mut s = open_query_workbook();
+        run(&mut s, "home.insertColumns", json!({"range": "A:A"}));
+        run(&mut s, "table.resize", json!({"table": "Loaded", "range": range}));
+        let saved = reopen_query_workbook(&s);
+        let table = &saved.sheets[0].tables[0];
+        assert_eq!(table.range, RangeRef::parse(range).unwrap());
+        assert!(table.query_table.is_some());
+        let name = saved.names.iter().find(|n| n.name == "ExternalData_1").unwrap();
+        assert!(name.hidden);
+        assert_eq!(name.scope, Some(0));
+        assert_eq!(name.formula, expected);
+    }
+}
+
+#[test]
+fn shifted_query_ranges_disappear_when_their_table_is_removed_or_replaced() {
+    for replace in [false, true] {
+        let mut s = open_query_workbook();
+        run(&mut s, "home.insertRows", json!({"range": "1:1"}));
+        run(&mut s, "table.convertToRange", json!({"table": "Loaded"}));
+        if replace {
+            run(&mut s, "insert.table", json!({"range": "A2:B4", "name": "Loaded", "header": true}));
+        }
+        let saved = reopen_query_workbook(&s);
+        assert_eq!(saved.sheets[0].tables.len(), usize::from(replace));
+        if replace {
+            assert!(saved.sheets[0].tables[0].query_table.is_none());
+        }
+        assert!(saved.names.iter().all(|n| n.name != "ExternalData_1"));
+    }
+}
+
+#[test]
+fn deleting_query_table_rows_or_columns_does_not_save_a_broken_output_name() {
+    for (command, range) in [("home.deleteRows", "1:3"), ("home.deleteColumns", "A:B")] {
+        let mut s = open_query_workbook();
+        run(&mut s, command, json!({"range": range}));
+        let saved = reopen_query_workbook(&s);
+        assert!(saved.sheets[0].tables.is_empty());
+        assert!(saved.names.iter().all(|n| n.name != "ExternalData_1"), "{command}");
+    }
 }

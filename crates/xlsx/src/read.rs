@@ -441,7 +441,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
     let (wb_xml, libreoffice_ref_syntax) = workbook_xml(&mut cx.pkg, &wb_part)?;
     let wb_rels = cx.pkg.rels(&wb_part)?;
-    let mut kept = crate::passthrough::KeptReader::new(&mut cx);
+    let mut kept = crate::passthrough::KeptReader::new(&mut cx, &wb_part);
     cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {
         Ok(pictures) => pictures,
         Err(error) => {
@@ -518,7 +518,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
         let name = names.unique(&name, i);
         cx.legacy_formulas.clear();
-        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
+        let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &mut kept, &rel.target, &name) {
             Ok(s) => s,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => {
@@ -537,7 +537,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => cx.warn(format!("PivotTables on sheet \"{name}\" could not be read: {e}")),
         }
-        sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &external_pivots, &read_controls);
+        sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, sheet.preserved.take(), &external_pivots, &read_controls);
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
         kept.charts(&mut cx, &mut sheet);
@@ -598,6 +598,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             });
         }
     }
+    bind_query_result_names(&mut wb);
 
     if !chart_names.is_empty() {
         for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
@@ -653,7 +654,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.as_deref());
+    wb.preserved = kept.workbook(&mut cx, &wb_xml, &file_to_model, libreoffice_ref_syntax.as_deref());
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }
@@ -664,6 +665,34 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
     Ok((wb, cx.report))
+}
+
+/// Match query output names to tables while the imported formulas and table ranges still agree.
+/// Later structural edits may move both or leave a result name pointing at `#REF!`.
+fn bind_query_result_names(wb: &mut Workbook) {
+    let mut ranges = HashMap::new();
+    for name in &wb.names {
+        let Some(si) = name.scope else { continue };
+        let Some(sheet) = wb.sheets.get(si).filter(|s| s.preserved.as_deref().is_some_and(|p| !p.query_tables.is_empty())) else { continue };
+        // Only the first name in a scope will be written if a damaged file contains duplicates.
+        ranges.entry((si, name.name.to_ascii_lowercase())).or_insert_with(|| {
+            let (qualifier, address) = gridcraft_core::split_sheet(&name.formula);
+            let on_sheet = qualifier.as_deref().is_some_and(|q| q.eq_ignore_ascii_case(&sheet.name));
+            if name.hidden && on_sheet { RangeRef::parse(address) } else { None }
+        });
+    }
+    for (si, sheet) in wb.sheets.iter_mut().enumerate() {
+        if sheet.preserved.as_deref().is_none_or(|p| p.query_tables.is_empty()) {
+            continue;
+        }
+        if let Some(kept) = Arc::make_mut(sheet).preserved.as_mut() {
+            for table in &mut Arc::make_mut(kept).query_tables {
+                if table.output_name.as_ref().is_some_and(|name| ranges.get(&(si, name.to_ascii_lowercase())) != Some(&Some(table.range))) {
+                    table.output_name = None;
+                }
+            }
+        }
+    }
 }
 
 /// Strips a sheet qualifier (`'My Sheet'!$A$1` → `$A$1`).

@@ -19,6 +19,7 @@ use gridcraft_model::{
 use crate::IoError;
 use crate::fmla::{from_file, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
+use crate::passthrough::KeptReader;
 use crate::read::Ctx;
 use crate::styles::read_color;
 use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
@@ -29,6 +30,7 @@ mod rules;
 
 pub use parts::read_autofilter;
 use parts::read_threaded;
+pub(crate) use parts::{query_table_name, read_query_table_attributes};
 use rules::{read_cf, read_validation, read_x14_cf};
 
 struct Shared {
@@ -222,7 +224,7 @@ fn map_craft_error(e: craft_xlsx::CellError) -> CellError {
 
 /// Reads the sheet part `part`, with the VML shape numbers of the form controls read into the
 /// model (pass-through keeps the other controls).
-pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, crate::controls::ReadControls), IoError> {
+pub fn read_sheet(cx: &mut Ctx<'_>, kept: &mut KeptReader, part: &str, name: &str) -> Result<(Sheet, crate::controls::ReadControls), IoError> {
     if !cx.pkg.has(part) {
         return Err(IoError::Format(format!("missing part {part}")));
     }
@@ -281,7 +283,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     apply_craft_sheet_part(cx, &sheet_part, &rels, name, too_many_merges, &mut sheet)?;
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
-    read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    read_sheet_notes_and_tables(cx, kept, &sheet_part, &rels, &mut sheet)?;
     Ok((sheet, read_controls))
 }
 
@@ -416,12 +418,14 @@ fn apply_craft_sheet_part(
     Ok(())
 }
 
-fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<(), IoError> {
+fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, kept: &mut KeptReader, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<(), IoError> {
     let tables = cx.pkg.craft_mut().tables(sp).map_err(craft_error)?;
     for (part, t) in tables {
         let mut model = parts::from_craft_table(cx, &t);
-        parts::read_query_table(cx, &part, &t, &mut model);
         model.id = cx.next_object_id();
+        if let Some(query) = kept.table_query(cx, &sheet.name, &part, &t, &mut model) {
+            Arc::make_mut(sheet.preserved.get_or_insert_with(Default::default)).query_tables.push(query);
+        }
         sheet.tables.push(model);
     }
     if let Some(comments) = cx.pkg.craft_mut().comments(sp).map_err(craft_error)? {
@@ -1300,9 +1304,10 @@ mod tests {
         let pkg = crate::package::Package::open(&bytes).unwrap();
         let mut cx = ctx(pkg);
         cx.cells = MAX_CELLS - 2;
-        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        let mut kept = KeptReader::new(&mut cx, "xl/workbook.xml");
+        let (sheet, _) = read_sheet(&mut cx, &mut kept, "xl/worksheets/sheet1.xml", "Data").unwrap();
         assert_eq!(sheet.cells.len(), 2);
-        assert!(matches!(read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
+        assert!(matches!(read_sheet(&mut cx, &mut kept, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
     }
 
     /// #2159: the cells of a row dropped for its row number still count against the cap, so a
@@ -1313,11 +1318,12 @@ mod tests {
         let bytes = crate::tests::minimal(rows, &[], "", "");
         let pkg = crate::package::Package::open(&bytes).unwrap();
         let mut cx = ctx(pkg);
-        let (sheet, _) = read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data").unwrap();
+        let mut kept = KeptReader::new(&mut cx, "xl/workbook.xml");
+        let (sheet, _) = read_sheet(&mut cx, &mut kept, "xl/worksheets/sheet1.xml", "Data").unwrap();
         assert!(sheet.cells.is_empty(), "both rows are dropped");
         assert_eq!(cx.cells, 3);
         cx.cells = MAX_CELLS - 2;
-        assert!(matches!(read_sheet(&mut cx, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
+        assert!(matches!(read_sheet(&mut cx, &mut kept, "xl/worksheets/sheet1.xml", "Data"), Err(IoError::TooLarge(_))));
     }
 
     #[test]

@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+use gridcraft_core::RangeRef;
+
 use crate::features::Chart;
 use crate::sheet::Visibility;
 use crate::style::Style;
@@ -85,6 +87,32 @@ pub struct PreservedChart {
     pub parts: Vec<PreservedPart>,
 }
 
+/// The file identity and qualified attributes of a query output column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreservedQueryColumn {
+    pub id: u32,
+    pub query_field_id: Option<u32>,
+    pub attrs: Vec<(String, String)>,
+}
+
+/// A query table's XLSX package graph and metadata for the table definition we rewrite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreservedQueryTable {
+    /// Shared with the owning table; object IDs can be reused after deletion.
+    pub xml: Arc<str>,
+    /// The original hidden, sheet-local defined name that points to this table's range.
+    pub output_name: Option<String>,
+    pub range: RangeRef,
+    pub attrs: Vec<(String, String)>,
+    pub filter_attrs: Vec<(String, String)>,
+    pub columns_attrs: Vec<(String, String)>,
+    pub columns: Vec<PreservedQueryColumn>,
+    /// Original target of the table's query relationship, among `parts`.
+    pub query_target: String,
+    pub rels: Vec<PreservedRel>,
+    pub parts: Vec<PreservedPart>,
+}
+
 /// Unmodelled content kept for one owner (the workbook, which also holds package-root content,
 /// or one sheet).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,6 +132,8 @@ pub struct Preserved {
     pub sheets: Vec<PreservedSheet>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
+    /// Query attachments of the original worksheet tables (sheet owner only).
+    pub query_tables: Vec<PreservedQueryTable>,
 }
 
 impl Preserved {
@@ -115,6 +145,7 @@ impl Preserved {
             && self.vml.is_none()
             && self.sheets.is_empty()
             && self.charts.is_empty()
+            && self.query_tables.is_empty()
     }
     /// Total bytes held.
     pub fn byte_len(&self) -> usize {
@@ -122,6 +153,7 @@ impl Preserved {
             .iter()
             .chain(self.vml.iter())
             .chain(self.charts.iter().flat_map(|c| c.parts.iter()))
+            .chain(self.query_tables.iter().flat_map(|q| q.parts.iter()))
             .fold(0usize, |n, p| n.saturating_add(p.data.len()))
     }
 }

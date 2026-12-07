@@ -1,6 +1,8 @@
 //! Sheet features beyond cells: tables, conditional formatting, data validation, comments,
 //! hyperlinks, charts, images, autofilter, print settings.
 
+use std::sync::Arc;
+
 use gridcraft_core::{CellRef, RangeRef};
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +66,10 @@ pub struct TableColumn {
     /// the column; inserted columns have none.
     #[serde(default)]
     pub query_field_id: Option<u32>,
+    /// The original XLSX column ID, scoped to the preserved query attachment. It follows the
+    /// original column even when it has no forward query field ID or its header changes.
+    #[serde(skip)]
+    pub query_source_id: Option<u32>,
     /// Binding to an element of an XML map. It moves with the column and goes when the column is
     /// deleted; inserted columns are unmapped.
     #[serde(default)]
@@ -100,16 +106,16 @@ pub struct Table {
     /// SUBTOTAL distinguishes.
     #[serde(default)]
     pub filter: Vec<(u32, FilterCriterion)>,
-    /// `tableType` when it isn't a plain worksheet table: `xml` for a table bound to an XML map.
+    /// `tableType` of an XML-mapped table or a table fed by a query.
     #[serde(default)]
     pub table_type: Option<String>,
-    /// The connection (`xl/connections.xml`) an XML table is bound through.
+    /// The table's optional `connectionId`; a query part also names its connection separately.
     #[serde(default)]
     pub connection_id: Option<u32>,
     /// The XML of the table's query table part (`xl/queryTables/…`), kept as read so the table
     /// stays attached to its data connection. Never refreshed.
     #[serde(default)]
-    pub query_table: Option<String>,
+    pub query_table: Option<Arc<str>>,
 }
 
 impl Table {

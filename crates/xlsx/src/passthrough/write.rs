@@ -18,6 +18,8 @@ pub struct KeptOut {
     /// The `cacheId`s of the workbook's kept pivot caches: a kept PivotTable that names its cache
     /// only by id is written only when its cache is among them.
     pub(super) cache_ids: HashSet<u32>,
+    /// Written query output ranges by (worksheet index, original query index on that sheet).
+    pub(crate) query_results: HashMap<(usize, usize), gridcraft_core::RangeRef>,
     patches: StylePatches,
     /// One point budget for rechecking kept PivotChart caches throughout this save.
     chart_cache_budget: Option<crate::chart::ChartReadBudget>,
@@ -168,11 +170,11 @@ pub(super) fn part_rels_xml(rels: &[PreservedRel], names: &NameMap) -> String {
 }
 
 pub(super) fn write_parts(out: &mut Out, parts: &[PreservedPart]) -> NameMap {
-    write_parts_named(out, parts, NameMap::new())
+    write_parts_named(out, parts, NameMap::new(), None)
 }
 
-/// [`write_parts`] with some parts' new names already chosen in `names`.
-fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap) -> NameMap {
+/// Writes kept parts with optional preassigned names and one rewritten XML payload.
+fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap, mut replacement: Option<(&str, Vec<u8>)>) -> NameMap {
     for p in parts {
         names.entry(normalize(&p.name)).or_insert_with(|| out.kept.claim(&p.name));
     }
@@ -186,7 +188,8 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         if !own.contains(&new) || !written.insert(new.clone()) {
             continue;
         }
-        out.part(&new, Some(&p.content_type), p.data.to_vec());
+        let data = if replacement.as_ref().is_some_and(|(name, _)| *name == p.name) { replacement.take().map(|(_, bytes)| bytes) } else { None };
+        out.part(&new, Some(&p.content_type), data.unwrap_or_else(|| p.data.to_vec()));
         if !p.dxfs.is_empty() || !p.num_fmts.is_empty() {
             let dxfs = p.dxfs.iter().map(|(old, s)| (*old, crate::styles::dxf_id(&mut out.dxfs, s))).collect();
             out.kept.patches.list.push((new.clone(), p.data.clone(), dxfs, p.num_fmts.clone()));
@@ -196,6 +199,12 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         }
     }
     names
+}
+
+/// Writes the surviving attachments to one table, keeping relationship IDs unchanged.
+pub(crate) fn write_query_attachment(out: &mut Out, owner: &str, query: &gridcraft_model::preserved::PreservedQueryTable, xml: Option<Vec<u8>>) {
+    let names = write_parts_named(out, &query.parts, NameMap::new(), xml.map(|data| (query.query_target.as_str(), data)));
+    out.part(&rels_part_name(owner), None, part_rels_xml(&query.rels, &names).into_bytes());
 }
 
 /// Adds the owner's relationships; returns old id → new id.
@@ -453,7 +462,7 @@ pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, ou
 /// gives that chart), the parts behind it under fresh names. Returns the id of the drawing's new
 /// relationship to it.
 pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels, out: &mut Out) -> String {
-    write_parts_named(out, &k.parts, NameMap::from([(normalize(&k.part), name.to_string())]));
+    write_parts_named(out, &k.parts, NameMap::from([(normalize(&k.part), name.to_string())]), None);
     drawing_rels.add("chart", &format!("/{name}"))
 }
 
