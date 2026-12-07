@@ -825,30 +825,81 @@ pub(super) fn worker_share(level: &[Key], exprs: &HashMap<Key, std::sync::Arc<Ex
     (!parallel.is_empty() && parallel.len() >= parallel_min).then_some(parallel)
 }
 
-pub(super) fn spills_as_before(sheet: &gridcraft_model::Sheet, anchor: CellRef, range: RangeRef, arr: &Array) -> bool {
+/// Whether `arr`, anchored at `anchor`, would spill exactly what the sheet already holds over
+/// `range`: the same area, nothing new in the way, and the same values.
+pub(crate) fn spills_as_before(sheet: &gridcraft_model::Sheet, anchor: CellRef, range: RangeRef, arr: &Array) -> bool {
     let end =
         CellRef::new(anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)), anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)));
     RangeRef::new(anchor, end) == range
         && !sheet.merges.iter().any(|m| m.intersects(&range))
         && (arr.data.len() <= 1 || !sheet.tables.iter().any(|t| t.range.contains(anchor)))
-        && range
-            .iter()
-            .enumerate()
-            .all(|(i, c)| c == anchor || (!sheet.cells.has(c) && sheet.spill.get(&c) == Some(arr.data.get(i).unwrap_or(&Value::Empty))))
+        && !sheet.cells.iter_range(range).any(|(c, cell)| c != anchor && cell.has_content())
+        && spilled_as(sheet, anchor, range, arr)
 }
 
-/// The spilled values `sheet` stores inside `range`, passed to `f` until it returns false. Values
-/// outside the range are not walked: with fewer rows in the range than spilled values, each row
-/// is looked up on its own; otherwise one ordered scan visits each spilled value at most once.
-/// Returns how many values were looked at.
-pub(super) fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &mut dyn FnMut(CellRef, &'s Value) -> bool) -> usize {
+/// Whether `sheet` stores every cell of `range` but `anchor` (its first) as a spilled value equal
+/// to `arr`'s there. The walk visits each stored cell of the range once, so they are all there
+/// when the ones visited all match and number the cells less the anchor.
+fn spilled_as(sheet: &gridcraft_model::Sheet, anchor: CellRef, range: RangeRef, arr: &Array) -> bool {
+    let width = range.width() as usize;
+    let mut matched = 0u64;
+    let mut same = true;
+    stored_spill_in(sheet, range, &mut |c, v| {
+        if c == anchor {
+            return true;
+        }
+        let i = (c.row - range.start.row) as usize * width + (c.col - range.start.col) as usize;
+        same = v == arr.data.get(i).unwrap_or(&Value::Empty);
+        matched += u64::from(same);
+        same
+    });
+    same && matched == range.count().saturating_sub(1)
+}
+
+/// The widest range [`stored_spill_in`] looks up cell by cell once it meets a value right of it.
+const LOOK_UP_WIDTH: u32 = 2;
+
+/// The spilled values `sheet` stores inside `range`, in row-major order, passed to `f` until it
+/// returns false. Values outside the range are not walked: with fewer rows in the range than
+/// spilled values, one walk seeks past each run of them, to the range's first column in the same
+/// row from left of the range, in the next row from right of it (one value outside looked at per
+/// seek, at most two a row); otherwise one ordered scan visits each spilled value at most once.
+/// A range at most [`LOOK_UP_WIDTH`] columns wide that meets a value right of it looks its
+/// remaining rows up cell by cell instead: its rows are most likely flanked too, and a look-up per
+/// cell costs less than a seek per row there.
+/// Returns how many values were looked at, not counting those the walk seeks past.
+pub(crate) fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &mut dyn FnMut(CellRef, &'s Value) -> bool) -> usize {
     let mut seen = 0usize;
     if sheet.spill.is_empty() {
         return 0;
     }
     if (range.height() as usize) < sheet.spill.len() {
-        for row in range.start.row..=range.end.row {
-            for (c, v) in sheet.spill.range(CellRef::new(row, range.start.col)..=CellRef::new(row, range.end.col)) {
+        let mut from = Some(range.start);
+        while let Some(at) = from.take() {
+            for (c, v) in sheet.spill.range(at..=range.end) {
+                if c.col < range.start.col {
+                    from = Some(CellRef::new(c.row, range.start.col));
+                    break;
+                }
+                if c.col > range.end.col {
+                    // Right of the range's columns, so above its last row: `c.row + 1` is in it.
+                    if range.width() <= LOOK_UP_WIDTH {
+                        for row in c.row + 1..=range.end.row {
+                            for col in range.start.col..=range.end.col {
+                                let at = CellRef::new(row, col);
+                                if let Some(v) = sheet.spill.get(&at) {
+                                    seen += 1;
+                                    if !f(at, v) {
+                                        return seen;
+                                    }
+                                }
+                            }
+                        }
+                        return seen;
+                    }
+                    from = Some(CellRef::new(c.row + 1, range.start.col));
+                    break;
+                }
                 seen += 1;
                 if !f(*c, v) {
                     return seen;

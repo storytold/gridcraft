@@ -73,9 +73,12 @@ use graph::{HashMap, HashSet, Node, Taken};
 #[cfg(test)]
 pub(crate) use graph::{PLAN_SPANS_PEAK, RANGE_LOOK_UP_WORK};
 pub(crate) use pass_host::name_lookups;
+pub(crate) use pass_host::spills_as_before;
+#[cfg(test)]
+pub(crate) use pass_host::stored_spill_in;
 #[cfg(test)]
 pub(crate) use pass_host::{ARRAYS_LAID_OVER, ARRAYS_OVER_LOOKUPS, COVER_CHECKS, MARKING_PROBES, NAME_LOOKUP_WALKS};
-use pass_host::{PassHost, Watch, array_as_stored, spills_as_before, worker_share};
+use pass_host::{PassHost, Watch, array_as_stored, worker_share};
 use threads::parallel_min;
 #[cfg(test)]
 pub(crate) use threads::processors_used;
