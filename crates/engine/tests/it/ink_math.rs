@@ -108,6 +108,21 @@ fn points_without_an_existing_stroke_insert_at_their_own_anchor() {
 }
 
 #[test]
+fn negative_points_anchor_at_the_sheet_origin_like_draw_stroke() {
+    let mut session = workbook();
+    install_fake(&mut session, "x = y");
+
+    let result = session.execute("draw.inkToMath", json!({"points": [[-10.0, 20.0], [30.0, 30.0]]})).unwrap();
+    assert_eq!(result["latex"], "x = y");
+    let equation = &shapes(&session)[0];
+    assert_eq!(equation.kind, ShapeKind::Equation);
+    assert!(equation.anchor.dx >= 0.0, "the anchor offset must not be negative");
+    assert!(equation.anchor.dy >= 0.0, "the anchor offset must not be negative");
+    let sheet = session.doc().unwrap().wb.active().unwrap();
+    assert_eq!(equation.anchor.cell, gridcraft_engine::core::CellRef::new(sheet.row_at(20.0), sheet.col_at(0.0)));
+}
+
+#[test]
 fn no_model_and_hostile_results_leave_the_workbook_unchanged() {
     // Without a recognizer at all, the command names the folder the build would use.
     let missing = std::env::temp_dir().join(format!("gridcraft-ink-math-missing-{}", std::process::id()));

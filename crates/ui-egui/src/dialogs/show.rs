@@ -263,22 +263,22 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "inkMathModel" => {
                     let folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
                     let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
-                    ui.label("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine.");
+                    ui.label(app.ui.language.tr("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine."));
                     ui.add_space(6.0);
                     if !reason.is_empty() {
                         ui.label(egui::RichText::new(reason).color(crate::theme::Tokens::get(ui.ctx()).text_dim));
                     }
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Model folder").strong());
+                    ui.label(egui::RichText::new(app.ui.language.tr("Model folder")).strong());
                     ui.add(egui::Label::new(egui::RichText::new(folder.as_str()).monospace()).wrap());
-                    if !folder.is_empty() && ui.button("Copy Folder Path").clicked() {
+                    if !folder.is_empty() && ui.button(app.ui.language.tr("Copy Folder Path")).clicked() {
                         ui.ctx().copy_text(folder.clone());
                     }
                     ui.add_space(6.0);
-                    ui.label("Put manifest.json there with the model's name and its weight files, then choose Ink to Math again. A manifest looks like {\"name\": \"Qwen2.5-VL\", \"files\": [\"weights.gguf\"]}.");
+                    ui.label(app.ui.language.tr("Install Qwen3VL-2B-Instruct-Q4_K_M.gguf and mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf in this folder, then start a compatible llama-server at the configured endpoint (GRIDCRAFT_VLM_ENDPOINT, default http://127.0.0.1:8080/v1). GridCraft does not start the server. Choose Ink to Math again."));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(app.ui.language.tr("Close")).clicked() {
                             open = false;
                         }
                     });

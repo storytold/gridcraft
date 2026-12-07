@@ -288,10 +288,13 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
     }
     if let Some(points) = points_param(p, cmd)? {
         let (min_x, min_y, max_x, max_y) = bounds(&points);
-        let cell = CellRef::new(sh.row_at(f64::from(min_y)), sh.col_at(f64::from(min_x)));
-        let dx = (f64::from(min_x) - sh.col_left(cell.col)) as f32;
-        let dy = (f64::from(min_y) - sh.row_top(cell.row)) as f32;
-        let local = points.iter().map(|q| [q[0] - min_x, q[1] - min_y]).collect();
+        // Match draw.stroke: the sheet anchor never starts before the sheet's origin. Keeping
+        // the offset non-negative also keeps XLSX placement in step when the file is reopened.
+        let (origin_x, origin_y) = (min_x.max(0.0), min_y.max(0.0));
+        let cell = CellRef::new(sh.row_at(f64::from(origin_y)), sh.col_at(f64::from(origin_x)));
+        let dx = (f64::from(origin_x) - sh.col_left(cell.col)) as f32;
+        let dy = (f64::from(origin_y) - sh.row_top(cell.row)) as f32;
+        let local = points.iter().map(|q| [q[0] - origin_x, q[1] - origin_y]).collect();
         let line = match str_param(p, "color") {
             Some("auto") => Color::Auto,
             Some(c) => Color::from_hex(c).ok_or_else(|| bad(cmd, "`color` must be a hex colour such as \"#1F4E79\", or \"auto\""))?,
@@ -300,7 +303,7 @@ fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
         return Ok(InkSource {
             id: None,
             points: local,
-            anchor: Anchor { cell, dx, dy, width: (max_x - min_x).max(1.0), height: (max_y - min_y).max(1.0), mode: AnchorMode::Absolute },
+            anchor: Anchor { cell, dx, dy, width: (max_x - origin_x).max(1.0), height: (max_y - origin_y).max(1.0), mode: AnchorMode::Absolute },
             line,
         });
     }

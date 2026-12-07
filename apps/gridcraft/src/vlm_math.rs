@@ -5,10 +5,13 @@
 //! check and the Qwen3-VL manifest come from `craft-ai-vlm` (craft-libs#6449). Weights are never
 //! shipped or downloaded at startup; the endpoint is loopback-only and constructed lazily.
 
-use std::path::PathBuf;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use craft_ai_vlm::{HttpClient, LocalVlm, MATH_PROMPT, ModelState, Recognizer, UreqClient, VisionRequest, VlmError};
+use craft_ai_vlm::{HttpClient, LocalVlm, MATH_PROMPT, ModelState, OpenAiVision, Recognizer, UreqClient, VisionRequest, VlmError};
 use gridcraft_engine::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
 
 /// The default llama.cpp OpenAI-compatible endpoint. It is loopback, and nothing connects to it
@@ -30,6 +33,35 @@ fn endpoint() -> String {
     std::env::var("GRIDCRAFT_VLM_ENDPOINT").ok().filter(|endpoint| !endpoint.trim().is_empty()).unwrap_or_else(|| DEFAULT_ENDPOINT.to_string())
 }
 
+/// An actionable reason for a stopped local runtime, named in the panel and the command error.
+fn server_problem(endpoint: &str, detail: Option<&str>) -> String {
+    let detail = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+    format!(
+        "the local math server at {endpoint} is not running{detail}; start a compatible llama-server with both model files at that endpoint, then try again (GridCraft does not start the server)"
+    )
+}
+
+/// A cheap reachability probe for the loopback endpoint. The engine has already checked the model
+/// files; this says whether the runtime the files need is listening.
+fn endpoint_reachable(endpoint: &str) -> bool {
+    let Some((scheme, rest)) = endpoint.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let (host, port) = if let Some(inner) = host_port.strip_prefix('[') {
+        let Some((host, tail)) = inner.split_once(']') else { return false };
+        let Some(port) = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()) else { return false };
+        (host, port)
+    } else if let Some((host, tail)) = host_port.rsplit_once(':') {
+        let Some(port) = tail.parse::<u16>().ok() else { return false };
+        (host, port)
+    } else {
+        let default = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+        (host_port, default)
+    };
+    let Ok(mut addrs) = (host, port).to_socket_addrs() else { return false };
+    addrs.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok())
+}
+
 /// Builds the recognizer when the local VLM adapter can point at a loopback endpoint.
 ///
 /// A non-loopback `GRIDCRAFT_VLM_ENDPOINT` is refused here; the command then reports that this
@@ -37,8 +69,14 @@ fn endpoint() -> String {
 pub fn recognizer() -> Option<Arc<dyn MathRecognizer>> {
     let root = model_root()?;
     let client: Arc<dyn HttpClient> = Arc::new(UreqClient);
-    match LocalVlm::qwen3_vl_2b(&root, endpoint(), client) {
-        Ok(local) => Some(Arc::new(VlmMath { local })),
+    match LocalVlm::qwen3_vl_2b(&root, endpoint(), client.clone()) {
+        Ok(local) => {
+            // The engine calls `status()` immediately before every recognition, so the request
+            // path uses the transport directly: `LocalVlm::recognize` would hash the same weights
+            // a second time. `verified` keeps a direct caller honest when it skips that check.
+            let vision = OpenAiVision::with_client(local.endpoint(), None, local.model(), client);
+            Some(Arc::new(VlmMath { local, vision, verified: AtomicBool::new(false) }))
+        }
         Err(error) => {
             log::warn!("Ink to Math disabled: {error}");
             None
@@ -48,6 +86,8 @@ pub fn recognizer() -> Option<Arc<dyn MathRecognizer>> {
 
 struct VlmMath {
     local: LocalVlm,
+    vision: OpenAiVision,
+    verified: AtomicBool,
 }
 
 impl MathRecognizer for VlmMath {
@@ -57,30 +97,74 @@ impl MathRecognizer for VlmMath {
 
     fn status(&self) -> MathModelStatus {
         let status = self.local.status();
-        let problem = status.problem.unwrap_or_else(|| match status.state {
+        let mut problem = status.problem.unwrap_or_else(|| match status.state {
             ModelState::Ready => String::new(),
             ModelState::Absent => "the model folder is empty".into(),
             ModelState::Incomplete => "one or more model files are missing".into(),
             ModelState::Corrupt => "a model file or its manifest is damaged".into(),
         });
+        let mut ready = status.state == ModelState::Ready;
+        if ready && !endpoint_reachable(self.local.endpoint()) {
+            problem = server_problem(self.local.endpoint(), None);
+            ready = false;
+        }
+        self.verified.store(ready, Ordering::SeqCst);
         MathModelStatus {
             name: self.local.manifest().name.clone(),
             folder: Some(self.local.dir().to_path_buf()),
-            ready: status.state == ModelState::Ready,
+            ready,
             problem: (!problem.is_empty()).then_some(problem),
         }
     }
 
     fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError> {
+        if !self.verified.swap(false, Ordering::SeqCst) {
+            // A caller that did not run the engine's status check still gets one full check here.
+            let status = self.status();
+            if !status.ready {
+                return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
+            }
+        }
         let png = ink.to_png().map_err(|error| MathRecognizeError::Refused(error.into()))?;
         let request = VisionRequest { image: &png, media_type: "image/png", prompt: MATH_PROMPT };
-        match self.local.recognize(&request) {
-            Ok(latex) => Ok(latex),
-            Err(VlmError::ModelMissing { dir }) => {
-                Err(MathRecognizeError::ModelNotReady { folder: dir, problem: "the model is not installed".into() })
-            }
-            Err(VlmError::ModelCorrupt { file, problem }) => Err(MathRecognizeError::ModelNotReady { folder: file, problem }),
-            Err(error) => Err(MathRecognizeError::Refused(error.to_string())),
+        map_vlm_error(self.local.endpoint(), self.local.dir(), self.vision.recognize(&request))
+    }
+}
+
+/// A stopped runtime is a setup problem, not a refusal: name the endpoint and the start step so
+/// the engine can open the model panel with an actionable reason.
+fn map_vlm_error(endpoint: &str, folder: &Path, result: Result<String, VlmError>) -> Result<String, MathRecognizeError> {
+    match result {
+        Ok(latex) => Ok(latex),
+        Err(VlmError::Http(message)) => {
+            Err(MathRecognizeError::ModelNotReady { folder: folder.display().to_string(), problem: server_problem(endpoint, Some(&message)) })
         }
+        Err(error) => Err(MathRecognizeError::Refused(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_probe_distinguishes_a_running_loopback_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let port = listener.local_addr().expect("address").port();
+        let endpoint = format!("http://127.0.0.1:{port}/v1");
+        assert!(endpoint_reachable(&endpoint), "a listening loopback server is reachable");
+        drop(listener);
+        assert!(!endpoint_reachable(&endpoint), "a stopped server is not ready");
+    }
+
+    #[test]
+    fn an_unreachable_endpoint_becomes_an_actionable_model_error() {
+        let error = map_vlm_error("http://127.0.0.1:8080/v1", Path::new("models"), Err(VlmError::Http("connection refused".into())))
+            .expect_err("a stopped server is refused");
+        let MathRecognizeError::ModelNotReady { folder, problem } = error else { panic!("{error:?}") };
+        assert_eq!(folder, "models");
+        assert!(problem.contains("http://127.0.0.1:8080/v1"), "{problem} names the endpoint");
+        assert!(problem.contains("llama-server"), "{problem} says how to start the runtime");
+        assert!(problem.contains("GridCraft does not start the server"), "{problem} sets expectations");
     }
 }

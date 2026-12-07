@@ -174,7 +174,7 @@ impl SheetApp {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             // Ink to Math opened the model panel, which already explains the same problem.
-            Err(_) if id == "draw.inkToMath" && self.dialog.as_ref().is_some_and(|d| d.name() == "inkMathModel") => {}
+            Err(e) if id == "draw.inkToMath" && ink_math_model_error(&e) && self.dialog.as_ref().is_some_and(|d| d.name() == "inkMathModel") => {}
             Err(e) => self.alert(e),
             Ok(_) => {}
         }
@@ -577,4 +577,10 @@ impl SheetApp {
             Ok(json!({"settings": agents.settings(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
         }
     }
+}
+
+/// The model panel already explains these two readiness errors. Other errors from the same
+/// command (a protected sheet, for example) must still reach the user.
+fn ink_math_model_error(error: &str) -> bool {
+    error.starts_with("the Ink to Math model is not ready in ") || error.contains("but this build has no local handwriting math recognizer")
 }

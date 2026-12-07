@@ -237,6 +237,27 @@ mod tests {
     }
 
     #[test]
+    fn ink_to_math_shows_other_errors_while_the_model_panel_is_open() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let missing = std::env::temp_dir().join(format!("gridcraft-ui-ink-math-protected-{}-{ink}", std::process::id()));
+        let services = crate::Services { math_model_dir: Some(missing), ..Default::default() };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+
+        assert!(app.run("draw.inkToMath", json!({"id": ink})).is_err());
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
+        assert!(app.message.is_none(), "the model panel explains the first error");
+
+        app.session.execute("review.protectSheet", json!({})).unwrap();
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        let message = app.message.as_ref().expect("the protected-sheet error is shown").1.clone();
+        assert!(message.contains("protected sheet"), "{message} explains the protection");
+    }
+
+    #[test]
     fn handles_sit_on_the_frame_and_corners_win() {
         let r = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 100.0));
         for h in Handle::ALL {
