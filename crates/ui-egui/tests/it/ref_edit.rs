@@ -1859,7 +1859,7 @@ fn while_picking_a_click_on_a_link_or_checkbox_picks_its_cell_only() {
 
 #[test]
 fn a_second_quick_click_on_a_cell_picks_it_instead_of_editing() {
-    let mut h = harness(workbook());
+    let mut h = crate::support::stepped_harness(workbook());
     open_goal_seek(&mut h);
     let boxes = dialog_boxes(&h);
     click_at(&mut h, boxes[2].center());

@@ -3,7 +3,7 @@
 //! Ctrl+Alt+Shift+P and the PY badge start no edit that would show the code, or
 //! that would write blank code over it.
 
-use egui::{Event, Key, Modifiers, vec2};
+use egui::{Event, Key, Modifiers};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
@@ -23,7 +23,7 @@ fn harness(hidden: bool, protected: bool) -> Harness {
         s.execute("review.protectSheet", json!({})).unwrap();
     }
     s.execute("selection.set", json!({"cell": "B2"})).unwrap();
-    crate::common::harness_with(crate::common::builder().with_size(vec2(1200.0, 800.0)), crate::common::app(s), 4)
+    crate::support::stepped_harness(s)
 }
 
 fn send(h: &mut Harness, events: impl IntoIterator<Item = Event>) {

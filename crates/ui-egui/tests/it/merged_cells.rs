@@ -14,15 +14,7 @@ fn harness(input: &str) -> Harness {
     session.new_workbook();
     session.execute("home.mergeCells", json!({"range": "A1:B2"})).unwrap();
     session.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
-    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
-        |ui, app: &mut SheetApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        crate::common::app(session),
-    );
-    h.run_steps(4);
-    h
+    crate::support::stepped_harness(session)
 }
 
 fn cell_center(h: &Harness, cell: &str) -> Pos2 {
@@ -89,6 +81,7 @@ fn f2_and_double_click_edit_the_existing_merged_content() {
 
     click_cell(&mut h, "D4");
     click_cell(&mut h, "B2");
+    assert!(h.state().editor.is_none(), "the first click only selects the merged cell");
     click_cell(&mut h, "B2");
     let editor = h.state().editor.as_ref().unwrap();
     assert_eq!(editor.cell.a1(), "A1");
