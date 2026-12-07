@@ -1,6 +1,6 @@
 //! Reading worksheet parts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_xlsx::{
@@ -51,7 +51,8 @@ struct LinkBudget {
 #[derive(Default)]
 struct RowState {
     shared: HashMap<u32, Shared>,
-    /// Dynamic-array spill ranges and legacy array ranges encountered while reading the sheet.
+    /// Dynamic-array spill ranges and legacy array ranges: cached values inside them (other than
+    /// the anchor) are not stored, so the formula can fill them again.
     dynamic: Vec<RangeRef>,
     /// Cells inside the ranges above, for a cap before a pathological sheet proves it itself.
     dynamic_cells: u64,
@@ -60,8 +61,6 @@ struct RowState {
     /// The cell being read lost its shared formula to a copy limit: its cached value is kept, even
     /// inside an array range (where a formula's cached values otherwise give way to the spill).
     shared_copy_refused: bool,
-    /// Cells whose cached values were retained because their shared formula exceeded the copy budget.
-    retained_shared: HashSet<CellRef>,
     /// Cells and row properties read again where one was already read (see `read_craft_row`).
     repeated: u64,
     /// Cells placed out of column order or in another row's element.
@@ -82,7 +81,8 @@ struct RowState {
 /// The known dynamic range `pos` lies in, when it isn't the range's anchor: the cell's cached
 /// value gives way to the formula that will fill it (or, for a Python cell, becomes its
 /// result). Charges every scanned range against one work budget, then gives up consulting the
-/// ranges at all; the final bounded range pass reconciles dynamic spill values read afterwards.
+/// ranges at all: the worst kind of file may then import a few cached spill values, but it
+/// never stalls the whole import.
 fn dynamic_range(st: &mut RowState, pos: CellRef) -> Option<RangeRef> {
     if st.dynamic_checks > MAX_DYNAMIC_CHECKS || st.dynamic.is_empty() {
         return None;
@@ -137,37 +137,6 @@ fn record_python_spill(st: &mut RowState, sheet: &mut Sheet, pos: CellRef) {
     }
 }
 
-fn reconcile_dynamic_spill_children(st: &RowState, sheet: &mut Sheet) {
-    for &range in &st.dynamic {
-        let anchor = range.start;
-        if sheet.spill_ranges.get(&anchor) != Some(&range)
-            || !sheet.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).is_some_and(|formula| formula.dynamic && formula.array.is_none())
-        {
-            continue;
-        }
-        let children: Vec<CellRef> = sheet
-            .cells
-            .iter_range(range)
-            .filter(|(pos, cell)| {
-                *pos != anchor
-                    && !st.retained_shared.contains(pos)
-                    && !sheet.cell_pictures.contains_key(pos)
-                    && cell.formula.is_none()
-                    && cell.py.is_none()
-                    && !cell.value.is_empty()
-            })
-            .map(|(pos, _)| pos)
-            .collect();
-        for pos in children {
-            if let Some(mut cell) = sheet.cells.remove(pos) {
-                let value = std::mem::replace(&mut cell.value, Value::Empty);
-                sheet.cells.set(pos, cell);
-                sheet.spill.insert(pos, value);
-            }
-        }
-    }
-}
-
 /// Past the scan budget, the cells of a Python spill read afterwards were kept as plain cells, not
 /// as its spilled values, and a result rebuilt over them would block itself. Every Python spill of
 /// such a sheet keeps its values as plain values instead, with no live spill.
@@ -208,8 +177,9 @@ const MAX_DYNAMIC_RANGES: usize = 65_536;
 /// dropped: they would cost their storage in every membership lookup that follows.
 const MAX_DYNAMIC_CELLS: u64 = 16_000_000;
 /// Most row-membership checks the sheet's ranges may serve. Beyond it the remaining cells are
-/// initially imported with their cached values, so adversarial range counts can't make each cell
-/// scan a long list (a real workbook has a handful of ranges).
+/// imported with their cached values instead of being blanked for a spill that may still come,
+/// so adversarial range counts can't make each cell scan a long list (a real workbook has a
+/// handful of ranges).
 const MAX_DYNAMIC_CHECKS: u64 = 16_000_000;
 /// Most conditional-format range cells one sheet keeps, over all rules of an element: every
 /// rule copies its element's whole range list, so rules × ranges must stay bounded.
@@ -305,7 +275,6 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     for w in new_warnings {
         cx.warn(w);
     }
-    reconcile_dynamic_spill_children(&st, &mut sheet);
     settle_python_spills_past_budget(&st, &mut sheet);
     warn_row_state(cx, name, &st);
 
@@ -785,8 +754,8 @@ fn warn_row_state(cx: &mut Ctx<'_>, name: &str, st: &RowState) {
     if st.repeated > 0 {
         // A later cell or row is read again where the earlier one was, as on main, which mostly
         // leaves the last one read; not always: a cell repeating a picture cell's address replaces
-        // the cell's value, but the picture stays and is what is saved, and before the membership
-        // budget is exhausted an empty cell repeating a Python spill value leaves that value.
+        // the cell's value, but the picture stays and is what is saved, and an empty cell repeating
+        // a value in a Python cell's spill leaves that value.
         cx.warn(format!(
             "sheet \"{name}\": {} cell(s), or a row's properties, repeated an address or row already read; the later ones were read again",
             st.repeated
@@ -880,9 +849,6 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
                     || sheet.spill.contains_key(&pos));
         if repeat {
             st.repeated = st.repeated.saturating_add(1);
-            if st.dynamic_checks > MAX_DYNAMIC_CHECKS {
-                sheet.spill.remove(&pos);
-            }
         } else if pos.row != r || rightmost.is_some_and(|m| pos.col <= m) {
             // Out of column order, or naming another row than the one it sits in: placed where
             // its address says, as it always has been, and said.
@@ -954,7 +920,6 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
         picture
     });
     if let Some(picture) = picture {
-        st.retained_shared.remove(&pos);
         if c.formula.is_some() {
             cx.warn("formula-generated cell pictures were imported as static pictures; their formulas were not retained");
         }
@@ -965,11 +930,6 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     let dynamic = c.cell_metadata.is_some();
     st.shared_copy_refused = false;
     let formula = c.formula.as_ref().and_then(|f| read_craft_formula(cx, st, f, pos, dynamic));
-    if st.shared_copy_refused {
-        st.retained_shared.insert(pos);
-    } else {
-        st.retained_shared.remove(&pos);
-    }
     let py = match (&formula, &c.formula) {
         (Some(fm), Some(f)) => crate::python_part::cell_code(&mut cx.python, fm, &f.text),
         _ => crate::python_part::PyFormula::Not,
@@ -1003,18 +963,6 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             Value::Empty
         }
         Some(_) if python_anchor => value,
-        Some(r) if sheet.cells.get(r.start).and_then(|a| a.formula.as_ref()).is_some_and(|f| f.dynamic && f.array.is_none()) => {
-            if long && matches!(value, Value::Text(_)) {
-                st.long = st.long.saturating_add(1);
-            }
-            if !value.is_empty() {
-                sheet.spill.insert(pos, value);
-            } else {
-                sheet.spill.remove(&pos);
-            }
-            sheet.spill_ranges.insert(r.start, r);
-            Value::Empty
-        }
         Some(_) => Value::Empty,
         None => value,
     };

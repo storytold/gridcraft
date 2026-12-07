@@ -16,13 +16,11 @@ use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Workbook};
 
-use crate::eval::{Evaluator, Host, is_known_function, precedents, stack_position};
+use crate::eval::{Evaluator, Host, precedents, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
 
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
 const INDEX_SPILLS_FROM: usize = 16;
-// Captured binding contexts can multiply exponentially across named lambdas.
-const EXTERNAL_NAME_WORK: usize = 250_000;
 
 /// Whether a sheet's spill areas are indexed for a batch of `batch` changed cells of which
 /// `on_sheet` are on that sheet: the batch must be a paste, and registering the areas must cost
@@ -31,245 +29,30 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
     batch > INDEX_SPILLS_FROM && areas.len() > 0 && indexing_pays(areas, on_sheet)
 }
 
-fn has_external_reference(wb: &Workbook, sheet: usize, expr: &Expr) -> Result<bool, ExternalTraversalLimit> {
-    let mut state = ExternalReferenceTraversal::new(wb);
-    state.inspect_expr(sheet, expr)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ExternalSpillIdentity {
-    formula: String,
-    name_signature: Vec<(Option<usize>, usize, String, Option<String>)>,
-}
-
-type ExternalNameKey = (Option<usize>, usize, String, Vec<String>, bool);
-
-struct ExternalReferenceTraversal<'a> {
-    wb: &'a Workbook,
-    seen: HashSet<ExternalNameKey>,
-    pending: Vec<(usize, String, Vec<String>, bool)>,
-    name_signature: Vec<(Option<usize>, usize, String, Option<String>)>,
-    remaining: usize,
-    exhausted: bool,
-}
-
-#[derive(Debug)]
-struct ExternalTraversalLimit;
-
-impl ExternalReferenceTraversal<'_> {
-    fn new(wb: &Workbook) -> ExternalReferenceTraversal<'_> {
-        ExternalReferenceTraversal {
-            wb,
-            seen: HashSet::default(),
-            pending: Vec::new(),
-            name_signature: Vec::new(),
-            remaining: EXTERNAL_NAME_WORK,
-            exhausted: false,
-        }
-    }
-
-    fn inspect_expr(&mut self, sheet: usize, expr: &Expr) -> Result<bool, ExternalTraversalLimit> {
-        let mut external = self.inspect_body(sheet, expr, &[], false);
-        while let Some((sheet, formula, bindings, capture)) = self.pending.pop() {
-            if self.exhausted {
-                return Err(ExternalTraversalLimit);
-            }
-            if let Ok(body) = gridcraft_formula::parse_name(formula.trim_start_matches('=')) {
-                external |= self.inspect_body(sheet, &body, &bindings, capture);
-            }
-        }
-        if self.exhausted { Err(ExternalTraversalLimit) } else { Ok(external) }
-    }
-
-    fn inspect_body<'a>(&mut self, sheet: usize, expr: &'a Expr, bindings: &'a [String], capture: bool) -> bool {
-        enum Step<'a> {
-            Expr(&'a Expr),
-            Bind(&'a str),
-            Unbind(usize),
-        }
-        let mut steps = vec![Step::Expr(expr)];
-        let mut local_names: Vec<&str> = bindings.iter().map(String::as_str).collect();
-        let mut external = false;
-        while let Some(step) = steps.pop() {
-            let expr = match step {
-                Step::Expr(expr) => expr,
-                Step::Bind(name) => {
-                    local_names.push(name);
-                    continue;
-                }
-                Step::Unbind(len) => {
-                    local_names.truncate(len);
-                    continue;
-                }
-            };
-            match expr {
-                Expr::Ref(r) => {
-                    external |= match &r.sheet {
-                        gridcraft_formula::SheetSel::Named(name) => name.contains('[') && name.contains(']'),
-                        gridcraft_formula::SheetSel::Span(first, last) => {
-                            (first.contains('[') && first.contains(']')) || (last.contains('[') && last.contains(']'))
-                        }
-                        gridcraft_formula::SheetSel::Current => false,
-                    };
-                }
-                Expr::Name(name) => external |= self.inspect_name(sheet, name, &local_names, capture),
-                Expr::Array(rows) => steps.extend(rows.iter().rev().flat_map(|row| row.iter().rev()).map(Step::Expr)),
-                Expr::Unary(_, item) | Expr::Paren(item) => steps.push(Step::Expr(item)),
-                Expr::Binary(_, left, right) => {
-                    steps.push(Step::Expr(right));
-                    steps.push(Step::Expr(left));
-                }
-                Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
-                    let body = args.len() - 1;
-                    steps.push(Step::Unbind(local_names.len()));
-                    steps.push(Step::Expr(&args[body]));
-                    for index in (0..body).step_by(2).rev() {
-                        if let Expr::Name(binding) = &args[index] {
-                            steps.push(Step::Bind(binding));
-                        }
-                        steps.push(Step::Expr(&args[index + 1]));
-                    }
-                }
-                Expr::Call(name, args) if name == "LAMBDA" && !args.is_empty() => {
-                    let body = args.len() - 1;
-                    steps.push(Step::Unbind(local_names.len()));
-                    steps.push(Step::Expr(&args[body]));
-                    for parameter in args[..body].iter().rev() {
-                        if let Expr::Name(binding) = parameter {
-                            steps.push(Step::Bind(binding));
-                        }
-                    }
-                }
-                Expr::Call(name, args) => {
-                    if !is_known_function(name) {
-                        external |= self.inspect_name(sheet, name, &local_names, true);
-                    }
-                    steps.extend(args.iter().rev().map(Step::Expr));
-                }
-                Expr::Invoke(callee, args) => {
-                    steps.extend(args.iter().rev().map(Step::Expr));
-                    steps.push(Step::Expr(callee));
-                }
-                Expr::Struct(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
-            }
-        }
-        external
-    }
-
-    fn inspect_name(&mut self, sheet: usize, name: &str, local_names: &[&str], capture: bool) -> bool {
-        if name.contains('[') && name.contains(']') && name.contains('!') {
-            return true;
-        }
-        let (scope_sheet, bare) = match name.rsplit_once('!') {
-            Some((qualifier, bare)) => match self.wb.sheet_index(qualifier) {
-                Some(scope_sheet) => (scope_sheet, bare),
-                None => return false,
-            },
-            None => (sheet, name),
-        };
-        if !name.contains('!') && local_names.iter().any(|binding| gridcraft_formula::same_name(binding, bare)) {
-            return false;
-        }
-        let Some(definition) = self.wb.name(bare, scope_sheet) else {
-            self.name_signature.push((None, scope_sheet, bare.to_ascii_lowercase(), None));
-            return false;
-        };
-        let scope = definition.scope;
-        let resolution_sheet = scope.unwrap_or(sheet);
-        let binding_work = if capture { local_names.iter().fold(0usize, |work, name| work.saturating_add(name.len().saturating_mul(4))) } else { 0 };
-        let work = definition.formula.len().saturating_add(definition.name.len()).saturating_add(binding_work).saturating_add(32);
-        let Some(remaining) = self.remaining.checked_sub(work) else {
-            self.exhausted = true;
-            return false;
-        };
-        self.remaining = remaining;
-        let mut bindings: Vec<String> =
-            if capture { local_names.iter().map(|name| gridcraft_formula::fold_name(name)).collect() } else { Vec::new() };
-        bindings.sort();
-        bindings.dedup();
-        let key = (scope, resolution_sheet, definition.name.to_ascii_lowercase(), bindings.clone(), capture);
-        if self.seen.insert(key) {
-            self.name_signature.push((scope, resolution_sheet, definition.name.to_ascii_lowercase(), Some(definition.formula.clone())));
-            self.pending.push((resolution_sheet, definition.formula.clone(), bindings, capture));
-        }
-        false
-    }
-}
-
-fn formula_precedents(
-    wb: &Workbook,
-    sheet: usize,
-    formula: &gridcraft_model::Formula,
-) -> Result<Option<(Vec<crate::eval::Area>, bool)>, ExternalTraversalLimit> {
-    formula
-        .with_expr(|expr| has_external_reference(wb, sheet, expr).map(|external| (!external).then(|| precedents(wb, sheet, expr))))
-        .unwrap_or(Ok(None))
-}
-
-fn formula_has_external_reference(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> bool {
-    matches!(formula.with_expr(|expr| has_external_reference(wb, sheet, expr)), Some(Ok(true)) | Some(Err(_)))
-}
-
-fn external_spill_identity(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> Option<ExternalSpillIdentity> {
-    let mut state = ExternalReferenceTraversal::new(wb);
-    formula.with_expr(|expr| {
-        if state.inspect_expr(sheet, expr).ok()? {
-            state.name_signature.sort();
-            state.name_signature.dedup();
-            Some(ExternalSpillIdentity { formula: formula.text.clone(), name_signature: state.name_signature })
-        } else {
-            None
-        }
-    })?
-}
-
-fn static_spill_expr(expr: &Expr) -> bool {
-    let mut safe = true;
+fn has_external_reference(expr: &Expr) -> bool {
+    let mut found = false;
     expr.walk(&mut |node| {
-        if matches!(node, Expr::Call(_, _) | Expr::Invoke(_, _) | Expr::Struct(_)) {
-            safe = false;
-        }
+        found |= match node {
+            Expr::Ref(r) => match &r.sheet {
+                gridcraft_formula::SheetSel::Named(name) => name.contains('[') && name.contains(']'),
+                gridcraft_formula::SheetSel::Span(first, last) => {
+                    (first.contains('[') && first.contains(']')) || (last.contains('[') && last.contains(']'))
+                }
+                gridcraft_formula::SheetSel::Current => false,
+            },
+            Expr::Name(name) => name.contains('[') && name.contains(']') && name.contains('!'),
+            _ => false,
+        };
     });
-    safe
+    found
 }
 
-fn adjust_spill_expr(expr: &Expr, host: &str, edits: &[(String, gridcraft_formula::adjust::Edit)]) -> Option<Expr> {
-    use gridcraft_formula::{BinOp, RefKind, SheetSel, UnOp, adjust};
+fn formula_precedents(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> Option<(Vec<crate::eval::Area>, bool)> {
+    formula.with_expr(|expr| (formula.dynamic || formula.array.is_some() || !has_external_reference(expr)).then(|| precedents(wb, sheet, expr)))?
+}
 
-    let mut current = expr.clone();
-    for (target, edit) in edits {
-        let mut safe = true;
-        current.walk(&mut |node| match node {
-            Expr::Call(_, _) | Expr::Invoke(_, _) | Expr::Struct(_) => safe = false,
-            Expr::Unary(UnOp::At | UnOp::Spill | UnOp::Trim(_), _) => safe = false,
-            Expr::Binary(BinOp::Range | BinOp::Union | BinOp::Intersect, _, _) => safe = false,
-            Expr::Ref(reference) => {
-                if matches!(reference.sheet, SheetSel::Span(..)) || matches!(reference.kind, RefKind::Rows(..) | RefKind::Cols(..)) {
-                    safe = false;
-                }
-                if matches!(edit, adjust::Edit::Move { .. })
-                    && match &reference.sheet {
-                        SheetSel::Current => host.eq_ignore_ascii_case(target),
-                        SheetSel::Named(name) => name.eq_ignore_ascii_case(target),
-                        SheetSel::Span(..) => true,
-                    }
-                {
-                    safe = false;
-                }
-                let old = reference.range();
-                match adjust::adjust(Expr::Ref(reference.clone()), host, target, edit) {
-                    Expr::Ref(updated) if updated.range().width() == old.width() && updated.range().height() == old.height() => {}
-                    _ => safe = false,
-                }
-            }
-            _ => {}
-        });
-        if !safe {
-            return None;
-        }
-        current = adjust::adjust(current, host, target, edit);
-    }
-    Some(current)
+fn formula_has_external_reference(formula: &gridcraft_model::Formula) -> bool {
+    formula.with_expr(has_external_reference).unwrap_or(false)
 }
 
 mod graph;
@@ -298,12 +81,6 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
-    /// Formula text for external-reference spill anchors observed at the last graph rebuild.
-    external_spills: HashMap<Key, ExternalSpillIdentity>,
-    invalid_external_spills: HashSet<Key>,
-    local_spills: HashSet<Key>,
-    complex_formulas: HashSet<Key>,
-    complex_pending: bool,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -412,11 +189,6 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
-            external_spills: HashMap::default(),
-            invalid_external_spills: HashSet::default(),
-            local_spills: HashSet::default(),
-            complex_formulas: HashSet::default(),
-            complex_pending: false,
         }
     }
 }
@@ -500,285 +272,29 @@ impl Calc {
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
         self.graph = Graph::default();
-        let old_external_spills = std::mem::take(&mut self.external_spills);
-        self.invalid_external_spills.retain(|(si, c)| wb.sheet(*si).is_some_and(|sheet| sheet.spill_ranges.contains_key(c)));
         let mut circ = Vec::new();
         self.spill_errors.clear();
-        self.complex_formulas.clear();
-        self.complex_pending = true;
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
                 if cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
-                if let Some(formula) = cell.formula.as_ref()
-                    && sheet.spill_ranges.contains_key(&c)
+                if let Some(f) = &cell.formula
+                    && let Some((areas, dynamic)) = formula_precedents(wb, si, f)
                 {
-                    if let Some(identity) = external_spill_identity(wb, si, formula) {
-                        if let Some(old) = old_external_spills.get(&(si, c)) {
-                            if old == &identity {
-                                self.external_spills.insert((si, c), identity);
-                            } else {
-                                self.invalid_external_spills.insert((si, c));
-                            }
-                        } else if self.local_spills.contains(&(si, c)) {
-                            self.invalid_external_spills.insert((si, c));
-                        } else if !self.invalid_external_spills.contains(&(si, c)) {
-                            self.external_spills.insert((si, c), identity);
-                        }
-                    } else if old_external_spills.contains_key(&(si, c)) {
-                        self.invalid_external_spills.insert((si, c));
+                    self.graph.insert((si, c), Node { areas, dynamic });
+                    if cell.value == Value::Error(CellError::Circ) {
+                        circ.push((si, c));
                     }
-                }
-                match cell.formula.as_ref().map(|f| formula_precedents(wb, si, f)).unwrap_or(Ok(None)) {
-                    Ok(Some((areas, dynamic))) => {
-                        self.graph.insert((si, c), Node { areas, dynamic });
-                        if cell.value == Value::Error(CellError::Circ) {
-                            circ.push((si, c));
-                        }
-                    }
-                    Err(_) => {
-                        self.complex_formulas.insert((si, c));
-                        if sheet.spill_ranges.contains_key(&c) {
-                            self.invalid_external_spills.insert((si, c));
-                        }
-                    }
-                    Ok(None) if cell.py.is_some() => {
-                        // A Python cell lays out its kept result, so it is calculated like a formula
-                        // that reads nothing: its spill is blocked and unblocked like a formula's.
-                        self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
-                    }
-                    Ok(None) => {}
+                } else if cell.py.is_some() {
+                    // A Python cell lays out its kept result, so it is calculated like a formula
+                    // that reads nothing: its spill is blocked and unblocked like a formula's.
+                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
                 }
             }
         }
         self.graph.settle();
         self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
-    }
-
-    /// Rebuilds after restoring a complete workbook snapshot, whose spill values are authoritative.
-    pub fn rebuild_from_snapshot(&mut self, wb: &Workbook) {
-        self.external_spills.clear();
-        self.invalid_external_spills.clear();
-        self.local_spills.clear();
-        self.rebuild(wb);
-        self.remember_local_spills(wb);
-    }
-
-    /// Moves spill tracking with anchors during a structural edit.
-    pub fn remap_spill_anchors(&mut self, map: impl Fn(Key) -> Option<Key>) {
-        self.external_spills =
-            std::mem::take(&mut self.external_spills).into_iter().filter_map(|(key, identity)| map(key).map(|key| (key, identity))).collect();
-        self.invalid_external_spills = std::mem::take(&mut self.invalid_external_spills).into_iter().filter_map(&map).collect();
-        self.local_spills = std::mem::take(&mut self.local_spills).into_iter().filter_map(&map).collect();
-    }
-
-    /// Moves spill tracking and name-resolution contexts when worksheet indices change.
-    pub fn remap_spill_sheets(&mut self, sheets: &[Option<usize>]) {
-        let map_sheet = |sheet: usize| sheets.get(sheet).copied().flatten();
-        self.remap_spill_anchors(|(sheet, cell)| map_sheet(sheet).map(|sheet| (sheet, cell)));
-        let old = std::mem::take(&mut self.external_spills);
-        for (key, mut identity) in old {
-            let mut valid = true;
-            for (scope, sheet, _, _) in &mut identity.name_signature {
-                if let Some(new_sheet) = map_sheet(*sheet) {
-                    *sheet = new_sheet;
-                } else {
-                    valid = false;
-                }
-                if let Some(old_scope) = *scope {
-                    if let Some(new_scope) = map_sheet(old_scope) {
-                        *scope = Some(new_scope);
-                    } else {
-                        valid = false;
-                    }
-                }
-            }
-            if valid {
-                identity.name_signature.sort();
-                self.external_spills.insert(key, identity);
-            } else {
-                self.invalid_external_spills.insert(key);
-            }
-        }
-    }
-
-    /// Preserves identities only when a sheet rename changes no other dependency.
-    pub fn rename_spill_sheet(&mut self, before: &Workbook, after: &Workbook, old: &str, new: &str) {
-        for (&(sheet, anchor), identity) in &mut self.external_spills {
-            let key = (sheet, anchor);
-            if self.invalid_external_spills.contains(&key) {
-                continue;
-            }
-            let old_formula = before.sheet(sheet).and_then(|sh| sh.cell(anchor)).and_then(|cell| cell.formula.as_ref());
-            let new_formula = after.sheet(sheet).and_then(|sh| sh.cell(anchor)).and_then(|cell| cell.formula.as_ref());
-            let valid = old_formula.zip(new_formula).and_then(|(old_formula, new_formula)| {
-                if external_spill_identity(before, sheet, old_formula).as_ref() != Some(identity) {
-                    return None;
-                }
-                let old_expr = old_formula.with_expr(Clone::clone)?;
-                let new_expr = new_formula.with_expr(Clone::clone)?;
-                if !static_spill_expr(&old_expr) || gridcraft_formula::adjust::rename_sheet(old_expr, old, new) != new_expr {
-                    return None;
-                }
-                let mut expected = identity.name_signature.clone();
-                for (_, _, _, body) in &mut expected {
-                    let text = body.as_mut()?;
-                    let expr = gridcraft_formula::parse_name(text.trim_start_matches('=')).ok()?;
-                    if !static_spill_expr(&expr) {
-                        return None;
-                    }
-                    let rewritten = gridcraft_formula::adjust::rename_sheet(expr.clone(), old, new);
-                    if rewritten != expr {
-                        let printed = gridcraft_formula::print(&rewritten);
-                        *text = if text.starts_with('=') { format!("={printed}") } else { printed };
-                    }
-                }
-                expected.sort();
-                expected.dedup();
-                let new_identity = external_spill_identity(after, sheet, new_formula)?;
-                (expected == new_identity.name_signature).then_some(new_identity)
-            });
-            if let Some(new_identity) = valid {
-                *identity = new_identity;
-            } else {
-                self.invalid_external_spills.insert(key);
-            }
-        }
-    }
-
-    /// Invalidates spills whose dynamic dependencies may change when workbook names change.
-    pub fn invalidate_dynamic_spill_names(&mut self, wb: &Workbook) {
-        for (&(sheet, anchor), identity) in &self.external_spills {
-            let formula_safe = wb
-                .sheet(sheet)
-                .and_then(|sheet| sheet.cell(anchor))
-                .and_then(|cell| cell.formula.as_ref())
-                .and_then(|formula| formula.with_expr(static_spill_expr))
-                == Some(true);
-            let names_safe = identity.name_signature.iter().all(|(_, _, _, body)| {
-                body.as_ref()
-                    .and_then(|text| gridcraft_formula::parse_name(text.trim_start_matches('=')).ok())
-                    .is_some_and(|expr| static_spill_expr(&expr))
-            });
-            if !formula_safe || !names_safe {
-                self.invalid_external_spills.insert((sheet, anchor));
-            }
-        }
-    }
-
-    /// Preserves identities for structural edits only when their references still name the same cells.
-    pub fn adjust_spill_lines(
-        &mut self,
-        before: &Workbook,
-        after: &Workbook,
-        edits: &[(String, gridcraft_formula::adjust::Edit)],
-        map: impl Fn(Key) -> Option<Key>,
-    ) {
-        for (&(sheet, anchor), identity) in &mut self.external_spills {
-            let key = (sheet, anchor);
-            if self.invalid_external_spills.contains(&key) {
-                continue;
-            }
-            let Some((new_sheet, new_anchor)) = map(key) else { continue };
-            let valid = (|| {
-                let old_sheet = before.sheet(sheet)?;
-                let next_sheet = after.sheet(new_sheet)?;
-                let old_range = old_sheet.spill_ranges.get(&anchor)?;
-                let new_range = next_sheet.spill_ranges.get(&new_anchor)?;
-                if old_range.width() != new_range.width() || old_range.height() != new_range.height() {
-                    return None;
-                }
-                let old_formula = old_sheet.cell(anchor)?.formula.as_ref()?;
-                let new_formula = next_sheet.cell(new_anchor)?.formula.as_ref()?;
-                if external_spill_identity(before, sheet, old_formula).as_ref() != Some(identity) {
-                    return None;
-                }
-                let expr = old_formula.with_expr(Clone::clone)?;
-                let adjusted = adjust_spill_expr(&expr, &old_sheet.name, edits)?;
-                if new_formula.with_expr(|actual| *actual == adjusted) != Some(true) {
-                    return None;
-                }
-                let mut expected = identity.name_signature.clone();
-                for (scope, resolution, _, body) in &mut expected {
-                    let text = body.as_mut()?;
-                    let expr = gridcraft_formula::parse_name(text.trim_start_matches('=')).ok()?;
-                    if gridcraft_formula::adjust::has_relative_refs(&expr) {
-                        return None;
-                    }
-                    let host = scope.and_then(|scope| before.sheet(scope)).map_or(gridcraft_model::workbook::NAME_HOST, |sheet| &sheet.name);
-                    let adjusted = adjust_spill_expr(&expr, host, edits)?;
-                    if scope.is_none() {
-                        let resolution_host = &before.sheet(*resolution)?.name;
-                        if adjust_spill_expr(&expr, resolution_host, edits)? != adjusted {
-                            return None;
-                        }
-                    }
-                    if adjusted != expr {
-                        let printed = gridcraft_formula::print(&adjusted);
-                        *text = if text.starts_with('=') { format!("={printed}") } else { printed };
-                    }
-                }
-                expected.sort();
-                expected.dedup();
-                let current = external_spill_identity(after, new_sheet, new_formula)?;
-                (expected == current.name_signature).then_some(current)
-            })();
-            if let Some(current) = valid {
-                *identity = current;
-            } else {
-                self.invalid_external_spills.insert(key);
-            }
-        }
-    }
-
-    /// Updates saved identities after an unchanged defined name is renamed.
-    pub fn rename_spill_name(&mut self, before: &Workbook, after: &Workbook, old: &str, scope: Option<usize>, new: &str) {
-        let old_folded = old.to_ascii_lowercase();
-        let new_folded = new.to_ascii_lowercase();
-        let Some(definition) = before.names.iter().find(|name| name.scope == scope && name.name.eq_ignore_ascii_case(old)) else { return };
-        if !after.names.iter().any(|name| name.scope == scope && name.name.eq_ignore_ascii_case(new) && name.formula == definition.formula) {
-            return;
-        }
-        for (&(sheet, anchor), identity) in &mut self.external_spills {
-            if self.invalid_external_spills.contains(&(sheet, anchor))
-                || !identity.name_signature.iter().any(|(s, _, name, _)| *s == scope && name == &old_folded)
-                || identity.name_signature.iter().any(|(_, _, name, _)| name == &new_folded)
-            {
-                continue;
-            }
-            let mut traversal = ExternalReferenceTraversal::new(before);
-            let Ok(body) = gridcraft_formula::parse_name(definition.formula.trim_start_matches('=')) else { continue };
-            if traversal.inspect_expr(scope.unwrap_or(sheet), &body).is_err() {
-                continue;
-            }
-            if traversal.name_signature.iter().any(|(s, _, name, _)| *s == scope && name == &old_folded) {
-                continue;
-            }
-            let old_formula = before.sheet(sheet).and_then(|sh| sh.cell(anchor)).and_then(|cell| cell.formula.as_ref());
-            if old_formula.and_then(|formula| external_spill_identity(before, sheet, formula)).as_ref() != Some(identity) {
-                continue;
-            }
-            if let Some(new_identity) = after
-                .sheet(sheet)
-                .filter(|sh| sh.spill_ranges.contains_key(&anchor))
-                .and_then(|sh| sh.cell(anchor))
-                .and_then(|cell| cell.formula.as_ref())
-                .and_then(|formula| external_spill_identity(after, sheet, formula))
-            {
-                let mut expected = identity.name_signature.clone();
-                for (entry_scope, _, name, body) in &mut expected {
-                    if *entry_scope == scope && *name == old_folded && body.is_some() {
-                        *name = new_folded.clone();
-                    }
-                }
-                expected.sort();
-                expected.dedup();
-                if expected == new_identity.name_signature {
-                    *identity = new_identity;
-                }
-            }
-        }
     }
 
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
@@ -857,171 +373,61 @@ impl Calc {
         // Spills are laid out again from the formulas where they are now (a structural edit moves
         // or deletes the formulas, not the values they spilled).
         for i in 0..wb.sheets.len() {
-            let invalid_external_anchors: HashSet<CellRef> = wb
-                .sheet(i)
-                .into_iter()
-                .flat_map(|sheet| sheet.spill_ranges.keys().copied())
-                .filter(|anchor| {
-                    self.invalid_external_spills.contains(&(i, *anchor))
-                        && wb
-                            .sheet(i)
-                            .and_then(|sheet| sheet.cell(*anchor))
-                            .and_then(|cell| cell.formula.as_ref())
-                            .is_some_and(|formula| formula_has_external_reference(wb, i, formula))
-                })
-                .collect();
-            let external_anchors: Vec<CellRef> = wb
-                .sheet(i)
-                .map(|saved| {
-                    saved
-                        .spill_ranges
-                        .keys()
-                        .copied()
-                        .filter(|anchor| {
-                            saved
-                                .cell(*anchor)
-                                .and_then(|cell| cell.formula.as_ref())
-                                .is_some_and(|formula| formula_has_external_reference(wb, i, formula))
-                                && !self.invalid_external_spills.contains(&(i, *anchor))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
             if wb.sheet(i).is_some_and(|s| !s.spill_ranges.is_empty() || !s.spill.is_empty())
                 && let Some(sh) = wb.sheet_mut(i)
             {
-                let invalid_ranges: Vec<RangeRef> = sh
-                    .spill_ranges
-                    .iter()
-                    .filter(|(anchor, _)| self.invalid_external_spills.contains(&(i, **anchor)))
-                    .map(|(_, range)| *range)
-                    .collect();
-                for range in invalid_ranges {
-                    sh.clear_spill(range);
-                }
-                for anchor in invalid_external_anchors {
-                    if let Some(cell) = sh.cells.get_mut(anchor) {
-                        cell.value = Value::Error(CellError::Ref);
-                    }
-                }
-                let local_ranges: Vec<RangeRef> =
-                    sh.spill_ranges.iter().filter(|(anchor, _)| !external_anchors.contains(anchor)).map(|(_, range)| *range).collect();
-                for range in local_ranges {
-                    sh.clear_spill(range);
-                }
-                sh.spill_ranges.retain(|anchor, _| external_anchors.contains(anchor));
+                sh.spill.clear();
+                sh.spill_ranges.clear();
             }
         }
-        self.invalid_external_spills.clear();
-        for &(sheet, cell) in &self.complex_formulas {
-            if let Some(cell) = wb.sheet_mut(sheet).and_then(|sheet| sheet.cells.get_mut(cell)) {
-                cell.value = Value::Error(CellError::Calc);
-            }
-        }
-        self.complex_pending = false;
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
         self.run(wb, all, true);
         self.standing = Standing::default();
-        self.remember_local_spills(wb);
-    }
-
-    fn remember_local_spills(&mut self, wb: &Workbook) {
-        self.local_spills.clear();
-        for (si, sheet) in wb.sheets.iter().enumerate() {
-            self.local_spills.extend(sheet.spill_ranges.keys().filter_map(|anchor| {
-                let key = (si, *anchor);
-                self.graph.nodes.contains_key(&key).then_some(key)
-            }));
-        }
-    }
-
-    fn set_complex_value(wb: &mut Workbook, key: Key, cleared: &mut Vec<(usize, RangeRef)>) -> bool {
-        let Some(sheet) = wb.sheet_mut(key.0) else { return false };
-        if let Some(range) = sheet.spill_ranges.remove(&key.1) {
-            sheet.clear_spill(range);
-            cleared.push((key.0, range));
-        }
-        if let Some(cell) = sheet.cells.get_mut(key.1) {
-            cell.value = Value::Error(CellError::Calc);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn mark_pending_complex(&mut self, wb: &mut Workbook, changed: &[Key], cleared: &mut Vec<(usize, RangeRef)>) -> Vec<Key> {
-        let mut complex_changed = Vec::new();
-        if self.complex_pending {
-            let edited: HashSet<Key> = changed.iter().copied().collect();
-            for &key in &self.complex_formulas {
-                if !edited.contains(&key) && Self::set_complex_value(wb, key, cleared) {
-                    complex_changed.push(key);
-                }
-            }
-            self.complex_pending = false;
-        }
-        complex_changed
     }
 
     /// Updates the graph for cells whose content changed and recalculates what depends on them.
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
-        let complex_changed = self.mark_pending_complex(wb, changed, &mut cleared);
         for &k in changed {
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
                 self.spill_errors.insert(k);
             } else {
                 self.spill_errors.remove(&k);
             }
-            let precedent =
-                wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).map(|f| formula_precedents(wb, k.0, f)).unwrap_or(Ok(None));
-            self.complex_formulas.remove(&k);
+            let precedent = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|cell| {
+                let formula = cell.formula.as_ref()?;
+                if cell.value.is_empty() && formula_has_external_reference(formula) {
+                    formula.with_expr(|expr| precedents(wb, k.0, expr))
+                } else {
+                    formula_precedents(wb, k.0, formula)
+                }
+            });
             let py = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref());
             let python = py.is_some();
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
-                Ok(Some((areas, dynamic))) => {
-                    self.external_spills.remove(&k);
+                Some((areas, dynamic)) => {
                     self.graph.insert(k, Node { areas, dynamic });
                 }
-                Err(_) => {
-                    self.external_spills.remove(&k);
-                    self.graph.remove(k);
-                    self.spill_errors.remove(&k);
-                    self.complex_formulas.insert(k);
-                    Self::set_complex_value(wb, k, &mut cleared);
-                }
-                Ok(None)
-                    if wb
-                        .sheet(k.0)
-                        .and_then(|sh| sh.cell(k.1))
-                        .and_then(|cell| cell.formula.as_ref())
-                        .is_some_and(|formula| formula_has_external_reference(wb, k.0, formula)) =>
+                None if wb
+                    .sheet(k.0)
+                    .and_then(|sh| sh.cell(k.1))
+                    .and_then(|cell| cell.formula.as_deref())
+                    .is_some_and(formula_has_external_reference) =>
                 {
-                    let identity = wb
-                        .sheet(k.0)
-                        .and_then(|sh| sh.cell(k.1))
-                        .and_then(|cell| cell.formula.as_ref())
-                        .and_then(|formula| external_spill_identity(wb, k.0, formula));
-                    let unchanged = identity.is_some_and(|current| self.external_spills.get(&k).is_some_and(|old| old == &current));
-                    if !unchanged
-                        && let Some(sh) = wb.sheet_mut(k.0)
-                        && let Some(range) = sh.spill_ranges.remove(&k.1)
-                    {
-                        sh.clear_spill(range);
-                        cleared.push((k.0, range));
-                    }
                     self.graph.remove(k);
                     self.spill_errors.remove(&k);
-                    if !unchanged {
-                        self.external_spills.remove(&k);
+                    if let Some(sh) = wb.sheet_mut(k.0)
+                        && let Some(r) = sh.spill_ranges.remove(&k.1)
+                    {
+                        sh.clear_spill(r);
+                        cleared.push((k.0, r));
                     }
                 }
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
-                Ok(None) if python => {
-                    self.external_spills.remove(&k);
+                None if python => {
                     self.graph.insert(k, Node { areas: Vec::new(), dynamic: false });
                     // New code has no result yet: the spill the cell had (its old result's, or a
                     // formula's) goes, and what read it is recalculated, as for a formula
@@ -1034,8 +440,7 @@ impl Calc {
                         cleared.push((k.0, r));
                     }
                 }
-                Ok(None) => {
-                    self.external_spills.remove(&k);
+                None => {
                     self.graph.remove(k);
                     // A formula replaced by a constant (or cleared) takes its spilled values with it.
                     if let Some(sh) = wb.sheet_mut(k.0)
@@ -1061,11 +466,9 @@ impl Calc {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
             self.run(wb, own, false);
-            self.remember_local_spills(wb);
             return;
         }
         let mut seeds: Vec<Key> = changed.to_vec();
-        seeds.extend(complex_changed);
         let mut emptied: Vec<Key> = Vec::new();
         // Typing into (or clearing) a cell a dynamic array spills over (or would spill over)
         // re-evaluates the anchor, which may now be blocked or unblocked.
@@ -1136,7 +539,6 @@ impl Calc {
         let t1 = prof_now();
         let n = dirty.len();
         self.run(wb, dirty, false);
-        self.remember_local_spills(wb);
         if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
             eprintln!("recalc: {} seeds, closure {} cells {:.1} ms, run {:.1} ms", seeds.len(), n, t1 - t0, prof_now() - t1);
         }

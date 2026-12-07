@@ -3321,6 +3321,30 @@ fn linked_workbook(link: &str) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+#[test]
+fn opening_a_linked_workbook_keeps_scalar_results_and_warns_about_limitations() {
+    let bytes = linked_workbook("Source.xlsx");
+    let mut session = Session::new();
+    let opened = session.execute("file.open", json!({"name": "linked.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert!(
+        opened["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().is_some_and(|s| ["stale", "empty", "defined names", "spills"].iter().all(|part| s.contains(*part))))
+    );
+    session.execute("cell.set", json!({"cell": "C1", "input": "=B1+1"})).unwrap();
+    session.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(session.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"].as_f64(), Some(10.0));
+    assert_eq!(session.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"].as_f64(), Some(11.0));
+
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "linked.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"].as_f64(), Some(10.0));
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"].as_f64(), Some(11.0));
+}
+
 /// The target of the linked workbook in a saved file.
 fn link_target(path: &std::path::Path) -> String {
     use std::io::Read;

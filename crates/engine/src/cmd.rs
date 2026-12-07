@@ -395,12 +395,6 @@ pub struct Ctx<'a> {
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
-    /// Line edits that also moved cached spill layouts.
-    pub spill_line_edits: Vec<(usize, gridcraft_formula::adjust::Edit)>,
-    /// An unchanged name whose references were rewritten after a rename.
-    pub spill_name_rename: Option<(String, Option<usize>, String)>,
-    /// A worksheet rename whose references were rewritten.
-    pub spill_sheet_rename: Option<(String, String)>,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
@@ -432,29 +426,12 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         fit_rows: Vec::new(),
         protection_checked: false,
         edits: Vec::new(),
-        spill_line_edits: Vec::new(),
-        spill_name_rename: None,
-        spill_sheet_rename: None,
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx {
-        mut wb,
-        mut changed,
-        structural,
-        recalc_all,
-        mut fit_rows,
-        protection_checked,
-        edits,
-        rebuild_deps,
-        grown,
-        spill_line_edits,
-        spill_name_rename,
-        spill_sheet_rename,
-        ..
-    } = ctx;
+    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -475,7 +452,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
     }
     if let Some(log) = d.edits.as_mut() {
-        log.extend(edits.iter().cloned());
+        log.extend(edits);
     }
     if changed.len() <= 200_000 {
         fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
@@ -484,48 +461,6 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
     if structural || recalc_all {
-        if d.wb.names != wb.names {
-            d.calc.invalidate_dynamic_spill_names(&d.wb);
-        }
-        if let Some((old, new)) = &spill_sheet_rename {
-            d.calc.rename_spill_sheet(&d.wb, &wb, old, new);
-        }
-        if d.wb.sheets.len() != wb.sheets.len() || d.wb.sheets.iter().zip(&wb.sheets).any(|(old, new)| old.name != new.name) {
-            let by_uid: std::collections::HashMap<u64, usize> = wb.sheets.iter().enumerate().map(|(i, sheet)| (sheet.uid.get(), i)).collect();
-            let sheets: Vec<Option<usize>> = d.wb.sheets.iter().map(|old| by_uid.get(&old.uid.get()).copied()).collect();
-            d.calc.remap_spill_sheets(&sheets);
-        }
-        if let Some((old, scope, new)) = &spill_name_rename {
-            d.calc.rename_spill_name(&d.wb, &wb, old, *scope, new);
-        }
-        if !edits.is_empty()
-            && edits.len() == spill_line_edits.len()
-            && edits.iter().zip(&spill_line_edits).all(|((target, edit), (sheet, line))| {
-                edit == line
-                    && matches!(
-                        edit,
-                        gridcraft_formula::adjust::Edit::Insert { .. }
-                            | gridcraft_formula::adjust::Edit::Delete { .. }
-                            | gridcraft_formula::adjust::Edit::Move { .. }
-                    )
-                    && d.wb.sheet(*sheet).is_some_and(|sh| sh.name == *target)
-            })
-        {
-            d.calc.adjust_spill_lines(&d.wb, &wb, &edits, |key| {
-                spill_line_edits.iter().try_fold(key, |(sheet, cell), (target, edit)| {
-                    if sheet == *target {
-                        sheet::map_range(RangeRef::cell(cell), edit).map(|range| (sheet, range.start))
-                    } else {
-                        Some((sheet, cell))
-                    }
-                })
-            });
-        }
-        for (sheet, edit) in &spill_line_edits {
-            d.calc.remap_spill_anchors(|(si, cell)| {
-                if si == *sheet { sheet::map_range(RangeRef::cell(cell), edit).map(|range| (si, range.start)) } else { Some((si, cell)) }
-            });
-        }
         d.calc.recalc_all(&mut wb);
     } else if rebuild_deps {
         d.calc.rebuild(&wb);

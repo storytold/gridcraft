@@ -279,7 +279,7 @@ impl KeptReader {
                     }
                     x.push_str("</externalReferences>");
                     p.elements.push(PreservedXml { slot: "externalReferences".into(), xml: x });
-                    cx.warn("links to external workbooks were kept; they are not followed or refreshed");
+                    cx.warn("Links to external workbooks were kept but are not refreshed. Cached scalar results may be stale; empty or missing results can stay blank or change after edits. Formulas using defined names and external spills may lose their saved values.");
                 }
                 Err(why) => cx.warn(format!("links to external workbooks were dropped: {why}")),
             }
