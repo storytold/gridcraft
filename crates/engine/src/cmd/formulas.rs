@@ -442,10 +442,12 @@ fn rename_name_in_formulas(
         None => !shadowed.contains(&sheet),
     };
     let affected_callers = (0..wb.sheets.len()).filter(|&sheet| applies(sheet)).count();
-    let all_callers = affected_callers > 0 && affected_callers == wb.sheets.len();
+    // Without another definition, no other sheet reads a bare `old` as something else.
+    let other_definition = wb.names.iter().any(|n| n.scope != old_scope && n.name.eq_ignore_ascii_case(old));
+    let rename_in_workbook_names = affected_callers > 0 && (affected_callers == wb.sheets.len() || !other_definition);
     let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
     let captured = std::cell::Cell::new(false);
-    if affected_callers > 0 && !all_callers {
+    if affected_callers > 0 && !rename_in_workbook_names {
         // A workbook name is evaluated on its calling sheet. Reject an edit if binding
         // its bare references to one definition would change what other callers see.
         let probe = NameRename { old, new, bare: true, old_qualifier: &|_| false, scope_qualifier: Some(workbook), qualify_workbook: &|_| false };
@@ -501,7 +503,7 @@ fn rename_name_in_formulas(
         let names = NameRename {
             old,
             new,
-            bare: sheet.map_or(all_callers, applies),
+            bare: sheet.map_or(rename_in_workbook_names, applies),
             old_qualifier: &old_qualifier,
             scope_qualifier: scope_qualifier.as_deref(),
             qualify_workbook: &qualify_workbook,

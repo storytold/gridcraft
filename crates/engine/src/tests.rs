@@ -283,6 +283,22 @@ fn renaming_a_name_with_a_caller_dependent_alias_is_refused() {
     assert_eq!(v(&s, "B1"), Value::number(2.0), "the sheet-local name is still intact");
 }
 
+#[test]
+fn a_sheet_name_with_one_definition_can_be_renamed_through_a_workbook_alias() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "TaxRate", "scope": "Sheet1", "refersTo": "=3"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Gross", "refersTo": "=TaxRate*2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Gross"})).unwrap();
+    let before = v(&s, "A1");
+
+    s.execute("formulas.defineName", json!({"name": "NewRate", "oldName": "TaxRate", "oldScope": "Sheet1", "scope": "Sheet1", "refersTo": "=3"}))
+        .unwrap();
+
+    assert_eq!(v(&s, "A1"), before);
+}
+
 /// A sheet-level name's unqualified references are read on its sheet, so they move with edits
 /// there, and stay put for edits on other sheets.
 #[test]
