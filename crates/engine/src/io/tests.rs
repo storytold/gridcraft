@@ -414,6 +414,34 @@ fn macros_are_saved_only_into_xlsm() {
 }
 
 #[test]
+fn html_import_ignores_literal_example_tables_in_title_and_textarea() {
+    // Handwritten table fixtures for the WHATWG RCDATA end tag name rules.
+    let example = "<table><tr><td>EXAMPLE_ONLY</td></tr></table>";
+    let escaped = "&lt;table&gt;&lt;tr&gt;&lt;td&gt;EXAMPLE_ONLY&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;";
+    let table = "<table><tr><td>ACTUAL_A1</td><td>ACTUAL_B1</td></tr><tr><td>ACTUAL_A2</td><td>ACTUAL_B2</td></tr></table>";
+    for preceding in [
+        format!("<head><title></title-copy>{example}</TITLE   ></head><body>"),
+        format!("<body><textarea data-label='>'></textareax>{example}</TEXTAREA>"),
+        format!("<head><title>{escaped}</title></head><body>"),
+        format!("<body><textarea>{escaped}</textarea>"),
+        format!("<body><!--{example}-->"),
+        "<body>".into(),
+    ] {
+        let html = format!("<!doctype html><html>{preceding}{table}</body></html>");
+        let (wb, _) = open_bytes("example.htm", html.as_bytes()).unwrap();
+        let saved = save_bytes(&wb, "example.xlsx").unwrap();
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&saved).unwrap();
+        let sheet = reopened.sheet(0).unwrap();
+        assert_eq!(sheet.used_range(), RangeRef::parse("A1:B2"), "{preceding}");
+        for address in ["A1", "B1", "A2", "B2"] {
+            assert_eq!(sheet.value(CellRef::parse(address).unwrap()), gridcraft_core::Value::text(format!("ACTUAL_{address}")), "{preceding}");
+        }
+    }
+    let unclosed = format!("<title>{example}");
+    assert!(crate::clip_html::table_cells(&unclosed, 4, 4).is_empty());
+}
+
+#[test]
 fn csv_named_history_does_not_get_the_reserved_sheet_name() {
     for file in ["History.csv", "hIsToRy.csv", "history.tsv"] {
         let (wb, _) = open_bytes(file, b"1\n").unwrap();

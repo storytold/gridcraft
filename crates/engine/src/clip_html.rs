@@ -61,6 +61,10 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
         let body = tag.trim_start_matches('/');
         let name_end = body.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(body.len());
         let name = body.get(..name_end).unwrap_or_default().to_ascii_lowercase();
+        if let Some(after) = consume_rcdata(rest, &name, closing, cell.as_mut()) {
+            rest = after;
+            continue;
+        }
         let attrs = body.get(name_end..).unwrap_or_default();
         match (name.as_str(), closing) {
             ("style" | "script", false) => {
@@ -201,6 +205,33 @@ impl Grid {
     fn col(&self) -> usize {
         self.rows.last().map_or(0, Vec::len)
     }
+}
+
+/// Consumes title/textarea text under the WHATWG HTML RCDATA end tag name rules.
+/// Tag-shaped text only ends the element when its name matches and is properly delimited.
+fn consume_rcdata<'a>(text: &'a str, name: &str, closing: bool, cell: Option<&mut OpenCell>) -> Option<&'a str> {
+    if closing || !matches!(name, "title" | "textarea") {
+        return None;
+    }
+    let close = format!("</{name}");
+    let mut rest = text;
+    let mut literal = text;
+    let mut after = "";
+    while let Some(start) = find_ci(rest, &close) {
+        let suffix = &rest[start + close.len()..];
+        if matches!(suffix.as_bytes().first(), Some(b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/' | b'>')) {
+            if let Some(end) = tag_end(suffix) {
+                literal = &text[..text.len() - rest.len() + start];
+                after = &suffix[end + 1..];
+            }
+            break;
+        }
+        rest = suffix;
+    }
+    if let Some(cell) = cell {
+        cell.cell.text.push_str(literal);
+    }
+    Some(after)
 }
 
 /// Byte index of the `>` that closes the tag `rest` starts with; a `>` inside a quoted attribute
@@ -370,6 +401,14 @@ pub(crate) fn format_for(shown: &str, n: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rcdata_inside_a_cell_keeps_literal_markup_and_decodes_entities_once() {
+        let html = "<table><tr><td>before<textarea><td>literal</td> &amp;lt;</textarea> after</td><td>right</td></tr></table>";
+        let rows = table_cells(html, 1, 2);
+        assert_eq!(rows[0][0].text, "before<td>literal</td> &lt; after");
+        assert_eq!(rows[0][1].text, "right");
+    }
 
     #[test]
     fn reads_excel_and_libreoffice_cell_values() {

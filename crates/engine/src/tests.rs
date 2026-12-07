@@ -122,6 +122,16 @@ fn pasted_currency_text_keeps_the_number_from_the_clipboard_html() {
 }
 
 #[test]
+fn pasted_html_uses_the_real_tables_numeric_metadata_after_rcdata() {
+    let mut s = s();
+    let html = r#"<textarea><table><tr><td>example</td></tr></table></textarea>
+        <table><tr><td x:num="10000">Rp10,000.00</td><td>Label</td></tr></table>"#;
+    s.execute("edit.paste", json!({"at": "A1", "text": "Rp10,000.00\tLabel", "html": html})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(10000.0));
+    assert_eq!(v(&s, "B1"), Value::text("Label"));
+}
+
+#[test]
 fn pasting_html_with_huge_spans_reads_only_the_text_shape() {
     // #2171: a web page's clipboard HTML with enormous colspan/rowspan crashed paste (OOM). The
     // HTML is now read only as far as the tab-separated text reaches; its numbers still apply.
