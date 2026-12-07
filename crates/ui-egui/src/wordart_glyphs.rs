@@ -11,9 +11,9 @@
 //! memory, and non-finite or absurd coordinates never reach the painter.
 
 use egui::{FontDefinitions, FontFamily, Pos2};
+use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
-use skrifa::MetadataProvider;
 
 /// One laid-out character: its baseline origin in painter space and its em size.
 #[derive(Clone, Copy, Debug)]
@@ -23,8 +23,10 @@ pub(crate) struct Glyph {
     pub size: f32,
 }
 
-/// Glyphs drawn per extrusion. WordArt is capped at 255 characters; a longer string is clipped
-/// by the engine, and this bound keeps a corrupted galley from growing the mesh without limit.
+/// Glyphs drawn per extrusion: outlines actually extruded, not characters seen. The engine
+/// accepts up to 1,000 characters, and spaces or blank glyphs produce no outline, so they must
+/// not crowd the visible letters out of this bound; a corrupted galley still cannot grow the
+/// mesh without limit.
 const MAX_GLYPHS: usize = 256;
 /// Contours kept per glyph (a face's outline table can declare an arbitrary number).
 const MAX_CONTOURS_PER_GLYPH: usize = 64;
@@ -51,14 +53,13 @@ pub(crate) struct GlyphShape {
 /// placed at their baseline.
 pub(crate) fn outlines(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Glyph]) -> Vec<GlyphShape> {
     let Some(chain) = defs.families.get(family) else { return Vec::new() };
-    let faces: Vec<(&[u8], u32)> =
-        chain.iter().filter_map(|key| defs.font_data.get(key).map(|data| (data.bytes(), data.index))).collect();
+    let faces: Vec<(&[u8], u32)> = chain.iter().filter_map(|key| defs.font_data.get(key).map(|data| (data.bytes(), data.index))).collect();
     if faces.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
     let mut total = 0usize;
-    'glyphs: for glyph in glyphs.iter().take(MAX_GLYPHS) {
+    'glyphs: for glyph in glyphs.iter() {
         if !glyph.size.is_finite() || glyph.size <= 0.0 || !glyph.origin.x.is_finite() || !glyph.origin.y.is_finite() {
             continue;
         }
@@ -85,6 +86,11 @@ pub(crate) fn outlines(defs: &FontDefinitions, family: &FontFamily, glyphs: &[Gl
             total += points;
             if let Some(shape) = GlyphShape::classify(contours) {
                 out.push(shape);
+                // Only outlines extruded count against the limit: spaces never reach the
+                // painter, so they cannot crowd out the letters after them.
+                if out.len() >= MAX_GLYPHS {
+                    break 'glyphs;
+                }
             }
             break;
         }
@@ -125,29 +131,33 @@ pub(crate) fn contains(contour: &[[f32; 2]], point: [f32; 2]) -> bool {
     inside
 }
 
-/// Rotates every contour around `center` by the camera rotation in degrees, foreshortening the
-/// axes the camera turns away from. The shared extruder has no projection of its own, so the
-/// outline is projected here before it is extruded. Rotations that would collapse the letters are
-/// clamped.
+/// One camera projection for every part of a 3-D shape: rotation about the depth axis, then the
+/// vertical/horizontal foreshortening and the oblique shear Excel shows (`ry` swings the right
+/// side up, matching Excel's lon axis). The glyph outlines, the card outline and the front text
+/// all go through this function, so the parts cannot drift apart; rotations that would collapse
+/// the letters are clamped.
+pub(crate) fn project([px, py]: [f64; 2], [cx, cy]: [f64; 2], (rx, ry, rz): (f32, f32, f32)) -> [f64; 2] {
+    let (sx, sy) = (f64::from(rx).to_radians().sin(), f64::from(ry).to_radians().sin());
+    let (_, cxr) = f64::from(rx).to_radians().sin_cos();
+    let (_, cyr) = f64::from(ry).to_radians().sin_cos();
+    let (sz, cz) = f64::from(rz).to_radians().sin_cos();
+    let (dx, dy) = (px - cx, py - cy);
+    let (dx, dy) = (dx * cz - dy * sz, dx * sz + dy * cz);
+    [cx + dx * cyr.abs().max(0.1) + dy * sy * 0.35, cy + dy * cxr.abs().max(0.1) - dx * sx * 0.35]
+}
+
+/// Projects every contour around `center` through [`project`]. The shared extruder has no
+/// projection of its own, so the outline is projected here before it is extruded.
 pub(crate) fn rotate(shapes: &mut [GlyphShape], center: Pos2, rotation: (f32, f32, f32)) {
     let (rx, ry, rz) = rotation;
     if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() || (rx == 0.0 && ry == 0.0 && rz == 0.0) {
         return;
     }
-    let (_, cx) = rx.to_radians().sin_cos();
-    let (_, cy) = ry.to_radians().sin_cos();
-    let (sz, cz) = rz.to_radians().sin_cos();
-    let (cy, cx) = (cy.abs().max(0.1), cx.abs().max(0.1));
+    let center = [f64::from(center.x), f64::from(center.y)];
     for shape in shapes {
         for contour in &mut shape.contours {
             for point in contour {
-                let x = point[0] - center.x;
-                let y = point[1] - center.y;
-                // Turn about the depth axis, then foreshorten by the vertical and horizontal
-                // camera angles.
-                let (x, y) = (x * cz - y * sz, x * sz + y * cz);
-                point[0] = center.x + x * cy;
-                point[1] = center.y + y * cx;
+                *point = project([f64::from(point[0]), f64::from(point[1])], center, rotation).map(|v| v as f32);
             }
         }
     }
@@ -175,9 +185,7 @@ impl ContourPen {
         if !point[0].is_finite() || !point[1].is_finite() || point[0].abs() > MAX_COORD || point[1].abs() > MAX_COORD {
             return;
         }
-        if self.current.last().is_some_and(|&last| {
-            (last[0] - point[0]).abs() < 1e-3 && (last[1] - point[1]).abs() < 1e-3
-        }) {
+        if self.current.last().is_some_and(|&last| (last[0] - point[0]).abs() < 1e-3 && (last[1] - point[1]).abs() < 1e-3) {
             return;
         }
         self.current.push(point);
@@ -267,11 +275,7 @@ mod tests {
         let defs = defs();
         let family = FontFamily::Name(theme::CELL.into());
         let text = "GridCraft 3D";
-        let glyphs: Vec<Glyph> = text
-            .chars()
-            .enumerate()
-            .map(|(i, ch)| Glyph { ch, origin: Pos2::new(i as f32 * 20.0, 40.0), size: 44.0 })
-            .collect();
+        let glyphs: Vec<Glyph> = text.chars().enumerate().map(|(i, ch)| Glyph { ch, origin: Pos2::new(i as f32 * 20.0, 40.0), size: 44.0 }).collect();
         let shapes = outlines(&defs, &family, &glyphs);
         assert!(!shapes.is_empty());
         let points: usize = shapes.iter().flat_map(|s| &s.contours).map(Vec::len).sum();
@@ -302,16 +306,40 @@ mod tests {
     }
 
     #[test]
-    fn rotation_moves_without_collapsing_the_letters() {
-        let mut shapes = vec![GlyphShape {
-            contours: vec![vec![[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]]],
-            hole: vec![false],
-        }];
-        rotate(&mut shapes, Pos2::new(15.0, 5.0), (30.0, 40.0, 90.0));
+    fn rotation_is_the_shared_camera_projection() {
+        // The card outline, the glyph outlines and the front text all project through `project`
+        // (#5184 review: "camera rotation rotates the extrusion outline but not the front
+        // letters"), so rotate() must move every point exactly where that projection sends it —
+        // and actually move it: an identity would pass the old finite/non-collapsed assertions.
+        let mut shapes = vec![GlyphShape { contours: vec![vec![[100.0, 0.0], [100.0, 10.0], [90.0, 10.0]]], hole: vec![false] }];
+        let original = shapes[0].contours[0].clone();
+        rotate(&mut shapes, Pos2::ZERO, (12.0, 340.0, 0.0));
         let pts = &shapes[0].contours[0];
         assert!(pts.iter().flatten().all(|v| v.is_finite()));
+        for (was, now) in original.iter().zip(pts) {
+            let want = project([f64::from(was[0]), f64::from(was[1])], [0.0, 0.0], (12.0, 340.0, 0.0));
+            assert!((f64::from(now[0]) - want[0]).abs() < 1e-3 && (f64::from(now[1]) - want[1]).abs() < 1e-3, "{now:?} vs {want:?}");
+        }
+        // Golden values of the projection: rz rotation, then |cos| foreshortening, then the
+        // 0.35 oblique shear (rx = 12° drops a point 100 right of centre by 7.28 pt).
+        let [x, y] = project([100.0, 0.0], [0.0, 0.0], (12.0, 340.0, 0.0));
+        assert!((x - 93.969).abs() < 1e-3, "{x}");
+        assert!((y + 7.2769).abs() < 1e-3, "{y}");
         let width = pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max) - pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
         let height = pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max) - pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
         assert!(width > 0.5 && height > 0.5, "not collapsed: {width}x{height}");
+    }
+
+    #[test]
+    fn spaces_do_not_crowd_out_the_visible_letters() {
+        // The bound counts extruded outlines: a run of spaces longer than MAX_GLYPHS still lets
+        // the letter after them through (#5184 review: "Do not count spaces against a
+        // smaller-than-supported glyph limit").
+        let defs = defs();
+        let family = FontFamily::Name(theme::CELL.into());
+        let mut glyphs: Vec<Glyph> = (0..MAX_GLYPHS + 8).map(|i| Glyph { ch: ' ', origin: Pos2::new(i as f32 * 5.0, 40.0), size: 20.0 }).collect();
+        glyphs.push(Glyph { ch: 'o', origin: Pos2::new(10.0, 60.0), size: 44.0 });
+        let shapes = outlines(&defs, &family, &glyphs);
+        assert_eq!(shapes.len(), 1, "the visible letter after the spaces still gets extruded");
     }
 }

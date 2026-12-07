@@ -16,7 +16,7 @@ use gridcraft_model::{
     Anchor, BorderLine, BorderStyle, Borders, Color, HAlign, Orientation, PageOrder, PatternType, PrintSettings, ReadingOrder, ShapeKind, Sheet,
     Style, StyleId, StyleTable, Underline, VAlign, Visibility, Workbook,
 };
-use gridcraft_pdf::{Baseline, Font, Page, PdfDoc, Point, Rect, Rgb, TextDirection};
+use gridcraft_pdf::{Affine, Baseline, Font, Page, PdfDoc, Point, Rect, Rgb, TextDirection};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -57,7 +57,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 use layout::bands;
 pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
-use layout::{seg_size, segments};
+use layout::{layouts_limited, seg_size, segments};
 use objects::{PicCache, draw_objects};
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
@@ -116,6 +116,7 @@ pub struct RenderedPdf {
 }
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
+const TRUNCATED: &str = "The print hit the page limit: some pages or sheets were left out of the PDF.";
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
@@ -219,35 +220,45 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bool)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }
-    Ok((pdf.bytes, pdf.pages))
+    if truncated {
+        s.ui_requests.push(crate::UiRequest::Message(TRUNCATED.into()));
+    }
+    Ok((pdf.bytes, pdf.pages, truncated))
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
-    match str_param(p, "path").filter(|x| !x.is_empty()) {
+    let (bytes, pages, truncated) = build_pdf(s, p, "file.exportPdf")?;
+    let mut out = match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
             crate::io::write_file(path, &bytes)?;
-            Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
+            json!({"pages": pages, "bytes": bytes.len(), "path": path})
         }
-        None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
+        None => json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
+    };
+    if truncated {
+        out["truncated"] = json!(true);
     }
+    Ok(out)
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.print")?;
+    let (bytes, pages, truncated) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
         crate::io::write_file(path, &bytes)?;
         out["path"] = json!(path);
+    }
+    if truncated {
+        out["truncated"] = json!(true);
     }
     Ok(out)
 }
@@ -255,7 +266,7 @@ fn print(s: &mut Session, p: &Json) -> Result<Json> {
 fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     let opts = PrintOptions::from_params(p, "file.printPreview")?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {
@@ -284,7 +295,11 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             list.get((page as usize).saturating_sub(1)).cloned().ok_or_else(|| bad("file.printPreview", format!("there are only {n} pages")))?;
         return Ok(json!({"pages": n, "page": one}));
     }
-    Ok(json!({"pages": n, "pageList": list}))
+    let mut out = json!({"pages": n, "pageList": list});
+    if truncated {
+        out["truncated"] = json!(true);
+    }
+    Ok(out)
 }
 
 fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {

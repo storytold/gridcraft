@@ -434,7 +434,16 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             if kind == "chart" {
                 items.extend([("-", ""), ("Select Data…", "ui:selectData"), ("Format Chart Area…", "ui:formatChart")]);
             } else if kind == "shape" {
-                items.extend([("-", ""), ("Format Shape…", "ui:formatShape")]);
+                // Format Shape exists for the shapes it can format (WordArt and text boxes);
+                // a rectangle's menu does not offer a pane that would dead-end.
+                let formattable = app.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| {
+                    sh.shapes.iter().any(|s| {
+                        s.id == id && matches!(s.kind, gridcraft_engine::model::ShapeKind::WordArt | gridcraft_engine::model::ShapeKind::TextBox)
+                    })
+                });
+                if formattable {
+                    items.extend([("-", ""), ("Format Shape…", "ui:formatShape")]);
+                }
             }
             let lang = crate::i18n::current(ui.ctx());
             for (label, action) in items {

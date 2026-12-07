@@ -294,7 +294,10 @@ pub(super) fn default_width(s: &mut Session, p: &Json) -> Result<Json> {
     let w = f64_param(p, "width").ok_or_else(|| bad("home.defaultWidth", "missing `width`"))?;
     let si = target_sheet(s, p)?;
     edit(s, |cx| {
-        cx.sheet_mut(si)?.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        // A zero or non-finite standard width would leave `col_left`, `col_width` and `LineIndex`
+        // disagreeing about where the default columns start; store the model default instead.
+        let w = if w.is_finite() && w > 0.0 { w.clamp(0.0, 1800.0) } else { f64::from(gridcraft_model::DEFAULT_COL_WIDTH) };
+        cx.sheet_mut(si)?.default_col_width = w as f32;
         Ok(Json::Null)
     })
 }

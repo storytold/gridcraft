@@ -1464,7 +1464,8 @@ pub struct Scene3d {
     pub backdrop: Option<String>,
 }
 
-/// Preset materials offered by Excel's 3-D Format page.
+/// Preset materials (`ST_PresetMaterialType`): every value the DrawingML schema accepts, so a
+/// stored material always passes `shape.set3D` validation when another 3-D property is edited.
 pub const MATERIALS_3D: &[&str] = &[
     "legacyMatte",
     "legacyPlastic",
@@ -1476,28 +1477,69 @@ pub const MATERIALS_3D: &[&str] = &[
     "warmMatte",
     "translucentPowder",
     "powder",
+    "dkEdge",
+    "softEdge",
     "clear",
     "flat",
     "softmetal",
 ];
 
-/// Light rigs offered by Excel's 3-D Format page.
-pub const LIGHT_RIGS_3D: &[&str] =
-    &["threePt", "balanced", "brightRoom", "chorus", "contrasting", "flat", "flood", "freezing", "glow", "harsh", "morning", "soft", "sunrise", "sunset"];
+/// Light rigs (`ST_LightRigType`): the schema's full list, so a stored rig always validates.
+pub const LIGHT_RIGS_3D: &[&str] = &[
+    "legacyFlat1",
+    "legacyFlat2",
+    "legacyFlat3",
+    "legacyFlat4",
+    "legacyNormal1",
+    "legacyNormal2",
+    "legacyNormal3",
+    "legacyNormal4",
+    "legacyHarsh1",
+    "legacyHarsh2",
+    "legacyHarsh3",
+    "legacyHarsh4",
+    "threePt",
+    "balanced",
+    "soft",
+    "harsh",
+    "flood",
+    "contrasting",
+    "morning",
+    "sunrise",
+    "sunset",
+    "chilly",
+    "freezing",
+    "flat",
+    "twoPt",
+    "glow",
+    "brightRoom",
+];
 
 /// Light directions (`ST_LightRigDirection`).
 pub const LIGHT_DIRECTIONS_3D: &[&str] = &["t", "tl", "tr", "b", "bl", "br", "l", "r"];
 
-/// Camera presets (`ST_PresetCameraType`), the orthographic and perspective views Excel offers.
+/// Camera presets (`ST_PresetCameraType`): the schema's full list, so a stored preset (an
+/// imported `legacyOblique…`, say) always validates when another 3-D property is edited.
 pub const CAMERA_PRESETS_3D: &[&str] = &[
+    "legacyObliqueTopLeft",
+    "legacyObliqueTop",
+    "legacyObliqueTopRight",
+    "legacyObliqueLeft",
+    "legacyObliqueFront",
+    "legacyObliqueRight",
+    "legacyObliqueBottomLeft",
+    "legacyObliqueBottom",
+    "legacyObliqueBottomRight",
+    "legacyPerspectiveTopLeft",
+    "legacyPerspectiveTop",
+    "legacyPerspectiveTopRight",
+    "legacyPerspectiveLeft",
+    "legacyPerspectiveFront",
+    "legacyPerspectiveRight",
+    "legacyPerspectiveBottomLeft",
+    "legacyPerspectiveBottom",
+    "legacyPerspectiveBottomRight",
     "orthographicFront",
-    "perspectiveFront",
-    "perspectiveLeft",
-    "perspectiveRight",
-    "perspectiveAbove",
-    "perspectiveBelow",
-    "perspectiveAboveLeftFacing",
-    "perspectiveAboveRightFacing",
     "isometricTopUp",
     "isometricTopDown",
     "isometricBottomUp",
@@ -1518,14 +1560,29 @@ pub const CAMERA_PRESETS_3D: &[&str] = &[
     "isometricOffAxis4Left",
     "isometricOffAxis4Right",
     "isometricOffAxis4Bottom",
+    "obliqueTopLeft",
     "obliqueTop",
-    "obliqueBottom",
+    "obliqueTopRight",
     "obliqueLeft",
     "obliqueRight",
-    "orthographicTop",
-    "orthographicBottom",
-    "orthographicLeft",
-    "orthographicRight",
+    "obliqueBottomLeft",
+    "obliqueBottom",
+    "obliqueBottomRight",
+    "perspectiveFront",
+    "perspectiveLeft",
+    "perspectiveRight",
+    "perspectiveAbove",
+    "perspectiveBelow",
+    "perspectiveAboveLeftFacing",
+    "perspectiveAboveRightFacing",
+    "perspectiveContrastingLeftFacing",
+    "perspectiveContrastingRightFacing",
+    "perspectiveHeroicLeftFacing",
+    "perspectiveHeroicRightFacing",
+    "perspectiveHeroicExtremeLeftFacing",
+    "perspectiveHeroicExtremeRightFacing",
+    "perspectiveRelaxed",
+    "perspectiveRelaxedModerately",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
-use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
+use super::{Affine, Anchor, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 
@@ -319,11 +319,14 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
     // applied to the card outline here; the shared extruder has no projection of its own.
     let text_box_frame = shp.format.tx_box == Some(true);
-    let card = shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
+    let card =
+        shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
     let mut card_front = None;
     if let Some(td) = card {
         let (shape, scene) = drawing_3d(td);
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
+        // The card's face exists at every depth, an explicit 0 included.
+        card_front = Some(base);
         let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).clamp(0.0, 200.0);
         if depth > 0.0 {
             let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
@@ -332,14 +335,29 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 *q = turn(rotate_card(*q, [cx, cy], (rx, ry, rz)));
             }
             let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
-            let mesh = craft_drawingml::chart3d::render::extrude_outline(&outline64, f64::from(depth), Some(&shape), scene.as_ref(), [base[0], base[1], base[2], 255]);
+            let mesh = craft_drawingml::chart3d::render::extrude_outline(
+                &outline64,
+                f64::from(depth),
+                Some(&shape),
+                scene.as_ref(),
+                [base[0], base[1], base[2], 255],
+            );
+            // Sides and front first, the bevel rim last: `extrude_outline` emits the rim inset
+            // inside the front polygon, so a front painted after it would hide the bevel.
+            let mut rim = Vec::new();
             for face in mesh.faces {
-                if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, .. } = face {
+                if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, depth: d, .. } = face {
                     let pts: Vec<[f32; 2]> = points.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
-                    pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
+                    if d > 0.0 && d < 1.0 {
+                        rim.push((pts, fill));
+                    } else {
+                        pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
+                    }
                 }
             }
-            card_front = Some(base);
+            for (pts, fill) in rim {
+                pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
+            }
         }
     }
     if shp.text.is_empty() {
@@ -361,9 +379,29 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         ShapeTextAnchor::Middle => y + (h - block_h) / 2.0,
         ShapeTextAnchor::Bottom => y + h - 2.0 * b.k - block_h,
     } + size * 0.95;
+    // A fill-less WordArt or text box has no card: its letters are the solid. The PDF writer has
+    // no glyph-outline font engine, so that extrusion is a short back-to-front stack of the same
+    // text in the side shade, behind the front text. Material, light rig and bevel come from the
+    // shape's `a:sp3d`/`a:scene3d`; ordinary auto-shapes keep no extrusion at all.
+    let extrusion = if card.is_none() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+        let base = fill.or_else(|| shp.format.text_color.and_then(|c| rgb_of(c, wb))).unwrap_or([0x2F, 0x6F, 0xB5]);
+        shp.format.three_d.as_ref().and_then(|td| text_extrusion(td, base, b.scale))
+    } else {
+        None
+    };
+    // One projection for the card and its front text: the camera's rotation, foreshortening and
+    // shear about the shape centre, composed with the shape's own rotation. With no camera the
+    // map is the shape rotation alone — the placement the baseline angle drew before.
     let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
     let camera_pos = |p: [f32; 2]| camera.map_or(p, |r| rotate_card(p, [cx, cy], (r.x, r.y, r.z)));
-    let camera_angle = camera.map_or(0.0, |r| -f32::atan(f32::sin(r.x.to_radians()) * 0.35));
+    let linear = {
+        let m = camera.map_or([1.0, 0.0, 0.0, 1.0], rotate_card_linear);
+        let (fsn, fcs) = (f64::from(sn), f64::from(cs));
+        [fcs * m[0] - fsn * m[2], fcs * m[1] - fsn * m[3], fsn * m[0] + fcs * m[2], fsn * m[1] + fcs * m[3]]
+    };
+    // The configured outline colour, when both the colour and the copies exist: the hollow
+    // front styling below applies only while these copies will draw.
+    let outline = fm.text_outline.and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
@@ -371,28 +409,47 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             ShapeTextAlign::Center => x + (w - lw) / 2.0,
             ShapeTextAlign::Right => x + w - 2.0 * b.k - lw,
         };
+        // The baseline origin under the same projection the card outline took.
+        let at = |dx: f32, dy: f32| -> Affine {
+            let [ox, oy] = turn(camera_pos([lx + dx, yy + dy]));
+            Affine { linear, origin: Point::new(ox, oy) }
+        };
+        if let Some(ext) = &extrusion {
+            // The extruder's depth offset is view-space: it travels with the shape's own
+            // rotation but not with the camera, as the canvas's glyph sides extrude too.
+            let [fx, fy] = turn(camera_pos([lx, yy]));
+            for i in (1..=ext.steps).rev() {
+                let t = i as f32 / ext.steps as f32;
+                let (dx, dy) = (ext.dx * t, ext.dy * t);
+                let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
+                pg.text_transformed(Affine { linear, origin }, size, font, ext.side, &l.text, l.direction);
+            }
+            if ext.rim > 0.0 {
+                let (dx, dy) = (-ext.rim, -ext.rim * 1.2);
+                let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
+                pg.text_transformed(Affine { linear, origin }, size, font, ext.top, &l.text, l.direction);
+            }
+        }
         // WordArt's drop shadow: the line again, offset, in the shadow colour (under the text).
         if let Some(sc) = fm.text_shadow.and_then(|c| rgb_of(c, wb)) {
             let off = (size * 0.06).max(0.5);
-            let [sx, sy] = turn(camera_pos([lx + off, yy + off]));
-            pg.text_rotated_with_direction(Baseline { origin: Point::new(sx, sy), angle: angle + camera_angle }, size, font, sc, &l.text, l.direction);
+            pg.text_transformed(at(off, off), size, font, sc, &l.text, l.direction);
         }
         // WordArt's text outline, as on screen: the line in the outline colour, offset in eight
         // directions by half the outline width, under the filled text.
-        if let Some((c, ow)) = fm.text_outline
-            && let Some(oc) = rgb_of(c, wb)
-        {
-            let d = (ow * b.scale / 2.0).clamp(0.25, 20.0);
+        if let Some((oc, ow)) = &outline {
+            let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                let [ox, oy] = turn(camera_pos([lx + dx * d, yy + dy * d]));
-                pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle: angle + camera_angle }, size, font, oc, &l.text, l.direction);
+                pg.text_transformed(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
             }
         }
-        let [tx, ty] = turn(camera_pos([lx, yy]));
-        // A 3-D WordArt's letters are hollow: the front text is the card colour inside the
-        // outline the copies above drew, as Excel paints a:noFill run text.
-        let front = card_front.unwrap_or([0xFF, 0xFF, 0xFF]);
-        pg.text_rotated_with_direction(Baseline { origin: Point::new(tx, ty), angle: angle + camera_angle }, size, font, front, &l.text, l.direction);
+        // A 3-D WordArt's letters are hollow only while the outline copies draw them: the front
+        // text is then the card colour inside those copies, as Excel paints a:noFill run text.
+        // Without an outline — and for every other shape — the configured colour keeps the text
+        // visible instead of disappearing into the card.
+        let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
+        let front = if hollow { card_front.unwrap_or([0xFF, 0xFF, 0xFF]) } else { color };
+        pg.text_transformed(at(0.0, 0.0), size, font, front, &l.text, l.direction);
         yy += size * 1.2;
     }
 }
@@ -411,6 +468,50 @@ fn rotate_card([px, py]: [f32; 2], [cx, cy]: [f32; 2], (rx, ry, rz): (f32, f32, 
     [cx + sx * cyr.abs().max(0.1) + sy * siny * 0.35, cy + sy * cxr.abs().max(0.1) - sx * sinx * 0.35]
 }
 
+/// The linear part `[l00, l01, l10, l11]` of [`rotate_card`]: rotation about the depth axis,
+/// then the foreshortening and oblique shear, about the shape centre. The front text is drawn
+/// under this map so card and letters share one projection.
+fn rotate_card_linear(r: &gridcraft_model::Rotation3d) -> [f64; 4] {
+    let (rx, ry, rz) = (f64::from(r.x), f64::from(r.y), f64::from(r.z));
+    if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
+        return [1.0, 0.0, 0.0, 1.0];
+    }
+    let (sinx, cosx) = rx.to_radians().sin_cos();
+    let (siny, cosy) = ry.to_radians().sin_cos();
+    let (sinz, cosz) = rz.to_radians().sin_cos();
+    let (sx, sy) = (cosy.abs().max(0.1), cosx.abs().max(0.1));
+    // S · R with S the scale/shear and R the z rotation, matching `rotate_card` point for point.
+    [sx * cosz + siny * 0.35 * sinz, -sx * sinz + siny * 0.35 * cosz, -sinx * 0.35 * cosz + sy * sinz, sinx * 0.35 * sinz + sy * cosz]
+}
+
+/// A fill-less WordArt's letters extruded as a short stack of the same text (the PDF writer has
+/// no glyph-outline font engine): `steps` copies from the front back along the view-space depth
+/// offset, in the side shade, plus a lighter bevel fringe. `None` at depth 0.
+struct TextExtrusion {
+    steps: usize,
+    dx: f32,
+    dy: f32,
+    side: [u8; 3],
+    top: [u8; 3],
+    rim: f32,
+}
+
+fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> Option<TextExtrusion> {
+    use craft_drawingml::chart3d::render;
+    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).clamp(0.0, 200.0);
+    if depth <= 0.0 {
+        return None;
+    }
+    let (shape, scene) = drawing_3d(td);
+    let shading = render::Shading::new(Some(&shape), scene.as_ref());
+    let rgba = [base[0], base[1], base[2], 255];
+    let side = shading.color(rgba, render::FaceKind::Side);
+    let top = render::shade(shading.color(rgba, render::FaceKind::Top), 1.12);
+    let steps = ((depth / 1.2).ceil() as usize).clamp(2, 24);
+    let rim = td.format.bevel_top.as_ref().map_or(0.0, |bevel| (bevel.width.min(bevel.height) * scale / 3.0).clamp(0.25, 4.0));
+    Some(TextExtrusion { steps, dx: depth * 0.35, dy: depth, side: [side[0], side[1], side[2]], top: [top[0], top[1], top[2]], rim })
+}
+
 /// The shape's `a:sp3d`/`a:scene3d` as the shared chart 3-D renderer's types.
 fn drawing_3d(td: &gridcraft_model::Shape3d) -> (craft_drawingml::chart3d::Shape3D, Option<craft_drawingml::chart3d::Scene3D>) {
     let bevel = |b: &gridcraft_model::Bevel3d| craft_drawingml::chart3d::Bevel {
@@ -418,11 +519,7 @@ fn drawing_3d(td: &gridcraft_model::Shape3d) -> (craft_drawingml::chart3d::Shape
         height: f64::from(b.height),
         preset: b.preset.xml().to_string(),
     };
-    let rotation = |r: &gridcraft_model::Rotation3d| craft_drawingml::chart3d::Rotation3D {
-        x: f64::from(r.x),
-        y: f64::from(r.y),
-        z: f64::from(r.z),
-    };
+    let rotation = |r: &gridcraft_model::Rotation3d| craft_drawingml::chart3d::Rotation3D { x: f64::from(r.x), y: f64::from(r.y), z: f64::from(r.z) };
     let shape = craft_drawingml::chart3d::Shape3D {
         bevel_top: td.format.bevel_top.as_ref().map(bevel),
         bevel_bottom: td.format.bevel_bottom.as_ref().map(bevel),

@@ -22,6 +22,35 @@ fn arabic_face_available() -> bool {
     !doc.missing_arabic_font()
 }
 
+/// An object-only sheet seeded from A1 can span enough empty rows to exhaust the shared page
+/// budget (the layout caps its own page list at `MAX_PAGES`); the print must report the cut
+/// instead of handing back a silently incomplete document (#5184 review, "An object far below
+/// the data can exhaust the workbook print page budget").
+#[test]
+fn an_object_only_sheet_that_exhausts_the_page_budget_reports_truncation() {
+    use gridcraft_core::CellRef;
+    use gridcraft_model::{Anchor, Color, Shape, ShapeKind};
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().shapes.push(Shape {
+        id: 1,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor { cell: CellRef::new(99_999, 0), width: 100.0, height: 60.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: String::new(),
+        format: Default::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    });
+    let (lays, truncated) = super::layout::layouts_limited(&wb, &PrintOptions::default());
+    assert!(truncated, "the page budget cut the sheet short and the caller is told");
+    assert!(!lays.is_empty(), "what did fit is still laid out");
+    // A sheet that fits is not reported as cut.
+    let plain = Workbook::new();
+    let (_, truncated) = super::layout::layouts_limited(&plain, &PrintOptions::default());
+    assert!(!truncated, "an ordinary sheet fits the budget");
+}
+
 #[test]
 fn editing_page_boundaries_follow_paper_and_orientation_without_changing_print_range() {
     let mut wb = Workbook::new();

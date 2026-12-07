@@ -409,8 +409,16 @@ pub fn page_break_bands(sh: &Sheet, lay: &SheetLayout) -> (Bands, Bands) {
 
 /// Lays out every sheet a print command covers.
 pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
+    layouts_limited(wb, opts).0
+}
+
+/// [`layouts`] plus whether the shared page budget cut the document short — pages or a whole
+/// sheet left out. The caller must report that; an incomplete print handed back silently is a
+/// defect, not a detail.
+pub fn layouts_limited(wb: &Workbook, opts: &PrintOptions) -> (Vec<SheetLayout>, bool) {
     let mut out = Vec::new();
     let mut pages = 0usize;
+    let mut truncated = false;
     let sheets: Vec<usize> = if opts.all_sheets {
         let visible: Vec<usize> = (0..wb.sheets.len()).filter(|i| wb.sheet(*i).is_some_and(|s| s.visibility == Visibility::Visible)).collect();
         // Sheets left out of workbook printing are skipped, unless that would leave none. A range
@@ -429,6 +437,7 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
     let fallback = if sheets.contains(&wb.active_sheet()) { wb.active_sheet() } else { sheets.first().copied().unwrap_or(wb.active_sheet()) };
     for si in sheets {
         if pages >= MAX_PAGES {
+            truncated = true;
             break;
         }
         let areas: Vec<Option<RangeRef>> =
@@ -438,9 +447,17 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
         }
         for ovr in areas {
             if pages >= MAX_PAGES {
+                truncated = true;
                 break;
             }
             if let Some(mut l) = layout_sheet(wb, si, opts, ovr) {
+                // Two ways the document gets cut short: `bands` stops at MAX_PAGES and drops
+                // the rows/columns past it (the last band then ends before the area does), or
+                // this sheet's page list is clipped by what earlier sheets already used.
+                let covered = l.row_bands.last().is_some_and(|b| b.1 >= l.area.end.row) && l.col_bands.last().is_some_and(|b| b.1 >= l.area.end.col);
+                if !covered || l.pages.len() > MAX_PAGES - pages {
+                    truncated = true;
+                }
                 l.pages.truncate(MAX_PAGES - pages);
                 pages += l.pages.len();
                 out.push(l);
@@ -450,7 +467,7 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
     if out.is_empty() && opts.all_sheets {
         out.extend(layout_sheet(wb, fallback, opts, None));
     }
-    out
+    (out, truncated)
 }
 
 /// Segments of a page along one axis: repeated titles (before the band) then the band.

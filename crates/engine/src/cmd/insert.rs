@@ -4,10 +4,10 @@
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
-    Anchor, Bevel3d, BevelPreset, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color,
-    Comment, CondFormat, Fill, Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Rotation3d, Scene3d, Series, Shape, Shape3d, ShapeKind,
-    Sheet, Sp3d, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn, Underline, Workbook, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
-    MATERIALS_3D,
+    Anchor, Bevel3d, BevelPreset, BorderLine, BorderStyle, Borders, CAMERA_PRESETS_3D, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart,
+    ChartKind, Color, Comment, CondFormat, Fill, Formula, Hyperlink, Image, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, LegendPos, MATERIALS_3D, ObjKind,
+    ObjRef, Rotation3d, Scene3d, Series, Shape, Shape3d, ShapeKind, Sheet, Sp3d, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn,
+    Underline, Workbook,
 };
 use serde_json::{Value as Json, json};
 
@@ -164,7 +164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "3-D Format",
             ["Shape Format"],
             None,
-            "{id, threeD?: {format?: {bevelTop?: {width?, height?, preset?}, bevelBottom?, material?, extrusionHeight?, contourWidth?, z?}, scene?: {camera?: {preset?, rotation?: {x?, y?, z?}}, light?: {rig?, direction?, rotation?}}} | null}",
+            "{id, threeD?: {format?: {bevelTop?: {width?, height?, preset?}, bevelBottom?, material?, extrusionHeight?, contourWidth?, z?}, scene?: {camera?: {preset?, fov? (degrees), zoom? (0.1..10, 1 = 100%), rotation?: {x?, y?, z?}}, light?: {rig?, direction?, rotation?}, backdrop? (the a:backdrop XML)} | null}",
             has_doc,
             shape_set_3d
         ),

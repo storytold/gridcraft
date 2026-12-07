@@ -97,6 +97,11 @@ pub struct Tokens {
     pub cat: [Color32; 8],
     /// The page colour inside icons (documents, cells, clipboards).
     pub paper: Color32,
+    /// WordArt's 3-D defaults: the card behind a shape with no fill of its own, the extrusion
+    /// shade on fill-less letters, and the hollow letter front when no card is behind them.
+    pub wordart_card: Color32,
+    pub wordart_extrusion: Color32,
+    pub wordart_front: Color32,
     /// Reference colours for formulas edited in the window-coloured formula bar.
     pub ref_colors: [Color32; 8],
     /// Reference colours on the sheet (outlines and the in-cell editor). The sheet stays white.
@@ -266,6 +271,9 @@ impl Tokens {
                 [rgb(0x6EA8F7), rgb(0x5CC587), rgb(0xF0965A), rgb(0xF07B6E), rgb(0xB394EE), rgb(0x4CC7CF), rgb(0xF2C14E), rgb(0xA9B6C4)],
             ),
             paper: pick(dark, Color32::WHITE, rgb(0x454545)),
+            wordart_card: pick(dark, rgb(0xC8C8C8), rgb(0x4A4A4A)),
+            wordart_extrusion: pick(dark, rgb(0x2F6FB5), rgb(0x6EA3E0)),
+            wordart_front: Color32::WHITE,
             ref_colors: pick(
                 dark,
                 SHEET_REF_COLORS,

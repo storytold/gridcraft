@@ -278,10 +278,16 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     // geometry says.
     let none_fill = sp.child("noFill").is_some() && ln.is_none_or(|l| l.child("solidFill").is_none());
     // Excel's own WordArt (`AddTextEffect`) carries the 3-D format but no text warp; a 3-D text
-    // shape with no fill of its own is the same object, so it reads back as WordArt too.
+    // shape with no fill of its own is the same object, so it reads back as WordArt too — but
+    // only with text-effect evidence, a run outline or a transparent run fill, which Excel
+    // writes for text effects and never for a plain box: a text box with a transparent shape
+    // fill and a 3-D format is still a text box.
+    let text_effect = obj.path(&["txBody"]).is_some_and(|tb| {
+        tb.kids("p").any(|p| p.kids("r").any(|r| r.child("rPr").is_some_and(|rpr| rpr.child("ln").is_some() || rpr.child("noFill").is_some())))
+    });
     let word_art = prst == "rect"
         && ((tx_box || none_fill) && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
-            || (none_fill && sp.child("sp3d").is_some()));
+            || (none_fill && sp.child("sp3d").is_some() && text_effect));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,
@@ -333,7 +339,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     let mut format = read_text_format(obj.child("txBody"));
     format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
     format.three_d = read_shape_3d(sp);
-    format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr("txBox")).map(|v| v == "1");
+    format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
     let rotation = sp
         .child("xfrm")
         .and_then(|x| x.attr("rot"))
@@ -391,10 +397,7 @@ fn read_shape_3d(sp: &El) -> Option<Shape3d> {
     if scene.is_none() && format.is_none() {
         return None;
     }
-    Some(Shape3d {
-        format: format.map(read_sp3d).unwrap_or_default(),
-        scene: scene.map(read_scene3d),
-    })
+    Some(Shape3d { format: format.map(read_sp3d).unwrap_or_default(), scene: scene.map(read_scene3d) })
 }
 
 fn read_rotation(e: &El) -> Rotation3d {
@@ -422,8 +425,11 @@ fn read_sp3d(e: &El) -> Sp3d {
 fn read_camera(e: &El) -> Camera3d {
     Camera3d {
         preset: e.attr("prst").unwrap_or("orthographicFront").to_string(),
-        fov: e.attr("fov").and_then(|v| v.trim().parse::<f32>().ok()),
-        zoom: e.attr("zoom").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 1000.0),
+        // `fov` is an ST_FOVAngle (60000ths of a degree), `zoom` an ST_PositivePercentage
+        // (100000 = 100%): the model holds degrees and a ratio, which the command clamps and the
+        // renderers pass through, so both directions convert here.
+        fov: e.attr("fov").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 60_000.0),
+        zoom: e.attr("zoom").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 100_000.0),
         rotation: e.child("rot").map(read_rotation),
     }
 }
@@ -440,8 +446,32 @@ fn read_scene3d(e: &El) -> Scene3d {
     Scene3d {
         camera: e.child("camera").map(read_camera).unwrap_or_default(),
         light: e.child("lightRig").map(read_light_rig).unwrap_or_default(),
-        backdrop: e.child("backdrop").map(|_| "1".to_string()),
+        backdrop: e.child("backdrop").map(backdrop_xml),
     }
+}
+
+/// A backdrop's children re-emitted for saving: the schema allows only `a:anchor`, `a:norm` and
+/// `a:up` — the position and orientation an import carried — so that is what is kept. The parse
+/// tree holds local names only, and anything else written unprefixed would not be valid
+/// DrawingML, so it is dropped rather than mangled.
+fn backdrop_xml(b: &El) -> String {
+    let mut s = String::new();
+    for c in &b.children {
+        if !matches!(c.name.as_str(), "anchor" | "norm" | "up") || !c.children.is_empty() {
+            continue;
+        }
+        let attrs: String = c.attrs.iter().map(|(k, v)| format!(" {k}=\"{}\"", esc_attr(v))).collect();
+        let _ = write!(s, "<a:{}{attrs}/>", c.name);
+    }
+    s
+}
+
+/// The backdrop XML a save may emit: re-parsed first, so only structure the parser accepts is
+/// written back — a string a script put in the model is text, never markup.
+fn sanitize_backdrop(inner: &str) -> Option<String> {
+    let wrapped = format!("<a:scene3d><a:backdrop>{inner}</a:backdrop></a:scene3d>");
+    let el = crate::xml::parse(wrapped.as_bytes()).ok()?;
+    Some(backdrop_xml(el.child("backdrop")?))
 }
 
 /// Writes `a:scene3d` then `a:sp3d` in schema order inside a shape's `a:spPr`.
@@ -457,12 +487,13 @@ fn emu(v: f32) -> i64 {
 }
 
 fn rotation_xml(r: &Rotation3d) -> String {
-    format!(
-        "<a:rot lat=\"{}\" lon=\"{}\" rev=\"{}\"/>",
-        (f64::from(r.x) * 60_000.0).round() as i64,
-        (f64::from(r.y) * 60_000.0).round() as i64,
-        (f64::from(r.z) * 60_000.0).round() as i64
-    )
+    // ST_SphereCoords: each axis in 60000ths of a degree, at least 0 and below 21_600_000 —
+    // a negative or full-turn angle is written as its equivalent in-range value.
+    let sphere = |deg: f64| -> i64 {
+        let wrapped = if deg.is_finite() { deg.rem_euclid(360.0) } else { 0.0 };
+        ((wrapped * 60_000.0).round() as i64).rem_euclid(21_600_000)
+    };
+    format!("<a:rot lat=\"{}\" lon=\"{}\" rev=\"{}\"/>", sphere(f64::from(r.x)), sphere(f64::from(r.y)), sphere(f64::from(r.z)))
 }
 
 fn bevel_xml(tag: &str, b: &Bevel3d) -> String {
@@ -474,8 +505,12 @@ fn sp3d_xml(f: &Sp3d) -> String {
     if let Some(v) = f.z.filter(|v| v.is_finite()) {
         let _ = write!(attrs, " z=\"{}\"", emu(v));
     }
-    if let Some(v) = f.extrusion_height.filter(|v| v.is_finite() && *v > 0.0) {
-        let _ = write!(attrs, " extrusionH=\"{}\"", emu(v));
+    // The depth always travels: a 3-D shape renders at the 6 pt default when it holds none, and
+    // an absent extrusionH is depth 0 to Excel, so writing the effective value keeps the file
+    // saying what the renderers draw. An explicit 0 writes 0 and round-trips as no extrusion.
+    let depth = f.extrusion_height.unwrap_or(6.0);
+    if depth.is_finite() && depth >= 0.0 {
+        let _ = write!(attrs, " extrusionH=\"{}\"", emu(depth));
     }
     if let Some(v) = f.contour_width.filter(|v| v.is_finite() && *v > 0.0) {
         let _ = write!(attrs, " contourW=\"{}\"", emu(v));
@@ -500,10 +535,12 @@ fn scene3d_xml(s: &Scene3d) -> String {
         let _ = write!(x, " prst=\"{}\"", esc(&s.camera.preset));
     }
     if let Some(fov) = s.camera.fov {
-        let _ = write!(x, " fov=\"{}\"", fov);
+        // ST_FOVAngle: 60000ths of a degree, 0..10800000 (0..180°).
+        let _ = write!(x, " fov=\"{}\"", (f64::from(fov) * 60_000.0).round().clamp(0.0, 10_800_000.0) as i64);
     }
     if let Some(zoom) = s.camera.zoom {
-        let _ = write!(x, " zoom=\"{}\"", (f64::from(zoom) * 1000.0).round() as i64);
+        // ST_PositivePercentage: 100000 = 100%.
+        let _ = write!(x, " zoom=\"{}\"", (f64::from(zoom) * 100_000.0).round().max(0.0) as i64);
     }
     x.push('>');
     if let Some(r) = &s.camera.rotation {
@@ -521,8 +558,17 @@ fn scene3d_xml(s: &Scene3d) -> String {
         x.push_str(&rotation_xml(r));
     }
     x.push_str("</a:lightRig>");
-    if s.backdrop.is_some() {
-        x.push_str("<a:backdrop/>");
+    if let Some(backdrop) = &s.backdrop {
+        match sanitize_backdrop(backdrop) {
+            Some(inner) if !inner.is_empty() => {
+                x.push_str("<a:backdrop>");
+                x.push_str(&inner);
+                x.push_str("</a:backdrop>");
+            }
+            // Present but empty (or not markup the parser accepts): keep the presence flag the
+            // old writer emitted, never the raw string.
+            _ => x.push_str("<a:backdrop/>"),
+        }
     }
     x.push_str("</a:scene3d>");
     x
@@ -865,17 +911,19 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
 }
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
-    let (prst, tx) = match sh.kind {
-        ShapeKind::Rectangle => ("rect", false),
-        ShapeKind::RoundedRectangle => ("roundRect", false),
-        ShapeKind::Ellipse => ("ellipse", false),
-        ShapeKind::Triangle => ("triangle", false),
-        ShapeKind::Line | ShapeKind::Arrow => ("line", false),
+    let prst = match sh.kind {
+        ShapeKind::Rectangle => "rect",
+        ShapeKind::RoundedRectangle => "roundRect",
+        ShapeKind::Ellipse => "ellipse",
+        ShapeKind::Triangle => "triangle",
+        ShapeKind::Line | ShapeKind::Arrow => "line",
         // Equations are written by `write_equation`; this arm keeps the match whole.
-        ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation => ("rect", true),
-        ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
+        ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink => "rect",
     };
-    let tx = match sh.format.tx_box { Some(v) => v, None => matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation) };
+    let tx = match sh.format.tx_box {
+        Some(v) => v,
+        None => matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation),
+    };
     let _ = write!(
         s,
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
@@ -979,8 +1027,15 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
         let _ = write!(body, "<a:ln w=\"{emu}\"><a:solidFill>{c}</a:solidFill></a:ln>");
     }
     if wordart_3d {
-        // WordArt's 3-D form is the extruded text outline; a solid text fill would hide it.
-        body.push_str("<a:noFill/>");
+        // WordArt's 3-D form is the extruded text outline; an opaque text fill would hide it, so
+        // the fill is transparent — alpha 0 rather than noFill when a colour was chosen, because
+        // the reader takes the text colour from solidFill and a bare noFill would drop it.
+        match f.text_color.as_ref().and_then(|c| srgb(c, theme)).as_deref().and_then(|c| c.strip_suffix("/>")) {
+            Some(head) => {
+                let _ = write!(body, "<a:solidFill>{head}><a:alpha val=\"0\"/></a:srgbClr></a:solidFill>");
+            }
+            None => body.push_str("<a:noFill/>"),
+        }
     } else if let Some(c) = f.text_color.as_ref().and_then(|c| srgb(c, theme)) {
         let _ = write!(body, "<a:solidFill>{c}</a:solidFill>");
     }

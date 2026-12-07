@@ -1,7 +1,7 @@
 //! WordArt/text shapes carry `a:scene3d`/`a:sp3d` on `xdr:spPr`; they survive a workbook round trip.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, Bevel3d, BevelPreset, Color, Scene3d, Shape, ShapeFormat, Shape3d, ShapeKind, Sp3d, Workbook};
+use gridcraft_model::{Anchor, Bevel3d, BevelPreset, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d, Workbook};
 
 fn word_art(three_d: Option<Shape3d>) -> Shape {
     Shape {
@@ -50,7 +50,7 @@ fn shape_without_3d_writes_none() {
 }
 
 #[test]
-fn wordart_3d_writes_a_text_outline_and_no_fill_for_excel() {
+fn wordart_3d_writes_a_transparent_text_fill_and_an_outline_for_excel() {
     let mut wb = Workbook::new();
     let mut shape = word_art(Some(Shape3d {
         format: Sp3d { extrusion_height: Some(10.0), material: Some("plastic".into()), ..Default::default() },
@@ -67,7 +67,9 @@ fn wordart_3d_writes_a_text_outline_and_no_fill_for_excel() {
     assert!(xml.contains("<a:sp3d"), "3-D format is written: {xml}");
     assert!(xml.contains("extrusionH=\"127000\""), "extrusion height in EMU: {xml}");
     assert!(xml.contains("<a:ln w=\"19050\">"), "WordArt 3-D gets a text outline: {xml}");
-    assert!(xml.contains("<a:noFill/>"), "the text fill is transparent so the extrusion shows: {xml}");
+    // Transparent (alpha 0) rather than noFill, so the chosen colour is still there to read back.
+    assert!(xml.contains("<a:alpha val=\"0\"/>"), "the text fill is transparent so the extrusion shows: {xml}");
+    assert!(!xml.contains("<a:noFill/></a:rPr>"), "the colour is kept, not dropped for a bare noFill: {xml}");
 }
 
 #[test]
@@ -90,4 +92,158 @@ fn excel_text_effect_wordart_is_recognised_without_our_warp_marker() {
     assert_eq!(shape.kind, ShapeKind::WordArt, "Excel text-effect WordArt reads back as WordArt");
     assert_eq!(shape.format.three_d.as_ref().and_then(|td| td.format.extrusion_height), Some(8.0));
     assert!(shape.format.text_outline.is_some(), "the run outline is kept");
+}
+
+/// Reads a hand-written drawing part the way the Excel text-effect test does.
+fn read_drawing(drawing: &str) -> Shape {
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let bytes = super::minimal(
+        r#"<sheetData/><drawing r:id="rId1"/>"#,
+        &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/drawings/drawing1.xml", drawing)],
+        "",
+        "",
+    );
+    let (wb, _) = crate::read_xlsx(&bytes).unwrap();
+    wb.sheet(0).unwrap().shapes[0].clone()
+}
+
+#[test]
+fn a_transparent_text_box_with_3d_is_not_wordart() {
+    // A text box with a transparent shape fill and a 3-D format has no text-effect evidence — no
+    // run outline, no transparent run fill — so the sp3d fallback must leave it a text box
+    // (#5184 review, "Transparent TextBox with 3-D format reopens as WordArt").
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="571500"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="TextBox 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
+<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln><a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="flood" dir="t"/></a:scene3d><a:sp3d extrusionH="76200"/></xdr:spPr>
+<xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>label</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
+    let shape = read_drawing(drawing);
+    assert_eq!(shape.kind, ShapeKind::TextBox, "a transparent text box with 3-D stays a text box");
+    assert_eq!(shape.format.tx_box, Some(true));
+    assert!(shape.format.three_d.is_some(), "the 3-D format is still read");
+}
+
+#[test]
+fn camera_fov_and_zoom_round_trip_in_drawingml_units() {
+    // fov is an ST_FOVAngle (60000ths of a degree) and zoom an ST_PositivePercentage (100000 =
+    // 100%); the model holds degrees and a ratio, which the command clamps and the renderers
+    // pass through (#5184 review, "Camera fov and zoom use inconsistent units").
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d {
+        scene: Some(Scene3d {
+            camera: Camera3d { preset: "perspectiveFront".into(), fov: Some(45.0), zoom: Some(1.5), rotation: None },
+            ..Scene3d::default()
+        }),
+        ..Shape3d::default()
+    });
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let xml = drawing_xml(&bytes);
+    assert!(xml.contains("fov=\"2700000\""), "45° in 60000ths: {xml}");
+    assert!(xml.contains("zoom=\"150000\""), "1.5 as 150000 (100000 = 100%): {xml}");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    let scene = back.sheet(0).unwrap().shapes[0].format.three_d.as_ref().unwrap().scene.as_ref().unwrap();
+    assert_eq!(scene.camera.fov, Some(45.0));
+    assert_eq!(scene.camera.zoom, Some(1.5));
+}
+
+#[test]
+fn negative_camera_rotation_writes_in_range_sphere_coordinates() {
+    // ST_SphereCoords: each axis at least 0 and below 21_600_000, so -30° is written as its
+    // equivalent 330° and a full turn as 0 (#5184 review, "Normalize rotations before writing
+    // sphere coordinates").
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d {
+        scene: Some(Scene3d {
+            camera: Camera3d { rotation: Some(Rotation3d { x: -30.0, y: 360.0, z: 0.0 }), ..Camera3d::default() },
+            ..Scene3d::default()
+        }),
+        ..Shape3d::default()
+    });
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
+    assert!(xml.contains("lat=\"19800000\""), "-30° is 330° in 60000ths: {xml}");
+    assert!(xml.contains("lon=\"0\""), "360° wraps to 0: {xml}");
+    for axis in ["lat", "lon", "rev"] {
+        let v: i64 = xml
+            .split(&format!("{axis}=\""))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{axis} written: {xml}"));
+        assert!((0..21_600_000).contains(&v), "{axis}={v} in range");
+    }
+}
+
+#[test]
+fn backdrop_contents_survive_a_save_and_raw_markup_does_not() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d {
+        scene: Some(Scene3d {
+            backdrop: Some("<a:anchor x=\"100\" y=\"200\" z=\"0\"/><a:norm x=\"0\" y=\"0\" z=\"1\"/><a:up x=\"0\" y=\"1\" z=\"0\"/>".into()),
+            ..Scene3d::default()
+        }),
+        ..Shape3d::default()
+    });
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
+    assert!(xml.contains("<a:backdrop><a:anchor x=\"100\""), "the backdrop children are written: {xml}");
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    let backdrop = back.sheet(0).unwrap().shapes[0].format.three_d.as_ref().unwrap().scene.as_ref().unwrap().backdrop.clone();
+    assert!(backdrop.as_deref().is_some_and(|b| b.contains("anchor") && b.contains("100")), "read back: {backdrop:?}");
+
+    // A script can put anything in the model string; only structure the parser accepts is
+    // written back, never the raw text.
+    let mut evil = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d {
+        scene: Some(Scene3d { backdrop: Some("</a:backdrop><a:evil x=\"1\"/>".into()), ..Scene3d::default() }),
+        ..Shape3d::default()
+    });
+    evil.sheet_mut(0).unwrap().shapes.push(shape);
+    let xml = drawing_xml(&crate::write_xlsx(&evil).unwrap());
+    assert!(!xml.contains("evil"), "markup from the model string is dropped: {xml}");
+    assert!(xml.contains("<a:backdrop/>"), "the presence flag is kept: {xml}");
+}
+
+#[test]
+fn a_chosen_text_colour_survives_a_3d_wordart_save() {
+    // The 3-D fill must stay transparent, but a colour written as alpha 0 solidFill reads back
+    // as the text colour, where a bare noFill would drop it (#5184 review, "Preserve the selected
+    // text color when writing 3-D WordArt").
+    let mut wb = Workbook::new();
+    let mut shape = word_art(Some(Shape3d { format: Sp3d { extrusion_height: Some(6.0), ..Default::default() }, scene: Some(Scene3d::default()) }));
+    shape.format.text_color = Some(Color::Rgb(0x112233));
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
+    assert!(xml.contains("<a:srgbClr val=\"112233\"><a:alpha val=\"0\"/>"), "transparent fill keeps the colour: {xml}");
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().shapes[0].format.text_color, Some(Color::Rgb(0x112233)));
+}
+
+#[test]
+fn the_depth_a_renderer_draws_is_the_depth_the_file_says() {
+    // None renders as the 6 pt default, so the file says 76200 EMU (an absent extrusionH is
+    // depth 0 to Excel); an explicit 0 writes 0 and reads back as 0 (#5184 review, "Missing
+    // extrusion height is shown as 0 pt but rendered as 6 pt").
+    for (stored, written, read_back) in [(None, "extrusionH=\"76200\"", Some(6.0)), (Some(0.0), "extrusionH=\"0\"", Some(0.0))] {
+        let mut wb = Workbook::new();
+        let shape = word_art(Some(Shape3d { format: Sp3d { extrusion_height: stored, ..Default::default() }, scene: None }));
+        wb.sheet_mut(0).unwrap().shapes.push(shape);
+        let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
+        assert!(xml.contains(written), "{stored:?} written as {written}: {xml}");
+        let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+        assert_eq!(back.sheet(0).unwrap().shapes[0].format.three_d.as_ref().and_then(|td| td.format.extrusion_height), read_back);
+    }
+}
+
+/// The sheet's drawing part as text, for asserting what was written.
+fn drawing_xml(bytes: &[u8]) -> String {
+    use std::io::Read as _;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let mut xml = String::new();
+    archive.by_name("xl/drawings/drawing1.xml").unwrap().read_to_string(&mut xml).unwrap();
+    xml
 }

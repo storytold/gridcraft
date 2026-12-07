@@ -101,6 +101,16 @@ pub struct Baseline {
     pub angle: f32,
 }
 
+/// Text under an affine map: in the page's y-down space the text baseline direction `(1, 0)`
+/// maps to `(linear[0], linear[2])` and the up direction `(0, 1)` to `(linear[1], linear[3])`,
+/// landing at `origin`. Rotation, foreshortening and shear travel together, so a 3-D shape's
+/// card and its front text can share one projection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    pub linear: [f64; 4],
+    pub origin: Point,
+}
+
 /// A page-space rectangle described by its top-left corner and extent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -956,10 +966,25 @@ impl Page {
         if text.is_empty() || !extent(size) || !finite(&[origin.x, origin.y]) {
             return;
         }
-        let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
         let (sn, cs) = if angle.is_finite() { angle.sin_cos() } else { (0.0, 1.0) };
         // Clockwise in y-down = counter-clockwise negated in PDF's y-up space.
         let matrix = format!("{} {} {} {} {} {}", n(cs), n(-sn), n(sn), n(cs), n(origin.x), n(self.y(origin.y)));
+        self.text_matrix(matrix, size, font, color, text, direction);
+    }
+
+    /// Text under the affine map `at` (see [`Affine`]).
+    pub fn text_transformed(&mut self, at: Affine, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+        let Affine { linear: [l00, l01, l10, l11], origin } = at;
+        if text.is_empty() || !extent(size) || !finite(&[origin.x, origin.y]) || ![l00, l01, l10, l11].iter().all(|v| v.is_finite()) {
+            return;
+        }
+        // Screen y-down to PDF y-up: the y components negate, the translation flips with self.y.
+        let matrix = format!("{} {} {} {} {} {}", n(l00 as f32), n(-(l10 as f32)), n(-(l01 as f32)), n(l11 as f32), n(origin.x), n(self.y(origin.y)));
+        self.text_matrix(matrix, size, font, color, text, direction);
+    }
+
+    fn text_matrix(&mut self, matrix: String, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+        let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
         let size = size.min(10_000.0);
         let shaping = arabic::shaping(font, text);
         self.missing_arabic_font |= shaping == arabic::Shaping::NoFont;

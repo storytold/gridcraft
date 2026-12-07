@@ -1,7 +1,8 @@
 use super::{
-    Anchor, Bevel3d, BevelPreset, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED,
-    Result, Rotation3d, Scene3d, Session, Shape, Shape3d, ShapeKind, Sp3d, Sparkline, SparklineKind, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
-    MATERIALS_3D, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok, size_cap, str_param, u32_param,
+    Anchor, Bevel3d, BevelPreset, CAMERA_PRESETS_3D, CellPicture, CellRef, Color, EngineError, Image, Json, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
+    MATERIALS_3D, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Rotation3d, Scene3d, Session, Shape, Shape3d, ShapeKind, Sp3d, Sparkline,
+    SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok, size_cap,
+    str_param, u32_param,
 };
 
 #[cfg(test)]
@@ -219,6 +220,10 @@ pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
     if !d.wb.active().is_some_and(|sh| sh.shapes.iter().any(|shape| shape.id == id)) {
         return Err(bad("shape.set3D", "no such shape"));
     }
+    // A format-only edit is still an edit: protection refuses `shape.setText` the same way.
+    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
     edit(s, |cx| {
         let Some(shape) = cx.sheet_mut(sheet)?.shapes.iter_mut().find(|shape| shape.id == id) else {
             return Err(bad("shape.set3D", "no such shape"));
@@ -336,6 +341,9 @@ fn parse_scene(v: &Json) -> Result<Scene3d> {
             scene.light.rotation = Some(parse_rotation(r)?);
         }
     }
+    // The pane (and any caller) passes the backdrop through as XML, so an edit to depth or
+    // rotation does not drop the imported backdrop.
+    scene.backdrop = shape_3d_text(o, "backdrop", "scene")?.map(str::to_string);
     Ok(scene)
 }
 

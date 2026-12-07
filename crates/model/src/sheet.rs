@@ -108,7 +108,11 @@ pub struct Sheet {
     pub cols: BTreeMap<u32, LineInfo>,
     pub rows: BTreeMap<u32, LineInfo>,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
+    /// A non-positive value read back normalizes to the default, so every geometry helper — the
+    /// grid, `col_left`, `LineIndex` — works from the same positive value.
+    #[serde(deserialize_with = "positive_col_width")]
     pub default_col_width: f32,
+    #[serde(deserialize_with = "positive_row_height")]
     pub default_row_height: f32,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
@@ -177,6 +181,18 @@ pub struct Sheet {
 
 fn yes() -> bool {
     true
+}
+
+/// A saved default width/height that is zero, negative or not a number would give the grid and
+/// the object anchors different geometry; it loads as the default instead.
+fn positive_col_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = f32::deserialize(d)?;
+    Ok(if v.is_finite() && v > 0.0 { v } else { DEFAULT_COL_WIDTH })
+}
+
+fn positive_row_height<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = f32::deserialize(d)?;
+    Ok(if v.is_finite() && v > 0.0 { v } else { DEFAULT_ROW_HEIGHT })
 }
 
 /// Default width of a column and height of a row (pixels at 96 dpi) for the default font.
@@ -479,15 +495,25 @@ impl Sheet {
         match self.cols.get(&col) {
             Some(i) if i.hidden => 0.0,
             Some(LineInfo { size: Some(w), .. }) => *w,
-            _ => self.default_col_width,
+            _ => self.effective_col_width(),
         }
     }
     pub fn row_height(&self, row: u32) -> f32 {
         match self.rows.get(&row) {
             Some(i) if i.hidden => 0.0,
             Some(LineInfo { size: Some(h), .. }) => *h,
-            _ => self.default_row_height,
+            _ => self.effective_row_height(),
         }
+    }
+    /// The stored default width when it is positive, else the model default: the one value every
+    /// geometry helper — `col_width`, `col_left`, `col_at`, `LineIndex` — works from, so object
+    /// placement and the grid cannot disagree about where a column starts.
+    pub fn effective_col_width(&self) -> f32 {
+        if self.default_col_width.is_finite() && self.default_col_width > 0.0 { self.default_col_width } else { DEFAULT_COL_WIDTH }
+    }
+    /// [`Self::effective_col_width`]'s row half.
+    pub fn effective_row_height(&self) -> f32 {
+        if self.default_row_height.is_finite() && self.default_row_height > 0.0 { self.default_row_height } else { DEFAULT_ROW_HEIGHT }
     }
     pub fn is_row_hidden(&self, row: u32) -> bool {
         self.rows.get(&row).is_some_and(|r| r.hidden)
@@ -510,33 +536,35 @@ impl Sheet {
     }
     /// Y offset (points) of the top of `row`.
     pub fn row_top(&self, row: u32) -> f64 {
-        // A sheet read without an explicit default keeps Excel's 15 pt rows; a zero default
-        // would otherwise put every anchor above row 1 at y = 0.
-        let default = if self.default_row_height > 0.0 { self.default_row_height } else { 15.0 };
-        let mut y = row as f64 * default as f64;
+        // Excel's 15 pt rows are 20 model units — the same value `row_height` and the grid use —
+        // so an anchor and the grid always agree; a zero default would put every anchor above
+        // row 1 at y = 0 while the grid draws 20-unit rows.
+        let default = self.effective_row_height();
+        let mut y = row as f64 * f64::from(default);
         for (r, info) in self.rows.range(..row) {
             let _ = r;
             let h = if info.hidden { 0.0 } else { info.size.unwrap_or(default) };
-            y += h as f64 - default as f64;
+            y += f64::from(h) - f64::from(default);
         }
         y
     }
     pub fn col_left(&self, col: u32) -> f64 {
-        // A sheet read without an explicit default keeps Excel's 48 pt (8.43-character) columns.
-        let default = if self.default_col_width > 0.0 { self.default_col_width } else { 48.0 };
-        let mut x = col as f64 * default as f64;
+        // Excel's 48 pt (8.43-character) columns are 64 model units, the width `col_width` and
+        // the grid draw; the anchor helpers must land on the same columns as the grid.
+        let default = self.effective_col_width();
+        let mut x = col as f64 * f64::from(default);
         for (_, info) in self.cols.range(..col) {
             let w = if info.hidden { 0.0 } else { info.size.unwrap_or(default) };
-            x += w as f64 - default as f64;
+            x += f64::from(w) - f64::from(default);
         }
         x
     }
     /// Row containing y (points from the top), clamped.
     pub fn row_at(&self, y: f64) -> u32 {
-        line_at(y, self.default_row_height as f64, &self.rows, gridcraft_core::MAX_ROWS)
+        line_at(y, f64::from(self.effective_row_height()), &self.rows, gridcraft_core::MAX_ROWS)
     }
     pub fn col_at(&self, x: f64) -> u32 {
-        line_at(x, self.default_col_width as f64, &self.cols, gridcraft_core::MAX_COLS)
+        line_at(x, f64::from(self.effective_col_width()), &self.cols, gridcraft_core::MAX_COLS)
     }
 
     /// The merged range containing `c`, if any.
@@ -918,6 +946,28 @@ mod tests {
         assert_eq!(s.col_at(1e12), gridcraft_core::MAX_COLS - 1);
         assert_eq!(s.col_at(-5.0), 0);
         assert_eq!(s.col_left(2), 128.0);
+    }
+
+    /// A zero default (a bad edit or an old save) must not split the geometry: `col_left`, the
+    /// grid's `col_width` sums and a freshly loaded sheet all use the model default (#5184
+    /// review, "Zero default width makes object placement disagree with the grid").
+    #[test]
+    fn a_zero_default_width_places_objects_where_the_grid_puts_columns() {
+        let mut s = Sheet::new("S");
+        s.default_col_width = 0.0;
+        s.default_row_height = 0.0;
+        s.cols.insert(2, LineInfo { size: Some(30.0), ..Default::default() });
+        assert_eq!(f64::from(s.col_width(0) + s.col_width(1)), f64::from(DEFAULT_COL_WIDTH) * 2.0);
+        assert_eq!(s.col_left(2), f64::from(DEFAULT_COL_WIDTH) * 2.0, "anchors follow the grid's columns");
+        assert_eq!(s.row_top(3), f64::from(DEFAULT_ROW_HEIGHT) * 3.0);
+        assert_eq!(s.col_at(f64::from(DEFAULT_COL_WIDTH)), 1);
+        // Loading normalizes a non-positive default, so the state cannot come back from JSON.
+        let mut saved = serde_json::to_value(Sheet::new("T")).unwrap();
+        saved["default_col_width"] = serde_json::json!(0.0);
+        saved["default_row_height"] = serde_json::json!(-5.0);
+        let read: Sheet = serde_json::from_value(saved).unwrap();
+        assert_eq!(read.default_col_width, DEFAULT_COL_WIDTH);
+        assert_eq!(read.default_row_height, DEFAULT_ROW_HEIGHT);
     }
 
     use crate::features::{ChartKind, EquationCache, LegendPos, ShapeFormat, ShapeKind};

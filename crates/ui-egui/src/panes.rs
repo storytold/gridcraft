@@ -3,7 +3,7 @@
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use gridcraft_engine::model::{Bevel3d, ObjKind, ObjRef, Rotation3d, Shape3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D};
+use gridcraft_engine::model::{Bevel3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D, ObjKind, ObjRef, Rotation3d, Shape3d};
 
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
@@ -171,11 +171,17 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
 /// Draws the chart format pane: a selected WordArt/text shape's 3-D format, else title, type,
 /// legend, elements/axis titles, series colors, palettes/layouts and size.
 fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
-    if let Some(shape) = app.selected_object.filter(|o| o.kind == ObjKind::Shape).and_then(|o| {
-        app.session.active().and_then(|d| d.wb.active().and_then(|sh| sh.shapes.iter().find(|s| s.id == o.id).cloned()))
-    }) && matches!(shape.kind, gridcraft_engine::model::ShapeKind::WordArt | gridcraft_engine::model::ShapeKind::TextBox)
+    if let Some(shape) = app
+        .selected_object
+        .filter(|o| o.kind == ObjKind::Shape)
+        .and_then(|o| app.session.active().and_then(|d| d.wb.active().and_then(|sh| sh.shapes.iter().find(|s| s.id == o.id).cloned())))
     {
-        wordart_format_controls(app, ui, &shape);
+        if matches!(shape.kind, gridcraft_engine::model::ShapeKind::WordArt | gridcraft_engine::model::ShapeKind::TextBox) {
+            wordart_format_controls(app, ui, &shape);
+            return;
+        }
+        // Another shape kind: say so instead of falling through to the chart's prompt.
+        ui.label(egui::RichText::new("3-D and text formatting isn't available for this shape type.").italics());
         return;
     }
     let Some(id) = app.selected_chart() else {
@@ -401,8 +407,11 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             ui.label(egui::RichText::new("Extrudes the text with the shape's bevel, material and lighting.").italics());
             return;
         };
-        let mut extrusion = td.format.extrusion_height.unwrap_or(0.0);
-        if ui.add(egui::DragValue::new(&mut extrusion).range(0.0..=400.0).suffix(" pt").prefix("Depth ")).changed() {
+        // The renderers draw 6 pt when no depth is stored, so the pane shows 6 pt — and an
+        // existing value outside the slider's range (an imported 600 pt) is shown as it is, not
+        // clamped back and sent as a change the moment the pane opens.
+        let mut extrusion = td.format.extrusion_height.unwrap_or(6.0);
+        if ui.add(egui::DragValue::new(&mut extrusion).range(0.0..=400.0).clamp_existing_to_range(false).suffix(" pt").prefix("Depth ")).changed() {
             td.format.extrusion_height = Some(extrusion);
             changed = true;
         }
@@ -454,7 +463,7 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Camera");
-            egui::ComboBox::from_id_salt(("wordart_3d_camera", id)).selected_text(scene.camera.preset.clone()).show_ui(ui, |ui| {
+            let preset = egui::ComboBox::from_id_salt(("wordart_3d_camera", id)).selected_text(scene.camera.preset.clone()).show_ui(ui, |ui| {
                 for preset in CAMERA_PRESETS_3D {
                     if ui.selectable_label(scene.camera.preset == *preset, *preset).clicked() {
                         scene.camera.preset = (*preset).to_string();
@@ -462,20 +471,25 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
                     }
                 }
             });
-            let mut rotation = scene.camera.rotation.clone().unwrap_or_default();
+            // The extruder previews the camera's rotation only; the preset itself is saved for
+            // Excel, which applies it when the file opens there.
+            preset.response.on_hover_text("Saved for Excel. GridCraft previews the camera's rotation, not the preset.");
+            let mut rotation = scene.camera.rotation.unwrap_or_default();
             let mut r_changed = false;
+            // clamp_existing_to_range(false): a stored rotation outside ±90° (an import) shows
+            // as it is instead of being clamped back and sent the moment the pane opens.
             let mut x = rotation.x.round() as i32;
-            if ui.add(egui::DragValue::new(&mut x).range(-90..=90).suffix("° X")).changed() {
+            if ui.add(egui::DragValue::new(&mut x).range(-90..=90).clamp_existing_to_range(false).suffix("° X")).changed() {
                 rotation.x = x as f32;
                 r_changed = true;
             }
             let mut y = rotation.y.round() as i32;
-            if ui.add(egui::DragValue::new(&mut y).range(-90..=90).suffix("° Y")).changed() {
+            if ui.add(egui::DragValue::new(&mut y).range(-90..=90).clamp_existing_to_range(false).suffix("° Y")).changed() {
                 rotation.y = y as f32;
                 r_changed = true;
             }
             let mut z = rotation.z.round() as i32;
-            if ui.add(egui::DragValue::new(&mut z).range(-90..=90).suffix("° Z")).changed() {
+            if ui.add(egui::DragValue::new(&mut z).range(-90..=90).clamp_existing_to_range(false).suffix("° Z")).changed() {
                 rotation.z = z as f32;
                 r_changed = true;
             }
@@ -514,6 +528,14 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             params["format"] = format;
             if let Some(scene) = &td.scene {
                 let mut camera = json!({"preset": scene.camera.preset});
+                // fov, zoom and the backdrop travel with every edit, so a depth change never
+                // rewrites the scene without the values it does not touch.
+                if let Some(v) = scene.camera.fov {
+                    camera["fov"] = json!(v);
+                }
+                if let Some(v) = scene.camera.zoom {
+                    camera["zoom"] = json!(v);
+                }
                 if let Some(r) = &scene.camera.rotation {
                     camera["rotation"] = rotation_json(r);
                 }
@@ -521,7 +543,7 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
                 if let Some(r) = &scene.light.rotation {
                     light["rotation"] = rotation_json(r);
                 }
-                params["scene"] = json!({"camera": camera, "light": light});
+                params["scene"] = json!({"camera": camera, "light": light, "backdrop": scene.backdrop});
             }
             params
         });
