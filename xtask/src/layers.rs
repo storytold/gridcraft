@@ -31,6 +31,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("pdf", Class::Layer(0)),
     // The confined launcher for helper processes; the Python worker and the apps use it.
     ("sandbox", Class::Layer(0)),
+    // The 187 ECMA-376 preset shapes: geometry and metadata only, no workspace dependencies.
+    ("shapes", Class::Layer(0)),
     ("formula", Class::Layer(1)),
     ("dax", Class::Layer(1)),
     ("functions", Class::Layer(1)),
