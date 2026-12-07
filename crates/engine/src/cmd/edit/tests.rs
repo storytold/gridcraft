@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn go_to_special_filters_constants_and_formulas_by_value_type() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (cell, input) in [
+        ("A1", "17"),
+        ("A2", "hello"),
+        ("A3", "TRUE"),
+        ("A4", "#N/A"),
+        ("B1", "=17"),
+        ("B2", "=\"hello\""),
+        ("B3", "=TRUE()"),
+        ("B4", "=NA()"),
+        ("B5", "=\"\""),
+    ] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    for (kind, types, expected, count) in [
+        ("constants", json!(["numbers"]), "A1", 1),
+        ("constants", json!(["text"]), "A2", 1),
+        ("constants", json!(["logicals", "errors"]), "A3:A4", 2),
+        ("formulas", json!(["numbers", "errors"]), "B1,B4", 2),
+        ("formulas", json!(["logicals"]), "B3", 1),
+        ("formulas", json!(["text", "text"]), "B2,B5", 2),
+        ("constants", Json::Null, "A1:A4", 4),
+        ("formulas", Json::Null, "B1:B5", 5),
+        ("numbers", Json::Null, "A1,B1", 2),
+        ("text", Json::Null, "A2,B2,B5", 3),
+        ("errors", Json::Null, "A4,B4", 2),
+        ("blanks", Json::Null, "A5,C1:C5", 6),
+    ] {
+        s.execute("selection.set", json!({"range": "A1:C5"})).unwrap();
+        let mut params = json!({"kind": kind});
+        if !types.is_null() {
+            params["valueTypes"] = types;
+        }
+        assert_eq!(s.execute("edit.goToSpecial", params).unwrap(), json!({"selection": expected, "count": count}), "{kind}",);
+    }
+
+    s.execute("selection.set", json!({"range":"A1:C5"})).unwrap();
+    let selection = s.doc().unwrap().selection.a1();
+    for (kind, value_types, message) in [
+        ("constants", json!([]), "No cells were found"),
+        ("formulas", json!("numbers"), "must be an array"),
+        ("formulas", json!(["blanks"]), "entries must be"),
+        ("text", json!(["text"]), "only to constants or formulas"),
+    ] {
+        let error = s.execute("edit.goToSpecial", json!({"kind":kind, "valueTypes":value_types})).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(s.doc().unwrap().selection.a1(), selection);
+    }
+}
+
+#[test]
 fn markdown_copy_preserves_table_shape_and_workbook_history() {
     let mut s = Session::new();
     s.new_workbook();

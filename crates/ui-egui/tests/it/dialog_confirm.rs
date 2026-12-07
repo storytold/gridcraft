@@ -1,5 +1,7 @@
 //! `ui.dialog.confirm` runs a dialog's command with the parameters its OK button sends (#1459).
 
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use gridcraft_engine::model::CfRule;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::control::{Outcome, handle};
@@ -15,6 +17,32 @@ fn control(h: &mut egui_kittest::Harness<'static, SheetApp>, method: &str, param
         Outcome::Done(v) => v,
         Outcome::Screenshot { .. } => json!(null),
     }
+}
+
+#[test]
+fn go_to_special_dialog_applies_the_checked_formula_value_types() {
+    let mut h = harness();
+    for (cell, input) in [("A1", "constant"), ("B1", "=17"), ("B2", "=\"\""), ("B3", "=TRUE()"), ("B4", "=NA()")] {
+        h.state_mut().run("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    h.state_mut().run("selection.set", json!({"range": "A1:C4"})).unwrap();
+    h.state_mut().open_dialog("goToSpecial", json!({}));
+    h.run_steps(6);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Logical").is_none());
+    h.get_by_role_and_label(Role::RadioButton, "Formulas").click();
+    h.run_steps(6);
+    for label in ["Numbers", "Logical", "Errors"] {
+        h.get_by_role_and_label(Role::CheckBox, label).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+    }
+    h.get_by_label("   OK   ").click();
+    h.run_steps(6);
+
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().message.is_none());
+    assert_eq!(h.state().session.active().unwrap().selection.a1(), "B2");
 }
 
 #[test]
