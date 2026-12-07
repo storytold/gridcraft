@@ -755,9 +755,9 @@ mod tests {
         use crate::i18n::Language;
         let message = "Invalid color: 'zz!'";
         static CATALOG: &craft_i18n::Embedded = &[("it", "", "@msg\tInvalid color: 'zz!'\tInvalid color: 'zz!'\n")];
-        let (i18n, problems) = craft_i18n::I18n::new(CATALOG, &["it"]);
+        let (_i18n, problems) = craft_i18n::I18n::new(CATALOG, &["it"]);
         assert!(problems.is_empty(), "{problems:?}");
-        let external = crate::i18n::external_message_in(&i18n, Language::It, message);
+        let external = crate::i18n::external_message_in(CATALOG, Language::It, message);
         assert_eq!(external.as_deref(), Some(message));
         assert_eq!(parse_error_message_with(Language::It, message, external), message);
     }

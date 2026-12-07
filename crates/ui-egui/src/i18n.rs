@@ -22,6 +22,7 @@ mod ja;
 #[cfg(test)]
 mod keys;
 mod ko;
+mod messages;
 mod nl;
 mod pl;
 mod pt;
@@ -354,7 +355,7 @@ impl Language {
                 .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
             return format!("{prefix} {translated}");
         }
-        self.tr_error_legacy(message)
+        self.tr_error_legacy_with(message, exact_external_translation)
     }
 
     fn tr_error_external_with(
@@ -413,8 +414,8 @@ impl Language {
 }
 
 #[cfg(test)]
-pub(crate) fn external_message_in(i18n: &craft_i18n::I18n, language: Language, message: &str) -> Option<String> {
-    external::message_translation_in(i18n, language, message)
+pub(crate) fn external_message_in(rows: &craft_i18n::Embedded, language: Language, message: &str) -> Option<String> {
+    external::message_translation_in(rows, language, message)
 }
 
 /// Fills in the `{name}` placeholders of a translated template in one pass, so a value that itself
@@ -643,10 +644,14 @@ mod tests {
     fn legacy_formula_diagnostic_tokens_use_external_translation_first() {
         set_test_catalog(&[("unexpected {token}", "Imprévu : {token}"), ("end of formula", "Fin legacy")]);
         assert_eq!(
-            Language::Fr.tr_error_legacy_with("unexpected end of formula", |value| { (value == "end of formula").then(|| "Fin externe".to_owned()) }),
+            Language::Fr.tr_error_with(
+                "unexpected end of formula",
+                |_| None,
+                |value| { (value == "end of formula").then(|| "Fin externe".to_owned()) }
+            ),
             "Imprévu : Fin externe"
         );
-        assert_eq!(Language::Fr.tr_error_legacy_with("unexpected end of formula", |_| None), "Imprévu : Fin legacy");
+        assert_eq!(Language::Fr.tr_error_with("unexpected end of formula", |_| None, |_| None), "Imprévu : Fin legacy");
         set_test_catalog(&[]);
     }
 
@@ -685,7 +690,7 @@ mod tests {
         assert_eq!(
             Language::PtBr.tr_error_with(
                 "Select a chart first.",
-                |message| external::message_translation_in(&i18n, Language::PtBr, message),
+                |message| external::message_translation_in(ERROR_CATALOG, Language::PtBr, message),
                 |key| external::exact_translation_in(&i18n, Language::PtBr, key)
             ),
             "Select a chart first."
@@ -697,7 +702,7 @@ mod tests {
         assert_eq!(
             Language::PtBr.tr_error_with(
                 "Select a chart first.",
-                |message| external::message_translation_in(&i18n, Language::PtBr, message),
+                |message| external::message_translation_in(IDENTITY_MESSAGE_CATALOG, Language::PtBr, message),
                 |key| external::exact_translation_in(&i18n, Language::PtBr, key)
             ),
             "Select a chart first."
@@ -709,7 +714,7 @@ mod tests {
         assert_eq!(
             Language::PtBr.tr_error_with(
                 "unexpected A",
-                |message| external::message_translation_in(&i18n, Language::PtBr, message),
+                |message| external::message_translation_in(IDENTITY_TEMPLATE, Language::PtBr, message),
                 |key| external::exact_translation_in(&i18n, Language::PtBr, key)
             ),
             "unexpected A"
@@ -721,7 +726,7 @@ mod tests {
         assert_eq!(
             Language::PtBr.tr_error_with(
                 "Select a chart first.",
-                |message| external::message_translation_in(&i18n, Language::PtBr, message),
+                |message| external::message_translation_in(UNREGISTERED_IDENTITY_TEMPLATE, Language::PtBr, message),
                 |key| external::exact_translation_in(&i18n, Language::PtBr, key)
             ),
             "Select a chart first."

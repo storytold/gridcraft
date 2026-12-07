@@ -1,13 +1,13 @@
-use std::{cell::Cell, collections::HashMap, sync::OnceLock};
+use std::{collections::HashMap, sync::OnceLock};
 
 use craft_i18n::{I18n, Lang, MessageMatch};
 
-use super::Language;
+use super::{Language, messages::MessageCatalog};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
 static REGISTRY: OnceLock<I18n> = OnceLock::new();
-static MESSAGE_REGISTRIES: OnceLock<HashMap<String, (I18n, Lang)>> = OnceLock::new();
+static MESSAGE_REGISTRIES: OnceLock<HashMap<String, MessageCatalog>> = OnceLock::new();
 
 fn registry() -> &'static I18n {
     REGISTRY.get_or_init(|| {
@@ -71,14 +71,14 @@ fn owned_in(i18n: &I18n, language: Language, key: &str, fallback: impl FnOnce() 
     translation_in(i18n, language, key).unwrap_or_else(fallback)
 }
 
+#[cfg(test)]
 fn literal_translation(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
     i18n.get(language, "", key).map(str::to_owned)
 }
 
 pub(super) fn exact_translation(language: Language, key: &str) -> Option<String> {
     let registries = message_registries();
-    let locales: Vec<_> =
-        message_catalog_chain(language).into_iter().filter_map(|code| registries.get(&code).map(|(i18n, locale)| (i18n, *locale))).collect();
+    let locales: Vec<_> = message_catalog_chain(language).into_iter().filter_map(|code| registries.get(&code)).collect();
     exact_translation_chain(&locales, key)
 }
 
@@ -100,61 +100,47 @@ fn lookup(i18n: &I18n, language: Lang, key: &str) -> Option<String> {
 
 pub(super) fn message_translation(language: Language, message: &str) -> Option<String> {
     let registries = message_registries();
-    let locales: Vec<_> =
-        message_catalog_chain(language).into_iter().filter_map(|code| registries.get(&code).map(|(i18n, locale)| (i18n, *locale))).collect();
+    let locales: Vec<_> = message_catalog_chain(language).into_iter().filter_map(|code| registries.get(&code)).collect();
     message_translation_chain(locales, language, message)
 }
 
-fn message_registries() -> &'static HashMap<String, (I18n, Lang)> {
-    MESSAGE_REGISTRIES.get_or_init(|| {
-        CRAFT_I18N
-            .iter()
-            .filter_map(|catalog| {
-                let code = catalog.0.to_ascii_lowercase();
-                let (i18n, problems) = I18n::new(std::slice::from_ref(catalog), &[catalog.0]);
-                for problem in problems {
-                    log::warn!("craft-i18n: {problem}");
-                }
-                let locale = i18n.from_code(&code)?;
-                Some((code, (i18n, locale)))
-            })
-            .collect()
-    })
+fn message_registries() -> &'static HashMap<String, MessageCatalog> {
+    MESSAGE_REGISTRIES.get_or_init(|| load_message_catalogs(CRAFT_I18N))
+}
+
+fn load_message_catalogs(rows: &craft_i18n::Embedded) -> HashMap<String, MessageCatalog> {
+    rows.iter()
+        .filter_map(|(code, common, app)| match MessageCatalog::new(code, common, app) {
+            Ok(catalog) => Some((code.to_ascii_lowercase(), catalog)),
+            Err(error) => {
+                log::warn!("craft-i18n: {error}");
+                None
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
-pub(super) fn message_in(i18n: &I18n, language: Language, message: &str) -> String {
-    message_translation_in(i18n, language, message).unwrap_or_else(|| message.to_owned())
+pub(super) fn message_in(rows: &craft_i18n::Embedded, language: Language, message: &str) -> String {
+    message_translation_in(rows, language, message).unwrap_or_else(|| message.to_owned())
 }
 
 #[cfg(test)]
-pub(super) fn message_translation_in(i18n: &I18n, language: Language, message: &str) -> Option<String> {
-    let locale = locale(i18n, language)?;
-    message_translation_in_locale(i18n, language, locale, message, &[(i18n, locale)])
+pub(super) fn message_translation_in(rows: &craft_i18n::Embedded, language: Language, message: &str) -> Option<String> {
+    let registries = load_message_catalogs(rows);
+    let locales: Vec<_> =
+        std::iter::once(catalog_code(language)).chain(regional_parent(catalog_code(language))).filter_map(|code| registries.get(code)).collect();
+    message_translation_chain(locales, language, message)
 }
 
-fn message_translation_in_locale(i18n: &I18n, language: Language, locale: Lang, message: &str, capture_locales: &[(&I18n, Lang)]) -> Option<String> {
-    if let Some(translation) = literal_translation(i18n, locale, message) {
-        return Some(translation);
-    }
-    if let Some(translation) = i18n.message_exact(locale, message) {
+fn message_translation_in_locale(catalog: &MessageCatalog, language: Language, message: &str, capture_locales: &[&MessageCatalog]) -> Option<String> {
+    if let Some(translation) = catalog.exact(message) {
         return Some(translation);
     }
     if crate::i18n::error_templates::has_ambiguous_capture(message) {
         return None;
     }
-    let template_match = Cell::new(false);
-    let translated = i18n.message_with(locale, message, &|matched, key, value| {
-        template_match.set(true);
-        captured(capture_locales, language, matched, key, value)
-    });
-    let identity_template = crate::i18n::error_templates::TEMPLATES.iter().chain(crate::equation::RATEX_TEMPLATES.iter()).any(|template| {
-        !template.contains("{{")
-            && !template.contains("}}")
-            && i18n.get(locale, "@msg", template).is_some()
-            && crate::i18n::unfill(template, message).is_some()
-    });
-    (translated != message || template_match.get() || identity_template).then_some(translated)
+    catalog.template(message, &|matched, key, value| captured(capture_locales, language, matched, key, value))
 }
 
 fn message_catalog_chain(language: Language) -> Vec<String> {
@@ -170,16 +156,16 @@ fn message_catalog_chain(language: Language) -> Vec<String> {
     chain
 }
 
-fn message_translation_chain<'a>(locales: impl IntoIterator<Item = (&'a I18n, Lang)>, language: Language, message: &str) -> Option<String> {
+fn message_translation_chain<'a>(locales: impl IntoIterator<Item = &'a MessageCatalog>, language: Language, message: &str) -> Option<String> {
     let locales: Vec<_> = locales.into_iter().collect();
-    locales.iter().find_map(|(i18n, locale)| message_translation_in_locale(i18n, language, *locale, message, &locales))
+    locales.iter().find_map(|catalog| message_translation_in_locale(catalog, language, message, &locales))
 }
 
-fn exact_translation_chain(locales: &[(&I18n, Lang)], key: &str) -> Option<String> {
-    locales.iter().find_map(|(i18n, locale)| literal_translation(i18n, *locale, key).or_else(|| i18n.message_exact(*locale, key)))
+fn exact_translation_chain(locales: &[&MessageCatalog], key: &str) -> Option<String> {
+    locales.iter().find_map(|catalog| catalog.exact(key))
 }
 
-fn captured(locales: &[(&I18n, Lang)], language: Language, matched: &MessageMatch<'_>, key: &str, value: &str) -> Option<String> {
+fn captured(locales: &[&MessageCatalog], language: Language, matched: &MessageMatch<'_>, key: &str, value: &str) -> Option<String> {
     Some(match key {
         "function" => language.formula_locale().function_name(value).to_owned(),
         "signature" => {
@@ -270,30 +256,43 @@ mod tests {
             "",
             "Text(\"a\tb\")\tbad contextual split\n\tSelect a chart first.\tSélectionnez un graphique d'abord.\n@msg\texpected {expected}, found {actual}\tattendu {expected}, obtenu {actual}\n@msg\tunexpected {token}\tInattendu : {token}\n",
         )];
-        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        let (_i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         let message = r#"unexpected Text("a|b")"#;
-        assert_eq!(message_in(&i18n, Language::Fr, message), r#"Inattendu : Text("a|b")"#);
+        assert_eq!(message_in(CATALOGS, Language::Fr, message), r#"Inattendu : Text("a|b")"#);
         let message = "expected {token}`a|b`, found Text(\"c|d\")";
-        assert_eq!(message_in(&i18n, Language::Fr, message), "attendu {token}`a|b`, obtenu Text(\"c|d\")");
+        assert_eq!(message_in(CATALOGS, Language::Fr, message), "attendu {token}`a|b`, obtenu Text(\"c|d\")");
     }
 
     #[test]
     fn external_identity_row_for_quoted_known_template_is_preserved() {
         static CATALOGS: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tno sheet named `{sheet}`\tno sheet named `{sheet}`\n")];
-        let (i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
+        let (_i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
         let message = "no sheet named `Report`";
-        assert_eq!(message_translation_in(&i18n, Language::PtBr, message).as_deref(), Some(message));
+        assert_eq!(message_translation_in(CATALOGS, Language::PtBr, message).as_deref(), Some(message));
     }
 
     #[test]
     fn external_identity_row_for_quoted_equation_template_is_preserved() {
         static CATALOGS: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tInvalid color: '{color}'\tInvalid color: '{color}'\n")];
-        let (i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
+        let (_i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
         let message = "Invalid color: 'zz!'";
-        assert_eq!(message_translation_in(&i18n, Language::PtBr, message).as_deref(), Some(message));
+        assert_eq!(message_translation_in(CATALOGS, Language::PtBr, message).as_deref(), Some(message));
+    }
+
+    #[test]
+    fn regional_counted_identity_keeps_numeric_size_errors_but_falls_back_for_text() {
+        static REGIONAL: &craft_i18n::Embedded =
+            &[("pt-br", "", "@msgplural\tInvalid size: '{n}'|Invalid sizes: '{n}'\tInvalid size: '{n}'|Invalid size: '{n}'\n")];
+        static PARENT: &craft_i18n::Embedded = &[("pt", "", "@msg\tInvalid size: '{size}'\tTamanho inválido: '{size}'\n")];
+        let regional = MessageCatalog::new("pt-br", "", REGIONAL[0].2).unwrap();
+        let parent = MessageCatalog::new("pt", "", PARENT[0].2).unwrap();
+        let chain = [&regional, &parent];
+
+        assert_eq!(message_translation_chain(chain, Language::PtBr, "Invalid size: '3'").as_deref(), Some("Invalid size: '3'"));
+        assert_eq!(message_translation_chain(chain, Language::PtBr, "Invalid size: 'abc'").as_deref(), Some("Tamanho inválido: 'abc'"));
     }
 
     #[test]
@@ -304,9 +303,9 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let message = "Mismatch: \\begin{matrix} matched by \\end{pmatrix}";
         assert_eq!(i18n.message(i18n.from_code("it").unwrap(), message), message);
-        assert_eq!(message_translation_in(&i18n, Language::It, message), None);
+        assert_eq!(message_translation_in(CATALOGS, Language::It, message), None);
         assert_eq!(
-            Language::It.tr_error_with(message, |text| message_translation_in(&i18n, Language::It, text), |_| None),
+            Language::It.tr_error_with(message, |text| message_translation_in(CATALOGS, Language::It, text), |_| None),
             Language::It.tr_error_legacy(message)
         );
     }
@@ -318,13 +317,13 @@ mod tests {
             "",
             "@msg\tinvalid cell reference `{cell}` for `{key}`\tRéférence `{cell}` invalide pour `{key}`\n@msg\tinvalid cell reference `a` for `b` for `destination`\tTraduction exacte\n",
         )];
-        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        let (_i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
         let ambiguous = "invalid cell reference `x` for `y` for `destination`";
-        assert_eq!(message_in(&i18n, Language::Fr, ambiguous), ambiguous);
-        assert_eq!(message_in(&i18n, Language::Fr, "invalid cell reference `a` for `b` for `destination`"), "Traduction exacte");
+        assert_eq!(message_in(CATALOGS, Language::Fr, ambiguous), ambiguous);
+        assert_eq!(message_in(CATALOGS, Language::Fr, "invalid cell reference `a` for `b` for `destination`"), "Traduction exacte");
         let unambiguous = "invalid cell reference `'a for b'!C1` for `destination`";
-        assert_eq!(message_in(&i18n, Language::Fr, unambiguous), "Référence `'a for b'!C1` invalide pour `destination`");
+        assert_eq!(message_in(CATALOGS, Language::Fr, unambiguous), "Référence `'a for b'!C1` invalide pour `destination`");
     }
 
     #[test]
@@ -346,7 +345,7 @@ mod tests {
 
         assert_eq!(translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
         assert_eq!(exact_translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
-        assert_eq!(message_translation_in(&i18n, Language::PtBr, "missing area").as_deref(), Some("Falta area"));
+        assert_eq!(message_translation_in(CATALOGS, Language::PtBr, "missing area").as_deref(), Some("Falta area"));
     }
 
     #[test]
@@ -355,18 +354,20 @@ mod tests {
         static REGIONAL_PLAIN: &craft_i18n::Embedded = &[("pt-br", "", "\tno styles part\tRegional plain\n")];
         static PARENT_PLAIN: &craft_i18n::Embedded = &[("pt", "", "\tno styles part\tParent plain\n")];
         static PARENT_MESSAGE: &craft_i18n::Embedded = &[("pt", "", "@msg\tno styles part\tParent exact\n")];
-        let (regional_message, problems) = I18n::new(REGIONAL_MESSAGE, &["pt-br"]);
+        let (_regional_message, problems) = I18n::new(REGIONAL_MESSAGE, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
-        let (regional_plain, problems) = I18n::new(REGIONAL_PLAIN, &["pt-br"]);
+        let (_regional_plain, problems) = I18n::new(REGIONAL_PLAIN, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
-        let (parent_plain, problems) = I18n::new(PARENT_PLAIN, &["pt"]);
+        let (_parent_plain, problems) = I18n::new(PARENT_PLAIN, &["pt"]);
         assert!(problems.is_empty(), "{problems:?}");
-        let (parent_message, problems) = I18n::new(PARENT_MESSAGE, &["pt"]);
+        let (_parent_message, problems) = I18n::new(PARENT_MESSAGE, &["pt"]);
         assert!(problems.is_empty(), "{problems:?}");
 
-        let chain = [(&regional_message, regional_message.from_code("pt-br").unwrap()), (&parent_plain, parent_plain.from_code("pt").unwrap())];
+        let chain = [MessageCatalog::new("pt-br", "", REGIONAL_MESSAGE[0].2).unwrap(), MessageCatalog::new("pt", "", PARENT_PLAIN[0].2).unwrap()];
+        let chain = [&chain[0], &chain[1]];
         assert_eq!(exact_translation_chain(&chain, "no styles part").as_deref(), Some("Regional exact"));
-        let chain = [(&regional_plain, regional_plain.from_code("pt-br").unwrap()), (&parent_message, parent_message.from_code("pt").unwrap())];
+        let chain = [MessageCatalog::new("pt-br", "", REGIONAL_PLAIN[0].2).unwrap(), MessageCatalog::new("pt", "", PARENT_MESSAGE[0].2).unwrap()];
+        let chain = [&chain[0], &chain[1]];
         assert_eq!(exact_translation_chain(&chain, "no styles part").as_deref(), Some("Regional plain"));
     }
 
@@ -374,36 +375,22 @@ mod tests {
     fn captured_tokens_use_exact_message_rows_before_legacy_fallback() {
         static CATALOGS: &craft_i18n::Embedded =
             &[("fr", "", "@msg\tunexpected {token}\tInattendu : {token}\n@msg\tend of formula\tfin de la formule\n")];
-        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        let (_i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(message_translation_in(&i18n, Language::Fr, "unexpected end of formula").as_deref(), Some("Inattendu : fin de la formule"));
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, "unexpected end of formula").as_deref(), Some("Inattendu : fin de la formule"));
     }
 
     #[test]
     fn regional_message_templates_precede_parent_exact_rows() {
         static REGIONAL: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tunexpected {token}\tRegional: {token}\n")];
         static PARENT: &craft_i18n::Embedded = &[("pt", "", "	A	Pai\n@msg\tunexpected A\tExacto do idioma pai\n")];
-        let (regional, problems) = I18n::new(REGIONAL, &["pt-br"]);
-        assert!(problems.is_empty(), "{problems:?}");
-        let (parent, problems) = I18n::new(PARENT, &["pt"]);
-        assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(
-            message_translation_chain(
-                [(&regional, regional.from_code("pt-br").unwrap()), (&parent, parent.from_code("pt").unwrap())],
-                Language::PtBr,
-                "unexpected A"
-            )
-            .as_deref(),
-            Some("Regional: Pai")
-        );
+        let regional = MessageCatalog::new("pt-br", "", REGIONAL[0].2).unwrap();
+        let parent = MessageCatalog::new("pt", "", PARENT[0].2).unwrap();
+        assert_eq!(message_translation_chain([&regional, &parent], Language::PtBr, "unexpected A").as_deref(), Some("Regional: Pai"));
 
         static EXACT: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tunexpected A\tExacto regional\n@msg\tunexpected {token}\tRegional: {token}\n")];
-        let (exact, problems) = I18n::new(EXACT, &["pt-br"]);
-        assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(
-            message_translation_chain([(&exact, exact.from_code("pt-br").unwrap())], Language::PtBr, "unexpected A").as_deref(),
-            Some("Exacto regional")
-        );
+        let exact = MessageCatalog::new("pt-br", "", EXACT[0].2).unwrap();
+        assert_eq!(message_translation_chain([&exact], Language::PtBr, "unexpected A").as_deref(), Some("Exacto regional"));
     }
 
     #[test]

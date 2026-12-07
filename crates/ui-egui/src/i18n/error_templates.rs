@@ -171,12 +171,12 @@ mod tests {
     #[test]
     fn external_formula_detail_template_is_used_without_a_wrapper_row() {
         let catalogs: &craft_i18n::Embedded = &[("ru", "", "@msg\tunexpected {token}\tНеожиданный элемент: {token}\n")];
-        let (i18n, problems) = craft_i18n::I18n::new(catalogs, &["ru"]);
+        let (_i18n, problems) = craft_i18n::I18n::new(catalogs, &["ru"]);
         assert!(problems.is_empty(), "{problems:?}");
         let message = "There's a problem with this formula: unexpected end of formula";
         let result = crate::i18n::Language::Ru.tr_error_with(
             message,
-            |detail| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, detail),
+            |detail| crate::i18n::external::message_translation_in(catalogs, crate::i18n::Language::Ru, detail),
             |_| None,
         );
         assert_eq!(result, "There's a problem with this formula: Неожиданный элемент: end of formula");
@@ -194,14 +194,14 @@ mod tests {
         let message = "There's a problem with this formula: unexpected end of formula";
         let translated = crate::i18n::Language::Ru.tr_error_with(
             message,
-            |message| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, message),
+            |message| crate::i18n::external::message_translation_in(CATALOGS, crate::i18n::Language::Ru, message),
             |key| crate::i18n::external::exact_translation_in(&i18n, crate::i18n::Language::Ru, key),
         );
         assert_eq!(translated, "There's a problem with this formula: Неожиданный элемент: конец формулы");
         let message = "There's a problem with this formula: expected number, found end of formula";
         let translated = crate::i18n::Language::Ru.tr_error_with(
             message,
-            |message| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, message),
+            |message| crate::i18n::external::message_translation_in(CATALOGS, crate::i18n::Language::Ru, message),
             |key| crate::i18n::external::exact_translation_in(&i18n, crate::i18n::Language::Ru, key),
         );
         assert_eq!(translated, "There's a problem with this formula: Ожидалось число, найдено конец формулы");
@@ -221,7 +221,7 @@ mod tests {
             assert_eq!(
                 crate::i18n::Language::Ru.tr_error_with(
                     &message,
-                    |detail| crate::i18n::external::message_translation_in(&i18n, crate::i18n::Language::Ru, detail),
+                    |detail| crate::i18n::external::message_translation_in(CATALOGS, crate::i18n::Language::Ru, detail),
                     |key| crate::i18n::external::exact_translation_in(&i18n, crate::i18n::Language::Ru, key)
                 ),
                 format!("Ошибка внешнего каталога {expected}")
