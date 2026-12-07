@@ -963,7 +963,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
     let data_start = report
         .iter()
         .position(|cells| {
-            let Some(label) = report_label(cells.get(0)) else { return false };
+            let Some(label) = report_label(cells.first()) else { return false };
             if label.eq_ignore_ascii_case("Grand Total") {
                 return true;
             }
