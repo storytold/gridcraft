@@ -350,6 +350,7 @@ pub struct GridState {
     pub marching_phase: f32,
     /// The selection outline on its way to a new selection.
     pub glide: crate::selection_glide::SelectionGlide,
+    /// The last grid cell click and its egui input time in seconds.
     pub last_click: Option<(CellRef, f64)>,
     pub hover_cell: Option<CellRef>,
     pub last_autosave: f64,
