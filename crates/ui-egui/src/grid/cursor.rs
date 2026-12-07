@@ -2,6 +2,7 @@ use gridcraft_engine::model::ObjKind;
 
 use super::geo::Geo;
 use super::interact::{col_edge, freeze_handles, hidden_col_edge, hidden_row_edge, on_border, row_edge};
+use super::tables::column_selection_edge;
 use super::{CellRef, Color32, CursorIcon, Drag, Pos2, RangeRef, Rect, Sheet, SheetApp, Stroke, pos2, vec2};
 
 /// Decide after interaction so drag start and release use the new state in the same frame.
@@ -104,6 +105,8 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         ctx.set_cursor_icon(CursorIcon::Move);
     } else if near_col_edge || (in_row_header && row_edge(geo, sh, p.y).is_some()) {
         header_edge_cursor(app, ctx, pointer, geo, sh, p, near_col_edge);
+    } else if column_selection_edge(app, ctx, geo, sh, p).is_some() {
+        paint_table_column_cursor(ctx, geo.mirror_pos(p));
     } else if on_handle && app.editor.is_none() {
         ctx.set_cursor_icon(CursorIcon::Crosshair);
         if app.grid.drag == Drag::None && !pointer.any_down() {
@@ -127,6 +130,16 @@ fn freeze_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poi
         let tip = if cols { "Drag to freeze columns" } else { "Drag to freeze rows" };
         resp.clone().on_hover_text_at_pointer(crate::i18n::current(ctx).tr(tip));
     }
+}
+
+/// The arrow's tip is the pointer position so it points at the top edge of the header.
+fn paint_table_column_cursor(ctx: &egui::Context, at: Pos2) {
+    ctx.set_cursor_icon(CursorIcon::None);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gridcraft.table_column_cursor")));
+    let offset = |x, y| at + vec2(x, y);
+    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(5.0, Color32::WHITE));
+    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(3.0, Color32::BLACK));
+    painter.add(egui::Shape::convex_polygon(vec![at, offset(-5.0, -7.0), offset(5.0, -7.0)], Color32::BLACK, Stroke::new(1.0, Color32::WHITE)));
 }
 
 /// The resize cursor over a column or row header edge. Just past a hidden column or row, Excel

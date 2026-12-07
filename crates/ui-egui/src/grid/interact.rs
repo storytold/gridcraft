@@ -5,7 +5,7 @@ use super::geo::Geo;
 use super::keyboard::keyboard;
 use super::menus::set_fill_tag;
 use super::selection::{add_mode_base, select_ranges};
-use super::tables::{is_filter_button, table_headings};
+use super::tables::{column_selection_edge, is_filter_button, table_headings};
 use super::{
     CellRef, Color32, CursorIcon, Drag, EditState, MAX_COLS, MAX_ROWS, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, Tokens,
     Workbook, json, pos2, vec2,
@@ -472,6 +472,9 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.filter_menu = Some((c.col, c.row, geo.mirror_pos(p)));
         return;
     }
+    if handle_table_column_click(app, input, p) {
+        return;
+    }
     // A dialog's formula box in point mode (New Formatting Rule) takes the reference; the
     // selection, which the dialog acts on, stays.
     if let Some(d) = app.dialog.as_mut().filter(|d| d.picks_references()) {
@@ -598,6 +601,21 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         // The first recognised drag already includes movement away from the press.
         select_to_pointer(app, geo, sh, wb, p);
     }
+}
+
+fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p: Pos2) -> bool {
+    if !input.primary_clicked {
+        return false;
+    }
+    let Some((data, whole)) = column_selection_edge(app, &input.context, input.geo, input.sheet, p) else { return false };
+    let range = match input.selection.ranges.as_slice() {
+        [current] if *current == data || *current == whole => whole,
+        _ => data,
+    };
+    let _ = app.session.run("selection.set", json!({"range": range.a1()}));
+    app.grid.last_click = None;
+    input.response.request_focus();
+    true
 }
 
 /// Tells the open dialog that a press on the grid selects: the reference box being picked into

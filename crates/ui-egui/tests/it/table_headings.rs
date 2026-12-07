@@ -1,12 +1,14 @@
 //! A Table's header names and filter buttons stand in for the column letters while its header row
 //! is scrolled out of view and the active cell is inside it, as in Excel (#1423).
 
-use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use std::sync::Arc;
+
+use egui::{CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_engine::model::Sheet;
 use gridcraft_ui_egui::SheetApp;
-use gridcraft_ui_egui::grid::{Geo, heading_table, table_headings};
+use gridcraft_ui_egui::grid::{Geo, filter_button_rect, heading_table, table_headings};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -124,6 +126,61 @@ fn click(h: &mut Harness, at: Pos2) {
     h.step();
     h.input_mut().events.push(press(false));
     h.run_steps(3);
+}
+
+#[test]
+fn table_header_edge_selects_data_then_the_whole_table_column() {
+    for (totals, whole) in [(false, "C3:C8"), (true, "C3:C9")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D8", &["Region", "Units"]);
+        if totals {
+            s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+        }
+        let doc = s.active_mut().unwrap();
+        doc.saved = Arc::clone(&doc.wb);
+        let undo: Vec<_> = doc.undo.iter().map(|entry| entry.label.clone()).collect();
+        let builder = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0));
+        let mut h = crate::common::harness_with(builder, crate::common::app(s), 4);
+        let sh = sheet(&h.state().session);
+        let geo = h.state().grid.geo.clone().unwrap();
+        let c3 = CellRef::parse("C3").unwrap();
+        let c = geo.cell_rect(&sh, c3);
+        let d = geo.cell_rect(&sh, CellRef::parse("D3").unwrap());
+        let top = pos2(c.center().x, c.top() + geo.z);
+        h.input_mut().events.push(Event::PointerMoved(top));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None, "the drawn arrow replaces the usual cell cursor");
+
+        click(&mut h, top);
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C4:C8");
+        click(&mut h, top);
+        let app = h.state();
+        let doc = app.session.active().unwrap();
+        assert_eq!(doc.selection.a1(), whole);
+        assert!(app.editor.is_none(), "the second edge click must not rename the header");
+        assert!(!doc.is_dirty(), "selecting table cells changes only the selection");
+        assert_eq!(doc.undo.iter().map(|entry| entry.label.as_str()).collect::<Vec<_>>(), undo);
+
+        click(&mut h, pos2(d.center().x, d.top() + geo.z));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "D4:D8");
+        click(&mut h, c.center());
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C3");
+        click(&mut h, filter_button_rect(&geo, &sh, c3).center());
+        assert_eq!(h.state().grid.filter_menu.map(|(col, row, _)| (col, row)), Some((2, 2)));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C3");
+        h.state_mut().grid.filter_menu = None;
+
+        click(&mut h, pos2(c.center().x, geo.cells.top() - geo.header_h * 0.5));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C:C");
+
+        h.state_mut().session.execute("selection.set", json!({"cell": "F8"})).unwrap();
+        h.state_mut().begin_edit(Some("=SUM(".into()), false);
+        h.run_steps(2);
+        click(&mut h, top);
+        assert_eq!(h.state().editor.as_ref().unwrap().text, "=SUM(C3");
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "F8");
+    }
 }
 
 #[test]
