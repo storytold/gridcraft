@@ -692,15 +692,20 @@ fn pdf_prints_cjk_text_instead_of_question_marks() {
     assert!(contains(&pdf, "(2) Tj"));
 }
 
+fn print_error_fixture() -> Session {
+    let mut s = s();
+    for (cell, input) in [("A1", "=1/0"), ("A2", "#REF!"), ("A3", "'#DIV/0!"), ("A4", "42")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    s
+}
+
 #[test]
 fn pdf_print_error_modes_change_only_error_values() {
     use gridcraft_core::CellError;
     use gridcraft_model::ErrorPrintMode;
 
-    let mut s = s();
-    for (cell, input) in [("A1", "=1/0"), ("A2", "#REF!"), ("A3", "'#DIV/0!"), ("A4", "42")] {
-        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
-    }
+    let mut s = print_error_fixture();
     let at = |row| CellRef::new(row, 0);
     let cells = |s: &Session| {
         let sheet = s.doc().unwrap().wb.sheet(0).unwrap();
@@ -726,6 +731,29 @@ fn pdf_print_error_modes_change_only_error_values() {
             "{mode:?}"
         );
         assert_eq!(cells(&s), before);
+    }
+}
+
+#[test]
+fn pdf_formula_view_shows_the_formula_and_applies_error_modes_to_a_literal_error() {
+    use gridcraft_model::ErrorPrintMode;
+
+    let mut s = print_error_fixture();
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    for (mode, literal) in [
+        (None, [1, 0, 0]),
+        (Some(ErrorPrintMode::Displayed), [1, 0, 0]),
+        (Some(ErrorPrintMode::Blank), [0, 0, 0]),
+        (Some(ErrorPrintMode::Dash), [0, 1, 0]),
+        (Some(ErrorPrintMode::Na), [0, 0, 1]),
+    ] {
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.error_print_mode = mode;
+        let (pdf, pages) = pdf_of(&mut s, json!({}));
+        let operators = String::from_utf8_lossy(&pdf);
+        let count = |fragment: &str| operators.matches(fragment).count();
+        assert_eq!(pages, 1);
+        assert_eq!([count("(=1/0) Tj"), count("(#DIV/0!) Tj"), count("(42) Tj")], [1, 1, 1], "{mode:?}");
+        assert_eq!([count("(#REF!) Tj"), count("(--) Tj"), count("(#N/A) Tj")], literal, "{mode:?}");
     }
 }
 

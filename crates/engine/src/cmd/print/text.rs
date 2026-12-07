@@ -263,6 +263,43 @@ pub(super) struct TextPlacement<'a> {
     pub limits: (f32, f32),
 }
 
+/// Chooses the PDF text before measuring and laying it out.
+fn text_for_print(
+    b: &Block,
+    placement: &TextPlacement<'_>,
+    value: &Value,
+    formatted: gridcraft_numfmt::Formatted,
+    font: Font,
+    size: f32,
+    avail: f32,
+) -> String {
+    let sh = b.sh;
+    let c = placement.cell;
+    let error_text = match (value, sh.print.error_print_mode) {
+        (Value::Error(_), Some(ErrorPrintMode::Blank)) => Some(""),
+        (Value::Error(_), Some(ErrorPrintMode::Dash)) => Some("--"),
+        (Value::Error(_), Some(ErrorPrintMode::Na)) => Some("#N/A"),
+        _ => None,
+    };
+    if sh.show_formulas
+        && (error_text.is_none() || sh.cell(c).is_some_and(|cell| cell.formula.is_some()) && !crate::display::formula_hidden(b.wb, sh, c))
+    {
+        return crate::display::cell_text(b.wb, sh, c);
+    }
+    if let Some(text) = error_text {
+        return text.to_owned();
+    }
+    if placement.look.style.num_fmt.as_str() == "General"
+        && let Value::Number(n) = value
+    {
+        let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
+        let max_chars = (avail / digit).floor().max(1.0) as usize;
+        return gridcraft_numfmt::format_general_fit(*n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)));
+    }
+    // The look's code, which a conditional format can override (#1163), formatted once by the caller.
+    with_fill_space(formatted.text, formatted.fill)
+}
+
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
     let TextPlacement { cell: c, look: l, rect, merged, merges, limits } = placement;
     let (x, y, w, h) = rect;
@@ -289,30 +326,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap;
-    let error_text = if matches!(v, Value::Error(_)) {
-        match sh.print.error_print_mode {
-            Some(ErrorPrintMode::Blank) => Some(""),
-            Some(ErrorPrintMode::Dash) => Some("--"),
-            Some(ErrorPrintMode::Na) => Some("#N/A"),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let mut text = if sh.show_formulas {
-        crate::display::cell_text(wb, sh, c)
-    } else if let Some(text) = error_text {
-        text.to_owned()
-    } else if code == "General"
-        && let Value::Number(n) = v
-    {
-        let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
-        let max_chars = (avail / digit).floor().max(1.0) as usize;
-        gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
-    } else {
-        // The look's code, which a conditional format can override (#1163), formatted once above.
-        with_fill_space(formatted.text, formatted.fill)
-    };
+    let mut text = text_for_print(b, &placement, &v, formatted, font, size, avail);
     if !wrap {
         text = text.replace(['\n', '\r'], " ");
     }
