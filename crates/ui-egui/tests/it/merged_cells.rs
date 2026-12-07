@@ -1,9 +1,10 @@
-//! Merged-cell edits must read and write the visible, top-left cell.
+//! Merged-cell edits must read and write the visible, top-left cell, and painting a merge must
+//! hide its internal gridlines without covering the gridlines around it.
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Shape};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
-use gridcraft_engine::core::{CellRef, Value};
+use gridcraft_engine::core::{CellRef, RangeRef, Value};
 use gridcraft_ui_egui::{SheetApp, grid::Geo};
 use serde_json::json;
 
@@ -97,6 +98,81 @@ fn f2_and_double_click_edit_the_existing_merged_content() {
     click_cell(&mut h, "D4");
     assert_eq!(value(&h, "A1"), Value::from("before! again"));
     assert_eq!(value(&h, "B2"), Value::Empty);
+}
+
+fn paint_merge_without_fill() -> Harness {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("home.mergeCells", json!({"range": "B2:C2"})).unwrap();
+    session.run("selection.set", json!({"range": "A1"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    h
+}
+
+/// A merge with no fill blanks its internal gridlines with white, but that rectangle must end
+/// where the gridlines around the merge begin: it must not cover the line below it (#3876).
+#[test]
+fn unfilled_merge_keeps_the_gridline_at_its_bottom_edge() {
+    let h = paint_merge_without_fill();
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let merge = RangeRef::new(CellRef::parse("B2").unwrap(), CellRef::parse("C2").unwrap());
+    let merge_rect = geo.range_rect(sheet, merge);
+    // The gridline between rows 2 and 3 is painted on row 3's top edge, rounded like
+    // `paint_gridlines` does.
+    let line_y = geo.y(sheet, 2).round() - 0.5;
+    let right_line_x = geo.x_end(sheet, 2).round() - 0.5;
+
+    let gridline = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::LineSegment { points, .. }
+                if (points[0].y - points[1].y).abs() < f32::EPSILON
+                    && (points[0].y - line_y).abs() < 0.01
+                    && points[0].x <= merge_rect.left()
+                    && points[1].x >= merge_rect.right() =>
+            {
+                Some(points[0].y)
+            }
+            _ => None,
+        })
+        .expect("the gridline under the merge must be painted");
+
+    let white = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Rect(r) if r.fill == Color32::WHITE && merge_rect.contains(r.rect.center()) => Some(r.rect),
+            _ => None,
+        })
+        .expect("the unfilled merge must paint its white blanking rectangle");
+
+    assert!(
+        white.max.y <= gridline - 0.5 + 0.01,
+        "the merge's white fill must end where the bottom gridline begins, not cover it: fill ends at {}, gridline centre at {gridline}",
+        white.max.y
+    );
+    assert!(
+        white.max.x <= right_line_x - 0.5 + 0.01,
+        "the merge's white fill must end where the right gridline begins, not cover it: fill ends at {}, gridline centre at {right_line_x}",
+        white.max.x
+    );
+    assert_eq!(white.min, merge_rect.min, "the fill must start at the merge's top-left corner so no stubs of its internal gridlines show");
+
+    // The line between the merge's columns stays hidden.
+    let internal_x = geo.x(sheet, 2).round() - 0.5;
+    assert!(white.contains(egui::pos2(internal_x, merge_rect.center().y)), "the merge must still cover the gridline between its columns");
 }
 
 #[test]
