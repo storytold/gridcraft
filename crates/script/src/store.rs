@@ -197,6 +197,14 @@ impl ScriptStore {
         let record = match existing {
             Some(i) => {
                 let mut record = records.remove(i);
+                // The match is the `.osts` file in the folder, not a record of ours: a `.json`
+                // record beside it would hide the file in `list`, and `delete` removes only the
+                // record, so the file's old code would reappear as if the delete had failed.
+                // As with `delete`, the file is the person's own: `script.import` copies it into
+                // a record of its own instead.
+                if !self.path_for(&record.id)?.exists() {
+                    return Err(StoreError::Invalid(format!("`{name}` is an .osts file in the scripts folder; remove the file itself")));
+                }
                 record.name = name.to_string();
                 record.code = code.to_string();
                 record.modified = now;
@@ -503,8 +511,10 @@ mod tests {
         assert_eq!(list[0].id, "excel-script");
         assert!(list[0].code.contains("function main"));
         assert!(s.load("excel-script").is_ok());
-        // A GridCraft record with the same id wins (it is ours to manage).
-        s.save("From Excel", &code("1")).unwrap();
+        // Saving over it would write a `.json` record that hides the file in `list`, and a later
+        // delete would remove only the record, bringing the file's old code back: the file
+        // itself is the person's, as `delete` says — `script.import` copies it into a record.
+        assert!(matches!(s.save("From Excel", &code("1")), Err(StoreError::Invalid(_))));
         assert_eq!(s.list().unwrap().len(), 1);
     }
 
@@ -530,6 +540,25 @@ mod tests {
         let error = s.delete("excel-script").unwrap_err().to_string();
         assert!(error.contains(".osts") && error.contains("excel-script"), "{error}");
         assert!(matches!(s.delete("no-such-script"), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn saving_over_an_osts_script_leaves_no_json_shadow() {
+        let s = store("osts-save");
+        std::fs::create_dir_all(s.root()).unwrap();
+        std::fs::write(s.root().join("Excel Script.osts"), osts_text("From Excel")).unwrap();
+        let before = s.list().unwrap();
+        assert_eq!(before.len(), 1);
+        // The save that used to write a shadow beside the file is refused, as `delete` is.
+        let error = s.save("From Excel", &code("2")).unwrap_err().to_string();
+        assert!(error.contains(".osts"), "{error}");
+        // No `.json` record appeared, so nothing can hide the file or resurrect its old code.
+        assert!(!s.root().join("excel-script.json").exists());
+        let after = s.list().unwrap();
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_eq!(after[0].id, before[0].id);
+        assert_eq!(after[0].code, before[0].code);
+        assert!(matches!(s.delete(&after[0].id), Err(StoreError::Invalid(_))));
     }
 
     #[test]

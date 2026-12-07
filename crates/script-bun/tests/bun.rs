@@ -229,6 +229,25 @@ async function main(workbook: ExcelScript.Workbook) {
 
 #[test]
 #[ignore = "needs Bun; set GRIDCRAFT_BUN"]
+fn async_main_may_return_a_worksheet() {
+    let Some(host) = host() else { return };
+    // Awaiting the promise resolves to the guarded proxy, and Promise resolution probes `then`
+    // on it: the probe must read as "not a thenable" instead of throwing notSupported, or every
+    // async main that returns a worksheet or a range fails after doing its work.
+    let script = r#"
+async function main(workbook: ExcelScript.Workbook) {
+  const sheet = workbook.getWorksheet("Data");
+  console.log(sheet.getName());
+  return sheet;
+}
+"#;
+    let mut calls = Calls { calls: Vec::new() };
+    let report = host.run(script, &Limits::default(), &mut calls).expect("an async main returning a worksheet finishes");
+    assert_eq!(report.output, vec!["Data".to_string()]);
+}
+
+#[test]
+#[ignore = "needs Bun; set GRIDCRAFT_BUN"]
 fn get_worksheet_returns_undefined_for_a_missing_sheet() {
     let Some(host) = host() else { return };
     // `workbook.getWorksheet("Nope") ?? workbook.addWorksheet("Nope")` is a common Office Scripts

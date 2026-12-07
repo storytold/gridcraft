@@ -196,16 +196,16 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Worksheet.setVisibility" => {
             let visibility = member_str(params, "visibility")?.to_ascii_lowercase();
-            // The workbook models VeryHidden (an imported sheet can be), but no command sets it, so
-            // a VeryHidden request is refused instead of quietly saving an ordinary hidden sheet.
-            if visibility == "veryhidden" {
-                return Err(BridgeError::not_supported("Worksheet.setVisibility(veryHidden)"));
-            }
             let sheet = sheet_name(s, params)?;
-            if visibility == "visible" {
-                command(s, "sheet.unhide", json!({"sheet": sheet}))?;
-            } else {
-                command(s, "sheet.hide", json!({"sheet": sheet}))?;
+            // ExcelScript's `WorksheetVisibility` has these three members and nothing else: an
+            // unknown name is refused instead of hiding the sheet it never named. The workbook
+            // models VeryHidden (an imported sheet can be), but no command sets it, so a
+            // VeryHidden request is refused instead of quietly saving an ordinary hidden sheet.
+            match visibility.as_str() {
+                "veryhidden" => return Err(BridgeError::not_supported("Worksheet.setVisibility(veryHidden)")),
+                "visible" => command(s, "sheet.unhide", json!({"sheet": sheet}))?,
+                "hidden" => command(s, "sheet.hide", json!({"sheet": sheet}))?,
+                other => return Err(BridgeError::invalid_argument(format!("unknown visibility `{other}` (visible, hidden, veryHidden)"))),
             }
             Ok(Json::Null)
         }
@@ -443,14 +443,21 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             Ok(Json::Null)
         }
         "RangeFont.setUnderline" => {
-            let style = member_str(params, "underline")?.to_ascii_lowercase();
-            let (id, on) = match style.as_str() {
-                "none" => ("home.underline", false),
-                "double" | "doubleaccountant" => ("home.doubleUnderline", true),
-                _ => ("home.underline", true),
+            // ExcelScript spells the accounting styles `singleAccountant`/`doubleAccountant`
+            // (`crates/script/data/excelscript-api.txt`), while `home.underline` takes
+            // `singleAccounting`/`doubleAccounting` as its `style`. Both spellings land on the
+            // model's own value, so a get→set round trip keeps an accounting underline instead of
+            // falling back to a plain single or double one.
+            let requested = member_str(params, "underline")?.to_ascii_lowercase();
+            let style = match requested.as_str() {
+                "none" => "none",
+                "double" => "double",
+                "singleaccountant" | "singleaccounting" => "singleAccounting",
+                "doubleaccountant" | "doubleaccounting" => "doubleAccounting",
+                _ => "single",
             };
             let sheet = sheet_name(s, params)?;
-            command(s, id, json!({"sheet": sheet, "range": parse_range(params)?.a1(), "on": on}))?;
+            command(s, "home.underline", json!({"sheet": sheet, "range": parse_range(params)?.a1(), "style": style, "on": style != "none"}))?;
             Ok(Json::Null)
         }
         "RangeFont.setSize" => {
@@ -493,18 +500,31 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             let weight = params.get("weight").and_then(Json::as_str);
             // ExcelScript `BorderIndex` values are `EdgeTop`-style; `border_edge` matches lowercase.
             let side = member_str(params, "side")?.to_ascii_lowercase();
+            let edge = border_edge(side)?;
             let mut p = Map::new();
             p.insert("sheet".into(), Json::String(sheet_name(s, params)?));
             p.insert("range".into(), Json::String(parse_range(params)?.a1()));
-            p.insert("edge".into(), Json::String(border_edge(side)?));
+            p.insert("edge".into(), Json::String(edge.clone()));
             if let Some(c) = color {
                 p.insert("color".into(), Json::String(c.to_string()));
             }
-            if let Some(s) = style {
-                p.insert("style".into(), Json::String(script_border_style(s)));
-            }
-            if let Some(w) = weight {
-                p.insert("style".into(), Json::String(weight_style(w, style)));
+            if style.is_some() || weight.is_some() {
+                // The engine takes one style name for both halves, and the edge already carries
+                // the other half: setStyle(Dash) then setWeight(Medium) is `mediumDashed`, not a
+                // plain medium line. The getters report the halves from the same combined name.
+                let info = range_info(s, params)?;
+                let field = |key: &str| style_field(&info, &["style", "borders", edge.as_str(), key]).as_str().map(str::to_string);
+                let combined = match (style, weight) {
+                    (Some(s), _) => border_style_for(&script_border_style(s), &field("weight").unwrap_or_else(|| "Thin".into())),
+                    // A weight on a borderless edge starts the plain line at that weight, as
+                    // Excel does; any other edge keeps its line style.
+                    (None, Some(w)) => {
+                        let pattern = script_border_style(&field("style").unwrap_or_else(|| "None".into()));
+                        border_style_for(if pattern == "none" { "thin" } else { &pattern }, w)
+                    }
+                    (None, None) => String::new(),
+                };
+                p.insert("style".into(), Json::String(combined));
             }
             command(s, "home.drawBorder", Json::Object(p))?;
             Ok(Json::Null)
@@ -737,7 +757,9 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             let prompt = params.get("prompt").and_then(Json::as_object).cloned().unwrap_or_default();
             let (sheet, cell) = checked_cell(s, params, "cell")?;
             let mut p = validation_rule(s, sheet, cell)?;
-            for (from, to) in [("message", "inputMessage"), ("title", "inputTitle")] {
+            // The same names `getPrompt` reports back, `showPrompt` on `showInput`: a prompt set
+            // to hidden must stay hidden through the rewrite.
+            for (from, to) in [("message", "inputMessage"), ("title", "inputTitle"), ("showPrompt", "showInput")] {
                 if let Some(v) = prompt.get(from) {
                     p.insert(to.into(), v.clone());
                 }
@@ -939,14 +961,20 @@ fn script_border_style(style: &str) -> String {
     .to_string()
 }
 
-fn weight_style(weight: &str, style: Option<&str>) -> String {
-    let already = style.map(script_border_style).unwrap_or_else(|| "thin".into());
-    match weight.to_ascii_lowercase().as_str() {
-        "hairline" => "hair".into(),
-        "medium" => "medium".into(),
-        "thick" => "thick".into(),
-        "thin" => "thin".into(),
-        _ => already,
+/// The engine's one border style for the two halves the ExcelScript setters name. The model
+/// stores Excel's own combined names — a medium dashed edge is `mediumDashed` — so the pair is
+/// kept whenever Excel has a name for it; where it does not (a medium dotted line), the line
+/// style stands, as in Excel's own flat style list, and a hairline is a line of its own.
+fn border_style_for(style: &str, weight: &str) -> String {
+    match (style, weight.to_ascii_lowercase().as_str()) {
+        (_, "hairline") => "hair".into(),
+        ("thin", "medium") => "medium".into(),
+        ("thin", "thick") => "thick".into(),
+        ("thin", _) => "thin".into(),
+        ("dashed", "medium") => "mediumDashed".into(),
+        ("dashDot", "medium") => "mediumDashDot".into(),
+        ("dashDotDot", "medium") => "mediumDashDotDot".into(),
+        (style, _) => style.to_string(),
     }
 }
 
@@ -1164,10 +1192,12 @@ fn comment_get(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bri
     })
 }
 
-/// The `data.validation` name for a name `script.validation` reported. The engine stores the
-/// ExcelScript member name (`TextLength`, `NotBetween`, `Stop`), while `data.validation` parses
-/// the camelCase form (`textLength`, `notBetween`, `stop`) case-sensitively, so passing the
-/// reported name straight back would be refused (or, for the type, read as another rule).
+/// The `data.validation` name for a name `script.validation` reported. The report is the rule's
+/// own `Debug` name (`cmd/script.rs` `validation_info`: `Whole`, `TextLength`, `NotBetween`,
+/// `Warning`), while `data.validation` parses the camelCase form (`whole`, `textLength`,
+/// `notBetween`, `warning`) case-sensitively, so lowering the first letter is the whole
+/// translation. ExcelScript's own names (`WholeNumber`, `EqualTo`, which a script's `setRule`
+/// sends) never reach this path: `validation_type` and `validation_operator` translate those.
 fn validation_command_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut chars = name.chars();
@@ -1229,7 +1259,15 @@ fn validation_set(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
             "errorStyle" => value.as_str().map(|s| Json::String(s.to_ascii_lowercase())).unwrap_or_else(|| value.clone()),
             _ => value.clone(),
         };
-        p.insert(key.clone(), value);
+        // The same direction `validation_rule` reads: the engine parameter is `ignoreBlank`
+        // (and `dropdown`), so a rule that came from `getRule` and is passed back keeps its
+        // blank behaviour instead of falling back to the default.
+        let key = match key.as_str() {
+            "allowBlank" => "ignoreBlank",
+            "inCellDropdown" => "dropdown",
+            other => other,
+        };
+        p.insert(key.to_string(), value);
     }
     command(s, "data.validation", Json::Object(p))?;
     Ok(Json::Null)

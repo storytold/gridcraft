@@ -101,6 +101,10 @@ function guarded<T extends object>(className: string, target: T): T {
     get(t, prop, receiver) {
       if (typeof prop === "symbol") return Reflect.get(t, prop, receiver);
       if (prop in t) return Reflect.get(t, prop, receiver);
+      // Promise resolution and `typeof x.then` probe every object: a missing `then` means "not a
+      // thenable", so it reads as undefined instead of throwing. An `async main` that returns a
+      // worksheet or a range would otherwise fail with notSupported instead of finishing.
+      if (prop === "then") return undefined;
       throw notSupported(className + "." + String(prop));
     },
   });

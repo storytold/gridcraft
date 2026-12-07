@@ -17,8 +17,12 @@ Saving in GridCraft writes a `.json` record in that folder, not an `.osts` file,
 here reaches Excel only after **Export Script…** (`script.export`) writes the `.osts`; **Import
 Script…** (`script.import`) brings an Excel script back; save the draft before **Export Script…**,
 which writes the saved record. An `.osts` file dropped into the folder is
-listed without an import step, but a saved record wins over an `.osts` with the same name or slug:
-edits made later in Excel's editor do not appear until the file is imported again.
+listed without an import step. Saving over a script that is only that file is refused, as deleting
+it is (both say `remove the file itself`): a `.json` record beside it would hide the file, and
+deleting the record would bring the file's old code back as if the delete had failed — **Import
+Script…** copies it into a record of its own first. A record saved before the file arrived still
+wins over an `.osts` with the same name or slug: edits made later in Excel's editor do not appear
+until the file is imported again.
 
 ## Script storage and `.osts`
 

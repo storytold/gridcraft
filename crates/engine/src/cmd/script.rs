@@ -744,7 +744,12 @@ fn export(s: &mut Session, p: &Json) -> Result<Json> {
 fn export_temp(target: &std::path::Path) -> std::result::Result<(std::path::PathBuf, std::fs::File), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
-    let stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or("script");
+    // `with_file_name` panics on a path with no file name (`/`, `..`): a CLI or MCP caller
+    // naming one gets an error, not a crashed host.
+    let Some(base) = target.file_name() else {
+        return Err(format!("{} names no file to export beside", target.display()));
+    };
+    let stem = base.to_str().unwrap_or("script");
     for _ in 0..8 {
         let name = format!("{stem}.{}.{}.osts.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let temp = target.with_file_name(name);
@@ -802,6 +807,107 @@ mod tests {
         gridcraft_script::BridgeExecutor::execute(&mut bridge, &call).unwrap();
         let lower = BridgeCall::new("RangeBorder.setColor", json!({"range": "A1:B2", "side": "edgebottom", "color": "#00ff00"}));
         gridcraft_script::BridgeExecutor::execute(&mut bridge, &lower).unwrap();
+    }
+
+    fn border(s: &Session, a1: &str, side: &str) -> gridcraft_model::BorderStyle {
+        let doc = s.doc().unwrap();
+        let sh = doc.wb.sheet(0).unwrap();
+        let st = doc.wb.styles.get(sh.style_id(CellRef::parse(a1).unwrap()));
+        let line = match side {
+            "top" => &st.borders.top,
+            "left" => &st.borders.left,
+            _ => &st.borders.right,
+        };
+        line.style
+    }
+
+    fn border_call(s: &mut Session, method: &str, params: Json) {
+        let mut bridge = crate::script::SessionBridge { session: s };
+        gridcraft_script::BridgeExecutor::execute(&mut bridge, &BridgeCall::new(method, params)).unwrap();
+    }
+
+    #[test]
+    fn border_style_and_weight_keep_the_half_the_call_does_not_name() {
+        // The engine takes one style name for both halves: setStyle(Dash) then setWeight(Medium)
+        // is a medium dashed edge, not a plain medium line — and the other order agrees.
+        let mut s = session("border-pair");
+        border_call(&mut s, "RangeBorder.setStyle", json!({"range": "A1", "side": "EdgeTop", "style": "Dash"}));
+        assert_eq!(border(&s, "A1", "top"), gridcraft_model::BorderStyle::Dashed);
+        border_call(&mut s, "RangeBorder.setWeight", json!({"range": "A1", "side": "EdgeTop", "weight": "Medium"}));
+        assert_eq!(border(&s, "A1", "top"), gridcraft_model::BorderStyle::MediumDashed, "the line style survived the weight");
+        border_call(&mut s, "RangeBorder.setWeight", json!({"range": "A1", "side": "EdgeLeft", "weight": "Medium"}));
+        assert_eq!(border(&s, "A1", "left"), gridcraft_model::BorderStyle::Medium);
+        border_call(&mut s, "RangeBorder.setStyle", json!({"range": "A1", "side": "EdgeLeft", "style": "Dash"}));
+        assert_eq!(border(&s, "A1", "left"), gridcraft_model::BorderStyle::MediumDashed, "the weight survived the line style");
+        // A weight on an edge with no line yet starts the plain line at that weight, as Excel does.
+        border_call(&mut s, "RangeBorder.setWeight", json!({"range": "B1", "side": "EdgeTop", "weight": "Thick"}));
+        assert_eq!(border(&s, "B1", "top"), gridcraft_model::BorderStyle::Thick);
+    }
+
+    #[test]
+    fn an_unknown_visibility_is_refused_instead_of_hiding_the_sheet() {
+        let mut s = session("visibility-typo");
+        s.execute("home.insertSheet", json!({"name": "Data"})).unwrap();
+        let visibility = |s: &Session| {
+            let doc = s.doc().unwrap();
+            let index = doc.wb.sheet_index("Data").expect("the sheet is there");
+            doc.wb.sheets.get(index).expect("the sheet is there").visibility
+        };
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let visible = BridgeCall::new("Worksheet.setVisibility", json!({"sheet": "Data", "visibility": "Visible"}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &visible).unwrap();
+        }
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let typo = BridgeCall::new("Worksheet.setVisibility", json!({"sheet": "Data", "visibility": "Visble"}));
+            let error = gridcraft_script::BridgeExecutor::execute(&mut bridge, &typo).unwrap_err();
+            assert_eq!(error.code, gridcraft_script::ErrorCode::InvalidArgument, "{}", error.message);
+        }
+        assert_eq!(visibility(&s), gridcraft_model::Visibility::Visible, "a name the enum does not have must not hide the sheet");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let hidden = BridgeCall::new("Worksheet.setVisibility", json!({"sheet": "Data", "visibility": "Hidden"}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &hidden).unwrap();
+        }
+        assert_eq!(visibility(&s), gridcraft_model::Visibility::Hidden, "`Hidden` still hides");
+    }
+
+    #[test]
+    fn the_accounting_underlines_land_on_the_accounting_models() {
+        // ExcelScript spells them `singleAccountant`/`doubleAccountant` (excelscript-api.txt);
+        // the setter must reach the model's accounting underline on both spellings, so a get→set
+        // round trip does not quietly downgrade to a plain single or double underline.
+        let mut s = session("underline-accounting");
+        for (name, want) in [
+            ("DoubleAccountant", gridcraft_model::Underline::DoubleAccounting),
+            ("SingleAccountant", gridcraft_model::Underline::SingleAccounting),
+            ("DoubleAccounting", gridcraft_model::Underline::DoubleAccounting),
+            ("double", gridcraft_model::Underline::Double),
+            ("none", gridcraft_model::Underline::None),
+        ] {
+            {
+                let mut bridge = crate::script::SessionBridge { session: &mut s };
+                let call = BridgeCall::new("RangeFont.setUnderline", json!({"range": "A1", "underline": name}));
+                gridcraft_script::BridgeExecutor::execute(&mut bridge, &call).unwrap();
+            }
+            let doc = s.doc().unwrap();
+            let sh = doc.wb.sheet(0).unwrap();
+            let got = doc.wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap())).font.underline;
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_export_path_with_no_file_name_is_an_error_not_a_panic() {
+        // `Path::with_file_name` panics for `/` and `..`: a CLI or MCP caller naming one gets an
+        // error back instead of taking the host down.
+        let mut s = session("export-no-file");
+        let record = s.execute("script.save", json!({"name": "One", "code": SCRIPT})).unwrap();
+        for path in ["/", ".."] {
+            let error = s.execute("script.export", json!({"id": record["id"], "path": path})).unwrap_err().to_string();
+            assert!(error.contains("names no file"), "{error}");
+        }
     }
 
     #[test]
@@ -1227,6 +1333,53 @@ mod tests {
             gridcraft_script::BridgeExecutor::execute(&mut bridge, &blanks).unwrap();
         }
         assert!(rule(&s).expect("the rule survives its setter").allow_blank, "setIgnoreBlanks writes the blank flag");
+    }
+
+    #[test]
+    fn set_rule_and_set_prompt_rewrite_a_whole_number_rule_as_a_whole_number_rule() {
+        // `script.validation` reports the rule's own names (`Whole`, `NotBetween`); the rewrite
+        // path must pass the names `data.validation` parses, map `setRule`'s ExcelScript names
+        // (`WholeNumber`, `allowBlank`) onto them, and carry `showPrompt` through to the flag
+        // `getPrompt` reports back.
+        let mut s = session("validation-rewrite");
+        s.execute("data.validation", json!({"range": "A1", "type": "whole", "formula1": "1", "formula2": "100", "ignoreBlank": false})).unwrap();
+        let rule = |s: &Session| s.doc().unwrap().wb.sheet(0).and_then(|sh| sh.validations.first().cloned());
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let set = BridgeCall::new(
+                "DataValidation.setRule",
+                json!({
+                    "cell": "A1",
+                    "rule": {"type": "WholeNumber", "operator": "Between", "formula1": "1", "formula2": "100", "allowBlank": false,
+                             "errorStyle": "Stop", "errorMessage": "1 to 100"}
+                }),
+            );
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
+        }
+        let dv = rule(&s).expect("the rule survives setRule");
+        assert_eq!(dv.kind, gridcraft_model::ValidationKind::Whole, "`WholeNumber` maps to the engine's `whole`");
+        assert_eq!(dv.op, gridcraft_model::CfOperator::Between);
+        assert!(!dv.allow_blank, "`allowBlank` maps to the engine's `ignoreBlank`");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let set = BridgeCall::new(
+                "DataValidation.setPrompt",
+                json!({"cell": "A1", "prompt": {"message": "1 to 100", "title": "Hint", "showPrompt": false}}),
+            );
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
+        }
+        let dv = rule(&s).expect("the rule survives setPrompt");
+        assert_eq!(dv.kind, gridcraft_model::ValidationKind::Whole, "the whole-number type survives the rewrite");
+        assert_eq!(dv.f1, "1", "the formulas survive the rewrite");
+        assert!(!dv.allow_blank, "the blank flag survives the rewrite");
+        assert_eq!(dv.input_message, "1 to 100", "the message is written");
+        assert!(!dv.show_input, "`showPrompt: false` reaches the rule");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let get = BridgeCall::new("DataValidation.getPrompt", json!({"cell": "A1"}));
+            let prompt = gridcraft_script::BridgeExecutor::execute(&mut bridge, &get).unwrap();
+            assert_eq!(prompt["showPrompt"], json!(false), "the getter reports the flag it was given");
+        }
     }
 
     #[test]
