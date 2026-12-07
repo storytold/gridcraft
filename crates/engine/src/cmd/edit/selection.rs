@@ -12,12 +12,9 @@ fn cell_selectable(wb: &gridcraft_model::Workbook, sheet: &gridcraft_model::Shee
 }
 
 pub(super) fn selection_set(s: &mut Session, p: &Json) -> Result<Json> {
-    if p.get("sheet").is_some() {
-        let i = target_sheet(s, p)?;
-        s.doc_mut()?.wb_switch_sheet(i);
-    } else if let Some(r) = str_param(p, "range").or_else(|| str_param(p, "cell"))
-        && let (Some(_), _) = split_sheet(r)
-    {
+    let targets_sheet = p.get("sheet").is_some_and(|v| v.as_u64().is_some() || v.is_string())
+        || str_param(p, "range").or_else(|| str_param(p, "cell")).is_some_and(|r| split_sheet(r).0.is_some());
+    if targets_sheet {
         let i = target_sheet(s, p)?;
         s.doc_mut()?.wb_switch_sheet(i);
     }
@@ -31,6 +28,10 @@ pub(super) fn selection_set(s: &mut Session, p: &Json) -> Result<Json> {
         if !cell_selectable(&d.wb, sh, sel.active) {
             return Err(EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into()));
         }
+    }
+    if targets_sheet {
+        // A qualified selection of the worksheet already shown is still a choice of that tab.
+        d.wb.active_sheet.set_imported_chart(None);
     }
     d.selection = sel;
     Ok(json!({"selection": d.selection.a1(), "active": d.selection.active.a1()}))
