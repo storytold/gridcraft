@@ -5664,6 +5664,16 @@ fn encrypted_book(password: &str) -> Vec<u8> {
 }
 
 #[test]
+fn open_bytes_with_a_save_target_keeps_it_without_recording_a_disk_source() {
+    let mut session = s();
+    let bytes = crate::io::save_bytes(&session.doc().unwrap().wb, "book.xlsx").unwrap();
+    session.execute("file.open", json!({"name": "book.xlsx", "base64": crate::io::base64_encode(&bytes), "path": "copy.xlsx"})).unwrap();
+    let document = session.doc().unwrap();
+    assert_eq!(document.path.as_deref(), Some("copy.xlsx"));
+    assert!(document.opened_from.is_none());
+}
+
+#[test]
 fn pdf_output_preserves_imported_and_encrypted_sources() {
     const PASSWORD: &str = "synthetic-open-password";
     let dir = std::env::temp_dir().join(format!("gridcraft-pdf-import-{}", std::process::id()));
