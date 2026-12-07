@@ -41,23 +41,38 @@ fn server_problem(endpoint: &str, detail: Option<&str>) -> String {
     )
 }
 
+/// A request failure keeps the endpoint and transport detail without claiming the server is
+/// down: a running server can answer with an HTTP error.
+fn request_problem(endpoint: &str, detail: &str) -> String {
+    format!(
+        "the local math server at {endpoint} could not answer ({detail}); check that a compatible llama-server is running there with both model files (GridCraft does not start the server)"
+    )
+}
+
+/// Parses the configured loopback endpoint into host and port, defaulting by scheme like a URL.
+fn endpoint_socket(endpoint: &str) -> Option<(&str, u16)> {
+    let (scheme, rest) = endpoint.trim().split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let default_port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+    if let Some(inner) = host_port.strip_prefix('[') {
+        let (host, tail) = inner.split_once(']')?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) => port.parse().ok()?,
+            None => default_port,
+        };
+        Some((host, port))
+    } else if let Some((host, tail)) = host_port.rsplit_once(':') {
+        Some((host, tail.parse().ok()?))
+    } else {
+        Some((host_port, default_port))
+    }
+}
+
 /// A cheap reachability probe for the loopback endpoint. The engine has already checked the model
 /// files; this says whether the runtime the files need is listening.
 fn endpoint_reachable(endpoint: &str) -> bool {
-    let Some((scheme, rest)) = endpoint.split_once("://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-    let (host, port) = if let Some(inner) = host_port.strip_prefix('[') {
-        let Some((host, tail)) = inner.split_once(']') else { return false };
-        let Some(port) = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()) else { return false };
-        (host, port)
-    } else if let Some((host, tail)) = host_port.rsplit_once(':') {
-        let Some(port) = tail.parse::<u16>().ok() else { return false };
-        (host, port)
-    } else {
-        let default = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
-        (host_port, default)
-    };
+    let Some((host, port)) = endpoint_socket(endpoint) else { return false };
     let Ok(mut addrs) = (host, port).to_socket_addrs() else { return false };
     addrs.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok())
 }
@@ -95,7 +110,8 @@ impl MathRecognizer for VlmMath {
         self.local.manifest().name.clone()
     }
 
-    fn status(&self) -> MathModelStatus {
+    /// Checks files and runtime without touching the flag: every direct caller owns its check.
+    fn verify(&self) -> MathModelStatus {
         let status = self.local.status();
         let mut problem = status.problem.unwrap_or_else(|| match status.state {
             ModelState::Ready => String::new(),
@@ -108,7 +124,6 @@ impl MathRecognizer for VlmMath {
             problem = server_problem(self.local.endpoint(), None);
             ready = false;
         }
-        self.verified.store(ready, Ordering::SeqCst);
         MathModelStatus {
             name: self.local.manifest().name.clone(),
             folder: Some(self.local.dir().to_path_buf()),
@@ -117,10 +132,16 @@ impl MathRecognizer for VlmMath {
         }
     }
 
+    fn status(&self) -> MathModelStatus {
+        let status = self.verify();
+        self.verified.store(status.ready, Ordering::SeqCst);
+        status
+    }
+
     fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError> {
         if !self.verified.swap(false, Ordering::SeqCst) {
             // A caller that did not run the engine's status check still gets one full check here.
-            let status = self.status();
+            let status = self.verify();
             if !status.ready {
                 return Err(MathRecognizeError::ModelNotReady { folder: status.folder_display(), problem: status.problem_text() });
             }
@@ -131,13 +152,13 @@ impl MathRecognizer for VlmMath {
     }
 }
 
-/// A stopped runtime is a setup problem, not a refusal: name the endpoint and the start step so
-/// the engine can open the model panel with an actionable reason.
+/// A request failure is not proof that the server stopped: keep the endpoint and the underlying
+/// detail so the panel can explain any HTTP error, not just a transport failure.
 fn map_vlm_error(endpoint: &str, folder: &Path, result: Result<String, VlmError>) -> Result<String, MathRecognizeError> {
     match result {
         Ok(latex) => Ok(latex),
         Err(VlmError::Http(message)) => {
-            Err(MathRecognizeError::ModelNotReady { folder: folder.display().to_string(), problem: server_problem(endpoint, Some(&message)) })
+            Err(MathRecognizeError::ModelNotReady { folder: folder.display().to_string(), problem: request_problem(endpoint, &message) })
         }
         Err(error) => Err(MathRecognizeError::Refused(error.to_string())),
     }
@@ -152,19 +173,31 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
         let port = listener.local_addr().expect("address").port();
         let endpoint = format!("http://127.0.0.1:{port}/v1");
+        assert!(endpoint_reachable(&format!("{endpoint} ")), "a trailing space is trimmed before probing");
         assert!(endpoint_reachable(&endpoint), "a listening loopback server is reachable");
         drop(listener);
         assert!(!endpoint_reachable(&endpoint), "a stopped server is not ready");
     }
 
     #[test]
-    fn an_unreachable_endpoint_becomes_an_actionable_model_error() {
-        let error = map_vlm_error("http://127.0.0.1:8080/v1", Path::new("models"), Err(VlmError::Http("connection refused".into())))
-            .expect_err("a stopped server is refused");
-        let MathRecognizeError::ModelNotReady { folder, problem } = error else { panic!("{error:?}") };
-        assert_eq!(folder, "models");
-        assert!(problem.contains("http://127.0.0.1:8080/v1"), "{problem} names the endpoint");
-        assert!(problem.contains("llama-server"), "{problem} says how to start the runtime");
-        assert!(problem.contains("GridCraft does not start the server"), "{problem} sets expectations");
+    fn endpoint_parsing_defaults_ports_and_trims_whitespace() {
+        assert_eq!(endpoint_socket(" http://127.0.0.1:8080 /v1 "), Some(("127.0.0.1", 8080)));
+        assert_eq!(endpoint_socket("http://[::1]/v1"), Some(("::1", 80)));
+        assert_eq!(endpoint_socket("https://[::1]/v1"), Some(("::1", 443)));
+    }
+
+    #[test]
+    fn request_errors_keep_transport_details_without_claiming_the_server_is_down() {
+        let endpoint = "http://127.0.0.1:8080/v1";
+        for detail in ["connection refused", "HTTP 404"] {
+            let error = map_vlm_error(endpoint, Path::new("models"), Err(VlmError::Http(detail.into())))
+                .expect_err("a request failure keeps the folder in the error");
+            let MathRecognizeError::ModelNotReady { folder, problem } = error else { panic!("{error:?}") };
+            assert_eq!(folder, "models");
+            assert!(problem.contains(endpoint), "{problem} names the endpoint");
+            assert!(problem.contains(detail), "{problem} keeps the transport detail");
+            assert!(problem.contains("llama-server"), "{problem} says where to look");
+            assert!(!problem.contains("is not running"), "{problem} does not invent a stopped server");
+        }
     }
 }
