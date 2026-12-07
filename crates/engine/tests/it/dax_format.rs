@@ -104,6 +104,78 @@ fn pivot_output_carries_the_formatted_grid() {
 }
 
 #[test]
+fn pivot_rejects_field_entries_that_are_not_column_references() {
+    let mut s = load();
+    let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]", 3]})).expect_err("a number is not a field");
+    assert!(error.to_string().contains("`rows[1]`"), "{error}");
+    let error = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": [null]})).expect_err("a null is not a field");
+    assert!(error.to_string().contains("`rows[0]`"), "{error}");
+    let error = s
+        .execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": "Sales[Region]"}))
+        .expect_err("columns must be an array");
+    assert!(error.to_string().contains("`columns` must be an array"), "{error}");
+    assert!(s.execute("dataModel.pivot", json!({"measure": "Total Sales"})).is_err(), "rows are required");
+
+    // A rejected list is not half-read: the pivot answers only with the fields it was given all
+    // of, and `null` columns means no column fields, as an absent parameter does.
+    let pivot = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[Region]"], "columns": null})).expect("pivot");
+    assert_eq!(pivot["rows"][0][1], json!(40.0), "the pivot itself is unaffected");
+}
+
+#[test]
+fn the_measure_format_paints_only_the_measure_cells() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"DayKey","data_type":"Int64"},{"name":"Amount","data_type":"Double"}],
+                    "rows":[[1,10],[2,20],[1,30]]}],
+        "relationships": [],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#}),
+    )
+    .expect("load");
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "#,##0.00"})).expect("format");
+    let pivot = s.execute("dataModel.pivot", json!({"measure": "Total Sales", "rows": ["Sales[DayKey]"]})).expect("pivot");
+    let rows = pivot["rows"].as_array().expect("numeric rows");
+    let display = pivot["display_rows"].as_array().expect("display rows");
+    // The group label is a row field's value, not the measure: painting it with the measure's
+    // format mislabels the group (eliets2, #3412).
+    assert_eq!(display[0][0], json!("1"), "the numeric group label keeps its own text");
+    assert_eq!(rows[0][0], json!(1), "the numeric rows stay exact");
+    assert_eq!(display[0][1], json!("40.00"), "the measure cell takes the format");
+    assert_eq!(rows[0][1], json!(40.0), "the numeric measure stays exact");
+}
+
+#[test]
+fn add_and_update_refuse_a_format_that_is_not_text() {
+    let mut s = load();
+    let error = s
+        .execute("dataModel.addMeasure", json!({"name": "Another", "formula": "1", "table": "Sales", "format": 3}))
+        .expect_err("a number is not a format code");
+    assert!(error.to_string().contains("format code or null"), "{error}");
+    let status = s.execute("dataModel.status", json!({})).expect("status");
+    assert!(!status["measures"].as_array().expect("measures").iter().any(|m| m["name"] == "Another"), "the refused add left no measure");
+
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.0"})).expect("format");
+    let error =
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "format": 3})).expect_err("a number neither sets nor clears the format");
+    assert!(error.to_string().contains("format code or null"), "{error}");
+    assert_eq!(
+        measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"],
+        json!("0.0"),
+        "the refused update left the format as it was"
+    );
+
+    // The accepted values behave as `dataModel.setFormat` does: a code sets it (trimmed), null
+    // clears it.
+    s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "format": " 0% "})).expect("code");
+    assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"], json!("0%"));
+    s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "format": null})).expect("null clears");
+    assert!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["format"].is_null());
+}
+
+#[test]
 fn formatting_rejects_unknown_measures_and_bad_parameters() {
     let mut s = load();
     let error = s.execute("dataModel.setFormat", json!({"name": "Missing", "format": "0.0"})).expect_err("unknown measure");

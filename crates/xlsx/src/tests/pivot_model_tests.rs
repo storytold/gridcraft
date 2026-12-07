@@ -431,6 +431,36 @@ fn an_existing_connections_part_is_reused_and_patched() {
 }
 
 #[test]
+fn an_unpatchable_connections_part_is_refused() {
+    // The kept part gives the model connection nowhere to go: without a `</connections>` tag it
+    // cannot be patched, and answering with an id it never declares would leave the cache
+    // pointing at a connection Excel cannot resolve (eliets2, #3412).
+    let mut wb = workbook();
+    let kept =
+        "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"4\" name=\"Query - Sales\" type=\"1\"";
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            rels: vec![],
+            dxfs: vec![],
+            num_fmts: vec![],
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    spec.connection_id = 7;
+    let err = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).expect_err("nowhere to write the connection");
+    assert!(matches!(err, IoError::Format(_)), "{err:?}");
+    assert!(err.to_string().contains("</connections>"), "{err}");
+    // Nothing was written: no cell, and the kept part is as it was handed in.
+    assert_eq!(wb.sheet(1).map(|s| s.value(at("A3"))), Some(Value::default()));
+    let preserved = wb.preserved.as_ref().expect("the kept part stands");
+    assert_eq!(preserved.parts[0].data, Arc::from(kept.as_bytes().to_vec()), "the unpatchable part was not rewritten");
+}
+
+#[test]
 fn an_existing_model_connection_id_wins() {
     let mut wb = workbook();
     let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"/></connections>";
@@ -633,6 +663,34 @@ fn excel_shaped_cache_and_table_are_understood() {
     let sales = spec.tables.iter().find(|t| t.name == "Sales").unwrap();
     assert_eq!(sales.columns, vec![column("Region", "Region", ModelPivotDataType::Text), column("Amount", "Amount", ModelPivotDataType::Number)]);
     assert_eq!(spec.relationships.len(), 1);
+}
+
+#[test]
+fn an_axis_leading_with_values_finds_the_real_first_field() {
+    // `x="-2"` is the Values field, not an axis field: layout and subtotals must come from the
+    // first real field behind it, not be read as if the axis had no first field at all
+    // (eliets2, #3412).
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="1"><cacheField name="[Sales].[Region].[Region]" caption="Region" numFmtId="0" hierarchy="0" level="1"><sharedItems count="2"><s v="East"/><s v="West"/></sharedItems></cacheField></cacheFields><cacheHierarchies count="1"><cacheHierarchy uniqueName="[Sales].[Region]" caption="Region" attribute="1" dimensionUniqueName="[Sales]" count="2" memberValueDatatype="130"/></cacheHierarchies></pivotCacheDefinition>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="P" cacheId="1" dataCaption="Values"><location ref="A3"/><pivotFields count="1"><pivotField axis="axisRow" showAll="0"/></pivotFields><rowFields count="2"><field x="-2"/><field x="0"/></rowFields></pivotTableDefinition>"#;
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
+        (
+            "xl/pivotTables/_rels/pivotTable1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
+        ),
+    ];
+    let bytes = minimal("", &parts, "", "");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    let spec = &pivots[0].spec;
+    assert_eq!(spec.row_fields, vec![field("Sales", "Region")], "the Values entry is not an axis field");
+    assert!(spec.row_subtotals, "the first real row field's own defaultSubtotal is read, not dropped with the Values entry");
+    assert!(report.warnings.iter().any(|w| w.contains("Values on rows")), "{:?}", report.warnings);
 }
 
 #[test]

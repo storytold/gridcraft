@@ -833,28 +833,30 @@ fn find_implicit<'a>(list: &'a [ImplicitMeasure], measure: &str, table: Option<&
 fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
     let measure = p.get("measure").and_then(Json::as_str).ok_or_else(|| EngineError::Other("dataModel.pivot needs `measure`".into()))?;
-    let rows: Vec<String> = p
-        .get("rows")
-        .and_then(Json::as_array)
-        .map(|rows| rows.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .ok_or_else(|| EngineError::Other("dataModel.pivot needs `rows`".into()))?;
+    let rows = pivot_field_names(p, "rows", true)?;
     let fields = pivot_fields(model, &rows).map_err(|error| EngineError::Other(error.to_string()))?;
-    let columns: Vec<String> = p
-        .get("columns")
-        .and_then(Json::as_array)
-        .map(|columns| columns.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
+    let columns = pivot_field_names(p, "columns", false)?;
     let column_fields = pivot_fields(model, &columns).map_err(|error| EngineError::Other(error.to_string()))?;
     let table = pivot_cross(model, measure, &fields, &column_fields).map_err(|error| EngineError::Other(error.to_string()))?;
     let mut out = table_json(&table);
     // The measure's format is applied to a parallel grid, so the numeric `rows` stay exact for
-    // agents while the window and a reader of `display_rows` see what Excel would paint.
+    // agents while the window and a reader of `display_rows` see what Excel would paint. Only the
+    // measure's cells take it: a row field's group label — a date key, an id — is not a measure,
+    // and painting it with the measure's format mislabels the group (eliets2, #3412).
     if let Some(index) = model.measure_index(measure) {
         let format = model.measures[index].format.clone();
+        let labels = fields.len();
         let display: Vec<Json> = table
             .rows
             .iter()
-            .map(|row| Json::Array(row.iter().map(|value| Json::String(display_scalar(value, format.as_deref()))).collect()))
+            .map(|row| {
+                Json::Array(
+                    row.iter()
+                        .enumerate()
+                        .map(|(position, value)| Json::String(display_scalar(value, format.as_deref().filter(|_| position >= labels))))
+                        .collect(),
+                )
+            })
             .collect();
         if let Some(object) = out.as_object_mut() {
             object.insert("format".into(), format.map(Json::String).unwrap_or(Json::Null));
@@ -862,6 +864,28 @@ fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     Ok(out)
+}
+
+/// A pivot's `rows` or `columns` parameter: an array of column references. Every entry must be a
+/// string — a non-string used to be dropped, so the pivot grouped by fewer fields than the caller
+/// asked for and answered with a successful but wrong table, and a non-array `columns` silently
+/// became no columns at all (eliets2, #3412).
+fn pivot_field_names(p: &Json, key: &str, required: bool) -> Result<Vec<String>> {
+    let missing = || EngineError::Other(format!("dataModel.pivot needs `{key}`"));
+    let Some(value) = p.get(key) else {
+        return if required { Err(missing()) } else { Ok(Vec::new()) };
+    };
+    if value.is_null() {
+        return if required { Err(missing()) } else { Ok(Vec::new()) };
+    }
+    let list = value.as_array().ok_or_else(|| EngineError::Other(format!("dataModel.pivot `{key}` must be an array of column references")))?;
+    list.iter()
+        .enumerate()
+        .map(|(at, entry)| match entry.as_str() {
+            Some(name) => Ok(name.to_string()),
+            None => Err(EngineError::Other(format!("dataModel.pivot `{key}[{at}]` must be a column reference, not {entry}"))),
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- model editing
@@ -895,6 +919,28 @@ fn required_str<'a>(p: &'a Json, cmd: &str, key: &str) -> Result<&'a str> {
 /// An optional string parameter; absent and JSON `null` both mean "none".
 fn optional_string(p: &Json, key: &str) -> Option<String> {
     p.get(key).and_then(Json::as_str).map(str::to_string)
+}
+
+/// A measure's `format` parameter: absent and JSON `null` clear it, a string is the trimmed code
+/// (a blank one clears), and any other value is refused the way `dataModel.setFormat` refuses it —
+/// a number used to clear an existing format and succeed, or to add a measure without one
+/// (eliets2, #3412).
+fn format_param(p: &Json, cmd: &str) -> Result<Option<String>> {
+    let Some(value) = p.get("format") else { return Ok(None) };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(code) = value.as_str() else {
+        return Err(bad(cmd, "`format` must be a format code or null"));
+    };
+    let code = code.trim();
+    if code.is_empty() {
+        return Ok(None);
+    }
+    if code.chars().count() > MAX_FORMAT_LEN {
+        return Err(bad(cmd, format!("a format code holds at most {MAX_FORMAT_LEN} characters")));
+    }
+    Ok(Some(code.to_string()))
 }
 
 /// The model's own spelling of a table name (names match case-insensitively).
@@ -990,13 +1036,7 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
         None => None,
     };
     let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{name}`: {error}")))?;
-    model.measures.push(Measure {
-        name: name.to_string(),
-        formula: formula.to_string(),
-        table,
-        format: optional_string(p, "format"),
-        expr: Some(expr),
-    });
+    model.measures.push(Measure { name: name.to_string(), formula: formula.to_string(), table, format: format_param(p, CMD)?, expr: Some(expr) });
     commit(s, CMD, model)
 }
 
@@ -1028,7 +1068,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
         model.measures[index].expr = Some(expr);
     }
     if p.get("format").is_some() {
-        model.measures[index].format = optional_string(p, "format");
+        model.measures[index].format = format_param(p, CMD)?;
     }
     commit(s, CMD, model)
 }
@@ -1132,18 +1172,26 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         .filter(|row| active.iter().all(|(column, values)| values.contains(scalar_text(&cell(rows, *row, *column)).as_str())))
         .collect();
     let sort = state.and_then(|state| state.sort.as_ref());
+    // The map of a sort that follows a relationship: `Some(None)` when the relationship (or the
+    // column it names) is gone. Such a sort drops instead of falling back to the sorted table's
+    // own key column — `dataModel.deleteRelationship` leaves the view state as it was, and the
+    // key column's own order is the wrong column to sort by (eliets2, #3412).
+    let related: Option<Option<BTreeMap<ScalarKey, ScalarKey>>> =
+        sort.filter(|sort| sort.by_table.is_some() && sort.by_column.is_some()).and_then(|sort| {
+            let column = model.column_index(index, &sort.column)?;
+            let by_table = sort.by_table.as_deref().unwrap_or_default();
+            let by_column = sort.by_column.as_deref().unwrap_or_default();
+            Some(related_sort_map(model, index, column, by_table, by_column))
+        });
+    let sort = sort.filter(|_| !matches!(related, Some(None)));
     if let Some(sort) = sort
         && let Some(column) = model.column_index(index, &sort.column)
     {
-        let related: Option<BTreeMap<ScalarKey, ScalarKey>> = match (&sort.by_table, &sort.by_column) {
-            (Some(by_table), Some(by_column)) => related_sort_map(model, index, column, by_table, by_column),
-            _ => None,
-        };
         let key_of = |row: usize| -> Option<ScalarKey> {
             let key = rows.get(row)?.get(column).map(ScalarKey::from);
             match &related {
-                None => key,
-                Some(map) => key.and_then(|key| map.get(&key).cloned()),
+                Some(Some(map)) => key.and_then(|key| map.get(&key).cloned()),
+                _ => key,
             }
         };
         order.sort_by(|left, right| {
@@ -1463,22 +1511,8 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
     let mut model = edit_model(s, CMD)?;
     let index = measure_or_error(&model, CMD, name)?;
     let current = model.measures[index].format.clone();
-    let next = if let Some(format) = p.get("format") {
-        match format.as_str() {
-            Some(text) => {
-                let text = text.trim();
-                if text.is_empty() {
-                    None
-                } else {
-                    if text.chars().count() > MAX_FORMAT_LEN {
-                        return Err(bad(CMD, format!("a format code holds at most {MAX_FORMAT_LEN} characters")));
-                    }
-                    Some(text.to_string())
-                }
-            }
-            None if format.is_null() => None,
-            None => return Err(bad(CMD, "`format` must be a format code or null")),
-        }
+    let next = if p.get("format").is_some() {
+        format_param(p, CMD)?
     } else if let Some(preset) = str_param(p, "preset") {
         let code =
             preset_code(preset).ok_or_else(|| bad(CMD, format!("unknown format preset `{preset}`; use Currency, Percent, Comma or Decimal")))?;

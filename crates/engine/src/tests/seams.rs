@@ -683,9 +683,68 @@ fn a_command_that_panics_reverts_the_data_model_edits_of_the_groups_it_opened() 
         s.dax_model.as_ref().unwrap().measure_index("Doomed").is_none(),
         "the panicking command's data-model edit is reverted, not left in the model"
     );
-    // The outer group's rollback then finds a model the dropped group no longer haunts.
+    // The outer group's rollback then finds a model a dropped group no longer haunts.
     s.group_rollback(outer).expect("rollback");
     assert!(s.dax_model.as_ref().unwrap().measure_index("Doomed").is_none());
+}
+
+#[test]
+fn a_panicking_command_takes_back_model_edits_outside_its_own_groups() {
+    // The workbook is restored whole after a panic, but rolling back only the groups the command
+    // opened missed its data-model edits elsewhere: recorded to a group that was already open,
+    // handed over by a `grouped` call that ended, or made with no group open — the model then
+    // disagreed with the restored workbook (eliets2, #3412).
+    crate::cmd::register_undoable_test_command("test.modelThenPanic", |s, _| {
+        s.execute("dataModel.addMeasure", json!({"name": "Doomed", "formula": "1", "table": "Sales"}))?;
+        panic!("after a model edit");
+    });
+    crate::cmd::register_undoable_test_command("test.formatThenPanic", |s, _| {
+        s.execute("dataModel.updateMeasure", json!({"name": "First", "format": "0.000"}))?;
+        panic!("after a format edit");
+    });
+    crate::cmd::register_undoable_test_command("test.endedGroupThenModelPanic", |s, _| {
+        s.grouped("Inner", |s| s.execute("dataModel.addMeasure", json!({"name": "Doomed", "formula": "1", "table": "Sales"})))?;
+        panic!("after the group ended");
+    });
+
+    /// A session whose model has one table, no measures and no group open.
+    fn session() -> Session {
+        let mut s = s();
+        let mut model = gridcraft_dax::DataModel::default();
+        model.tables.push(gridcraft_dax::model::ModelTable {
+            name: "Sales".into(),
+            columns: vec![gridcraft_dax::model::ModelColumn { name: "Amount".into(), data_type: None }],
+            rows: Vec::new(),
+        });
+        model.parse_formulas().expect("model parses");
+        s.dax_model = Some(model);
+        s
+    }
+
+    // No group open: the edit is nobody's to take back but the snapshot's.
+    let mut s = session();
+    let err = s.execute("test.modelThenPanic", json!({})).unwrap_err().to_string();
+    assert!(err.contains("after a model edit"), "{err}");
+    assert!(s.dax_model.as_ref().unwrap().measure_index("Doomed").is_none(), "the edit with no group open goes back too");
+
+    // A `grouped` call that ended handed its edits to no surviving group.
+    let mut s = session();
+    let err = s.execute("test.endedGroupThenModelPanic", json!({})).unwrap_err().to_string();
+    assert!(err.contains("after the group ended"), "{err}");
+    assert!(s.dax_model.as_ref().unwrap().measure_index("Doomed").is_none(), "the ended group's edit goes back too");
+
+    // A group that was already open recorded the edit, and its own rollback still works after
+    // the panic took the later write to the same measure back.
+    let mut s = session();
+    let outer = s.group_begin("Outer").expect("group");
+    s.execute("dataModel.addMeasure", json!({"name": "First", "formula": "1", "table": "Sales"})).expect("the group's edit");
+    let err = s.execute("test.formatThenPanic", json!({})).unwrap_err().to_string();
+    assert!(err.contains("after a format edit"), "{err}");
+    let model = s.dax_model.as_ref().expect("model");
+    let index = model.measure_index("First").expect("the group's measure stands");
+    assert!(model.measures[index].format.is_none(), "the panicking command's format edit is taken back");
+    s.group_rollback(outer).expect("rollback");
+    assert!(s.dax_model.as_ref().unwrap().measure_index("First").is_none(), "the write log still lets the group take its own edit back");
 }
 
 #[test]

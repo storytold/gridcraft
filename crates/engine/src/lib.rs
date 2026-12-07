@@ -628,6 +628,15 @@ pub struct Session {
     pub dax_metadata: gridcraft_dax::model::ModelMetadata,
 }
 
+/// The data-model state, its write log and where the group records stand, as they were before a
+/// command ran: [`Session::restore_dax`] puts them back after a panic (see [`Session::execute`]).
+pub(crate) struct DaxSnapshot {
+    model: Option<gridcraft_dax::DataModel>,
+    metadata: gridcraft_dax::model::ModelMetadata,
+    view: cmd::dax::ModelView,
+    writes: daxstate::Writes,
+}
+
 impl Session {
     /// A session with no document open and the default preferences.
     pub fn new() -> Session {
@@ -821,6 +830,9 @@ impl Session {
             tests::HISTORY_COPIES.with(|n| n.set(n.get().saturating_add(1)));
             self.docs.iter().find(|d| d.uid == *uid).map(|d| (d.undo.clone(), d.redo.clone()))
         });
+        // The data-model state a panic has to put back: a query cannot change it, so only the
+        // other commands pay for the copy (as they do for `history_before`).
+        let dax_before = (!query).then(|| self.dax_snapshot());
         // The groups open on the document before the command (usually none), for the same reason.
         let groups_before: Vec<GroupShot> = match &before {
             Some((uid, ..)) => self
@@ -858,6 +870,14 @@ impl Session {
                 // the command opened — with their `dataModel.*` edits, which are session state
                 // with no undo step of their own (CodeRabbit, #3412).
                 self.rollback_groups_from(first_group);
+                // The data-model state comes back from the snapshot too: the group rollback only
+                // reaches the groups this command opened, while an edit it recorded to a group
+                // that was already open, handed over by a `grouped` call that ended, or made with
+                // no group open survives it — and the workbook above is restored whole, so the
+                // model has to agree with it again (eliets2, #3412).
+                if let Some(snapshot) = dax_before {
+                    self.restore_dax(snapshot);
+                }
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
@@ -1052,6 +1072,35 @@ impl Session {
         self.dax_writes.record(&mut changes);
         let Some(position) = position else { return };
         self.groups[position].dax.extend(changes);
+    }
+
+    /// Snapshots the data-model state a command could change. `execute` takes it for every
+    /// non-query command, the same condition as its history snapshot: a query changes nothing
+    /// (see [`Session::restore_dax`]).
+    fn dax_snapshot(&self) -> DaxSnapshot {
+        DaxSnapshot {
+            model: self.dax_model.clone(),
+            metadata: self.dax_metadata.clone(),
+            view: self.dax_view.clone(),
+            writes: self.dax_writes.clone(),
+        }
+    }
+
+    /// Puts the data-model state back as [`Session::dax_snapshot`] took it: the state itself and
+    /// the write log, plus every write the command left in a group's record. Rolling back only the
+    /// groups the command opened misses its edits elsewhere — recorded to a group that was already
+    /// open, handed over by a `grouped` call that ended, or made with no group open — while the
+    /// workbook is restored whole, and a group that rolls back later must not wait for a write
+    /// that is gone or take back an edit that no longer exists (eliets2, #3412).
+    pub(crate) fn restore_dax(&mut self, snapshot: DaxSnapshot) {
+        let since = snapshot.writes.recorded();
+        for group in &mut self.groups {
+            group.dax.retain(|change| change.write <= since);
+        }
+        self.dax_model = snapshot.model;
+        self.dax_metadata = snapshot.metadata;
+        self.dax_view = snapshot.view;
+        self.dax_writes = snapshot.writes;
     }
 
     /// Runs `f` as one undo step labelled `label` on the active document: whatever commands `f`

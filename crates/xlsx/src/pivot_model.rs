@@ -1103,22 +1103,26 @@ fn free_connection_id(xml: &str, wanted: u32) -> u32 {
 }
 
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
-/// (the cache must point at it).
-fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
+/// (the cache must point at it), or `None` when the kept part gives the connection nowhere to
+/// go: without a `</connections>` tag the part cannot be patched, and answering with an id it
+/// never declares would leave the cache pointing at a connection Excel cannot resolve
+/// (eliets2, #3412).
+fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Option<u32> {
     let wanted = connection_id.max(1);
     if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(CONNECTIONS_PART)) {
         let text = String::from_utf8_lossy(&part.data).into_owned();
         if let Some(id) = model_connection_id(&text) {
-            return id;
+            return Some(id);
         }
         // A new model connection takes an id the workbook's other connections do not have: one id
         // naming two connections leaves the cache pointing at whichever Excel reads first.
         let id = free_connection_id(&text, wanted);
         let mut patched = text;
-        if append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
-            part.data = Arc::from(patched.into_bytes());
+        if !append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
+            return None;
         }
-        return id;
+        part.data = Arc::from(patched.into_bytes());
+        return Some(id);
     }
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
     p.parts.push(PreservedPart {
@@ -1127,7 +1131,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
         data: Arc::from(xml.into_bytes()),
         ..Default::default()
     });
-    wanted
+    Some(wanted)
 }
 
 /// Fills the tables without a connection name from the workbook's kept `xl/connections.xml`: Excel
@@ -1562,8 +1566,11 @@ fn stage_model_pivot(
     built.cache_id = free_cache_id(preserved(wb), built.cache_id, &cache_part);
     let built = &built;
 
-    // What can still be refused is built before a single cell or part is touched.
-    let connection_id = ensure_connections(preserved(wb), built.connection_id);
+    // What can still be refused is built before a single cell or part is touched. A kept
+    // connections part with no `</connections>` tag cannot carry the model connection, and the
+    // cache must not point at an id the part never declares (eliets2, #3412).
+    let connection_id = ensure_connections(preserved(wb), built.connection_id)
+        .ok_or_else(|| IoError::Format("xl/connections.xml holds no </connections> tag for the data model connection".into()))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
     let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
     write_report(wb, sheet_index, location, report)?;
@@ -2014,10 +2021,12 @@ fn read_table(
         report.warn(format!("model PivotTable \"{}\": label/value filters are not supported", spec.name));
     }
 
-    // Layout and subtotals from the first field on each axis.
+    // Layout and subtotals from the first field on each axis. The Values field (`x="-2"`) is not
+    // an axis field: an axis that leads with it must find the first real field behind it instead
+    // of reading no first field at all (eliets2, #3412).
     let pivot_fields: Vec<&El> = x.child("pivotFields").map(|p| p.kids("pivotField").collect()).unwrap_or_default();
     let first_on = |list: &str| -> Option<&El> {
-        let index = x.child(list)?.kids("field").find_map(|f| f.attr_i64("x")).filter(|i| *i >= 0)?;
+        let index = x.child(list)?.kids("field").find_map(|f| f.attr_i64("x").filter(|i| *i >= 0))?;
         pivot_fields.get(usize::try_from(index).ok()?).copied()
     };
     let row_first = first_on("rowFields");

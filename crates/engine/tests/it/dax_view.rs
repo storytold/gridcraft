@@ -119,6 +119,28 @@ fn sort_by_column_orders_through_a_relationship() {
 }
 
 #[test]
+fn a_sort_by_column_drops_when_the_relationship_is_gone() {
+    let mut s = load();
+    s.execute("dataModel.sortByColumn", json!({"table": "Sales", "by_table": "Regions", "by_column": "SortKey"})).expect("sort by column");
+    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "Sales"}))), vec![1, 0, 2], "sorted through the relationship");
+
+    s.execute("dataModel.deleteRelationship", json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region"}))
+        .expect("delete relationship");
+    // `deleteRelationship` leaves the view state as it was, but the sort's key map is gone with
+    // the relationship: the view drops the sort instead of falling back to Sales[Region]'s own
+    // order, which is the wrong column to sort by (eliets2, #3412).
+    let view = rows_of(&mut s, json!({"table": "Sales"}));
+    assert_eq!(view["sort"], Json::Null, "a sort that cannot be carried out is not in force");
+    assert_eq!(row_numbers(&view), vec![0, 1, 2], "the stored row order — neither the related nor the key column's");
+
+    // A plain sort on a column of the table itself still holds without any relationship.
+    s.execute("dataModel.sortTable", json!({"table": "Sales", "column": "Amount", "descending": true})).expect("plain sort");
+    let view = rows_of(&mut s, json!({"table": "Sales"}));
+    assert_eq!(view["sort"]["column"], json!("Amount"));
+    assert_eq!(amounts(&view), vec![30.0, 20.0, 10.0]);
+}
+
+#[test]
 fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     let mut s = load();
     let error = s

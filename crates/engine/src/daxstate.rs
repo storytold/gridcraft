@@ -137,6 +137,12 @@ impl Writes {
         }
     }
 
+    /// The number of writes recorded so far: a change stamped above this was made after the point
+    /// a snapshot of the log took (see [`crate::Session::restore_dax`]).
+    pub(crate) fn recorded(&self) -> u64 {
+        self.next
+    }
+
     /// Puts `change`'s `before` value back, but only while its write is the write the entity
     /// holds: an edit another group made since stands, even one that left the same value
     /// (CodeRabbit, #3412).
