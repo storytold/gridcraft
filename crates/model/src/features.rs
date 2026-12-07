@@ -1495,18 +1495,12 @@ impl Default for Camera3d {
 }
 
 /// A chart's 3-D scene (`a:scene3d`): camera, light rig and optional backdrop.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene3d {
     pub camera: Camera3d,
     pub light: LightRig3d,
     #[serde(default)]
     pub backdrop: Option<String>,
-}
-
-impl Default for Scene3d {
-    fn default() -> Self {
-        Self { camera: Camera3d::default(), light: LightRig3d::default(), backdrop: None }
-    }
 }
 
 /// A chart's 3-D view (`c:view3D`): rotation in degrees, depth and perspective.

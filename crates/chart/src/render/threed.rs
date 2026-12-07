@@ -285,7 +285,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         let side_fill = shade(front, light.side);
         for j in 0..n {
             let (base, top) = spans.get(si).and_then(|r| r.get(j)).copied().unwrap_or((0.0, 0.0));
-            let (v0, v1) = if horizontal { (scale.frac(base), scale.frac(top)) } else { (scale.frac(base), scale.frac(top)) };
+            let (v0, v1) = (scale.frac(base), scale.frac(top));
             let (c0, c1) = ((j as f32 + 0.16) / n as f32, (j as f32 + 0.84) / n as f32);
             let (u0, u1, w0, w1) = if horizontal { (v0.min(v1), v0.max(v1), c0, c1) } else { (c0, c1, v0.min(v1), v0.max(v1)) };
             if u1 - u0 <= 0.0 || w1 - w0 <= 0.0 {

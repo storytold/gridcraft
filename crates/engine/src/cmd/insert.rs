@@ -4,8 +4,8 @@
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
-    Anchor, Bevel3d, BevelPreset, BorderLine, BorderStyle, Borders, Camera3d, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, Chart3d, ChartKind,
-    Color, Comment, CondFormat, Fill, LightRig3d, Rotation3d, Scene3d, Sp3d, View3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D,
+    Anchor, Bevel3d, BevelPreset, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, Chart3d, ChartKind,
+    Color, Comment, CondFormat, Fill, Rotation3d, Scene3d, Sp3d, View3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D,
     Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline, SparklineKind, Style, Table, TableColumn,
     TotalsFn, Underline, Workbook, preset_from_xml_name,
 };
