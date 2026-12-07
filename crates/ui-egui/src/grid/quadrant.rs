@@ -183,21 +183,31 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
     let si = q.sheet_index;
     let sh = q.sheet;
     let cf = &mut *q.cf;
-    let (r0, _) = q.rows;
-    let c0 = q.cols.0;
-    let in_merge = |c: CellRef| merges.iter().find(|m| m.contains(c)).copied();
+    let (r0, r1) = q.rows;
+    let (c0, c1) = q.cols;
+    // Draw each merge once per quadrant, at its first visible cell. The stored
+    // origin still supplies the text and style, even when a filter hides its row.
+    let merge_cells: Vec<_> = merges
+        .iter()
+        .filter_map(|m| {
+            let row = geo.shown_rows(r0.max(m.start.row), r1.min(m.end.row)).next()?;
+            let col = geo.shown_cols(c0.max(m.start.col), c1.min(m.end.col)).next()?;
+            Some((m, CellRef::new(row, col)))
+        })
+        .collect();
     // Backgrounds.
     let mut looks: Vec<(CellRef, Rect, Look, Option<CfLook>)> = Vec::with_capacity(cells.len().min(20_000));
     for &c in cells {
-        let (rect, anchor) = match in_merge(c) {
-            Some(m) if m.start != c && !(c.row == r0.max(m.start.row) && c.col == c0.max(m.start.col)) => continue,
-            Some(m) => (geo.range_rect(sh, m), m.start),
+        let merge = merge_cells.iter().find(|(m, _)| m.contains(c));
+        let (rect, anchor) = match merge {
+            Some((_, first)) if *first != c => continue,
+            Some((m, _)) => (geo.range_rect(sh, **m), m.start),
             None => (geo.cell_rect(sh, c), c),
         };
         let (lk, cfl) = look(wb, si, sh, anchor, cf);
         if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
-        } else if in_merge(c).is_some() {
+        } else if merge.is_some() {
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
         }
         looks.push((anchor, rect, lk, cfl));

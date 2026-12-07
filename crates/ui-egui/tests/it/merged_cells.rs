@@ -1,9 +1,9 @@
 //! Merged-cell edits must read and write the visible, top-left cell.
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
-use gridcraft_engine::core::{CellRef, Value};
+use gridcraft_engine::core::{CellRef, RangeRef, Value};
 use gridcraft_ui_egui::{SheetApp, grid::Geo};
 use serde_json::json;
 
@@ -117,4 +117,82 @@ fn formula_bar_reads_and_edits_the_merge_anchor_from_a_covered_cell() {
     click_cell(&mut h, "D4");
     click_cell(&mut h, "B2");
     assert!(h.query_by_label("formula bar text edited").is_some());
+}
+
+fn painted_label(h: &Harness, label: &str) -> Vec<Rect> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect().intersect(clipped.clip_rect)),
+            _ => None,
+        })
+        .filter(|rect| rect.is_positive())
+        .collect()
+}
+
+fn assert_label_in(h: &Harness, label: &str, range: &str) {
+    let app = h.state();
+    let sh = app.session.active().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    let region = geo.range_rect(sh, RangeRef::parse(range).unwrap());
+    let ink = painted_label(h, label);
+    assert_eq!(ink.len(), 1, "{label} must be painted once in {range}");
+    assert!(region.contains_rect(ink[0]), "{label} is outside {range}: {:?} vs {region:?}", ink[0]);
+}
+
+#[test]
+fn filtered_merges_paint_the_anchor_label_over_visible_rows() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session
+        .execute(
+            "range.setValues",
+            json!({"range": "A1", "values": [
+                ["Group", "Filter", "Witness"],
+                ["Alpha", "Origin", "First alpha"],
+                ["", "Middle", "Middle alpha"],
+                ["", "End", "End alpha"],
+                ["Beta", "Origin", "First beta"],
+                ["", "Other", "Middle beta"],
+                ["", "Middle", "End beta"]
+            ]}),
+        )
+        .unwrap();
+    for range in ["A2:A4", "A5:A7"] {
+        session.execute("home.mergeCells", json!({"range": range})).unwrap();
+    }
+    session.execute("data.filter", json!({"range": "A1:C7"})).unwrap();
+    let mut h = crate::common::os_harness(session, egui::os::OperatingSystem::Windows);
+
+    assert_label_in(&h, "Alpha", "A2:A4");
+    assert_label_in(&h, "Beta", "A5:A7");
+    for (choice, alpha, beta, witness, witness_cell) in [
+        ("Origin", "A2", Some("A5"), "First alpha", "C2"),
+        ("Middle", "A3", Some("A7"), "Middle alpha", "C3"),
+        ("End", "A4", None, "End alpha", "C4"),
+    ] {
+        h.state_mut().session.execute("data.filterBy", json!({"column": "B", "values": [choice]})).unwrap();
+        h.run_steps(3);
+        assert_label_in(&h, "Alpha", alpha);
+        if let Some(beta) = beta {
+            assert_label_in(&h, "Beta", beta);
+        } else {
+            assert!(painted_label(&h, "Beta").is_empty(), "a fully hidden merge paints no label");
+        }
+        assert_label_in(&h, witness, witness_cell);
+        let sh = h.state().session.active().unwrap().wb.active().unwrap();
+        assert_eq!(sh.row_height(1) > 0.0, choice == "Origin");
+        assert_eq!(sh.row_height(4) > 0.0, choice == "Origin");
+    }
+
+    h.state_mut().session.execute("data.filterBy", json!({"column": "B", "clear": true})).unwrap();
+    h.run_steps(3);
+    assert_label_in(&h, "Alpha", "A2:A4");
+    assert_label_in(&h, "Beta", "A5:A7");
+    assert_label_in(&h, "Middle beta", "C6");
+    let sh = h.state().session.active().unwrap().wb.active().unwrap();
+    assert_eq!(sh.merges.iter().map(|range| range.a1()).collect::<Vec<_>>(), ["A2:A4", "A5:A7"]);
+    assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::from("Alpha"));
+    assert_eq!(sh.value(CellRef::parse("A5").unwrap()), Value::from("Beta"));
 }
