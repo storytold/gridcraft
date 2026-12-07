@@ -4,7 +4,8 @@
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
-    Anchor, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color, Comment, CondFormat, Fill,
+    Anchor, Bevel3d, BevelPreset, BorderLine, BorderStyle, Borders, Camera3d, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, Chart3d, ChartKind,
+    Color, Comment, CondFormat, Fill, LightRig3d, Rotation3d, Scene3d, Sp3d, View3d, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D, MATERIALS_3D,
     Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline, SparklineKind, Style, Table, TableColumn,
     TotalsFn, Underline, Workbook, preset_from_xml_name,
 };
@@ -113,7 +114,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Chart Properties",
             ["Chart Design"],
             None,
-            "{chart?: id, type?, subtype?: clustered|stacked|stacked100|markers|stacked100Markers, title?, legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool (data tables: column/bar/line/area and compatible combo charts), quartiles?: exclusive|inclusive, style?, holeSize?, firstSliceAngle?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?, format?: ChartFormat replacement value for all stored chart-format settings}",
+            "{chart?: id, type?, subtype?: clustered|stacked|stacked100|markers|stacked100Markers, title?, legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool (data tables: column/bar/line/area and compatible combo charts), quartiles?: exclusive|inclusive, style?, holeSize?, firstSliceAngle?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?, threeD?: {view?: {rotX?, rotY?, rotZ?: -360..360, depthPercent?: 20..2000, rightAngleAxes?, perspective?: 0..120}, format?: {bevelTop?: {width?, height?: 0..1584pt, preset?}, bevelBottom?, material?, extrusionHeight?, contourWidth?, z?}, scene?: {camera?: {preset?, fov?, zoom?, rotation?: {x?, y?, z?}}, light?: {rig?, direction?, rotation?: {x?, y?, z?}}}, barShape?: box|cylinder|cone|coneToMax|pyramid} (null draws flat), format?: ChartFormat replacement value for all stored chart-format settings}",
             has_doc,
             chart_set
         ),

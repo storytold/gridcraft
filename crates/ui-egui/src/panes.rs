@@ -4,8 +4,9 @@ use egui::{Color32, ComboBox, Ui, vec2};
 use serde_json::{Value as Json, json};
 
 use gridcraft_engine::model::{
-    ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern, ChartPictureFill, ChartReflection,
-    ChartShadow, ChartSoftEdge, ChartTile, ObjKind, ObjRef, PATTERN_PRESETS,
+    Bevel3d, BevelPreset, Chart3d, ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern,
+    ChartPictureFill, ChartReflection, ChartShadow, ChartSoftEdge, ChartTile, ObjKind, ObjRef, Rotation3d, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
+    MATERIALS_3D, PATTERN_PRESETS,
 };
 
 use crate::SheetApp;
@@ -1142,6 +1143,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     ui.separator();
     let mut format = chart.format.clone();
     let mut changed = false;
+    let mut three_d: Option<Option<Chart3d>> = None;
     let bars = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
     let scatter = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
     let supported = scatter
@@ -1207,6 +1209,13 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 changed |= chart_effects_controls(ui, effects);
             } else {
                 chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
+            }
+            if selected == ChartElement::ChartArea {
+                if chart.supports_3d() {
+                    chart_3d_controls(ui, chart, &mut three_d);
+                } else {
+                    chart_disabled_section(ui, "3-D Format", "3-D view is available for column, bar, line, area and pie charts.");
+                }
             }
         } else {
             ui.push_id(("chart_format", id, format!("{selected:?}")), |ui| match selected {
@@ -1521,8 +1530,12 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             chart_section_closed(ui, "Alt Text", |ui| chart_alt_text_fields(app, ui, chart));
         }
     });
-    if changed {
-        app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
+    if changed || three_d.is_some() {
+        let mut params = json!({"chart": id, "format": format});
+        if let Some(state) = three_d {
+            params["threeD"] = state.as_ref().map(three_d_json).unwrap_or(Json::Null);
+        }
+        app.run_or_alert("chart.set", params);
     }
     ui.separator();
 }
@@ -1791,8 +1804,250 @@ fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
             }
         }
     });
-    chart_disabled_section(ui, "3-D Format", "3-D format (bevel, material, lighting and rotation) is not modelled.");
     changed
+}
+
+
+/// Every `a:bevelT`/`a:bevelB` preset, in Excel's 3-D Format order.
+const BEVEL_PRESETS: &[BevelPreset] = &[
+    BevelPreset::Circle,
+    BevelPreset::RelaxedInset,
+    BevelPreset::Cross,
+    BevelPreset::CoolSlant,
+    BevelPreset::Angle,
+    BevelPreset::SoftRound,
+    BevelPreset::Convex,
+    BevelPreset::Slope,
+    BevelPreset::Divot,
+    BevelPreset::Riblet,
+    BevelPreset::HardEdge,
+    BevelPreset::ArtDeco,
+];
+
+fn bevel_json(b: &Bevel3d) -> Json {
+    json!({"width": b.width, "height": b.height, "preset": b.preset.xml()})
+}
+
+fn rotation_json(r: &Rotation3d) -> Json {
+    json!({"x": r.x, "y": r.y, "z": r.z})
+}
+
+/// The `threeD` parameter `chart.set` takes for a whole-chart 3-D state.
+fn three_d_json(td: &Chart3d) -> Json {
+    let mut view = json!({
+        "rotX": td.view.rot_x,
+        "rotY": td.view.rot_y,
+        "depthPercent": td.view.depth_percent,
+        "rightAngleAxes": td.view.right_angle_axes,
+    });
+    if td.view.rot_z != 0 {
+        view["rotZ"] = json!(td.view.rot_z);
+    }
+    if let Some(p) = td.view.perspective {
+        view["perspective"] = json!(p);
+    }
+    let mut out = json!({"view": view});
+    if !td.bar_shape.is_empty() && td.bar_shape != "box" {
+        out["barShape"] = json!(td.bar_shape);
+    }
+    if let Some(f) = &td.format {
+        let mut format = json!({});
+        if let Some(b) = &f.bevel_top {
+            format["bevelTop"] = bevel_json(b);
+        }
+        if let Some(b) = &f.bevel_bottom {
+            format["bevelBottom"] = bevel_json(b);
+        }
+        if let Some(m) = &f.material {
+            format["material"] = json!(m);
+        }
+        if let Some(v) = f.extrusion_height {
+            format["extrusionHeight"] = json!(v);
+        }
+        if let Some(v) = f.contour_width {
+            format["contourWidth"] = json!(v);
+        }
+        if let Some(v) = f.z {
+            format["z"] = json!(v);
+        }
+        if format.as_object().is_some_and(|o| !o.is_empty()) {
+            out["format"] = format;
+        }
+    }
+    if let Some(scene) = &td.scene {
+        let mut camera = json!({"preset": scene.camera.preset});
+        if let Some(v) = scene.camera.fov {
+            camera["fov"] = json!(v);
+        }
+        if let Some(v) = scene.camera.zoom {
+            camera["zoom"] = json!(v);
+        }
+        if let Some(r) = &scene.camera.rotation {
+            camera["rotation"] = rotation_json(r);
+        }
+        let mut light = json!({"rig": scene.light.rig, "direction": scene.light.direction});
+        if let Some(r) = &scene.light.rotation {
+            light["rotation"] = rotation_json(r);
+        }
+        out["scene"] = json!({"camera": camera, "light": light});
+    }
+    out
+}
+
+fn chart_3d_drag(ui: &mut Ui, label: &str, value: &mut i16, range: std::ops::RangeInclusive<i32>) -> bool {
+    let mut changed = false;
+    ui.push_id(("chart_3d", label), |ui| {
+        ui.label(crate::widgets::tr(ui, label));
+        let mut v = i32::from(*value);
+        if ui.add(egui::DragValue::new(&mut v).range(range).suffix("°").speed(1.0)).changed() {
+            *value = v as i16;
+            changed = true;
+        }
+    });
+    changed
+}
+
+fn chart_3d_percent(ui: &mut Ui, label: &str, value: &mut u16, range: std::ops::RangeInclusive<i32>) -> bool {
+    let mut changed = false;
+    ui.push_id(("chart_3d", label), |ui| {
+        ui.label(crate::widgets::tr(ui, label));
+        let mut v = i32::from(*value);
+        if ui.add(egui::DragValue::new(&mut v).range(range).suffix("%").speed(1.0)).changed() {
+            *value = v as u16;
+            changed = true;
+        }
+    });
+    changed
+}
+
+fn chart_bevel_controls(ui: &mut Ui, label: &str, slot: &mut Option<Bevel3d>) -> bool {
+    let mut changed = false;
+    let mut on = slot.is_some();
+    let title = format!("Bevel {label}");
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut on, crate::widgets::tr(ui, &title)).changed() {
+            *slot = on.then(Bevel3d::default);
+            changed = true;
+        }
+        if let Some(b) = slot.as_mut() {
+            ComboBox::from_id_salt(("chart_3d_bevel", label)).selected_text(b.preset.xml()).show_ui(ui, |ui| {
+                for preset in BEVEL_PRESETS {
+                    if ui.selectable_label(b.preset == *preset, preset.xml()).clicked() {
+                        b.preset = *preset;
+                        changed = true;
+                    }
+                }
+            });
+        }
+    });
+    if let Some(b) = slot.as_mut() {
+        let mut w = Some(b.width);
+        if chart_number_f32(ui, &format!("{label} Width (pt)"), &mut w) {
+            b.width = w.unwrap_or(0.0).clamp(0.0, 1584.0);
+            changed = true;
+        }
+        let mut h = Some(b.height);
+        if chart_number_f32(ui, &format!("{label} Height (pt)"), &mut h) {
+            b.height = h.unwrap_or(0.0).clamp(0.0, 1584.0);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The 3-D Format page of the chart area: enable/disable the view, rotation, depth, bevels,
+/// material and the scene's lighting. The draft is sent as one `chart.set` by the caller.
+fn chart_3d_controls(ui: &mut Ui, chart: &gridcraft_engine::model::Chart, out: &mut Option<Option<Chart3d>>) {
+    let mut td = out.clone().unwrap_or_else(|| chart.three_d.clone());
+    let mut enabled = td.is_some();
+    let mut changed = false;
+    chart_section(ui, "3-D Format", |ui| {
+        if ui.checkbox(&mut enabled, crate::widgets::tr(ui, "Enable 3-D")).changed() {
+            td = enabled.then(|| Chart3d { bar_shape: "box".into(), ..Default::default() });
+            changed = true;
+        }
+        let Some(t) = td.as_mut() else {
+            ui.small(crate::widgets::tr(ui, "Projects columns, bars, lines, areas and pie; other chart types draw a notice."));
+            return;
+        };
+        ui.label(crate::widgets::tr(ui, "Rotation & Depth"));
+        ui.horizontal_wrapped(|ui| {
+            changed |= chart_3d_drag(ui, "X", &mut t.view.rot_x, -90..=90);
+            changed |= chart_3d_drag(ui, "Y", &mut t.view.rot_y, 0..=360);
+            changed |= chart_3d_drag(ui, "Z", &mut t.view.rot_z, -360..=360);
+        });
+        ui.horizontal_wrapped(|ui| {
+            changed |= chart_3d_percent(ui, "Depth", &mut t.view.depth_percent, 20..=2000);
+            let mut right = t.view.right_angle_axes;
+            if ui.checkbox(&mut right, crate::widgets::tr(ui, "Right-angle axes")).changed() {
+                t.view.right_angle_axes = right;
+                changed = true;
+            }
+        });
+        let mut perspective = i32::from(t.view.perspective.unwrap_or(30));
+        let response = ui.add_enabled(
+            !t.view.right_angle_axes,
+            egui::DragValue::new(&mut perspective).range(0..=120).suffix("°").prefix(crate::widgets::tr(ui, "Perspective ")),
+        );
+        if response.changed() {
+            t.view.perspective = Some(perspective as u16);
+            changed = true;
+        }
+        let mut format = t.format.clone().unwrap_or_default();
+        let mut format_changed = false;
+        format_changed |= chart_bevel_controls(ui, "Top", &mut format.bevel_top);
+        format_changed |= chart_bevel_controls(ui, "Bottom", &mut format.bevel_bottom);
+        ui.horizontal(|ui| {
+            ui.label(crate::widgets::tr(ui, "Material"));
+            ComboBox::from_id_salt("chart_3d_material").selected_text(format.material.as_deref().unwrap_or("Automatic")).show_ui(
+                ui,
+                |ui| {
+                    if ui.selectable_label(format.material.is_none(), crate::widgets::tr(ui, "Automatic")).clicked() {
+                        format.material = None;
+                        format_changed = true;
+                    }
+                    for material in MATERIALS_3D {
+                        if ui.selectable_label(format.material.as_deref() == Some(material), *material).clicked() {
+                            format.material = Some((*material).to_string());
+                            format_changed = true;
+                        }
+                    }
+                },
+            );
+        });
+        if format_changed {
+            t.format = Some(format);
+            changed = true;
+        }
+        let mut scene = t.scene.clone().unwrap_or_default();
+        let mut scene_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::widgets::tr(ui, "Lighting"));
+            ComboBox::from_id_salt("chart_3d_rig").selected_text(scene.light.rig.clone()).show_ui(ui, |ui| {
+                for rig in LIGHT_RIGS_3D {
+                    if ui.selectable_label(scene.light.rig == *rig, *rig).clicked() {
+                        scene.light.rig = (*rig).to_string();
+                        scene_changed = true;
+                    }
+                }
+            });
+            ComboBox::from_id_salt("chart_3d_direction").selected_text(scene.light.direction.clone()).show_ui(ui, |ui| {
+                for direction in LIGHT_DIRECTIONS_3D {
+                    if ui.selectable_label(scene.light.direction == *direction, *direction).clicked() {
+                        scene.light.direction = (*direction).to_string();
+                        scene_changed = true;
+                    }
+                }
+            });
+        });
+        if scene_changed {
+            t.scene = Some(scene);
+            changed = true;
+        }
+    });
+    if changed {
+        *out = Some(td);
+    }
 }
 
 fn chart_shadow_controls(ui: &mut Ui, label: &str, inner: bool, value: &mut Option<ChartShadow>) -> bool {

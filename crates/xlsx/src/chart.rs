@@ -10,9 +10,9 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::{BinOp, Expr, Reference, SheetSel};
 use gridcraft_model::{
-    Chart, ChartBlur, ChartDataTable, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartKind, ChartPattern,
-    ChartPictureFill, ChartReflection, ChartShadow, ChartSoftEdge, ChartTile, Color, DefinedName, LegendPos, LineDash, Series, Trendline,
-    TrendlineKind, Workbook,
+    Bevel3d, BevelPreset, Camera3d, Chart, Chart3d, ChartBlur, ChartDataTable, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath,
+    ChartGradientStop, ChartKind, ChartPattern, ChartPictureFill, ChartReflection, ChartShadow, ChartSoftEdge, ChartTile, Color, DefinedName,
+    LegendPos, LightRig3d, LineDash, Rotation3d, Scene3d, Series, Sp3d, Trendline, TrendlineKind, View3d, Workbook,
 };
 use sha2::Digest as _;
 
@@ -442,6 +442,90 @@ fn parse_chart_style(val: &str) -> Option<u32> {
     val.trim().parse::<u32>().ok().filter(|s| (1..=48).contains(s))
 }
 
+/// `a:rot` attributes are in 60,000ths of a degree.
+fn read_rotation(e: &El) -> Rotation3d {
+    let deg = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f32>().ok()).map_or(0.0, |v| v / 60_000.0);
+    Rotation3d { x: deg("lat"), y: deg("lon"), z: deg("rev") }
+}
+
+fn read_bevel(e: &El) -> Bevel3d {
+    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map_or(3.0, |v| (v / EMU_PER_PT) as f32);
+    Bevel3d { width: pt("w"), height: pt("h"), preset: e.attr("prst").and_then(BevelPreset::from_xml).unwrap_or_default() }
+}
+
+fn read_sp3d(e: &El) -> Sp3d {
+    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32);
+    Sp3d {
+        bevel_top: e.child("bevelT").map(read_bevel),
+        bevel_bottom: e.child("bevelB").map(read_bevel),
+        material: e.attr("prstMaterial").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string),
+        extrusion_height: pt("extrusionH"),
+        contour_width: pt("contourW"),
+        z: pt("z"),
+    }
+}
+
+fn read_camera(e: &El) -> Camera3d {
+    Camera3d {
+        preset: e.attr("prst").unwrap_or("orthographicFront").to_string(),
+        fov: e.attr("fov").and_then(|v| v.trim().parse::<f32>().ok()),
+        zoom: e.attr("zoom").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 1000.0),
+        rotation: e.child("rot").map(read_rotation),
+    }
+}
+
+fn read_light_rig(e: &El) -> LightRig3d {
+    LightRig3d {
+        rig: e.attr("rig").unwrap_or("threePt").to_string(),
+        direction: e.attr("dir").unwrap_or("t").to_string(),
+        rotation: e.child("rot").map(read_rotation),
+    }
+}
+
+fn read_scene3d(e: &El) -> Scene3d {
+    Scene3d {
+        camera: e.child("camera").map(read_camera).unwrap_or_default(),
+        light: e.child("lightRig").map(read_light_rig).unwrap_or_default(),
+        backdrop: e.child("backdrop").map(|_| "1".to_string()),
+    }
+}
+
+fn read_view3d(e: &El) -> View3d {
+    let int = |name: &str| e.child_val(name).and_then(|v| v.trim().parse::<i16>().ok());
+    View3d {
+        rot_x: int("rotX").unwrap_or(15).clamp(-90, 90),
+        rot_y: int("rotY").unwrap_or(20).clamp(0, 360),
+        rot_z: 0,
+        depth_percent: int("depthPercent").map_or(100, |v| v.clamp(20, 2000) as u16),
+        right_angle_axes: e.child("rAngAx").is_none_or(|c| c.flag("val", true)),
+        perspective: int("perspective").filter(|v| (0..=120).contains(v)).map(|v| v as u16),
+    }
+}
+
+/// The chart's 3-D state: `c:view3D` when present, else a 3-D chart group's default view; the
+/// chart area's `a:scene3d`/`a:sp3d`; a bar group's `c:shape`.
+fn read_chart_3d(root: &El, plot: Option<&El>) -> Option<Chart3d> {
+    let view = root.path(&["chart", "view3D"]);
+    let three_d_group = plot.is_some_and(|p| {
+        p.children.iter().any(|g| matches!(g.name.as_str(), "bar3DChart" | "line3DChart" | "pie3DChart" | "area3DChart" | "surface3DChart"))
+    });
+    if view.is_none() && !three_d_group {
+        return None;
+    }
+    let sp_pr = root.child("spPr");
+    let bar_shape = plot
+        .and_then(|p| p.children.iter().find(|g| matches!(g.name.as_str(), "bar3DChart" | "barChart")))
+        .and_then(|g| g.child_val("shape"))
+        .unwrap_or("box")
+        .to_string();
+    Some(Chart3d {
+        view: view.map(read_view3d).unwrap_or_default(),
+        format: sp_pr.and_then(|e| e.child("sp3d")).map(read_sp3d),
+        scene: sp_pr.and_then(|e| e.child("scene3d")).map(read_scene3d),
+        bar_shape,
+    })
+}
+
 fn group_kind(g: &El) -> Option<ChartKind> {
     let grouping = g.child_val("grouping").unwrap_or("standard");
     let stacked = grouping == "stacked";
@@ -769,6 +853,7 @@ pub(crate) fn from_dml_chart(
         by_rows: false,
         pivot,
         format,
+        three_d: root.and_then(|r| read_chart_3d(r, plot)),
     };
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
@@ -3306,6 +3391,130 @@ pub(crate) fn text_txpr_with(style: Option<&gridcraft_model::ChartTextFormat>, p
     )
 }
 
+/// A number for DrawingML attributes: at most three decimals, no trailing zeros.
+fn fnum(v: f32) -> String {
+    let mut s = format!("{:.3}", v);
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+fn rotation_xml(r: &Rotation3d) -> String {
+    format!(
+        "<a:rot lat=\"{}\" lon=\"{}\" rev=\"{}\"/>",
+        fnum(r.x * 60_000.0),
+        fnum(r.y * 60_000.0),
+        fnum(r.z * 60_000.0)
+    )
+}
+
+fn bevel_xml(tag: &str, b: &Bevel3d) -> String {
+    format!(
+        "<a:{tag} w=\"{}\" h=\"{}\" prst=\"{}\"/>",
+        fnum(b.width * EMU_PER_PT as f32),
+        fnum(b.height * EMU_PER_PT as f32),
+        b.preset.xml()
+    )
+}
+
+fn sp3d_xml(f: &Sp3d) -> String {
+    let mut attrs = String::new();
+    if let Some(v) = f.z.filter(|v| v.is_finite()) {
+        let _ = write!(attrs, " z=\"{}\"", fnum(v * EMU_PER_PT as f32));
+    }
+    if let Some(v) = f.extrusion_height.filter(|v| v.is_finite() && *v > 0.0) {
+        let _ = write!(attrs, " extrusionH=\"{}\"", fnum(v * EMU_PER_PT as f32));
+    }
+    if let Some(v) = f.contour_width.filter(|v| v.is_finite() && *v > 0.0) {
+        let _ = write!(attrs, " contourW=\"{}\"", fnum(v * EMU_PER_PT as f32));
+    }
+    if let Some(m) = f.material.as_deref().filter(|m| !m.is_empty()) {
+        let _ = write!(attrs, " prstMaterial=\"{}\"", esc(m));
+    }
+    let mut s = format!("<a:sp3d{attrs}>");
+    if let Some(b) = &f.bevel_top {
+        s.push_str(&bevel_xml("bevelT", b));
+    }
+    if let Some(b) = &f.bevel_bottom {
+        s.push_str(&bevel_xml("bevelB", b));
+    }
+    s.push_str("</a:sp3d>");
+    s
+}
+
+fn scene3d_xml(s: &Scene3d) -> String {
+    let mut x = String::from("<a:scene3d><a:camera");
+    if !s.camera.preset.is_empty() {
+        let _ = write!(x, " prst=\"{}\"", esc(&s.camera.preset));
+    }
+    if let Some(fov) = s.camera.fov {
+        let _ = write!(x, " fov=\"{}\"", fnum(fov));
+    }
+    if let Some(zoom) = s.camera.zoom {
+        let _ = write!(x, " zoom=\"{}\"", fnum(zoom * 1000.0));
+    }
+    x.push('>');
+    if let Some(r) = &s.camera.rotation {
+        x.push_str(&rotation_xml(r));
+    }
+    x.push_str("</a:camera><a:lightRig");
+    if !s.light.rig.is_empty() {
+        let _ = write!(x, " rig=\"{}\"", esc(&s.light.rig));
+    }
+    if !s.light.direction.is_empty() {
+        let _ = write!(x, " dir=\"{}\"", esc(&s.light.direction));
+    }
+    x.push('>');
+    if let Some(r) = &s.light.rotation {
+        x.push_str(&rotation_xml(r));
+    }
+    x.push_str("</a:lightRig>");
+    if s.backdrop.is_some() {
+        x.push_str("<a:backdrop/>");
+    }
+    x.push_str("</a:scene3d>");
+    x
+}
+
+fn view3d_xml(v: &View3d) -> String {
+    let mut s = format!(
+        "<c:view3D><c:rotX val=\"{}\"/><c:rotY val=\"{}\"/><c:depthPercent val=\"{}\"/><c:rAngAx val=\"{}\"/>",
+        v.rot_x.clamp(-90, 90),
+        v.rot_y.clamp(0, 360),
+        v.depth_percent.clamp(20, 2000),
+        u8::from(v.right_angle_axes)
+    );
+    if let Some(p) = v.perspective.filter(|p| *p <= 120) {
+        let _ = write!(s, "<c:perspective val=\"{p}\"/>");
+    }
+    s.push_str("</c:view3D>");
+    s
+}
+
+/// The floor, side and back walls Excel writes around a 3-D plot.
+fn walls_xml() -> &'static str {
+    "<c:floor><c:thickness val=\"0\"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:floor>\
+     <c:sideWall><c:thickness val=\"0\"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:sideWall>\
+     <c:backWall><c:thickness val=\"0\"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:backWall>"
+}
+
+/// The `a:scene3d`/`a:sp3d` the chart area carries when a chart is three-dimensional.
+fn scene_sp3d_xml(t: Option<&Chart3d>) -> String {
+    let Some(t) = t else { return String::new() };
+    let mut s = String::new();
+    if let Some(scene) = &t.scene {
+        s.push_str(&scene3d_xml(scene));
+    }
+    if let Some(format) = &t.format {
+        s.push_str(&sp3d_xml(format));
+    }
+    s
+}
+
 /// An `a:rPr`/`a:defRPr` with only the properties the role sets, in schema order.
 fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn PictureSink) -> String {
     let mut attrs = String::new();
@@ -3453,6 +3662,7 @@ fn group_xml(
     kinds: &[ChartKind],
     ch: &Chart,
     axes: (u32, u32),
+    series_ax: Option<u32>,
     wb: &Workbook,
     si: usize,
     sink: &mut dyn PictureSink,
@@ -3480,7 +3690,25 @@ fn group_xml(
         .collect();
     let dl = dlbls(ch, sink);
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
+    // A 3-D chart group names three axes: categories, values and the series (depth) axis.
+    let ax3 = || match series_ax {
+        Some(id) => format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/><c:axId val=\"{id}\"/>", axes.0, axes.1),
+        None => ax.clone(),
+    };
     match g {
+        G::Bar { bar, grouping } if series_ax.is_some() => {
+            let overlap = if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() };
+            let shape = ch.three_d.as_ref().map_or("box", |t| t.bar_shape.as_str());
+            let shape = match shape {
+                "cylinder" | "cone" | "coneToMax" | "pyramid" => shape,
+                _ => "box",
+            };
+            format!(
+                "<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/><c:gapDepth val=\"150\"/>{overlap}<c:shape val=\"{shape}\"/>{}</c:bar3DChart>",
+                if bar { "bar" } else { "col" },
+                ax3()
+            )
+        }
         G::Bar { bar, grouping } => {
             let overlap = ch
                 .format
@@ -3494,15 +3722,24 @@ fn group_xml(
             )
         }
         // Each series states its own markers; an empty group's say whether the chart has them.
+        G::Line { grouping, .. } if series_ax.is_some() => format!(
+            "<c:line3DChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapDepth val=\"150\"/>{}</c:line3DChart>",
+            ax3()
+        ),
         G::Line { grouping, markers } => format!(
             "<c:lineChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:marker val=\"{}\"/>{ax}</c:lineChart>",
             u8::from(markers || !series.is_empty())
         ),
+        G::Pie if series_ax.is_some() => format!("<c:pie3DChart><c:varyColors val=\"1\"/>{sers}{dl}</c:pie3DChart>"),
         G::Pie => format!("<c:pieChart><c:varyColors val=\"1\"/>{sers}{dl}<c:firstSliceAng val=\"{}\"/></c:pieChart>", ch.first_slice_angle % 360),
         G::Doughnut => format!(
             "<c:doughnutChart><c:varyColors val=\"1\"/>{sers}{dl}<c:firstSliceAng val=\"{}\"/><c:holeSize val=\"{}\"/></c:doughnutChart>",
             ch.first_slice_angle % 360,
             ch.hole_size.clamp(10, 90)
+        ),
+        G::Area { grouping } if series_ax.is_some() => format!(
+            "<c:area3DChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapDepth val=\"150\"/>{}</c:area3DChart>",
+            ax3()
         ),
         G::Area { grouping } => format!("<c:areaChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:areaChart>"),
         // Each series states its own lines; an empty group's style says whether the chart has them.
@@ -3541,6 +3778,13 @@ struct Ax<'a> {
     grid: bool,
     title: Option<&'a str>,
     crosses_max: bool,
+}
+
+/// The series (depth) axis a 3-D chart group names as its third axis.
+fn ser_axis_xml(id: u32, cross: u32) -> String {
+    format!(
+        "<c:serAx><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{cross}\"/><c:crosses val=\"autoZero\"/></c:serAx>"
+    )
 }
 
 /// Writes supported primary-axis options; secondary axes keep native automatic defaults.
@@ -3669,6 +3913,10 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
         Some(_) => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
         None => s.push_str("<c:autoTitleDeleted val=\"0\"/>"),
     }
+    if let Some(t) = ch.three_d.as_ref().filter(|_| ch.supports_3d()) {
+        s.push_str(&view3d_xml(&t.view));
+        s.push_str(walls_xml());
+    }
     s.push_str("<c:plotArea><c:layout/>");
     let all: Vec<(usize, &Series)> = ch.series.iter().enumerate().collect();
     // A stock chart is one group of its 3 or 4 series (high-low-close, open-high-low-close);
@@ -3737,11 +3985,12 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
         };
         primary.push((g, Vec::new()));
     }
+    let three = ch.three_d.is_some() && ch.supports_3d();
     for (g, members) in &primary {
-        s.push_str(&group_xml(*g, members, &kinds, ch, (1, 2), wb, si, &mut sink));
+        s.push_str(&group_xml(*g, members, &kinds, ch, (1, 2), three.then_some(5), wb, si, &mut sink));
     }
     for (g, members) in &sec {
-        s.push_str(&group_xml(*g, members, &kinds, ch, (3, 4), wb, si, &mut sink));
+        s.push_str(&group_xml(*g, members, &kinds, ch, (3, 4), three.then_some(7), wb, si, &mut sink));
     }
     let family = |gs: &[(G, Vec<(usize, &Series)>)]| gs.iter().map(|(g, _)| axes_of(*g)).find(|a| *a != Axes::None).unwrap_or(Axes::None);
     let primary_axes = family(&primary);
@@ -3763,6 +4012,9 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
             ch,
             &mut sink,
         ));
+        if three {
+            s.push_str(&ser_axis_xml(5, 2));
+        }
     }
     // The secondary axes: their categories (or x values) hidden, their values on the far side.
     let (cat, cat_pos, val_pos) = match family(&sec) {
@@ -3778,6 +4030,9 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
             ch,
             &mut sink,
         ));
+        if three {
+            s.push_str(&ser_axis_xml(7, 4));
+        }
     }
     if let Some(t) = &ch.data_table {
         let _ = write!(
@@ -3810,7 +4065,19 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
     s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
     let mut chart_area = ch.format.chart_area.clone();
     chart_area.border_width = chart_area.border_width.or(ch.format.border_width);
-    s.push_str(&surface_xml_with(&chart_area, "c", &mut sink));
+    let sp = surface_xml_with(&chart_area, "c", &mut sink);
+    let extra = if ch.supports_3d() { scene_sp3d_xml(ch.three_d.as_ref()) } else { String::new() };
+    if extra.is_empty() {
+        s.push_str(&sp);
+    } else if let Some(head) = sp.strip_suffix("</c:spPr>") {
+        s.push_str(head);
+        s.push_str(&extra);
+        s.push_str("</c:spPr>");
+    } else {
+        s.push_str("<c:spPr>");
+        s.push_str(&extra);
+        s.push_str("</c:spPr>");
+    }
     s.push_str(&text_txpr_with(ch.format.text.get("chart"), "c", &mut sink));
     s.push_str(&format_extension_native(&ch.format, "c", &sink.written));
     s.push_str("</c:chartSpace>");
@@ -3838,6 +4105,7 @@ mod marker_safety_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            three_d: None,
             hole_size: 75,
             first_slice_angle: 0,
             format: Default::default(),

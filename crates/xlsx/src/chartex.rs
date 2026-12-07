@@ -332,6 +332,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         by_rows: false,
         pivot: None,
         format,
+        three_d: None,
     })
 }
 
@@ -785,6 +786,7 @@ mod quartile_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            three_d: None,
             format: Default::default(),
         };
         chart.format.series.insert(0, gridcraft_model::ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() });

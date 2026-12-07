@@ -28,6 +28,7 @@ fn stock_close_values_keep_a_native_marker_through_repeated_roundtrips() {
             source: None,
             by_rows: false,
             pivot: None,
+            three_d: None,
             hole_size: 75,
             first_slice_angle: 0,
             format: Default::default(),

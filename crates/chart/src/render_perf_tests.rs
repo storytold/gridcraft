@@ -203,6 +203,7 @@ fn test_chart() -> gridcraft_model::Chart {
         by_rows: false,
         pivot: None,
         format: Default::default(),
+        three_d: None,
     }
 }
 

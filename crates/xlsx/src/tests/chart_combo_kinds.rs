@@ -638,6 +638,7 @@ fn combo_reordered_series_keep_their_own_formats_across_repeated_saves() {
         source: None,
         by_rows: false,
         pivot: None,
+        three_d: None,
         format: gridcraft_model::ChartFormat { series: styles.iter().cloned().enumerate().collect(), ..Default::default() },
     };
     let wb = Workbook::default();

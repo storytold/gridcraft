@@ -341,6 +341,7 @@ struct Plan<'a> {
     model: &'a DataModel,
     evaluator: Evaluator<'a>,
     pivot: &'a PivotTable,
+    three_d: None,
     table: usize,
     measures: Vec<String>,
     row_fields: Vec<BoundField>,
@@ -713,6 +714,7 @@ impl<'a> Plan<'a> {
             Some(cells) if cells <= self.pivot.max_cells => Ok(()),
             _ => Err(PivotTableError::TooManyCells {
                 pivot: self.pivot.display_name(),
+                three_d: None,
                 rows,
                 columns,
                 measures: self.measures.len(),

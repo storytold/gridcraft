@@ -1358,6 +1358,266 @@ impl Default for ChartDataTable {
     }
 }
 
+/// The bevel applied to a 3-D shape's top or bottom face (`a:bevelT`/`a:bevelB`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BevelPreset {
+    #[default]
+    Circle,
+    RelaxedInset,
+    Cross,
+    CoolSlant,
+    Angle,
+    SoftRound,
+    Convex,
+    Slope,
+    Divot,
+    Riblet,
+    HardEdge,
+    ArtDeco,
+}
+
+impl BevelPreset {
+    /// The `a:bevelT@prst` name Excel writes.
+    pub fn xml(self) -> &'static str {
+        match self {
+            BevelPreset::Circle => "circle",
+            BevelPreset::RelaxedInset => "relaxedInset",
+            BevelPreset::Cross => "cross",
+            BevelPreset::CoolSlant => "coolSlant",
+            BevelPreset::Angle => "angle",
+            BevelPreset::SoftRound => "softRound",
+            BevelPreset::Convex => "convex",
+            BevelPreset::Slope => "slope",
+            BevelPreset::Divot => "divot",
+            BevelPreset::Riblet => "riblet",
+            BevelPreset::HardEdge => "hardEdge",
+            BevelPreset::ArtDeco => "artDeco",
+        }
+    }
+
+    pub fn from_xml(name: &str) -> Option<Self> {
+        Some(match name {
+            "circle" => BevelPreset::Circle,
+            "relaxedInset" => BevelPreset::RelaxedInset,
+            "cross" => BevelPreset::Cross,
+            "coolSlant" => BevelPreset::CoolSlant,
+            "angle" => BevelPreset::Angle,
+            "softRound" => BevelPreset::SoftRound,
+            "convex" => BevelPreset::Convex,
+            "slope" => BevelPreset::Slope,
+            "divot" => BevelPreset::Divot,
+            "riblet" => BevelPreset::Riblet,
+            "hardEdge" => BevelPreset::HardEdge,
+            "artDeco" => BevelPreset::ArtDeco,
+            _ => return None,
+        })
+    }
+}
+
+/// A bevel's width and height in points (Excel's 0–1584 pt range).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bevel3d {
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub preset: BevelPreset,
+}
+
+impl Default for Bevel3d {
+    fn default() -> Self {
+        Self { width: 3.0, height: 3.0, preset: BevelPreset::Circle }
+    }
+}
+
+/// A 3-D rotation in degrees (`a:rot` in a camera or light rig).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rotation3d {
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub z: f32,
+}
+
+/// DrawingML 3-D shape properties (`a:sp3d`): bevels, material, extrusion and contour.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sp3d {
+    #[serde(default)]
+    pub bevel_top: Option<Bevel3d>,
+    #[serde(default)]
+    pub bevel_bottom: Option<Bevel3d>,
+    /// The `a:sp3d@prstMaterial` preset (`legacyMetal`, `matte`, `plastic`, `clear`, …).
+    #[serde(default)]
+    pub material: Option<String>,
+    /// Extrusion height in points (`a:sp3d/a:extrusionH`, stored as EMU in XLSX).
+    #[serde(default)]
+    pub extrusion_height: Option<f32>,
+    /// Contour width in points (`a:sp3d/a:contourW`, stored as EMU in XLSX).
+    #[serde(default)]
+    pub contour_width: Option<f32>,
+    /// Z offset in points (`a:sp3d/a:z`).
+    #[serde(default)]
+    pub z: Option<f32>,
+}
+
+/// A light rig (`a:lightRig`): preset, direction and optional rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LightRig3d {
+    pub rig: String,
+    pub direction: String,
+    #[serde(default)]
+    pub rotation: Option<Rotation3d>,
+}
+
+impl Default for LightRig3d {
+    fn default() -> Self {
+        Self { rig: "threePt".into(), direction: "t".into(), rotation: None }
+    }
+}
+
+/// A camera (`a:camera`): preset, field of view, zoom and rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Camera3d {
+    pub preset: String,
+    #[serde(default)]
+    pub fov: Option<f32>,
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    #[serde(default)]
+    pub rotation: Option<Rotation3d>,
+}
+
+impl Default for Camera3d {
+    fn default() -> Self {
+        Self { preset: "orthographicFront".into(), fov: None, zoom: None, rotation: None }
+    }
+}
+
+/// A chart's 3-D scene (`a:scene3d`): camera, light rig and optional backdrop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scene3d {
+    pub camera: Camera3d,
+    pub light: LightRig3d,
+    #[serde(default)]
+    pub backdrop: Option<String>,
+}
+
+impl Default for Scene3d {
+    fn default() -> Self {
+        Self { camera: Camera3d::default(), light: LightRig3d::default(), backdrop: None }
+    }
+}
+
+/// A chart's 3-D view (`c:view3D`): rotation in degrees, depth and perspective.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View3d {
+    /// Rotation about the horizontal axis, Excel's −90…90 elevation.
+    pub rot_x: i16,
+    /// Rotation about the vertical axis, Excel's 0…360.
+    pub rot_y: i16,
+    /// Rotation about the depth axis, −360…360.
+    #[serde(default)]
+    pub rot_z: i16,
+    /// Depth as a percentage of the chart's width (Excel 20…2000).
+    pub depth_percent: u16,
+    /// Right-angle axes: draw the plot box without perspective.
+    pub right_angle_axes: bool,
+    /// Perspective in degrees (0…120), used when `right_angle_axes` is false.
+    #[serde(default)]
+    pub perspective: Option<u16>,
+}
+
+impl Default for View3d {
+    fn default() -> Self {
+        // Excel's 3-D column default: 15° elevation, 20° rotation, full depth.
+        Self { rot_x: 15, rot_y: 20, rot_z: 0, depth_percent: 100, right_angle_axes: true, perspective: None }
+    }
+}
+
+/// Everything that makes a chart three-dimensional: the view, the chart-area 3-D format and the
+/// scene's camera/lighting. A chart with `None` is drawn flat.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Chart3d {
+    pub view: View3d,
+    #[serde(default)]
+    pub format: Option<Sp3d>,
+    #[serde(default)]
+    pub scene: Option<Scene3d>,
+    /// `c:shape` of a 3-D bar/column group: `box`, `cylinder`, `cone` (pointing up),
+    /// `coneToMax` (pointing down) or `pyramid`.
+    #[serde(default = "default_bar_shape")]
+    pub bar_shape: String,
+}
+
+fn default_bar_shape() -> String {
+    "box".into()
+}
+
+/// Preset materials offered by Excel's 3-D Format page.
+pub const MATERIALS_3D: &[&str] = &[
+    "legacyMatte",
+    "legacyPlastic",
+    "legacyMetal",
+    "legacyWireframe",
+    "matte",
+    "plastic",
+    "metal",
+    "warmMatte",
+    "translucentPowder",
+    "powder",
+    "clear",
+    "flat",
+    "softmetal",
+];
+
+/// Light rigs offered by Excel's 3-D Format page.
+pub const LIGHT_RIGS_3D: &[&str] =
+    &["threePt", "balanced", "brightRoom", "chorus", "contrasting", "flat", "flood", "freezing", "glow", "harsh", "morning", "soft", "sunrise", "sunset"];
+
+/// Light directions (`ST_LightRigDirection`).
+pub const LIGHT_DIRECTIONS_3D: &[&str] = &["t", "tl", "tr", "b", "bl", "br", "l", "r"];
+
+/// Camera presets (`ST_PresetCameraType`), the orthographic and perspective views Excel offers.
+pub const CAMERA_PRESETS_3D: &[&str] = &[
+    "orthographicFront",
+    "perspectiveFront",
+    "perspectiveLeft",
+    "perspectiveRight",
+    "perspectiveAbove",
+    "perspectiveBelow",
+    "perspectiveAboveLeftFacing",
+    "perspectiveAboveRightFacing",
+    "isometricTopUp",
+    "isometricTopDown",
+    "isometricBottomUp",
+    "isometricBottomDown",
+    "isometricLeftUp",
+    "isometricLeftDown",
+    "isometricRightUp",
+    "isometricRightDown",
+    "isometricOffAxis1Left",
+    "isometricOffAxis1Right",
+    "isometricOffAxis1Top",
+    "isometricOffAxis2Left",
+    "isometricOffAxis2Right",
+    "isometricOffAxis2Top",
+    "isometricOffAxis3Left",
+    "isometricOffAxis3Right",
+    "isometricOffAxis3Bottom",
+    "isometricOffAxis4Left",
+    "isometricOffAxis4Right",
+    "isometricOffAxis4Bottom",
+    "obliqueTop",
+    "obliqueBottom",
+    "obliqueLeft",
+    "obliqueRight",
+    "orthographicTop",
+    "orthographicBottom",
+    "orthographicLeft",
+    "orthographicRight",
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chart {
     pub id: u32,
@@ -1389,6 +1649,10 @@ pub struct Chart {
     pub pivot: Option<String>,
     #[serde(default)]
     pub format: ChartFormat,
+    /// Three-dimensional view and formatting (`c:view3D`, `a:scene3d`, `a:sp3d`). `None` draws
+    /// the chart flat; a chart read from a 3-D chart part gains one even without `c:view3D`.
+    #[serde(default)]
+    pub three_d: Option<Chart3d>,
 }
 
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:
@@ -1583,6 +1847,29 @@ impl Chart {
             )
         };
         eligible(self.kind) || (self.kind == ChartKind::Combo && self.series_kinds().into_iter().all(eligible))
+    }
+
+    /// Whether Excel has a 3-D plot container for this chart's kind (columns, bars, lines, areas
+    /// and pie). A combination chart is written as its 2-D groups.
+    pub fn supports_3d(&self) -> bool {
+        matches!(
+            self.kind,
+            ChartKind::ColumnClustered
+                | ChartKind::ColumnStacked
+                | ChartKind::ColumnStacked100
+                | ChartKind::BarClustered
+                | ChartKind::BarStacked
+                | ChartKind::BarStacked100
+                | ChartKind::Line
+                | ChartKind::LineMarkers
+                | ChartKind::LineStacked
+                | ChartKind::LineStacked100
+                | ChartKind::LineStacked100Markers
+                | ChartKind::Area
+                | ChartKind::AreaStacked
+                | ChartKind::AreaStacked100
+                | ChartKind::Pie
+        )
     }
 }
 
@@ -2112,6 +2399,7 @@ mod series_kind_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            three_d: None,
             format: Default::default(),
         }
     }
@@ -2276,6 +2564,7 @@ mod tests {
             source: None,
             by_rows: false,
             pivot: None,
+            three_d: None,
             format: Default::default(),
         };
         let mut json = serde_json::to_value(&chart).expect("serialize chart");

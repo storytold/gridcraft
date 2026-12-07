@@ -69,6 +69,7 @@ fn titled_chart() -> Chart {
         source: None,
         by_rows: false,
         pivot: None,
+        three_d: None,
         format: ChartFormat::default(),
     }
 }

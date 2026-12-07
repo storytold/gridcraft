@@ -29,6 +29,7 @@ fn chart() -> Chart {
         source: None,
         by_rows: false,
         pivot: None,
+        three_d: None,
         hole_size: 75,
         first_slice_angle: 0,
         format: ChartFormat::default(),

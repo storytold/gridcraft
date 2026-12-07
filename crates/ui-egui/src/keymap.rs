@@ -513,6 +513,7 @@ mod chart_cycle_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            three_d: None,
             format: Default::default(),
         };
         let elements = chart_selection_elements(&chart);

@@ -66,6 +66,7 @@ fn chart(kind: ChartKind) -> Chart {
         source: None,
         by_rows: false,
         pivot: None,
+        three_d: None,
         format: Default::default(),
     }
 }
@@ -4047,4 +4048,57 @@ fn empty_point_map_keeps_the_previous_output() {
     let mut explicit = c.clone();
     explicit.format.data_label_options = Some(ChartDataLabels::default());
     assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
+}
+
+#[test]
+fn three_d_columns_differ_from_flat_and_stay_in_bounds() {
+    use gridcraft_model::Chart3d;
+    let mut flat = chart(ChartKind::ColumnClustered);
+    flat.title = None;
+    flat.legend = LegendPos::None;
+    flat.x_title = None;
+    flat.y_title = None;
+    flat.data_labels = false;
+    let data = ChartData {
+        categories: ["A", "B", "C", "D"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 20.0, 30.0, 40.0], [20, 96, 130, 255], flat.kind)],
+        ..Default::default()
+    };
+    let before = render(&flat, &data, 480.0, 320.0, &ApproxMeasure);
+    flat.three_d = Some(Chart3d::default());
+    let after = render(&flat, &data, 480.0, 320.0, &ApproxMeasure);
+    assert_ne!(before, after, "the 3-D view must draw something else");
+    let faces: Vec<_> = after
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Polygon { pts, .. } => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert!(!faces.is_empty(), "projected columns are polygons");
+    for pts in faces {
+        for p in pts {
+            assert!(p[0].is_finite() && p[1].is_finite(), "{p:?}");
+            assert!((-2.0..=482.0).contains(&p[0]) && (-2.0..=322.0).contains(&p[1]), "outside the canvas: {p:?}");
+        }
+    }
+    assert!(before.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == [20, 96, 130, 255])));
+    assert!(!after.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == [20, 96, 130, 255])), "columns are projected faces");
+}
+
+#[test]
+fn three_d_notice_for_an_unsupported_kind() {
+    use gridcraft_model::Chart3d;
+    let mut c = chart(ChartKind::Scatter);
+    c.three_d = Some(Chart3d::default());
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("S", &[1.0, 2.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Text { text, .. } if text.contains("3-D view isn't available"))),
+        "unsupported kinds draw a notice"
+    );
 }

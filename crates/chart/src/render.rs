@@ -23,6 +23,7 @@ mod lines;
 mod pattern;
 mod points;
 mod table;
+mod threed;
 mod trend;
 
 use cartesian::{cartesian, scatter};
@@ -655,6 +656,10 @@ fn owned(ctx: Ctx, w: f32, h: f32) -> Drawing {
 
 fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     use ChartKind::*;
+    if let Some(td) = &chart.three_d {
+        threed::render(ctx, chart, data, area, td);
+        return;
+    }
     match chart.kind {
         Pie => pie(ctx, chart, data, area, 0.0, false),
         Doughnut => doughnut(ctx, chart, data, area),

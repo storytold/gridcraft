@@ -41,6 +41,7 @@ fn smooth_line_setting_round_trips() {
         source: None,
         by_rows: false,
         pivot: None,
+        three_d: None,
         format: Default::default(),
     });
     let mut smooth_series = base_series.clone();
@@ -63,6 +64,7 @@ fn smooth_line_setting_round_trips() {
         source: None,
         by_rows: false,
         pivot: None,
+        three_d: None,
         format: Default::default(),
     });
     wb.sheets = vec![Arc::new(s)];

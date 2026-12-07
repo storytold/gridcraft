@@ -1,7 +1,8 @@
 use super::{
-    Anchor, CellRef, Chart, ChartFormat, ChartKind, EngineError, Json, LegendPos, MAX_COLS, MAX_ROWS, RangeRef, Result, Series, Session, Sheet,
-    anchor_mode_param, bad, block, bool_param, cell_param_on, chart_legend, edit, f64_param, json, size_cap, split_sheet, str_param, target_ranges,
-    target_sheet, u32_param, validate_chart_format,
+    Anchor, Bevel3d, BevelPreset, CellRef, Chart, Chart3d, ChartFormat, ChartKind, EngineError, Json, LegendPos, MAX_COLS, MAX_ROWS,
+    RangeRef, Result, Rotation3d, Scene3d, Series, Session, Sheet, Sp3d, View3d, anchor_mode_param, bad, block, bool_param, cell_param_on, chart_legend, edit,
+    f64_param, json, size_cap, split_sheet, str_param, target_ranges, target_sheet, u32_param, validate_chart_format, CAMERA_PRESETS_3D, LIGHT_DIRECTIONS_3D,
+    LIGHT_RIGS_3D, MATERIALS_3D,
 };
 
 #[cfg(test)]
@@ -310,6 +311,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
         by_rows,
         pivot: None,
+        three_d: None,
         format,
     };
     Ok((sheet, chart))
@@ -335,6 +337,167 @@ fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
     idx.map(|i| (sheet, i)).ok_or_else(|| bad("chart", "no such chart"))
 }
 
+/// `threeD` replaces the chart's 3-D state; `null` draws it flat again. `None` (absent) leaves it.
+fn three_d_param(p: &Json) -> Result<Option<Option<Chart3d>>> {
+    match p.get("threeD") {
+        None => Ok(None),
+        Some(Json::Null) => Ok(Some(None)),
+        Some(v) => Ok(Some(Some(parse_three_d(v)?))),
+    }
+}
+
+fn three_d_object<'a>(v: &'a Json, what: &str) -> Result<&'a serde_json::Map<String, Json>> {
+    v.as_object().ok_or_else(|| bad("chart.set", format!("`threeD.{what}` must be an object")))
+}
+
+fn three_d_num(o: &serde_json::Map<String, Json>, key: &str) -> Result<Option<f64>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|n| n.is_finite()).map(Some).ok_or_else(|| bad("chart.set", format!("`{key}` must be a number"))),
+    }
+}
+
+fn three_d_int(o: &serde_json::Map<String, Json>, key: &str) -> Result<Option<i64>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.as_i64().map(Some).ok_or_else(|| bad("chart.set", format!("`{key}` must be a whole number"))),
+    }
+}
+
+fn three_d_flag(o: &serde_json::Map<String, Json>, key: &str) -> Result<Option<bool>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or_else(|| bad("chart.set", format!("`{key}` must be a boolean"))),
+    }
+}
+
+fn three_d_text<'a>(o: &'a serde_json::Map<String, Json>, key: &str, what: &str) -> Result<Option<&'a str>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(s)) => Ok(Some(s)),
+        Some(_) => Err(bad("chart.set", format!("`threeD.{what}.{key}` must be a string"))),
+    }
+}
+
+fn three_d_choice<'a>(value: Option<&'a str>, allowed: &[&str], what: &str) -> Result<Option<&'a str>> {
+    match value {
+        None => Ok(None),
+        Some(v) if allowed.contains(&v) => Ok(Some(v)),
+        Some(v) => Err(bad("chart.set", format!("unknown {what} `{v}`"))),
+    }
+}
+
+fn parse_rotation(v: &Json) -> Result<Rotation3d> {
+    let o = three_d_object(v, "rotation")?;
+    let deg = |key: &str| -> Result<f32> { Ok(three_d_num(o, key)?.map_or(0.0, |n| n.clamp(-360.0, 360.0) as f32)) };
+    Ok(Rotation3d { x: deg("x")?, y: deg("y")?, z: deg("z")? })
+}
+
+fn parse_bevel(v: &Json) -> Result<Bevel3d> {
+    let o = three_d_object(v, "bevel")?;
+    let mut bevel = Bevel3d::default();
+    if let Some(w) = three_d_num(o, "width")? {
+        bevel.width = w.clamp(0.0, 1584.0) as f32;
+    }
+    if let Some(h) = three_d_num(o, "height")? {
+        bevel.height = h.clamp(0.0, 1584.0) as f32;
+    }
+    if let Some(p) = three_d_text(o, "preset", "bevel")? {
+        bevel.preset = BevelPreset::from_xml(p).ok_or_else(|| bad("chart.set", format!("unknown bevel preset `{p}`")))?;
+    }
+    Ok(bevel)
+}
+
+fn parse_sp3d(v: &Json) -> Result<Sp3d> {
+    let o = three_d_object(v, "format")?;
+    let mut format = Sp3d::default();
+    if let Some(b) = o.get("bevelTop") {
+        format.bevel_top = Some(parse_bevel(b)?);
+    }
+    if let Some(b) = o.get("bevelBottom") {
+        format.bevel_bottom = Some(parse_bevel(b)?);
+    }
+    format.material = three_d_choice(three_d_text(o, "material", "format")?, MATERIALS_3D, "material")?.map(str::to_string);
+    format.extrusion_height = three_d_num(o, "extrusionHeight")?.map(|n| n.clamp(0.0, 1584.0) as f32);
+    format.contour_width = three_d_num(o, "contourWidth")?.map(|n| n.clamp(0.0, 1584.0) as f32);
+    format.z = three_d_num(o, "z")?.map(|n| n.clamp(-1584.0, 1584.0) as f32);
+    Ok(format)
+}
+
+fn parse_scene(v: &Json) -> Result<Scene3d> {
+    let o = three_d_object(v, "scene")?;
+    let mut scene = Scene3d::default();
+    if let Some(c) = o.get("camera") {
+        let c = three_d_object(c, "scene.camera")?;
+        if let Some(p) = three_d_choice(three_d_text(c, "preset", "scene.camera")?, CAMERA_PRESETS_3D, "camera preset")? {
+            scene.camera.preset = p.to_string();
+        }
+        scene.camera.fov = three_d_num(c, "fov")?.map(|n| n.clamp(0.0, 180.0) as f32);
+        scene.camera.zoom = three_d_num(c, "zoom")?.map(|n| n.clamp(0.1, 10.0) as f32);
+        if let Some(r) = c.get("rotation") {
+            scene.camera.rotation = Some(parse_rotation(r)?);
+        }
+    }
+    if let Some(l) = o.get("light") {
+        let l = three_d_object(l, "scene.light")?;
+        if let Some(rig) = three_d_choice(three_d_text(l, "rig", "scene.light")?, LIGHT_RIGS_3D, "light rig")? {
+            scene.light.rig = rig.to_string();
+        }
+        if let Some(dir) = three_d_choice(three_d_text(l, "direction", "scene.light")?, LIGHT_DIRECTIONS_3D, "light direction")? {
+            scene.light.direction = dir.to_string();
+        }
+        if let Some(r) = l.get("rotation") {
+            scene.light.rotation = Some(parse_rotation(r)?);
+        }
+    }
+    Ok(scene)
+}
+
+fn parse_view(v: &Json) -> Result<View3d> {
+    let o = three_d_object(v, "view")?;
+    let mut view = View3d::default();
+    if let Some(n) = three_d_int(o, "rotX")? {
+        view.rot_x = n.clamp(-90, 90) as i16;
+    }
+    if let Some(n) = three_d_int(o, "rotY")? {
+        view.rot_y = n.clamp(0, 360) as i16;
+    }
+    if let Some(n) = three_d_int(o, "rotZ")? {
+        view.rot_z = n.clamp(-360, 360) as i16;
+    }
+    if let Some(n) = three_d_int(o, "depthPercent")? {
+        view.depth_percent = n.clamp(20, 2000) as u16;
+    }
+    if let Some(b) = three_d_flag(o, "rightAngleAxes")? {
+        view.right_angle_axes = b;
+    }
+    if let Some(n) = three_d_int(o, "perspective")? {
+        view.perspective = Some(n.clamp(0, 120) as u16);
+    }
+    Ok(view)
+}
+
+fn parse_three_d(v: &Json) -> Result<Chart3d> {
+    let o = three_d_object(v, "")?;
+    let mut td = Chart3d { bar_shape: "box".into(), ..Default::default() };
+    if let Some(view) = o.get("view") {
+        td.view = parse_view(view)?;
+    }
+    if let Some(format) = o.get("format") {
+        td.format = Some(parse_sp3d(format)?);
+    }
+    if let Some(scene) = o.get("scene") {
+        td.scene = Some(parse_scene(scene)?);
+    }
+    if let Some(shape) = three_d_text(o, "barShape", "")? {
+        td.bar_shape = match shape {
+            "box" | "cylinder" | "cone" | "coneToMax" | "pyramid" => shape.to_string(),
+            _ => return Err(bad("chart.set", format!("unknown bar shape `{shape}`"))),
+        };
+    }
+    Ok(td)
+}
+
 pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
     let mut format = p
@@ -344,6 +507,7 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(f) = &mut format {
         validate_chart_format("chart.set", f)?;
     }
+    let three_d = three_d_param(p)?;
     let at = cell_param_on(s, p, "at", si)?;
     let quartiles = p
         .get("quartiles")
@@ -372,6 +536,12 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             if !c.supports_data_table() {
                 c.data_table = None;
             }
+            if !c.supports_3d() {
+                c.three_d = None;
+            }
+        }
+        if let Some(t) = three_d {
+            c.three_d = t;
         }
         update_data_table(c, p, bool_param(p, "dataTable"))?;
         if let Some(method) = quartiles {
