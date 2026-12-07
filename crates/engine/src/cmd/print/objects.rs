@@ -283,9 +283,10 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let turned: Vec<Vec<[f32; 2]>> = paths.iter().map(|path| path.points.iter().map(|&[px, py]| turn([x + px, y + py])).collect()).collect();
         for (i, path) in paths.iter().enumerate() {
             if !path.closed {
-                if let Some((c, width)) = line {
-                    pg.polyline(&turned[i], width, c, &[]);
-                }
+                // A pre-PR fallback (line, then fill, then black) so an imported connector
+                // whose line colour comes from a style reference still prints its shaft.
+                let (c, width) = line.unwrap_or((fill.unwrap_or([0, 0, 0]), (1.0 * b.k).max(0.3)));
+                pg.polyline(&turned[i], width, c, &[]);
                 continue;
             }
             let holes = gridcraft_shapes::holes(&paths, i);
@@ -301,15 +302,20 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 pg.compound(&contours, fill, line);
             }
         }
-        // An imported line with an arrow end is `kind: Arrow` with the Line preset: the preset
-        // draws the shaft, so the head must still be drawn on its far end. Block-arrow presets
-        // (rightArrow…) already contain their own closed head.
-        if shp.kind == ShapeKind::Arrow && matches!(preset, gridcraft_shapes::ShapePreset::Line | gridcraft_shapes::ShapePreset::StraightConnector1) {
+        // An open-path preset with `kind: Arrow` (an imported connector, or insert.shape's
+        // arrow preset) draws the head on its final segment; closed block-arrow presets
+        // already contain their own head.
+        if shp.kind == ShapeKind::Arrow
+            && let Some(path) = paths.iter().filter(|p| !p.closed).last()
+            && path.points.len() >= 2
+        {
+            let from = path.points[path.points.len() - 2];
+            let tip = path.points[path.points.len() - 1];
             let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
-            let ang = h.atan2(w);
+            let ang = (tip[1] - from[1]).atan2(tip[0] - from[0]);
             let al = 8.0 * b.k;
-            let p = |da: f32| turn([x + w - al * (ang + da).cos(), y + h - al * (ang + da).sin()]);
-            pg.polygon(&[turn([x + w, y + h]), p(0.4), p(-0.4)], Some(c), None);
+            let back = |da: f32| turn([x + tip[0] - al * (ang + da).cos(), y + tip[1] - al * (ang + da).sin()]);
+            pg.polygon(&[turn([x + tip[0], y + tip[1]]), back(0.4), back(-0.4)], Some(c), None);
         }
     } else {
         match shp.kind {

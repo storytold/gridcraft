@@ -216,9 +216,9 @@ pub(crate) fn paint(
     draw_layer(p, &layer, pivot, rotation);
 
     if let Some(reflection) = effects.reflection.as_ref() {
-        // The reflection blurs from the padded mask, so its Gaussian tail has room beyond the
-        // glyph box; `layer_origin` keeps the mirror aligned with the glyph it came from.
-        if let Some(refl) = reflection_layer(&mask, layer_origin, text_rect, reflection, color, scale, zoom) {
+        // The reflection mirrors the glyph itself (so its fade spans the glyph bounds) and is
+        // expanded with transparent margin only for the blur to reach through.
+        if let Some(refl) = reflection_layer(&glyph, glyph_origin, text_rect, reflection, color, scale, zoom, border) {
             draw_layer(p, &refl, pivot, rotation);
         }
     }
@@ -243,8 +243,9 @@ fn effect_padding(effects: &ChartEffects) -> f32 {
     (pad * 2.0 + 2.0).clamp(0.0, 256.0)
 }
 
-/// The mirrored reflection image below the text, blurred from `glyph` (the padded effect mask,
-/// so the Gaussian tail is not clipped by the glyph box) and scaled by the chart zoom.
+/// The mirrored reflection image below the text: the glyph mirrored and faded over its own
+/// bounds, expanded with `border` transparent mask pixels for the blur to reach through, then
+/// blurred at the chart zoom.
 #[allow(clippy::too_many_arguments)]
 fn reflection_layer(
     glyph: &Mask,
@@ -254,6 +255,7 @@ fn reflection_layer(
     color: Color32,
     scale: f32,
     zoom: f32,
+    border: usize,
 ) -> Option<Layer> {
     let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
@@ -263,12 +265,19 @@ fn reflection_layer(
     if mirrored.h == 0 {
         return None;
     }
+    let mirrored = expand(&mirrored, border);
     let mirrored = if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
         mirrored.blurred(blur * 0.5 * zoom * scale)
     } else {
         mirrored
     };
-    let rect = Rect::from_min_size(pos2(glyph_origin.x, text_rect.bottom() + distance), vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale));
+    // The expansion moved the glyph content `border` mask pixels in from the image edge: shift
+    // the origin back so the mirror keeps its place relative to the glyph baseline.
+    let shift = border as f32 / scale;
+    let rect = Rect::from_min_size(
+        pos2(glyph_origin.x - shift, text_rect.bottom() + distance - shift),
+        vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale),
+    );
     Some(Layer { rect, image: mirrored.rgba(color, None) })
 }
 

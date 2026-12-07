@@ -1022,14 +1022,23 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
                 p.add(PathShape::line(pts, stroke));
             }
         }
-        // An imported line with an arrow end is `kind: Arrow` with the Line preset: the preset
-        // draws the shaft, so the head must still be drawn on its far end. Block-arrow presets
-        // (rightArrow…) already contain their own closed head.
-        if sp.kind == ShapeKind::Arrow && matches!(preset, gridcraft_shapes::ShapePreset::Line | gridcraft_shapes::ShapePreset::StraightConnector1) {
-            let d = (r.right_bottom() - r.left_top()).normalized();
-            let n = vec2(-d.y, d.x);
-            let tip = r.right_bottom();
-            p.add(PathShape::convex_polygon(vec![tip, tip - d * 10.0 + n * 5.0, tip - d * 10.0 - n * 5.0], line, Stroke::NONE));
+        // An open-path preset with `kind: Arrow` (an imported connector, or insert.shape's
+        // arrow preset) draws the head on its final segment; closed block-arrow presets
+        // already contain their own head.
+        if sp.kind == ShapeKind::Arrow
+            && let Some(path) = paths.iter().filter(|p| !p.closed).last()
+            && path.points.len() >= 2
+        {
+            let origin = r.left_top();
+            let to_screen = |q: [f32; 2]| pos2(origin.x + q[0], origin.y + q[1]);
+            let from = to_screen(path.points[path.points.len() - 2]);
+            let tip = to_screen(path.points[path.points.len() - 1]);
+            let d = tip - from;
+            if d.length() > f32::EPSILON {
+                let d = d.normalized();
+                let n = vec2(-d.y, d.x);
+                p.add(PathShape::convex_polygon(vec![tip, tip - d * 10.0 + n * 5.0, tip - d * 10.0 - n * 5.0], line, Stroke::NONE));
+            }
         }
         return true;
     }

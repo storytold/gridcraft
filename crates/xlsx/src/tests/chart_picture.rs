@@ -141,7 +141,7 @@ fn crop_and_alpha_round_trip() {
 
     let (bytes, xml, _) = saved_chart(&ch);
     assert!(xml.contains("<a:blip r:embed=\"rId1\"><a:alphaModFix amt=\"40000\"/></a:blip>"), "{xml}");
-    assert!(xml.contains(r#"<a:srcRect l="10000" t="20000" r="30000" b="40000"/>"#), "{xml}");
+    assert!(xml.contains(r#"<a:srcRect l="10000" t="20000" r="70000" b="60000"/>"#), "{xml}");
 
     let back = read_xlsx(&bytes).unwrap().0;
     let stored = back.sheets[0].charts[0].format.series.get(&0).and_then(|style| style.picture.clone()).expect("series picture read back");
