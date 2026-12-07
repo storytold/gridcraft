@@ -106,7 +106,10 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             print_preview
         ),
-        cmd!("pageLayout.pageSetup", "Page Setup…", ["Page Layout", "Page Setup"], None, PAPER_COMMAND_PARAMS.setup.as_str(), has_doc, page_setup),
+        CommandSpec {
+            params: PAPER_COMMAND_PARAMS.setup.as_str(),
+            ..cmd!("pageLayout.pageSetup", "Page Setup…", ["Page Layout", "Page Setup"], None, "", has_doc, page_setup)
+        },
     ]
 }
 

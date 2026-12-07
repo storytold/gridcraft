@@ -88,7 +88,10 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?, fitZoomMultiplier?: a factor in (0,1] applied after fitting}", has_doc, zoom_selection),
         cmd!("pageLayout.orientation", "Orientation", ["Page Layout", "Page Setup"], None, "{orientation: portrait|landscape}", has_doc, orientation),
-        cmd!("pageLayout.size", "Size", ["Page Layout", "Page Setup"], None, super::print::PAPER_COMMAND_PARAMS.size.as_str(), has_doc, paper),
+        CommandSpec {
+            params: super::print::PAPER_COMMAND_PARAMS.size.as_str(),
+            ..cmd!("pageLayout.size", "Size", ["Page Layout", "Page Setup"], None, "", has_doc, paper)
+        },
         cmd!(
             "pageLayout.margins",
             "Margins",
