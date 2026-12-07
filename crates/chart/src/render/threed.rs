@@ -197,6 +197,13 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     let model_shape = shape(td);
     let spans = normalized(data, chart, n, &scale);
     let colors: Vec<Rgba> = data.series.iter().take(nser).map(|s| s.color).collect();
+    let bar_shape = match td.bar_shape.as_str() {
+        "cylinder" => render::BarShape::Cylinder,
+        "cone" => render::BarShape::Cone,
+        "coneToMax" => render::BarShape::ConeToMax,
+        "pyramid" => render::BarShape::Pyramid,
+        _ => render::BarShape::Box,
+    };
     let mesh = render::bar_faces(&render::Bars {
         plot: rect(plot),
         view: &model_view,
@@ -204,6 +211,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         spans: &spans,
         colors: &colors,
         horizontal,
+        shape: bar_shape,
     });
     emit(ctx, mesh);
     // Data labels ride on the end face's centre.
