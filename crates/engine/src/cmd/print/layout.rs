@@ -119,7 +119,10 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
-    let mut r = sh.used_range();
+    // A sheet with only floating objects still prints from A1, as Excel does: starting the page
+    // at the object's own cell would print it at the page origin instead of at its column/row.
+    let has_objects = !sh.charts.is_empty() || !sh.images.is_empty() || !sh.shapes.is_empty();
+    let mut r = sh.used_range().or_else(|| has_objects.then(|| RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0))));
     let mut grow = |a: &Anchor| {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
