@@ -33,6 +33,7 @@ mod dialog_button_row;
 mod dialog_confirm;
 mod dialog_focus;
 mod dialog_move;
+mod dialog_viewport_width;
 mod drag_cursor;
 mod equation_editor;
 mod error_checking_menu;

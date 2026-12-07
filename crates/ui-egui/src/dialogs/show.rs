@@ -179,7 +179,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let mut open = true;
     let mut win_open = true;
     let mut confirm = false;
-    let width = match d.name.as_str() {
+    let width: f32 = match d.name.as_str() {
         "formatCells" => 560.0,
         "about" => 820.0,
         "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
@@ -193,6 +193,14 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         "pasteSpecial" => 480.0,
         _ => 380.0,
     };
+    // Clamp the width to the window the dialog sits in, with a margin, so a phone-width web or
+    // Android viewport still shows the whole form (Format Cells, with its long Accounting code,
+    // included). The floor keeps a tiny window from shrinking a form to where it means nothing,
+    // and the viewport bounds it too, so a window under the floor is filled, not overflowed.
+    // Content that still needs more room keeps its own minimum: the clamp only stops a dialog
+    // from being placed wider than the space it has.
+    let screen = ctx.content_rect().width();
+    let width = width.min((screen - 24.0).max(280.0).min(screen));
     let window_id = egui::Id::unique("dialog").with(&d.name);
     let window = egui::Window::new(app.ui.language.tr(&d.title))
         .id(window_id)
