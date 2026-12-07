@@ -296,6 +296,9 @@ fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     let si = wb.active_sheet();
     if let Some(sh) = wb.sheet_mut(si) {
         sh.zoom = z;
+        if sh.view_zooms.is_independent() || sh.view_zooms.get(sh.view).is_some() {
+            sh.view_zooms.remember(sh.view, z);
+        }
     }
     if !dirty {
         d.saved = d.wb.clone();
@@ -313,17 +316,22 @@ pub(crate) fn keep_zoom(d: &mut crate::DocState, now: &Workbook) {
     let renamed = |i: usize| {
         (now.sheets.len() == d.wb.sheets.len()).then(|| now.sheets.get(i)).flatten().filter(|sh| !d.wb.sheets.iter().any(|s| s.name == sh.name))
     };
-    let current = |i: usize, name: &str| now.sheets.iter().find(|sh| sh.name == name).or_else(|| renamed(i)).map(|sh| sh.zoom);
-    let changed: Vec<(usize, u16)> =
-        d.wb.sheets.iter().enumerate().filter_map(|(i, sh)| current(i, &sh.name).filter(|z| *z != sh.zoom).map(|z| (i, z))).collect();
+    let current = |i: usize, name: &str| now.sheets.iter().find(|sh| sh.name == name).or_else(|| renamed(i)).map(|sh| (sh.zoom, sh.view_zooms));
+    let changed: Vec<_> =
+        d.wb.sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sh)| current(i, &sh.name).filter(|zoom| *zoom != (sh.zoom, sh.view_zooms)).map(|zoom| (i, zoom)))
+            .collect();
     if changed.is_empty() {
         return;
     }
     let saved = std::sync::Arc::ptr_eq(&d.wb, &d.saved);
     let wb = std::sync::Arc::make_mut(&mut d.wb);
-    for (i, z) in changed {
+    for (i, (zoom, remembered)) in changed {
         if let Some(sh) = wb.sheet_mut(i) {
-            sh.zoom = z;
+            sh.zoom = zoom;
+            sh.view_zooms = remembered;
         }
     }
     if saved {
@@ -598,6 +606,50 @@ fn theme(s: &mut Session, p: &Json) -> Result<Json> {
 mod tests {
     use super::*;
     use gridcraft_core::CellRef;
+
+    #[test]
+    fn imported_view_zooms_restore_across_switches_edits_and_reopen() {
+        use gridcraft_model::{SheetViewMode, SheetViewZooms};
+
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.view = SheetViewMode::PageLayout;
+        sh.zoom = 85;
+        sh.view_zooms = SheetViewZooms { normal: Some(130), page_layout: Some(85), page_break_preview: Some(67) };
+        let bytes = crate::io::save_bytes(&wb, "view.xlsx").unwrap();
+        let mut s = Session::new();
+        s.execute("file.open", json!({"name": "view.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+        let zoom = |s: &Session| s.doc().unwrap().wb.active().unwrap().zoom;
+        assert_eq!(zoom(&s), 85);
+        for (id, want) in [("view.normal", 130), ("view.pageBreakPreview", 67), ("view.pageLayout", 85)] {
+            s.execute(id, json!({})).unwrap();
+            assert_eq!(zoom(&s), want);
+        }
+        assert!(!s.doc().unwrap().is_dirty());
+        s.execute("cell.set", json!({"cell": "A1", "input": "Edit"})).unwrap();
+        s.execute("view.zoom", json!({"percent": 92})).unwrap();
+        s.execute("view.normal", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty());
+        assert_eq!(zoom(&s), 130);
+        s.execute("view.pageLayout", json!({})).unwrap();
+        assert_eq!(zoom(&s), 92);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(zoom(&s), 92);
+        let saved = crate::io::save_bytes(&s.doc().unwrap().wb, "view.xlsx").unwrap();
+        let (back, _) = crate::io::open_bytes("view.xlsx", &saved).unwrap();
+        assert_eq!(back.active().unwrap().view_zooms, SheetViewZooms { normal: Some(130), page_layout: Some(92), page_break_preview: Some(67) });
+
+        let mut fresh = Session::new();
+        fresh.new_workbook();
+        fresh.execute("view.zoom", json!({"percent": 115})).unwrap();
+        fresh.execute("view.pageLayout", json!({})).unwrap();
+        assert_eq!(zoom(&fresh), 115);
+        fresh.execute("view.zoom", json!({"percent": 90})).unwrap();
+        fresh.execute("view.normal", json!({})).unwrap();
+        assert_eq!(zoom(&fresh), 90);
+        assert!(!fresh.doc().unwrap().is_dirty());
+    }
 
     #[test]
     fn zoom_100_resets_the_active_sheet_zoom() {
