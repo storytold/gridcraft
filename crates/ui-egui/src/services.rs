@@ -13,6 +13,10 @@ pub struct Services {
     pub printers: Option<printing::Discover>,
     /// Desktop: submit the PDF with the chosen settings on a worker.
     pub print_native: Option<printing::Submit>,
+    /// Desktop (Windows): open the named printer's own settings dialog on a worker and keep what
+    /// the user chose for the next job to that printer. The receiver gets `Ok(true)` when settings
+    /// were changed, `Ok(false)` when the dialog was canceled, or the error text.
+    pub printer_properties: Option<printing::Properties>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<PickSave>,
     /// Native picture picker (PNG/JPEG), separate from workbook opening.

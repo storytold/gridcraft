@@ -1,5 +1,5 @@
 //! Desktop spooler adapter. Discovery and submission never run on the UI thread.
-use gridcraft_ui_egui::printing::{Destination, Discover, Duplex, Printer, Settings, Submit};
+use gridcraft_ui_egui::printing::{Destination, Discover, Duplex, Printer, Properties, Settings, Submit};
 
 /// Returns a printer-discovery closure that enumerates `craft_print::printers()` on a named background thread and sends the mapped list through a channel.
 pub fn discover() -> Discover {
@@ -26,15 +26,61 @@ pub fn finish_pending_jobs() {
     }
 }
 
+/// What the user chose in a printer driver's own dialog, for the next job to that printer. Kept
+/// for this run only; craft-print does not save it as the printer's defaults.
+static DRIVER_SETTINGS: std::sync::Mutex<Option<craft_print::DriverSettings>> = std::sync::Mutex::new(None);
+
+/// The kept driver settings, when they were chosen for `printer`.
+fn driver_settings_for(printer: Option<&str>) -> Option<craft_print::DriverSettings> {
+    let kept = DRIVER_SETTINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.as_ref().filter(|settings| Some(settings.printer()) == printer).cloned()
+}
+
+/// Opens a printer's own settings dialog on a named worker thread (Windows only; `None`
+/// elsewhere, so the Print page shows no Properties… button). A dialog that changed nothing keeps
+/// what was chosen before.
+pub fn properties() -> Option<Properties> {
+    if !craft_print::HAS_DRIVER_SETTINGS_DIALOG {
+        return None;
+    }
+    Some(Box::new(|printer: &str| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let printer = printer.to_owned();
+        let spawned = std::thread::Builder::new().name("print-properties".into()).spawn({
+            let sender = sender.clone();
+            move || {
+                let mut job = craft_print::Job {
+                    printer: Some(printer.clone()),
+                    title: "GridCraft document".into(),
+                    driver_settings: driver_settings_for(Some(&printer)),
+                    ..Default::default()
+                };
+                let outcome = craft_print::driver_settings_dialog(&mut job, None).map_err(|error| error.to_string()).inspect(|&changed| {
+                    if changed {
+                        *DRIVER_SETTINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = job.driver_settings.take();
+                    }
+                });
+                let _ = sender.send(outcome);
+            }
+        });
+        if let Err(error) = spawned {
+            let _ = sender.send(Err(error.to_string()));
+        }
+        receiver
+    }))
+}
+
 pub fn submit() -> Submit {
     Box::new(|bytes, settings: Settings| {
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::Builder::new().name("print-submit".into()).spawn(move || {
+            let printer = match settings.destination {
+                Destination::Printer(name) => Some(name),
+                _ => None,
+            };
             let job = craft_print::Job {
-                printer: match settings.destination {
-                    Destination::Printer(name) => Some(name),
-                    _ => None,
-                },
+                driver_settings: driver_settings_for(printer.as_deref()),
+                printer,
                 copies: settings.copies.clamp(1, 999),
                 collate: settings.collate,
                 duplex: settings.duplex.and_then(|value| match value {
