@@ -173,7 +173,8 @@ fn an_uppercase_restored_key_blocks_the_same_lowercase_guid() {
         let d = s.doc().unwrap();
         d.wb.sheets[0].shapes[0].ink.as_ref().and_then(|i| i.key.clone()).expect("a stroke has a key")
     };
-    s.doc_mut().unwrap().wb.sheets[0].shapes[0].ink.as_mut().unwrap().key = Some(key.to_ascii_uppercase());
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().shapes[0].ink.as_mut().unwrap().key = Some(key.to_ascii_uppercase());
     let held = crate::cmd::draw::held_ink_keys(&s.doc().unwrap().wb);
     assert!(held.contains(&key), "the uppercase key must canonicalise to the GUID the writer writes");
 }
