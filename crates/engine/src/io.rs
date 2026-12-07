@@ -1055,13 +1055,7 @@ const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     script_sandbox_check(path)?;
-    // Checked before opening: opening a FIFO nobody writes to blocks the calling (GUI) thread.
-    // shortcut: a FIFO swapped in between this check and the open still blocks; close that with
-    // O_NONBLOCK when the crate takes a libc dependency.
-    if !std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
-        return Err(EngineError::Other(format!("{path}: only regular files can be opened")));
-    }
-    let f = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
     // A symlink to an endless device reports length 0 but streams forever, so metadata
     // alone never bounds the read: require a real file and cap the bytes actually taken.
     if !f.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
@@ -1082,56 +1076,116 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }
 
-/// Returns the directory containing the save destination, including for a bare filename.
-#[cfg(not(target_arch = "wasm32"))]
-fn save_parent(path: &std::path::Path) -> &std::path::Path {
-    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."))
-}
-
-/// Creates an exclusive temporary sibling and restores the destination's permissions when present.
-#[cfg(not(target_arch = "wasm32"))]
-fn create_save_temp(path: &std::path::Path, prior: Option<&std::fs::Metadata>) -> std::io::Result<tempfile::NamedTempFile> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".gridcraft-save-").suffix(".sctmp");
-    let temp = builder.tempfile_in(save_parent(path))?;
-    // Apply existing permissions after creation: Builder::permissions applies the
-    // process umask, which can silently remove bits from the destination mode.
-    if let Some(prior) = prior {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            let file = temp.as_file();
-            // Restore the original group before granting any of its access bits.
-            let _ = std::os::unix::fs::fchown(file, None, Some(prior.gid()));
-            let group_kept = file.metadata()?.gid() == prior.gid();
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(restored_mode(prior.mode(), group_kept)));
-        }
-        #[cfg(not(unix))]
-        let _ = temp.as_file().set_permissions(prior.permissions());
-    }
-    Ok(temp)
-}
-
 /// Synchronizes the file contents before atomically replacing the destination.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
     script_sandbox_check(path)?;
-    // An exclusively created, unique sibling prevents stale files from blocking later
-    // saves. RAII removes only our own temporary file if writing or replacement fails;
-    // an open failure never removes somebody else's path. A crash may leave this unique
-    // file behind, but cannot leave a partially written destination workbook.
-    let prior = std::fs::metadata(path).ok();
-    let destination = std::path::Path::new(path);
-    let mut temp = create_save_temp(destination, prior.as_ref()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    temp.write_all(bytes)
-        .and_then(|()| temp.as_file().sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }))
-        .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    temp.persist(destination).map_err(|e| EngineError::Other(format!("{path}: {}", e.error)))?;
-    // Some filesystems don't support directory sync. The replacement has already succeeded.
+    let roots = crate::file_access::current();
+    let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+    let metadata = dir.metadata(&name).or_else(|err| {
+        // A desktop save may replace a symlink to a file outside its immediate parent.
+        // Only follow that link with ambient authority when no automation roots are active.
+        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
+        } else {
+            Err(err)
+        }
+    });
+    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+}
+
+/// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
+/// file never blocks a later save; creation, cleanup and rename stay on the pinned directory.
+#[cfg(not(target_arch = "wasm32"))]
+fn atomic_write(
+    dir: &cap_std::fs::Dir,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+    metadata: std::io::Result<cap_std::fs::Metadata>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let prior_meta = match metadata {
+        Ok(meta) => Some(meta),
+        // Only an absent leaf is new. A dangling or unresolvable symlink is not permission
+        // to replace an existing destination with the ordinary creation mode. A regular file that
+        // appeared since the first look (another save published first) is an existing destination.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match dir.symlink_metadata(name) {
+            Err(leaf) if leaf.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(leaf) if leaf.is_file() => Some(leaf),
+            _ => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
+    #[cfg(not(unix))]
+    let prior = prior_meta.as_ref().map(|m| m.permissions());
+    let mut opts = cap_std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    // Over an existing file the replacement starts owner-only, whatever the umask: its group is
+    // still the saving user's primary one until it is changed below, and a member of that group
+    // must not be able to open it (and keep the descriptor) before then.
     #[cfg(unix)]
-    let _ = std::fs::File::open(save_parent(destination)).and_then(|directory| directory.sync_all());
-    Ok(())
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opts.mode(if prior_meta.is_some() { 0o600 } else { 0o644 });
+    }
+    let mut created = None;
+    for _ in 0..32 {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+        let suffix = u128::from_le_bytes(random);
+        let tmp = format!(".gridcraft-{suffix:032x}.sctmp");
+        match dir.open_with(&tmp, &opts) {
+            Ok(file) => {
+                created = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (tmp, file) = created.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "cannot create a unique save file"))?;
+    #[cfg(unix)]
+    let mut file = file.into_std();
+    // Restore the old group before its mode; a failed group restore must not grant access to
+    // the saving user's different group. The temporary file starts owner-only until this point.
+    #[cfg(unix)]
+    if let Some(m) = &prior_meta {
+        use cap_std::fs::MetadataExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let _ = std::os::unix::fs::fchown(&file, None, Some(m.gid()));
+        let group_kept = file.metadata().map(|now| now.gid() == m.gid()).inspect_err(|_| {
+            let _ = dir.remove_file(&tmp);
+        })?;
+        if let Some(mode) = restored_mode(m.mode(), group_kept) {
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode));
+        }
+    }
+
+    #[cfg(not(unix))]
+    let mut file = file;
+    #[cfg(not(unix))]
+    if let Some(p) = prior {
+        let _ = file.set_permissions(p);
+    }
+    // Flush before rename, preserving the unsupported-filesystem fallback.
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
+    // Close before rename, including on Windows; no other attempt ever owns this name.
+    drop(file);
+    let result = result.and_then(|()| dir.rename(&tmp, dir, name));
+    if result.is_err() {
+        let _ = dir.remove_file(&tmp);
+    }
+    // The held directory remains the authority for the best-effort directory flush.
+    #[cfg(unix)]
+    if result.is_ok()
+        && let Ok(directory) = dir.open(".")
+    {
+        let _ = directory.sync_all();
+    }
+    result
 }
 
 /// True when a flush failed only because the file system cannot do it: on Unix ENOTTY (25, what
@@ -1152,11 +1206,11 @@ fn flush_unsupported_on(e: &std::io::Error, unix: bool, apple: bool) -> bool {
     (unix && raw == Some(25)) || (apple && raw == Some(45)) || e.kind() == std::io::ErrorKind::Unsupported
 }
 
-/// The mode a saved file gets from the file it replaces (`old`): all of it when its group was
-/// restored; without the group, the owner and other bits only.
+/// Restore the saved mode only when the old group is kept. Otherwise leave the temporary
+/// file's restrictive permissions unchanged: old group members could now match the other class.
 #[cfg(unix)]
-fn restored_mode(old: u32, group_kept: bool) -> u32 {
-    if group_kept { old & 0o7777 } else { old & 0o707 }
+fn restored_mode(old: u32, group_kept: bool) -> Option<u32> {
+    group_kept.then_some(old & 0o7777)
 }
 
 #[cfg(target_arch = "wasm32")]
