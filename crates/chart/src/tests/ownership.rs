@@ -125,7 +125,7 @@ fn stock_primitives_belong_to_the_series_that_drew_them() {
     for (i, p) in drawing.prims.iter().enumerate() {
         let stock_prim = match p {
             Prim::Line { color, .. } => *color == stock,
-            Prim::Rect { fill: Some(f), stroke: Some((s, _)), .. } => *f == stock || *s == stock || *f == [0xFF, 0xFF, 0xFF, 0xFF],
+            Prim::Rect { fill: Some(f), stroke: Some((s, _)), .. } => *f == stock || *s == stock,
             Prim::Circle { fill: Some(f), .. } => *f == stock,
             _ => false,
         };

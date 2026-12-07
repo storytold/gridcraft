@@ -718,6 +718,7 @@ fn pareto_chartex_parts() {
         source: None,
         by_rows: false,
         pivot: None,
+        format: Default::default(),
     });
     wb.sheets = vec![std::sync::Arc::new(sheet)];
     let bytes = crate::write_xlsx(&wb).unwrap();
@@ -772,6 +773,7 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
         source: None,
         by_rows: false,
         pivot: None,
+        format: Default::default(),
     });
     wb.sheets = vec![std::sync::Arc::new(sheet)];
     let bytes = crate::write_xlsx(&wb).unwrap();
