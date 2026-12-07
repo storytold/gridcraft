@@ -33,6 +33,13 @@ pub fn log_dir() -> Option<PathBuf> {
     Some(config_dir()?.join("logs"))
 }
 
+/// The root of optional local models. craft-libs puts each model's manifest folder below it (the
+/// Ink to Math adapter uses `<root>/qwen3-vl-2b-instruct-q4-k-m`); nothing here is downloaded or
+/// committed.
+pub fn models_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("models"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -31,6 +31,7 @@ mod opener;
 mod print;
 mod process_identity;
 mod profile_root;
+mod vlm_math;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -294,6 +295,8 @@ fn services() -> Services {
         open_url: Some(Box::new(|url: &str| open_with_system(url))),
         printers: Some(print::discover()),
         print_native: Some(print::submit()),
+        math_model_dir: vlm_math::model_dir(),
+        math_recognizer: vlm_math::recognizer(),
         ..Default::default()
     }
 }

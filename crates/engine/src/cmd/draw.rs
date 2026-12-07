@@ -1,10 +1,13 @@
-//! Draw tab: pen and eraser tools, ink strokes, Ink to Shape.
+//! Draw tab: pen and eraser tools, ink strokes, Ink to Shape, Ink to Math.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, Color, Shape, ShapeKind};
+use gridcraft_model::{Anchor, AnchorMode, Color, Shape, ShapeKind};
 use serde_json::{Value as Json, json};
 
-use super::{CommandSpec, EngineError, Result, Session, bad, bool_param, cmd, edit, f64_param, has_doc, ok, str_param, u32_param};
+use crate::UiRequest;
+use crate::ink_math::{self, MathRecognizeError};
+
+use super::{CommandSpec, EngineError, PROTECTED, Result, Session, bad, bool_param, cmd, edit, f64_param, has_doc, ok, str_param, u32_param};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -23,6 +26,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id?} converts an ink stroke (default: the last) into a rectangle, ellipse, triangle or line",
             has_doc,
             ink_to_shape
+        ),
+        cmd!(
+            "draw.inkToMath",
+            "Ink to Math",
+            ["Draw", "Convert"],
+            None,
+            "{id?|points?: [[x,y],…], color?: hex} converts ink (default: the selected stroke, or the last) into an equation with the installed local handwriting math model",
+            has_doc,
+            ink_to_math
         ),
     ]
 }
@@ -157,4 +169,205 @@ fn ink_to_shape(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(json!({"kind": format!("{kind:?}")}))
     })
+}
+
+/// The ink a conversion will use, already detached from the workbook so recognition can run
+/// without touching it.
+struct InkSource {
+    /// The stroke to remove once an equation has been inserted; `None` for `{points}` input.
+    id: Option<u32>,
+    /// Points relative to the stroke's own top-left, as ink shapes store them.
+    points: Vec<[f32; 2]>,
+    anchor: Anchor,
+    line: Color,
+}
+
+fn ink_to_math(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "draw.inkToMath";
+    {
+        let d = s.doc()?;
+        let sheet = d.wb.active_sheet();
+        if d.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+            return Err(EngineError::Other(PROTECTED.into()));
+        }
+    }
+    let source = ink_source(s, p, CMD)?;
+    let Some(recognizer) = s.math_recognizer().cloned() else {
+        let folder = ink_math::session_model_folder(s);
+        ask_for_model(
+            s,
+            &folder,
+            "This build has no local handwriting math recognizer. Install a GridCraft build with the vision adapter and put its model in the folder below.",
+        );
+        return Err(EngineError::MathRecognizerUnavailable { folder });
+    };
+    let status = recognizer.status();
+    if !status.ready {
+        let folder = status.folder_display();
+        let problem = status.problem_text();
+        ask_for_model(s, &folder, &problem);
+        return Err(EngineError::MathModelMissing { folder, problem });
+    }
+    let raster = ink_math::rasterise(&source.points).map_err(|e| bad(CMD, e))?;
+    let latex = match recognizer.recognize(&raster) {
+        Ok(latex) => latex,
+        Err(MathRecognizeError::Unavailable(m)) => {
+            return Err(bad(CMD, format!("the handwriting math recognizer is unavailable: {m}")));
+        }
+        Err(MathRecognizeError::Refused(m)) => {
+            return Err(bad(CMD, format!("the handwriting math model couldn't read the ink: {m}")));
+        }
+        Err(MathRecognizeError::ModelNotReady { folder, problem }) => {
+            ask_for_model(s, &folder, &problem);
+            return Err(EngineError::MathModelMissing { folder, problem });
+        }
+    };
+    let latex = normalise_latex(&latex);
+    if latex.is_empty() {
+        return Err(bad(CMD, "the handwriting math model didn't recognize an equation in the selected ink"));
+    }
+    if latex.len() > gridcraft_math::MAX_SOURCE_BYTES {
+        return Err(bad(CMD, format!("the recognized equation is longer than {} bytes", gridcraft_math::MAX_SOURCE_BYTES)));
+    }
+    // Lay it out before editing: a model (or the person's custom fake) can return anything, and
+    // the workbook must stay exactly as it was when the source is not an equation.
+    let list = super::equation::lay_out(CMD, &latex)?;
+    let (width, height) = super::equation::frame_for(&list, (super::equation::DEFAULT_SIZE_PT * super::equation::PX_PER_PT) as f32);
+    let sheet = s.doc()?.wb.active_sheet();
+    let id = s.doc()?.wb.next_object_id();
+    let mut equation = Shape {
+        id,
+        kind: ShapeKind::Equation,
+        anchor: Anchor { cell: source.anchor.cell, dx: source.anchor.dx, dy: source.anchor.dy, width, height, mode: AnchorMode::MoveOnly },
+        fill: Color::Auto,
+        line: source.line,
+        text: latex.clone(),
+        format: Default::default(),
+        math: Default::default(),
+        rotation: 0.0,
+    };
+    equation.math.refresh(&latex);
+    let removed = source.id;
+    let model_name = recognizer.model_name();
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        if let Some(ink) = removed {
+            let idx = sh.shapes.iter().position(|x| x.id == ink && x.kind == ShapeKind::Ink).ok_or_else(|| bad(CMD, "the ink stroke is gone"))?;
+            sh.shapes.remove(idx);
+        }
+        sh.shapes.push(equation);
+        Ok(json!({"equation": id, "latex": latex, "model": model_name}))
+    })
+}
+
+/// Opens the model panel with the folder a person needs to fill in.
+fn ask_for_model(s: &mut Session, folder: &str, reason: &str) {
+    s.ui_requests.push(UiRequest::Dialog("inkMathModel".into(), json!({"folder": folder, "reason": reason})));
+}
+
+/// Validates and detaches the ink a conversion reads: `{id}` (the selected stroke), `{points}`
+/// (a stroke supplied by an automation caller), or else the last ink stroke on the sheet.
+fn ink_source(s: &Session, p: &Json, cmd: &str) -> Result<InkSource> {
+    let d = s.doc()?;
+    let sheet = d.wb.active_sheet();
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let id = match p.get("id") {
+        None | Some(Json::Null) => None,
+        Some(_) => Some(u32_param(p, "id").ok_or_else(|| bad(cmd, "`id` must be an ink shape id"))?),
+    };
+    if let Some(id) = id {
+        let ink = sh.shapes.iter().find(|x| x.id == id && x.kind == ShapeKind::Ink).ok_or_else(|| bad(cmd, format!("no ink stroke with id {id}")))?;
+        let points = ink_points(ink);
+        if points.len() > ink_math::MAX_POINTS {
+            return Err(bad(cmd, "the ink stroke has too many points"));
+        }
+        if points.len() < 2 {
+            return Err(bad(cmd, "the ink stroke has no points to recognize"));
+        }
+        return Ok(InkSource { id: Some(id), points, anchor: ink.anchor, line: ink.line });
+    }
+    if let Some(points) = points_param(p, cmd)? {
+        let (min_x, min_y, max_x, max_y) = bounds(&points);
+        let cell = CellRef::new(sh.row_at(f64::from(min_y)), sh.col_at(f64::from(min_x)));
+        let dx = (f64::from(min_x) - sh.col_left(cell.col)) as f32;
+        let dy = (f64::from(min_y) - sh.row_top(cell.row)) as f32;
+        let local = points.iter().map(|q| [q[0] - min_x, q[1] - min_y]).collect();
+        let line = match str_param(p, "color") {
+            Some("auto") => Color::Auto,
+            Some(c) => Color::from_hex(c).ok_or_else(|| bad(cmd, "`color` must be a hex colour such as \"#1F4E79\", or \"auto\""))?,
+            None => Color::from_hex(&s.draw_color).unwrap_or(Color::rgb(0x1F, 0x5F, 0xC9)),
+        };
+        return Ok(InkSource {
+            id: None,
+            points: local,
+            anchor: Anchor { cell, dx, dy, width: (max_x - min_x).max(1.0), height: (max_y - min_y).max(1.0), mode: AnchorMode::Absolute },
+            line,
+        });
+    }
+    let ink = sh.shapes.iter().rfind(|x| x.kind == ShapeKind::Ink).ok_or_else(|| bad(cmd, "select an ink stroke to convert to an equation"))?;
+    let points = ink_points(ink);
+    if points.len() > ink_math::MAX_POINTS {
+        return Err(bad(cmd, "the ink stroke has too many points"));
+    }
+    if points.len() < 2 {
+        return Err(bad(cmd, "the ink stroke has no points to recognize"));
+    }
+    Ok(InkSource { id: Some(ink.id), points, anchor: ink.anchor, line: ink.line })
+}
+
+fn points_param(p: &Json, cmd: &str) -> Result<Option<Vec<[f32; 2]>>> {
+    let Some(value) = p.get("points") else { return Ok(None) };
+    let Some(items) = value.as_array() else {
+        return Err(bad(cmd, "`points` must be an array of [x, y] pairs"));
+    };
+    if items.len() > ink_math::MAX_POINTS {
+        return Err(bad(cmd, "`points` has too many entries"));
+    }
+    let mut points = Vec::with_capacity(items.len());
+    for item in items {
+        let (Some(x), Some(y)) = (item.get(0).and_then(Json::as_f64), item.get(1).and_then(Json::as_f64)) else {
+            return Err(bad(cmd, "`points` must be an array of [x, y] pairs"));
+        };
+        if !x.is_finite() || !y.is_finite() || x.abs() > 1_000_000.0 || y.abs() > 1_000_000.0 {
+            return Err(bad(cmd, "`points` must hold finite coordinates within one million points"));
+        }
+        points.push([x as f32, y as f32]);
+    }
+    if points.len() < 2 {
+        return Err(bad(cmd, "`points` needs at least two [x, y] pairs"));
+    }
+    Ok(Some(points))
+}
+
+fn bounds(points: &[[f32; 2]]) -> (f32, f32, f32, f32) {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in points {
+        min_x = min_x.min(p[0]);
+        min_y = min_y.min(p[1]);
+        max_x = max_x.max(p[0]);
+        max_y = max_y.max(p[1]);
+    }
+    (min_x, min_y, max_x, max_y)
+}
+
+/// A recognizer usually returns display math (`$$…$$`, `\[…\]`) or a fenced block; the equation
+/// stores bare source, as `insert.equation` takes it.
+fn normalise_latex(text: &str) -> String {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("```latex")
+        .or_else(|| text.strip_prefix("```tex"))
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|rest| rest.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(text);
+    for (open, close) in [("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$")] {
+        if text.len() >= open.len() + close.len() && text.starts_with(open) && text.ends_with(close) {
+            return text[open.len()..text.len() - close.len()].trim().to_string();
+        }
+    }
+    text.to_string()
 }

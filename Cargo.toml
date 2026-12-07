@@ -29,7 +29,8 @@ gridcraft-pdf = { path = "crates/pdf" }
 gridcraft-math = { path = "crates/math" }
 # Every craft-libs crate (craft-update, craft-window and the file-format crates here, craft-ui in
 # ui-egui, craft-print in the app, craft-web-api and craft-web-host in the web app) comes from one
-# craft-libs revision.
+# craft-libs revision. The one exception is craft-ai-vlm, stacked on storytold/craft-libs#6449
+# until it merges; then move this pin to the same storytold/craft-libs revision as the rest.
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "=0.1.0", features = ["ui"] }
 # PDF RunLength encoding; this revision also fixes the vendored JBIG2 dependency for Git consumers.
@@ -59,6 +60,9 @@ craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "8fa
 # (`craft-automation`, features `agents` and `ui`).
 craft-control = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "0.1.0" }
 craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "8fa4db64a9bb943520259ea95331a303ba788f21", version = "0.1.0" }
+# Ink to Math's local vision adapter (Qwen3-VL 2B GGUF policy + OpenAI-compatible vision). Stacked on
+# storytold/craft-libs#6449 (alosslessdev:feat/ai-vlm); move this pin to storytold once merged.
+craft-ai-vlm = { git = "https://github.com/alosslessdev/craft-libs", rev = "3a2064dbb811692568f4dd0ef1ffc1ad1e79f9f0", version = "=0.1.0" }
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "1f6c3a21f85ed96f8fd4ddd5a959d4e1edbedb24", version = "0.1.0" }
 
 # foundation

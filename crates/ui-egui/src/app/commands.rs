@@ -173,6 +173,8 @@ impl SheetApp {
         match self.run(id, params) {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
+            // Ink to Math opened the model panel, which already explains the same problem.
+            Err(_) if id == "draw.inkToMath" && self.dialog.as_ref().is_some_and(|d| d.name() == "inkMathModel") => {}
             Err(e) => self.alert(e),
             Ok(_) => {}
         }

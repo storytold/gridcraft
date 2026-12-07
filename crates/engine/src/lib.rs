@@ -15,6 +15,7 @@ pub mod cmd;
 pub mod display;
 pub mod file_access;
 pub mod fill;
+pub mod ink_math;
 pub mod io;
 pub mod links;
 pub mod macros;
@@ -68,6 +69,13 @@ pub enum EngineError {
     Approve(String),
     #[error("internal error in `{0}` (the workbook was kept as it was): {1}")]
     Internal(String, String),
+    /// Ink to Math's recognizer says its model is absent, incomplete or corrupt. The folder and
+    /// problem are named so a person (or the model panel) can repair it.
+    #[error("the Ink to Math model is not ready in {folder}: {problem}")]
+    MathModelMissing { folder: String, problem: String },
+    /// The model is installed, but this build was given no recognizer to run it with.
+    #[error("the Ink to Math model is in {folder}, but this build has no local handwriting math recognizer")]
+    MathRecognizerUnavailable { folder: String },
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -555,6 +563,12 @@ pub struct Session {
     pub draw_tool: String,
     pub draw_color: String,
     pub draw_width: f32,
+    /// Where Ink to Math looks for its model (`manifest.json` and weights). Front ends set it;
+    /// headless callers can use `GRIDCRAFT_INK_MATH_MODEL_DIR`.
+    pub(crate) math_model_dir: Option<std::path::PathBuf>,
+    /// The host-installed Ink to Math recognizer. The engine never supplies one itself: without
+    /// it the command reports that this build has no local VLM adapter.
+    pub(crate) math_recognizer: Option<Arc<dyn ink_math::MathRecognizer>>,
     /// Review › Show Comments: the Comments pane is open.
     pub comments_pane: bool,
     /// Review › Notes › Show All Notes: every note is displayed. An application display setting

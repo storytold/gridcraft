@@ -184,6 +184,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         "about" => 820.0,
         "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
         | "equation" => 520.0,
+        "inkMathModel" => 460.0,
         "macros" => 480.0,
         "recommendedCharts" => 600.0,
         "analysisToolPak" => 420.0,
@@ -256,6 +257,29 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for (id, p) in app.session.journal.iter().rev().take(500) {
                             ui.monospace(format!("{id} {p}"));
+                        }
+                    });
+                }
+                "inkMathModel" => {
+                    let folder = d.values.get("folder").and_then(Json::as_str).unwrap_or_default().to_string();
+                    let reason = d.values.get("reason").and_then(Json::as_str).unwrap_or_default().to_string();
+                    ui.label("Ink to Math uses a local handwriting math model. GridCraft never downloads model weights at startup; the recognizer only talks to a loopback server on this machine.");
+                    ui.add_space(6.0);
+                    if !reason.is_empty() {
+                        ui.label(egui::RichText::new(reason).color(crate::theme::Tokens::get(ui.ctx()).text_dim));
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Model folder").strong());
+                    ui.add(egui::Label::new(egui::RichText::new(folder.as_str()).monospace()).wrap());
+                    if !folder.is_empty() && ui.button("Copy Folder Path").clicked() {
+                        ui.ctx().copy_text(folder.clone());
+                    }
+                    ui.add_space(6.0);
+                    ui.label("Put manifest.json there with the model's name and its weight files, then choose Ink to Math again. A manifest looks like {\"name\": \"Qwen2.5-VL\", \"files\": [\"weights.gguf\"]}.");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Close").clicked() {
+                            open = false;
                         }
                     });
                 }
