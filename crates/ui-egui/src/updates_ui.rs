@@ -115,7 +115,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use craft_update::{CheckError, release::Release, stack_dialogs::UpdatePromptDialog};
     use egui_kittest::kittest::Queryable as _;
@@ -157,9 +157,9 @@ mod tests {
                 app,
             );
 
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = crate::monotonic_ms() + 5_000.0;
             while harness.query_by_label(label).is_none() {
-                assert!(Instant::now() < deadline, "the manual check did not show {label} for {status:?}");
+                assert!(crate::monotonic_ms() < deadline, "the manual check did not show {label} for {status:?}");
                 std::thread::sleep(Duration::from_millis(5));
                 harness.run();
             }
