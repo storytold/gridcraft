@@ -193,6 +193,37 @@ fn enter_pastes_the_copied_cells_and_ends_copy_mode() {
 }
 
 #[test]
+fn ribbon_paste_arrow_opens_options_without_pasting() {
+    const OPTIONS: &str = "Paste options";
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", json!({"cell": "D4", "input": "Keep this"})).unwrap();
+    h.state_mut().run("edit.copy", json!({"range": "A1"})).unwrap();
+    h.state_mut().run("selection.set", json!({"cell": "D4"})).unwrap();
+
+    h.get_by_role_and_label(Role::Button, OPTIONS).click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_some());
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("D4").unwrap());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_none());
+    assert!(h.get_by_role_and_label(Role::Button, OPTIONS).is_focused());
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+
+    h.state_mut().run("edit.copy", json!({"range": "A1"})).unwrap();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+    h.get_by_label("Paste Values").click();
+    h.run_steps(3);
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Name")));
+    assert!(h.query_by_label("Paste Values").is_none());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+}
+
+#[test]
 fn clicking_the_ribbon_paste_button_or_its_menu_does_not_freeze() {
     // #273: a click on Paste deadlocked the UI thread (a click-state query inside the egui context
     // lock), so the frame never returned. Run the clicks on a worker and fail on a timeout instead of
