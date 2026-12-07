@@ -433,6 +433,37 @@ fn array_entering_a_constant_grows_an_autofilter_below_it() {
 }
 
 #[test]
+fn current_array_selects_the_legacy_range_containing_the_active_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(3,1,20,20)", "array": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "E1", "input": "=SEQUENCE(3,1,20,20)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H5", "input": "Outside"})).unwrap();
+    let book = s.execute("document.inspect", json!({})).unwrap();
+    for cell in ["C1", "C2", "C3"] {
+        s.execute("selection.set", json!({"cell": cell})).unwrap();
+        let selected = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap();
+        assert_eq!(selected["selection"], "C1:C3");
+        assert_eq!(selected["active"], cell);
+    }
+    let values = s.execute("sheet.read", json!({"range": "C1:E3"})).unwrap();
+    assert_eq!(values["values"], json!([[20.0, null, 20.0], [40.0, null, 40.0], [60.0, null, 60.0]]));
+    for active in ["E1", "E2", "H5"] {
+        // Even when another area overlaps the array, lookup starts from the active cell.
+        s.execute("selection.set", json!({"range": format!("C1:C3,{active}"), "active": active})).unwrap();
+        let before = s.doc().unwrap().selection.clone();
+        let err = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap_err();
+        assert_eq!(err.to_string(), "No cells were found.");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+    let after = s.execute("document.inspect", json!({})).unwrap();
+    for key in ["dirty", "undo", "redo"] {
+        assert_eq!(book[key], after[key]);
+    }
+}
+
+#[test]
 fn array_entering_a_formula_fills_every_cell_as_an_array() {
     let mut s = Session::new();
     s.new_workbook();

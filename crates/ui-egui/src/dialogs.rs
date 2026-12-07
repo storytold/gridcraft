@@ -1036,6 +1036,7 @@ impl Dialog {
                         ("numbers", "Numbers"),
                         ("text", "Text"),
                         ("currentRegion", "Current region"),
+                        ("currentArray", "Current array"),
                         ("lastCell", "Last cell"),
                         ("visible", "Visible cells only"),
                         ("conditionalFormats", "Conditional formats"),

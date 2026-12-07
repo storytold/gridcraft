@@ -214,8 +214,27 @@ pub fn go_to_names(wb: &gridcraft_model::Workbook, sheet: usize) -> Vec<String> 
     out
 }
 
+fn select_current_array(s: &mut Session) -> Result<Json> {
+    let d = s.doc()?;
+    let sheet = d.wb.active().ok_or(EngineError::NoDocument)?;
+    let active = d.selection.active;
+    // A legacy array's formula lives at its top-left cell, including when a covered cell is active.
+    // Inspect only stored cells that could own the range, without visiting every covered cell.
+    let possible_anchors = RangeRef::new(CellRef::default(), active);
+    let range = sheet
+        .cells
+        .iter_range(possible_anchors)
+        .filter_map(|(_, cell)| cell.formula.as_ref()?.array)
+        .find(|range| range.contains(active))
+        .ok_or_else(|| EngineError::Other("No cells were found.".into()))?;
+    selection_set(s, &json!({"range": range.a1(), "active": active.a1()}))
+}
+
 pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     let kind = str_param(p, "kind").unwrap_or("blanks");
+    if kind == "currentArray" {
+        return select_current_array(s);
+    }
     let d = s.doc()?;
     let Some(sheet) = d.wb.active() else { return Err(EngineError::NoDocument) };
     let scope = if d.selection.is_single_cell() { sheet.used_range().unwrap_or(RangeRef::cell(d.selection.active)) } else { d.selection.bounds() };
