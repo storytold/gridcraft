@@ -1,7 +1,7 @@
 use super::{
     Anchor, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Session, Shape, ShapeKind,
     Sparkline, SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok,
-    size_cap, str_param, u32_param,
+    preset_from_xml_name, size_cap, str_param, u32_param,
 };
 
 #[cfg(test)]
@@ -126,14 +126,27 @@ fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {
 }
 
 pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
-    let kind = match str_param(p, "kind").unwrap_or("rectangle") {
-        "roundedRectangle" => ShapeKind::RoundedRectangle,
-        "ellipse" | "oval" => ShapeKind::Ellipse,
-        "triangle" => ShapeKind::Triangle,
-        "line" => ShapeKind::Line,
-        "arrow" => ShapeKind::Arrow,
-        "textBox" => ShapeKind::TextBox,
-        _ => ShapeKind::Rectangle,
+    let preset = match str_param(p, "preset") {
+        Some(name) => Some(preset_from_xml_name(name).ok_or_else(|| bad("insert.shape", format!("unknown shape preset `{name}`")))?),
+        None => None,
+    };
+    let kind = match str_param(p, "kind") {
+        Some("roundedRectangle") => ShapeKind::RoundedRectangle,
+        Some("ellipse" | "oval") => ShapeKind::Ellipse,
+        Some("triangle") => ShapeKind::Triangle,
+        Some("line") => ShapeKind::Line,
+        Some("arrow") => ShapeKind::Arrow,
+        Some("textBox") => ShapeKind::TextBox,
+        Some(_) => ShapeKind::Rectangle,
+        // A preset without an explicit kind keeps the closest legacy geometry as its fallback.
+        None => preset.map_or(ShapeKind::Rectangle, |preset| match preset.xml_name() {
+            "roundRect" => ShapeKind::RoundedRectangle,
+            "ellipse" => ShapeKind::Ellipse,
+            "triangle" => ShapeKind::Triangle,
+            "line" | "straightConnector1" => ShapeKind::Line,
+            "rightArrow" => ShapeKind::Arrow,
+            _ => ShapeKind::Rectangle,
+        }),
     };
     let d = s.doc()?;
     let id = d.wb.next_object_id();
@@ -151,6 +164,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
     let shape = Shape {
         id,
         kind,
+        preset,
         anchor: Anchor {
             cell: at,
             dx: 0.0,

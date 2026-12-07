@@ -1,7 +1,7 @@
 //! Title bar (Quick Access Toolbar), ribbon tabs and ribbon groups, and keyboard shortcuts.
 
 use egui::{Align2, Color32, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use gridcraft_engine::model::{HAlign, Style, VAlign};
+use gridcraft_engine::model::{HAlign, ObjKind, Style, VAlign};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -16,6 +16,7 @@ mod automate;
 mod contextual;
 mod controls;
 mod data;
+mod format;
 mod formulas;
 mod galleries;
 mod home;
@@ -27,10 +28,11 @@ mod title_bar;
 mod view;
 
 use automate::automate;
-use contextual::{chart_design, table_design};
+use contextual::{chart_design, picture_format, shape_format, slicer_tools, table_design};
 pub(crate) use controls::{ComboResult, editable_combo};
 use controls::{act, keytip};
 use data::data;
+use format::format_tab;
 use formulas::formulas;
 pub use home::FONTS;
 use home::home;
@@ -46,16 +48,24 @@ use view::view;
 pub const TABS: &[&str] = &["Home", "Insert", "Draw", "Page Layout", "Formulas", "Data", "Review", "View", "Automate"];
 const _: () = assert!(TITLE_CONTROL_H < TITLE_BAR_H, "title-bar controls keep a margin above and below");
 
+/// Height of the ribbon card on ordinary tabs.
+const CARD_H: f32 = 88.0;
+/// Height of the Format tab's card. Its groups lay out Excel's measured geometry: a 120 px body
+/// (2 px top pad, three 30 px rows, a 20 px launcher row) plus the 12 px card margin and 15 px
+/// group label.
+pub(crate) const FORMAT_CARD_H: f32 = 147.0;
+
 /// Draws the ribbon tabs and the active tab's horizontally scrollable card, resetting an unavailable contextual tab to Home.
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let collapsed = app.ui.ribbon_collapsed;
-    let h = if collapsed { 34.0 } else { 34.0 + 92.0 };
     // A contextual tab exists only while its object is selected (Excel hides Table Design once the
     // cell leaves the table); a remembered one that is gone would draw an empty ribbon.
     if CONTEXTUAL_TABS.contains(&app.ui.ribbon_tab.as_str()) && !contextual_tabs(app).contains(&app.ui.ribbon_tab.as_str()) {
         app.ui.ribbon_tab = "Home".to_string();
     }
+    let card_h = if app.ui.ribbon_tab == "Format" { FORMAT_CARD_H } else { CARD_H };
+    let h = if collapsed { 34.0 } else { 34.0 + card_h + 4.0 };
     egui::Panel::top("ribbon")
         .exact_size(h)
         .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }))
@@ -122,7 +132,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             let left = ui.cursor().min.x;
             let screen = ui.ctx().content_rect();
             let fits = (screen.right() - left - (left - screen.left()).max(0.0)).max(0.0);
-            let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width().min(fits), 88.0));
+            let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width().min(fits), card_h));
             ui.painter().rect_filled(card, 10.0, t.ribbon);
             ui.painter().rect_stroke(card, 10.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
             let inner = card.shrink2(vec2(10.0, 6.0));
@@ -156,6 +166,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             "Automate" => automate(app, ui),
                             "Table Design" => table_design(app, ui),
                             "Chart Design" => chart_design(app, ui),
+                            "Format" => format_tab(app, ui),
+                            "Picture Format" => picture_format(app, ui),
+                            "Shape Format" => shape_format(app, ui),
+                            "Slicer" => slicer_tools(app, ui),
                             crate::paper_view::TAB => crate::paper_view::ribbon_tab(app, ui),
                             _ => home(app, ui),
                         }
@@ -275,8 +289,12 @@ fn theme_choices(app: &mut SheetApp, ui: &mut Ui) {
     }
 }
 
-const CONTEXTUAL_TABS: [&str; 3] = ["Table Design", "Chart Design", crate::paper_view::TAB];
+const CONTEXTUAL_TABS: [&str; 7] = ["Table Design", "Chart Design", "Format", "Picture Format", "Shape Format", "Slicer", crate::paper_view::TAB];
 
+/// Lists the tabs available for the active table, selected object and header/footer editor.
+///
+/// Object tabs require a live canonical kind/id pair. Equations and form controls keep their
+/// own editing surfaces rather than inheriting shape actions from their backing storage.
 fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
     let mut v = Vec::new();
     if let Some(d) = app.session.active()
@@ -285,8 +303,18 @@ fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
         if sh.table_at(d.selection.active).is_some() {
             v.push("Table Design");
         }
-        if app.selected_chart().is_some_and(|id| sh.charts.iter().any(|c| c.id == id)) {
-            v.push("Chart Design");
+        if let Some(obj) = app.selected_object.filter(|obj| sh.object_ref(obj.id) == Some(*obj)) {
+            match obj.kind {
+                ObjKind::Chart => {
+                    v.push("Chart Design");
+                    v.push("Format");
+                }
+                ObjKind::Image => v.push("Picture Format"),
+                ObjKind::Shape => v.push("Shape Format"),
+                ObjKind::Slicer => v.push("Slicer"),
+                // Form controls keep upstream's own control actions, not shape palettes.
+                ObjKind::Equation | ObjKind::Control => {}
+            }
         }
         if app.grid.hf_edit.is_some() {
             v.push(crate::paper_view::TAB);
@@ -308,6 +336,7 @@ mod tooltip_tests {
             include_str!("ribbon/contextual.rs"),
             include_str!("ribbon/controls.rs"),
             include_str!("ribbon/data.rs"),
+            include_str!("ribbon/format.rs"),
             include_str!("ribbon/formulas.rs"),
             include_str!("ribbon/galleries.rs"),
             include_str!("ribbon/home.rs"),

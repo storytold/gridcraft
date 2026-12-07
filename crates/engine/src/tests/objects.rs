@@ -1,7 +1,7 @@
 //! Floating objects of every kind: found, moved, listed, stacked and deleted by `{kind, id}`.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, ObjKind, ObjRef, Sheet};
+use gridcraft_model::{Anchor, AnchorMode, ObjKind, ObjRef, ShapeKind, ShapePreset, Sheet};
 use serde_json::json;
 
 use super::s;
@@ -545,4 +545,25 @@ fn align_refuses_ids_that_are_not_an_array() {
     s.execute("arrange.align", json!({"kind": "shape", "align": "left"})).unwrap();
     s.execute("arrange.group", json!({"kind": "shape"})).unwrap();
     assert_eq!((anchor_of(&s, shape), anchor_of(&s, equation)), before, "nothing moved");
+}
+
+#[test]
+fn insert_shape_preset_sets_the_preset_and_keeps_a_fallback_kind() {
+    let mut s = s();
+    let star = id_of(&s.execute("insert.shape", json!({"preset": "star5", "at": "B2"})).unwrap(), "shape");
+    let star = sheet(&s, 0).shapes.iter().find(|shape| shape.id == star).unwrap();
+    assert_eq!(star.preset, Some(ShapePreset::Star5));
+    assert_eq!(star.kind, ShapeKind::Rectangle, "a preset without a legacy geometry falls back to a rectangle");
+
+    let oval = id_of(&s.execute("insert.shape", json!({"preset": "ellipse"})).unwrap(), "shape");
+    let oval = sheet(&s, 0).shapes.iter().find(|shape| shape.id == oval).unwrap();
+    assert_eq!(oval.preset, Some(ShapePreset::Ellipse));
+    assert_eq!(oval.kind, ShapeKind::Ellipse);
+
+    let explicit = id_of(&s.execute("insert.shape", json!({"preset": "star5", "kind": "triangle"})).unwrap(), "shape");
+    let explicit = sheet(&s, 0).shapes.iter().find(|shape| shape.id == explicit).unwrap();
+    assert_eq!(explicit.preset, Some(ShapePreset::Star5));
+    assert_eq!(explicit.kind, ShapeKind::Triangle, "an explicit kind wins");
+
+    assert!(s.execute("insert.shape", json!({"preset": "notAShape"})).is_err(), "an unknown preset name is refused");
 }
