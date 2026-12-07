@@ -90,6 +90,26 @@ pub(crate) fn clean(v: f64) -> f64 {
     if v.is_finite() { v.clamp(-MAX_ABS, MAX_ABS) } else { 0.0 }
 }
 
+/// The nearest "nice" step (1, 2 or 5 × 10ⁿ) to `rough`. Used by the 3-D layout's ten-interval
+/// scale, where a fixed interval count matters more than the 2-D 4–9 gridline rule.
+pub(crate) fn nice_step(rough: f64) -> f64 {
+    if !(rough.is_finite() && rough > 0.0) {
+        return 1.0;
+    }
+    let p = 10f64.powf(rough.log10().floor());
+    let m = rough / p;
+    let n = if m < 1.5 {
+        1.0
+    } else if m < 3.0 {
+        2.0
+    } else if m < 7.0 {
+        5.0
+    } else {
+        10.0
+    };
+    n * p
+}
+
 /// Picks a "nice" scale (steps of 1, 2 or 5 × 10ⁿ, 4–9 gridlines) covering `lo..=hi`.
 ///
 /// `force_zero` always includes 0 (columns, bars, areas). Otherwise 0 is still included when the

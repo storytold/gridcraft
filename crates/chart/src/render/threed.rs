@@ -1,12 +1,12 @@
 //! 3-D chart layout: axes/categories stay chart work; the projection, shading and back-to-front
 //! geometry come from `craft_drawingml::chart3d::render`, shared with every other chart renderer.
 
-use super::frame::{axis_titles, frame, AxisUnit, Bx, CatAxis, ValAxis};
+use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, axis_titles, frame};
 use super::legend::cat_label;
 use super::{
-    nice_scale, Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, Prim, Rgba, TEXT, VAlign,
+    AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, Prim, Rgba, TEXT, VAlign, WHITE, nice_scale,
 };
-use crate::axis::clean;
+use crate::axis::{Scale, clean, fixed_scale, nice_step};
 use crate::resolve::MAX_POINTS;
 use craft_drawingml::chart3d::render;
 use gridcraft_model::{Camera3d, Chart3d, Rotation3d};
@@ -107,16 +107,166 @@ fn labels(data: &ChartData, n: usize) -> Vec<String> {
 fn is_stacked(kind: ChartKind) -> bool {
     matches!(
         kind,
-        ChartKind::ColumnStacked | ChartKind::ColumnStacked100 | ChartKind::BarStacked | ChartKind::BarStacked100
-            | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::AreaStacked | ChartKind::AreaStacked100
+        ChartKind::ColumnStacked
+            | ChartKind::ColumnStacked100
+            | ChartKind::BarStacked
+            | ChartKind::BarStacked100
+            | ChartKind::LineStacked
+            | ChartKind::LineStacked100
+            | ChartKind::AreaStacked
+            | ChartKind::AreaStacked100
     )
 }
 
 fn is_100(kind: ChartKind) -> bool {
-    matches!(
-        kind,
-        ChartKind::ColumnStacked100 | ChartKind::BarStacked100 | ChartKind::LineStacked100 | ChartKind::AreaStacked100
-    )
+    matches!(kind, ChartKind::ColumnStacked100 | ChartKind::BarStacked100 | ChartKind::LineStacked100 | ChartKind::AreaStacked100)
+}
+
+/// The ten-interval 3-D value scale: a nice step from the data span, zero-based for columns and
+/// bars, with the top rounded up to a whole step. Flat charts keep [`nice_scale`].
+fn scale_3d(lo: f64, hi: f64, percent: bool) -> Scale {
+    if percent {
+        return fixed_scale(0.0, 1.0, 0.2);
+    }
+    let (mut lo, mut hi) = (clean(lo), clean(hi));
+    if lo > hi {
+        std::mem::swap(&mut lo, &mut hi);
+    }
+    lo = lo.min(0.0);
+    hi = hi.max(0.0);
+    if !(hi > lo) {
+        return fixed_scale(0.0, 1.0, 0.2);
+    }
+    let step = nice_step((hi - lo) / 10.0);
+    let max = (hi / step - 1e-9).ceil() * step;
+    let min = if lo < 0.0 { (lo / step + 1e-9).floor() * step } else { 0.0 };
+    if !(max.is_finite() && min.is_finite()) || max <= min {
+        return fixed_scale(0.0, 1.0, 0.2);
+    }
+    Scale { min, max, step, logarithmic: false, reversed: false }
+}
+
+/// Reserves the receding depth on the sides the back plane moves toward, so the walls and every
+/// bar stay inside `area`.
+fn recess(area: Bx, offset: [f64; 2]) -> Bx {
+    let (dx, dy) = (offset[0] as f32, offset[1] as f32);
+    let mut a = area;
+    if dx >= 0.0 {
+        a.w -= dx;
+    } else {
+        a.x -= dx;
+        a.w += dx;
+    }
+    if dy < 0.0 {
+        a.y -= dy;
+        a.h += dy;
+    } else {
+        a.h -= dy;
+    }
+    a
+}
+
+/// The bounding box of the front plane and the back plane `offset` points away from it.
+fn expanded(plot: Bx, offset: [f64; 2]) -> Bx {
+    let (dx, dy) = (offset[0] as f32, offset[1] as f32);
+    Bx { x: plot.x + dx.min(0.0), y: plot.y + dy.min(0.0), w: plot.w + dx.abs(), h: plot.h + dy.abs() }
+}
+
+/// Draws the value and category gridlines on the recessed walls, following the projection so the
+/// walls do not look pasted on. Labels stay on the flat front axes.
+fn wall_grid(ctx: &mut Ctx, chart: &Chart, projection: &render::Projection, scale: &Scale, n: usize, horizontal: bool) {
+    let gy = &chart.format.horizontal_gridline;
+    let gx = &chart.format.vertical_gridline;
+    let (gyc, gyw) = (gy.color.unwrap_or(GRID), gy.width.unwrap_or(0.75));
+    let (gxc, gxw) = (gx.color.unwrap_or(GRID), gx.width.unwrap_or(0.75));
+    let side = if projection.offset()[0] >= 0.0 { 0.0 } else { 1.0 };
+    let p = |u: f64, v: f64, d: f64| {
+        let q = projection.project(u, v, d);
+        [q[0] as f32, q[1] as f32]
+    };
+    if chart.gridlines {
+        for value in scale.ticks() {
+            let f = f64::from(scale.frac(value));
+            let (a, b, c) =
+                if horizontal { (p(f, 0.0, 1.0), p(f, 1.0, 1.0), p(f, 0.0, 0.0)) } else { (p(0.0, f, 1.0), p(1.0, f, 1.0), p(side, f, 0.0)) };
+            ctx.line(vec![a, b], gyc, gyw);
+            ctx.line(vec![c, a], gyc, gyw);
+        }
+    }
+    if chart.format.vertical_gridlines && n > 1 {
+        for j in 1..n {
+            let f = j as f64 / n as f64;
+            let (a, b, c) =
+                if horizontal { (p(0.0, f, 1.0), p(1.0, f, 1.0), p(side, f, 0.0)) } else { (p(f, 0.0, 1.0), p(f, 1.0, 1.0), p(f, 0.0, 0.0)) };
+            ctx.line(vec![a, b], gxc, gxw);
+            ctx.line(vec![c, a], gxc, gxw);
+        }
+    }
+}
+
+/// Lays out the 3-D plot box: the frame's front-plane axes, the recessed walls and their grid.
+fn layout(
+    ctx: &mut Ctx,
+    chart: &Chart,
+    area: Bx,
+    cats: &[String],
+    scale: &Scale,
+    fmt: &Fmt,
+    unit: AxisUnit,
+    horizontal: bool,
+    td: &Chart3d,
+) -> Option<(Bx, render::Projection)> {
+    let model_view = view(td);
+    let reserve = render::depth_offset(&model_view, f64::from(area.w), f64::from(area.h));
+    let plot = frame(ctx, recess(area, reserve), CatAxis::Labels(cats, &[]), &ValAxis { scale: *scale, fmt, unit }, None, horizontal, chart);
+    if !plot.ok() {
+        return None;
+    }
+    let projection = render::Projection::new(&model_view, rect(plot));
+    let bbox = expanded(plot, projection.offset());
+    let style = &chart.format.plot_area;
+    let width = style.border_width.unwrap_or(if style.border.is_some() { 1.0 } else { 0.0 });
+    // A transparent plot fill shows Excel's default grey 3-D wall; no fill leaves the sheet
+    // background. Either way the recessed box gets a solid backdrop, so the walls, grid and bars
+    // never sit on a blank strip.
+    let solid = style.solid_fill();
+    let opaque = matches!(solid, Some(c) if c[3] > 0);
+    let wall = match solid {
+        Some(c) if c[3] > 0 => c,
+        Some(_) => [0x91, 0x91, 0x91, 0xFF],
+        None => WHITE,
+    };
+    if style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none() && !opaque {
+        ctx.fill_rect(bbox, None, None, None, Some(wall), None);
+    } else {
+        ctx.fill_rect(bbox, style.picture.as_ref(), style.pattern.as_ref(), style.gradient.as_ref(), style.fill, None);
+    }
+    emit(ctx, render::wall_faces(rect(plot), &model_view, wall));
+    wall_grid(ctx, chart, &projection, scale, cats.len(), horizontal);
+    // The box fill covered the front axes; draw them again on the front plane.
+    let ax = chart.format.x_axis.line.color.unwrap_or(AXIS);
+    let awx = chart.format.x_axis.line.width.unwrap_or(0.75);
+    let ay = chart.format.y_axis.line.color.unwrap_or(AXIS);
+    let awy = chart.format.y_axis.line.width.unwrap_or(0.75);
+    let zero = if scale.min <= 0.0 && scale.max >= 0.0 { 0.0 } else { scale.min };
+    if horizontal {
+        ctx.vline(plot.x + scale.frac(zero) * plot.w, plot.y, plot.bottom(), ay, awy);
+    } else {
+        ctx.hline(plot.x, plot.right(), plot.bottom() - scale.frac(zero) * plot.h, ax, awx);
+        ctx.vline(plot.x, plot.y, plot.bottom(), ay, awy);
+    }
+    if width > 0.0 {
+        ctx.out.push(Prim::Rect {
+            x: bbox.x,
+            y: bbox.y,
+            w: bbox.w,
+            h: bbox.h,
+            fill: None,
+            stroke: Some((style.border.unwrap_or(GRID), width)),
+            radius: 0.0,
+        });
+    }
+    Some((plot, projection))
 }
 
 /// Per-series (base, top) values for every category, stacked where the kind stacks.
@@ -132,14 +282,8 @@ pub(super) fn spans(data: &ChartData, n: usize, kind: ChartKind) -> (Vec<Vec<(f6
             let v = s.values.get(j).copied().flatten().unwrap_or(0.0);
             let v = clean(v);
             if pct {
-                let total: f64 = data
-                    .series
-                    .iter()
-                    .take(nser)
-                    .filter_map(|x| x.values.get(j).copied().flatten())
-                    .map(clean)
-                    .filter(|v| *v > 0.0)
-                    .sum();
+                let total: f64 =
+                    data.series.iter().take(nser).filter_map(|x| x.values.get(j).copied().flatten()).map(clean).filter(|v| *v > 0.0).sum();
                 let share = if total > 0.0 { v.max(0.0) / total } else { 0.0 };
                 out[si][j] = (0.0, share);
                 hi = hi.max(share);
@@ -178,20 +322,12 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     }
     let horizontal = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
     let (_, lo, hi) = spans(data, n, chart.kind);
-    let scale = nice_scale(lo, hi, true);
+    let scale = scale_3d(lo, hi, is_100(chart.kind));
     let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
-    let plot = frame(
-        ctx,
-        area,
-        CatAxis::Labels(&labels(data, n), &[]),
-        &ValAxis { scale, fmt: &fmt, unit: AxisUnit::of(&chart.format.y_axis) },
-        None,
-        horizontal,
-        chart,
-    );
-    if !plot.ok() {
+    let cats = labels(data, n);
+    let Some((plot, projection)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), horizontal, td) else {
         return;
-    }
+    };
     let model_view = view(td);
     let model_scene = scene(td);
     let model_shape = shape(td);
@@ -216,7 +352,6 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     emit(ctx, mesh);
     // Data labels ride on the end face's centre.
     if chart.data_labels && n <= 200 {
-        let projection = render::Projection::new(&model_view, rect(plot));
         let depth = projection.depth_extent(&model_view);
         let slot = depth / nser as f64;
         for si in 0..nser {
@@ -224,11 +359,8 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
             for (j, &(_, top)) in row.iter().enumerate() {
                 let (u0, u1) = ((j as f64 + 0.16) / n as f64, (j as f64 + 0.84) / n as f64);
                 let z0 = 0.08 + slot * si as f64;
-                let [x, y] = if horizontal {
-                    projection.project(top, (j as f64 + 0.84) / n as f64, z0)
-                } else {
-                    projection.project((u0 + u1) / 2.0, top, z0)
-                };
+                let [x, y] =
+                    if horizontal { projection.project(top, (j as f64 + 0.84) / n as f64, z0) } else { projection.project((u0 + u1) / 2.0, top, z0) };
                 let base = data.series.get(si).and_then(|s| s.values.get(j)).copied().flatten().unwrap_or(0.0);
                 let label = fmt.format(clean(base), Some(scale.step));
                 ctx.text(x as f32, y as f32 - 2.0, &label, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
@@ -246,18 +378,8 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let (_, lo, hi) = spans(data, n, chart.kind);
     let scale = nice_scale(lo, hi, false);
     let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
-    let plot = frame(
-        ctx,
-        area,
-        CatAxis::Labels(&labels(data, n), &[]),
-        &ValAxis { scale, fmt: &fmt, unit: AxisUnit::of(&chart.format.y_axis) },
-        None,
-        false,
-        chart,
-    );
-    if !plot.ok() {
-        return;
-    }
+    let cats = labels(data, n);
+    let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), false, td) else { return };
     let model_view = view(td);
     // A gap (a missing point) starts a new run.
     let mut series = Vec::with_capacity(nser);
@@ -294,33 +416,16 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let (_, lo, hi) = spans(data, n, chart.kind);
     let scale = nice_scale(lo, hi, true);
     let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
-    let plot = frame(
-        ctx,
-        area,
-        CatAxis::Labels(&labels(data, n), &[]),
-        &ValAxis { scale, fmt: &fmt, unit: AxisUnit::of(&chart.format.y_axis) },
-        None,
-        false,
-        chart,
-    );
-    if !plot.ok() {
+    let cats = labels(data, n);
+    let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, AxisUnit::of(&chart.format.y_axis), false, td) else {
         return;
-    }
+    };
     let model_view = view(td);
     let model_scene = scene(td);
     let model_shape = shape(td);
     let spans = normalized(data, chart, n, &scale);
     let colors: Vec<Rgba> = data.series.iter().take(nser).map(|s| s.color).collect();
-    emit(
-        ctx,
-        render::area_faces(
-            rect(plot),
-            &model_view,
-            &spans,
-            &colors,
-            render::Shading::new(model_shape.as_ref(), model_scene.as_ref()),
-        ),
-    );
+    emit(ctx, render::area_faces(rect(plot), &model_view, &spans, &colors, render::Shading::new(model_shape.as_ref(), model_scene.as_ref())));
 }
 
 fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {

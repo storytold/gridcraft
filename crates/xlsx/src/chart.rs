@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use craft_drawingml::chart::{Chart as DmlChart, ChartType, Trendline as DmlTrendline, TrendlineType};
+use craft_drawingml::chart3d as dml3d;
 use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
@@ -442,63 +443,94 @@ fn parse_chart_style(val: &str) -> Option<u32> {
     val.trim().parse::<u32>().ok().filter(|s| (1..=48).contains(s))
 }
 
-/// `a:rot` attributes are in 60,000ths of a degree.
-fn read_rotation(e: &El) -> Rotation3d {
-    let deg = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f32>().ok()).map_or(0.0, |v| v / 60_000.0);
-    Rotation3d { x: deg("lat"), y: deg("lon"), z: deg("rev") }
+// The chart's 3-D properties live in `craft_drawingml::chart3d`; these functions are the only
+// glue between its typed codec and the gridcraft model. (They are functions, not `From` impls,
+// because both types are foreign to this crate.)
+
+fn dml_rotation(r: &Rotation3d) -> dml3d::Rotation3D {
+    dml3d::Rotation3D { x: f64::from(r.x), y: f64::from(r.y), z: f64::from(r.z) }
 }
 
-fn read_bevel(e: &El) -> Bevel3d {
-    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map_or(3.0, |v| (v / EMU_PER_PT) as f32);
-    Bevel3d { width: pt("w"), height: pt("h"), preset: e.attr("prst").and_then(BevelPreset::from_xml).unwrap_or_default() }
+fn model_rotation(r: &dml3d::Rotation3D) -> Rotation3d {
+    Rotation3d { x: r.x as f32, y: r.y as f32, z: r.z as f32 }
 }
 
-fn read_sp3d(e: &El) -> Sp3d {
-    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32);
+fn dml_bevel(b: &Bevel3d) -> dml3d::Bevel {
+    dml3d::Bevel { width: f64::from(b.width), height: f64::from(b.height), preset: b.preset.xml().to_string() }
+}
+
+fn model_bevel(b: &dml3d::Bevel) -> Bevel3d {
+    Bevel3d { width: b.width as f32, height: b.height as f32, preset: BevelPreset::from_xml(&b.preset).unwrap_or_default() }
+}
+
+fn dml_shape(s: &Sp3d) -> dml3d::Shape3D {
+    dml3d::Shape3D {
+        bevel_top: s.bevel_top.as_ref().map(dml_bevel),
+        bevel_bottom: s.bevel_bottom.as_ref().map(dml_bevel),
+        material: s.material.clone(),
+        extrusion_height: s.extrusion_height.map(f64::from),
+        contour_width: s.contour_width.map(f64::from),
+        z: s.z.map(f64::from),
+    }
+}
+
+fn model_shape(s: &dml3d::Shape3D) -> Sp3d {
     Sp3d {
-        bevel_top: e.child("bevelT").map(read_bevel),
-        bevel_bottom: e.child("bevelB").map(read_bevel),
-        material: e.attr("prstMaterial").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string),
-        extrusion_height: pt("extrusionH"),
-        contour_width: pt("contourW"),
-        z: pt("z"),
+        bevel_top: s.bevel_top.as_ref().map(model_bevel),
+        bevel_bottom: s.bevel_bottom.as_ref().map(model_bevel),
+        material: s.material.clone(),
+        extrusion_height: s.extrusion_height.map(|v| v as f32),
+        contour_width: s.contour_width.map(|v| v as f32),
+        z: s.z.map(|v| v as f32),
     }
 }
 
-fn read_camera(e: &El) -> Camera3d {
+fn dml_camera(c: &Camera3d) -> dml3d::Camera3D {
+    dml3d::Camera3D {
+        preset: c.preset.clone(),
+        fov: c.fov.map(f64::from),
+        zoom: c.zoom.map(f64::from),
+        rotation: c.rotation.as_ref().map(dml_rotation),
+    }
+}
+
+fn model_camera(c: &dml3d::Camera3D) -> Camera3d {
     Camera3d {
-        preset: e.attr("prst").unwrap_or("orthographicFront").to_string(),
-        fov: e.attr("fov").and_then(|v| v.trim().parse::<f32>().ok()),
-        zoom: e.attr("zoom").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 1000.0),
-        rotation: e.child("rot").map(read_rotation),
+        preset: c.preset.clone(),
+        fov: c.fov.map(|v| v as f32),
+        zoom: c.zoom.map(|v| v as f32),
+        rotation: c.rotation.as_ref().map(model_rotation),
     }
 }
 
-fn read_light_rig(e: &El) -> LightRig3d {
-    LightRig3d {
-        rig: e.attr("rig").unwrap_or("threePt").to_string(),
-        direction: e.attr("dir").unwrap_or("t").to_string(),
-        rotation: e.child("rot").map(read_rotation),
-    }
+fn dml_light(l: &LightRig3d) -> dml3d::LightRig {
+    dml3d::LightRig { rig: l.rig.clone(), direction: l.direction.clone(), rotation: l.rotation.as_ref().map(dml_rotation) }
 }
 
-fn read_scene3d(e: &El) -> Scene3d {
-    Scene3d {
-        camera: e.child("camera").map(read_camera).unwrap_or_default(),
-        light: e.child("lightRig").map(read_light_rig).unwrap_or_default(),
-        backdrop: e.child("backdrop").map(|_| "1".to_string()),
-    }
+fn model_light(l: &dml3d::LightRig) -> LightRig3d {
+    LightRig3d { rig: l.rig.clone(), direction: l.direction.clone(), rotation: l.rotation.as_ref().map(model_rotation) }
 }
 
-fn read_view3d(e: &El) -> View3d {
-    let int = |name: &str| e.child_val(name).and_then(|v| v.trim().parse::<i16>().ok());
+fn dml_scene(s: &Scene3d) -> dml3d::Scene3D {
+    dml3d::Scene3D { camera: dml_camera(&s.camera), light: dml_light(&s.light), backdrop: s.backdrop.clone() }
+}
+
+fn model_scene(s: &dml3d::Scene3D) -> Scene3d {
+    Scene3d { camera: model_camera(&s.camera), light: model_light(&s.light), backdrop: s.backdrop.clone() }
+}
+
+fn dml_view(v: &View3d) -> dml3d::View3D {
+    dml3d::View3D { rot_x: v.rot_x, rot_y: v.rot_y, depth_percent: v.depth_percent, right_angle_axes: v.right_angle_axes, perspective: v.perspective }
+}
+
+fn model_view(v: &dml3d::View3D) -> View3d {
     View3d {
-        rot_x: int("rotX").unwrap_or(15).clamp(-90, 90),
-        rot_y: int("rotY").unwrap_or(20).clamp(0, 360),
+        rot_x: v.rot_x,
+        rot_y: v.rot_y,
         rot_z: 0,
-        depth_percent: int("depthPercent").map_or(100, |v| v.clamp(20, 2000) as u16),
-        right_angle_axes: e.child("rAngAx").is_none_or(|c| c.flag("val", true)),
-        perspective: int("perspective").filter(|v| (0..=120).contains(v)).map(|v| v as u16),
+        depth_percent: v.depth_percent,
+        right_angle_axes: v.right_angle_axes,
+        perspective: v.perspective,
     }
 }
 
@@ -519,9 +551,9 @@ fn read_chart_3d(root: &El, plot: Option<&El>) -> Option<Chart3d> {
         .unwrap_or("box")
         .to_string();
     Some(Chart3d {
-        view: view.map(read_view3d).unwrap_or_default(),
-        format: sp_pr.and_then(|e| e.child("sp3d")).map(read_sp3d),
-        scene: sp_pr.and_then(|e| e.child("scene3d")).map(read_scene3d),
+        view: view.map(|e| model_view(&dml3d::view3d(&to_craft_el(e)))).unwrap_or_default(),
+        format: sp_pr.and_then(|e| e.child("sp3d")).map(|e| model_shape(&dml3d::shape3d(&to_craft_el(e)))),
+        scene: sp_pr.and_then(|e| e.child("scene3d")).map(|e| model_scene(&dml3d::scene3d(&to_craft_el(e)))),
         bar_shape,
     })
 }
@@ -3391,110 +3423,6 @@ pub(crate) fn text_txpr_with(style: Option<&gridcraft_model::ChartTextFormat>, p
     )
 }
 
-/// A number for DrawingML attributes: at most three decimals, no trailing zeros.
-fn fnum(v: f32) -> String {
-    let mut s = format!("{:.3}", v);
-    while s.ends_with('0') {
-        s.pop();
-    }
-    if s.ends_with('.') {
-        s.pop();
-    }
-    s
-}
-
-fn rotation_xml(r: &Rotation3d) -> String {
-    format!(
-        "<a:rot lat=\"{}\" lon=\"{}\" rev=\"{}\"/>",
-        fnum(r.x * 60_000.0),
-        fnum(r.y * 60_000.0),
-        fnum(r.z * 60_000.0)
-    )
-}
-
-fn bevel_xml(tag: &str, b: &Bevel3d) -> String {
-    format!(
-        "<a:{tag} w=\"{}\" h=\"{}\" prst=\"{}\"/>",
-        fnum(b.width * EMU_PER_PT as f32),
-        fnum(b.height * EMU_PER_PT as f32),
-        b.preset.xml()
-    )
-}
-
-fn sp3d_xml(f: &Sp3d) -> String {
-    let mut attrs = String::new();
-    if let Some(v) = f.z.filter(|v| v.is_finite()) {
-        let _ = write!(attrs, " z=\"{}\"", fnum(v * EMU_PER_PT as f32));
-    }
-    if let Some(v) = f.extrusion_height.filter(|v| v.is_finite() && *v > 0.0) {
-        let _ = write!(attrs, " extrusionH=\"{}\"", fnum(v * EMU_PER_PT as f32));
-    }
-    if let Some(v) = f.contour_width.filter(|v| v.is_finite() && *v > 0.0) {
-        let _ = write!(attrs, " contourW=\"{}\"", fnum(v * EMU_PER_PT as f32));
-    }
-    if let Some(m) = f.material.as_deref().filter(|m| !m.is_empty()) {
-        let _ = write!(attrs, " prstMaterial=\"{}\"", esc(m));
-    }
-    let mut s = format!("<a:sp3d{attrs}>");
-    if let Some(b) = &f.bevel_top {
-        s.push_str(&bevel_xml("bevelT", b));
-    }
-    if let Some(b) = &f.bevel_bottom {
-        s.push_str(&bevel_xml("bevelB", b));
-    }
-    s.push_str("</a:sp3d>");
-    s
-}
-
-fn scene3d_xml(s: &Scene3d) -> String {
-    let mut x = String::from("<a:scene3d><a:camera");
-    if !s.camera.preset.is_empty() {
-        let _ = write!(x, " prst=\"{}\"", esc(&s.camera.preset));
-    }
-    if let Some(fov) = s.camera.fov {
-        let _ = write!(x, " fov=\"{}\"", fnum(fov));
-    }
-    if let Some(zoom) = s.camera.zoom {
-        let _ = write!(x, " zoom=\"{}\"", fnum(zoom * 1000.0));
-    }
-    x.push('>');
-    if let Some(r) = &s.camera.rotation {
-        x.push_str(&rotation_xml(r));
-    }
-    x.push_str("</a:camera><a:lightRig");
-    if !s.light.rig.is_empty() {
-        let _ = write!(x, " rig=\"{}\"", esc(&s.light.rig));
-    }
-    if !s.light.direction.is_empty() {
-        let _ = write!(x, " dir=\"{}\"", esc(&s.light.direction));
-    }
-    x.push('>');
-    if let Some(r) = &s.light.rotation {
-        x.push_str(&rotation_xml(r));
-    }
-    x.push_str("</a:lightRig>");
-    if s.backdrop.is_some() {
-        x.push_str("<a:backdrop/>");
-    }
-    x.push_str("</a:scene3d>");
-    x
-}
-
-fn view3d_xml(v: &View3d) -> String {
-    let mut s = format!(
-        "<c:view3D><c:rotX val=\"{}\"/><c:rotY val=\"{}\"/><c:depthPercent val=\"{}\"/><c:rAngAx val=\"{}\"/>",
-        v.rot_x.clamp(-90, 90),
-        v.rot_y.clamp(0, 360),
-        v.depth_percent.clamp(20, 2000),
-        u8::from(v.right_angle_axes)
-    );
-    if let Some(p) = v.perspective.filter(|p| *p <= 120) {
-        let _ = write!(s, "<c:perspective val=\"{p}\"/>");
-    }
-    s.push_str("</c:view3D>");
-    s
-}
-
 /// The floor, side and back walls Excel writes around a 3-D plot.
 fn walls_xml() -> &'static str {
     "<c:floor><c:thickness val=\"0\"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:floor>\
@@ -3505,14 +3433,20 @@ fn walls_xml() -> &'static str {
 /// The `a:scene3d`/`a:sp3d` the chart area carries when a chart is three-dimensional.
 fn scene_sp3d_xml(t: Option<&Chart3d>) -> String {
     let Some(t) = t else { return String::new() };
-    let mut s = String::new();
+    let mut w = craft_xml::Writer::new();
     if let Some(scene) = &t.scene {
-        s.push_str(&scene3d_xml(scene));
+        dml3d::write_scene3d(&mut w, &dml_scene(scene));
     }
     if let Some(format) = &t.format {
-        s.push_str(&sp3d_xml(format));
+        let shape = dml_shape(format);
+        if shape.is_empty() {
+            w.open("a:sp3d", &[]);
+            w.close();
+        } else {
+            dml3d::write_shape3d(&mut w, &shape);
+        }
     }
-    s
+    w.finish()
 }
 
 /// An `a:rPr`/`a:defRPr` with only the properties the role sets, in schema order.
@@ -3914,7 +3848,9 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
         None => s.push_str("<c:autoTitleDeleted val=\"0\"/>"),
     }
     if let Some(t) = ch.three_d.as_ref().filter(|_| ch.supports_3d()) {
-        s.push_str(&view3d_xml(&t.view));
+        let mut w = craft_xml::Writer::new();
+        dml3d::write_view3d(&mut w, &dml_view(&t.view));
+        s.push_str(&w.finish());
         s.push_str(walls_xml());
     }
     s.push_str("<c:plotArea><c:layout/>");

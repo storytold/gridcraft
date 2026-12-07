@@ -4087,6 +4087,30 @@ fn three_d_columns_differ_from_flat_and_stay_in_bounds() {
 }
 
 #[test]
+fn three_d_columns_use_a_ten_interval_scale() {
+    use gridcraft_model::Chart3d;
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    c.three_d = Some(Chart3d::default());
+    let mut sales = series("Sales", &[120.0, 150.0, 90.0, 200.0], [20, 96, 130, 255], c.kind);
+    sales.number_format = "General".into();
+    let data = ChartData { categories: ["Jan", "Feb", "Mar", "Apr"].map(String::from).to_vec(), series: vec![sales], ..Default::default() };
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let labels: Vec<&str> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "y_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["0", "20", "40", "60", "80", "100", "120", "140", "160", "180", "200"]);
+}
+
+#[test]
 fn three_d_notice_for_an_unsupported_kind() {
     use gridcraft_model::Chart3d;
     let mut c = chart(ChartKind::Scatter);
