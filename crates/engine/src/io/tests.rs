@@ -457,7 +457,12 @@ fn html_import_keeps_tables_after_svg_titles_and_non_html_rcdata_names() {
         "<title\u{a0}>",
         "<textarea\u{a0}>",
     ] {
-        let html = format!("{prefix}{table}");
+        let fragment = format!("{prefix}{table}");
+        let rows = crate::clip_html::table_cells(&fragment, 2, 2);
+        assert_eq!(rows, vec![vec![crate::clip_html::HtmlCell { text: "REAL".into(), ..Default::default() }]], "fragment {prefix:?}");
+
+        // File import sniffs the document start, while clipboard HTML can be a bare fragment.
+        let html = format!("<!doctype html><html><body>{fragment}</body></html>");
         let (workbook, _) = open_bytes("report.html", html.as_bytes()).unwrap();
         assert_eq!(workbook.sheets[0].value(CellRef::new(0, 0)), gridcraft_core::Value::text("REAL"), "{prefix:?}");
     }
