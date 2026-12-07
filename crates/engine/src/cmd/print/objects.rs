@@ -318,7 +318,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
     // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
     // applied to the card outline here; the shared extruder has no projection of its own.
-    let text_box_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
+    let text_box_frame = shp.format.tx_box == Some(true);
     let card = shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
     let mut card_front = None;
     if let Some(td) = card {
