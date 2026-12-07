@@ -18,6 +18,9 @@ const MAX_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 /// Cap on `imageops::resize`'s `width × new_height × 16` f32 work buffer; larger resamples fall
 /// back to `imageops::thumbnail` instead of spiking memory.
 const MAX_RESIZE_WORK_BYTES: u64 = 64 * 1024 * 1024;
+/// Cap on each axis's reduction factor per `imageops::thumbnail` pass so a sampling block
+/// (≤ 257 × 257 pixels) never overflows `image`'s `u32` channel sums (max `255 * n + n / 2`).
+const MAX_THUMBNAIL_STEP: u32 = 256;
 /// A texture is never wider or taller than this (nor than the GPU allows).
 const MAX_TEXTURE_SIDE: u32 = 4096;
 /// The smallest bucket side while growing, so zooming in decodes only at bucket crossings.
@@ -261,6 +264,22 @@ fn dimensions(data: &[u8]) -> Option<(image::ImageFormat, [u32; 2])> {
     Some((format, [w, h]))
 }
 
+/// Shrinks `rgba` to `(dst_w, dst_h)` through bounded `imageops::thumbnail` stages so no single
+/// sampling block overflows `image`'s `u32` channel accumulator.
+fn thumbnail_bounded(mut rgba: image::RgbaImage, dst_w: u32, dst_h: u32) -> image::RgbaImage {
+    let dst_w = dst_w.max(1);
+    let dst_h = dst_h.max(1);
+    if rgba.width() == 0 || rgba.height() == 0 {
+        return image::imageops::thumbnail(&rgba, dst_w, dst_h);
+    }
+    while rgba.width() != dst_w || rgba.height() != dst_h {
+        let next_w = rgba.width().div_ceil(MAX_THUMBNAIL_STEP).max(dst_w);
+        let next_h = rgba.height().div_ceil(MAX_THUMBNAIL_STEP).max(dst_h);
+        rgba = image::imageops::thumbnail(&rgba, next_w, next_h);
+    }
+    rgba
+}
+
 /// Decodes a picture and downscales it to `size` (`[w, h]`) in premultiplied RGBA.
 ///
 /// Premultiplying before resampling keeps transparent pixels from bleeding hidden RGB values into
@@ -287,7 +306,7 @@ fn decode(data: &[u8], format: image::ImageFormat, size: [u32; 2], fine: bool) -
         if kx > 1 || ky > 1 {
             let mid_w = rgba.width().div_ceil(kx).max(dst[0]);
             let mid_h = rgba.height().div_ceil(ky).max(dst[1]);
-            rgba = image::imageops::thumbnail(&rgba, mid_w, mid_h);
+            rgba = thumbnail_bounded(rgba, mid_w, mid_h);
         }
         if [rgba.width(), rgba.height()] != dst {
             let work_bytes = u64::from(rgba.width()).saturating_mul(u64::from(dst[1])).saturating_mul(16);
@@ -301,7 +320,7 @@ fn decode(data: &[u8], format: image::ImageFormat, size: [u32; 2], fine: bool) -
                     px[2] = px[2].min(a);
                 }
             } else {
-                rgba = image::imageops::thumbnail(&rgba, dst[0], dst[1]);
+                rgba = thumbnail_bounded(rgba, dst[0], dst[1]);
             }
         }
     }
@@ -493,6 +512,16 @@ mod tests {
             }
         }
         assert!(saw_partial, "expected anti-aliased boundary pixel");
+    }
+
+    #[test]
+    fn large_opaque_picture_reduces_to_one_pixel_without_overflow() {
+        let raw = png(6000, 6000, [255, 255, 255, 255]);
+        let (fmt, dims) = dimensions(&raw).unwrap();
+        assert_eq!(dims, [6000, 6000]);
+        let down = decode(&raw, fmt, [1, 1], true).unwrap();
+        assert_eq!(down.size, [1, 1]);
+        assert_eq!(down.pixels, [egui::Color32::WHITE]);
     }
 
     #[test]
