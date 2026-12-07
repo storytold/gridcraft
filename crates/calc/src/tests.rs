@@ -9,6 +9,7 @@ mod levels;
 mod name_forms;
 mod names;
 mod reference_order;
+mod stored_spill;
 
 fn c(s: &str) -> CellRef {
     CellRef::parse(s).unwrap()
