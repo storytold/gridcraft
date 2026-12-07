@@ -344,6 +344,35 @@ fn enter_values_and_formulas() {
 }
 
 #[test]
+fn t_inv_2t_returns_tiny_positive_quantiles_for_two_degrees() {
+    let mut s = s();
+    // The small expected values come from inverting the two-degree central mass
+    // at the exact floating-point inputs. An absolute tolerance would hide the floor.
+    for (formula, expected) in [
+        ("=T.INV.2T(0.999999999999999,2)", 1.413_083_212_815_397_6e-15),
+        ("=T.INV.2T(0.999999999999,2)", 1.414_182_277_536_476_2e-12),
+        ("=T.INV.2T(1-2^-53,2)", 1.570_092_458_683_775e-16),
+        ("=T.INV.2T(0.999999999999999,2.9)", 1.413_083_212_815_397_6e-15),
+        ("=TINV(0.999999999999999,2)", 1.413_083_212_815_397_6e-15),
+        ("=T.INV.2T(0.99,2)", 0.014_142_842_783_549_578),
+        ("=T.INV.2T(0.5,2)", 0.816_496_580_927_726),
+        ("=T.INV.2T(0.05,2)", 4.302_652_729_749_464),
+        ("=T.INV.2T(0.05,10)", 2.228_138_851_986_275_3),
+    ] {
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        let Value::Number(actual) = v(&s, "A1") else { panic!("expected a number for {formula}") };
+        let relative_error = (actual - expected).abs() / expected;
+        assert!(actual > 0.0 && relative_error <= 1e-12, "{formula}: expected {expected}, got {actual}");
+    }
+    s.execute("cell.set", json!({"cell": "A1", "input": "=T.INV.2T(1,2)"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(0.0));
+    for formula in ["=T.INV.2T(0,2)", "=T.INV.2T(-0.1,2)", "=T.INV.2T(1.01,2)", "=T.INV.2T(0.99,0.9)"] {
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::Error(gridcraft_core::CellError::Num), "{formula}");
+    }
+}
+
+#[test]
 fn a_leading_plus_or_minus_starts_a_formula() {
     // #2023: like Excel (and Lotus 1-2-3 before it), typing `+5+4` enters the formula `=+5+4`.
     let mut s = s();
