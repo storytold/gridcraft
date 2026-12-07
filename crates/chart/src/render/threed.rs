@@ -221,15 +221,7 @@ fn wall_grid(ctx: &mut Ctx, chart: &Chart, projection: &render::Projection, scal
 }
 
 /// Lays out the 3-D plot box: the frame's front-plane axes, the recessed walls and their grid.
-fn layout(
-    ctx: &mut Ctx,
-    chart: &Chart,
-    area: Bx,
-    cats: &[String],
-    scale: &Scale,
-    fmt: &Fmt,
-    td: &Chart3d,
-) -> Option<(Bx, render::Projection)> {
+fn layout(ctx: &mut Ctx, chart: &Chart, area: Bx, cats: &[String], scale: &Scale, fmt: &Fmt, td: &Chart3d) -> Option<(Bx, render::Projection)> {
     let unit = AxisUnit::of(&chart.format.y_axis);
     let horizontal = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
     let model_view = view(td);

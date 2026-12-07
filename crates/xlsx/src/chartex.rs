@@ -469,6 +469,95 @@ fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
     }
     format
 }
+/// One chartex `cx:series`, including Pareto's companion line series.
+#[allow(clippy::too_many_arguments)]
+fn chartex_series(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>, i: usize, ser: &Series, layout: &str, pareto: bool) -> String {
+    let mut s = String::new();
+    // Excel shows the first Pareto series and hides the rest.
+    let hidden = if pareto && i > 0 { " hidden=\"1\"" } else { "" };
+    let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\"{hidden}>", ch.id);
+    if let Some(n) = &ser.name {
+        s.push_str(&tx_xml(n, wb, si, names));
+    }
+    // Fills are written out: they don't come from the style part. Waterfall decreases and
+    // treemap/sunburst boxes get their own colours.
+    let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
+    let custom_fill = ch.format.series.get(&i).map(|style| gridcraft_model::ChartSurface {
+        fill: style.fill_color,
+        gradient: style.gradient.clone(),
+        pattern: style.pattern.clone(),
+        ..Default::default()
+    });
+    let plain_custom_fill =
+        custom_fill.as_ref().is_some_and(|surface| surface.pattern.is_none() && surface.gradient.is_none() && surface.picture.is_none());
+    if let Some(mut xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
+        // Box-whisker series always carry their outline (`a:ln`); a plain custom fill keeps it.
+        if ch.kind == ChartKind::BoxWhisker && plain_custom_fill && !xml.contains("<a:ln ") {
+            let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
+            xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
+        }
+        s.push_str(&xml);
+    } else {
+        s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
+    }
+    let points = || crate::chart::ref_values(wb, si, &ser.values).unwrap_or_default().into_iter().take(10_000).enumerate();
+    match ch.kind {
+        ChartKind::Waterfall => {
+            for (j, v) in points() {
+                if v.as_f64().is_some_and(|n| n < 0.0) {
+                    let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(i + 1), false));
+                }
+            }
+        }
+        ChartKind::Treemap | ChartKind::Sunburst if ser.color.is_none() => {
+            for (j, _) in points() {
+                let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(j), false));
+            }
+        }
+        _ => {}
+    }
+    if ch.data_labels {
+        s.push_str(&data_labels_xml(ch));
+    }
+    let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
+    match ch.kind {
+        ChartKind::Histogram => s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>"),
+        ChartKind::BoxWhisker => {
+            let method = match ser.quartiles {
+                QuartileMethod::Exclusive => "exclusive",
+                QuartileMethod::Inclusive => "inclusive",
+            };
+            let _ = write!(
+                s,
+                "<cx:layoutPr><cx:visibility meanLine=\"0\" meanMarker=\"1\" nonoutliers=\"0\" outliers=\"1\"/><cx:statistics quartileMethod=\"{method}\"/></cx:layoutPr>"
+            );
+        }
+        ChartKind::Treemap => s.push_str("<cx:layoutPr><cx:parentLabelLayout val=\"overlapping\"/></cx:layoutPr>"),
+        ChartKind::Pareto => {
+            if ser.categories.is_some() {
+                s.push_str("<cx:layoutPr><cx:aggregation/></cx:layoutPr>");
+            } else {
+                s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>");
+            }
+        }
+        _ => {}
+    }
+    if pareto {
+        s.push_str("<cx:axisId val=\"1\"/>");
+    }
+    s.push_str("</cx:series>");
+    if pareto {
+        let _ = write!(
+            s,
+            "<cx:series layoutId=\"paretoLine\" ownerIdx=\"{}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{:04X}}}\"><cx:axisId val=\"2\"/></cx:series>",
+            i * 2,
+            ch.id,
+            0x8000 + i
+        );
+    }
+    s
+}
+
 /// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
 /// `names` (see [`NAME_PREFIX`]).
 pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
@@ -503,88 +592,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     // Excel 365 and saving it keeps that shape (observed 2026-10-18); the hidden series are
     // part of Excel's own file, so they stay here too.
     for (i, ser) in ch.series.iter().enumerate() {
-        // Excel shows the first Pareto series and hides the rest.
-        let hidden = if pareto && i > 0 { " hidden=\"1\"" } else { "" };
-        let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\"{hidden}>", ch.id);
-        if let Some(n) = &ser.name {
-            s.push_str(&tx_xml(n, wb, si, names));
-        }
-        // Fills are written out: they don't come from the style part. Waterfall decreases and
-        // treemap/sunburst boxes get their own colours.
-        let color = ser.color.as_ref().and_then(|c| srgb(c, &wb.theme)).unwrap_or_else(|| accent(i));
-        let custom_fill = ch.format.series.get(&i).map(|style| gridcraft_model::ChartSurface {
-            fill: style.fill_color,
-            gradient: style.gradient.clone(),
-            pattern: style.pattern.clone(),
-            ..Default::default()
-        });
-        let plain_custom_fill =
-            custom_fill.as_ref().is_some_and(|surface| surface.pattern.is_none() && surface.gradient.is_none() && surface.picture.is_none());
-        if let Some(mut xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
-            // Box-whisker series always carry their outline (`a:ln`); a plain custom fill keeps it.
-            if ch.kind == ChartKind::BoxWhisker && plain_custom_fill && !xml.contains("<a:ln ") {
-                let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
-                xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
-            }
-            s.push_str(&xml);
-        } else {
-            s.push_str(&fill_xml(&color, ch.kind == ChartKind::BoxWhisker));
-        }
-        let points = || crate::chart::ref_values(wb, si, &ser.values).unwrap_or_default().into_iter().take(10_000).enumerate();
-        match ch.kind {
-            ChartKind::Waterfall => {
-                for (j, v) in points() {
-                    if v.as_f64().is_some_and(|n| n < 0.0) {
-                        let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(i + 1), false));
-                    }
-                }
-            }
-            ChartKind::Treemap | ChartKind::Sunburst if ser.color.is_none() => {
-                for (j, _) in points() {
-                    let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(j), false));
-                }
-            }
-            _ => {}
-        }
-        if ch.data_labels {
-            s.push_str(&data_labels_xml(ch));
-        }
-        let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
-        match ch.kind {
-            ChartKind::Histogram => s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>"),
-            ChartKind::BoxWhisker => {
-                let method = match ser.quartiles {
-                    QuartileMethod::Exclusive => "exclusive",
-                    QuartileMethod::Inclusive => "inclusive",
-                };
-                let _ = write!(
-                    s,
-                    "<cx:layoutPr><cx:visibility meanLine=\"0\" meanMarker=\"1\" nonoutliers=\"0\" outliers=\"1\"/><cx:statistics quartileMethod=\"{method}\"/></cx:layoutPr>"
-                );
-            }
-            ChartKind::Treemap => s.push_str("<cx:layoutPr><cx:parentLabelLayout val=\"overlapping\"/></cx:layoutPr>"),
-            ChartKind::Pareto => {
-                if ser.categories.is_some() {
-                    s.push_str("<cx:layoutPr><cx:aggregation/></cx:layoutPr>");
-                } else {
-                    s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>");
-                }
-            }
-            _ => {}
-        }
-        if pareto {
-            s.push_str("<cx:axisId val=\"1\"/>");
-        }
-        s.push_str("</cx:series>");
-        if pareto {
-            let _ = write!(
-                s,
-                "<cx:series layoutId=\"paretoLine\" ownerIdx=\"{}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{:04X}}}\"><cx:axisId val=\"2\"/></cx:series>",
-                i * 2,
-                ch.id,
-                0x8000 + i
-            );
-        }
+        s.push_str(&chartex_series(wb, si, ch, names, i, ser, layout, pareto));
     }
     s.push_str("</cx:plotAreaRegion>");
     let gap = match ch.kind {
