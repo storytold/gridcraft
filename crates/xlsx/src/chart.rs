@@ -816,11 +816,7 @@ fn read_format(
         legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
         ..Default::default()
     });
-    // A hidden legend has no native element to state the property, so an extension's stored
-    // overlay preference survives until the legend is shown again.
-    if let Some(legend) = root.path(&["chart", "legend"]) {
-        format.legend_overlay = bool_val(legend, "overlay");
-    }
+    read_legend_overlay(&mut format, root);
     merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
     read_data_label_options(&mut format, plot, pictures);
     let axis_ids: Vec<(&El, Option<&str>)> =
@@ -1072,6 +1068,14 @@ fn read_format(
     merge_native_text(&mut format, root, plot, pictures, primary);
     sanitize_chart_format(&mut format);
     format
+}
+
+/// Reads `c:legend/@overlay`. A hidden legend has no native element to state the property, so
+/// an extension's stored preference survives until the legend is shown again.
+fn read_legend_overlay(format: &mut gridcraft_model::ChartFormat, root: &El) {
+    if let Some(legend) = root.path(&["chart", "legend"]) {
+        format.legend_overlay = bool_val(legend, "overlay");
+    }
 }
 
 /// The model name of a DrawingML data-label position (`ctr` → `center`, `t` → `above`).

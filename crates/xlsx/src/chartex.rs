@@ -470,6 +470,7 @@ fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
 }
 /// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
 /// `names` (see [`NAME_PREFIX`]).
+#[allow(clippy::cognitive_complexity)] // One linear XML serializer; splitting it would scatter schema order.
 pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
     let hierarchy = matches!(ch.kind, ChartKind::Treemap | ChartKind::Sunburst);
     let mut s = String::from(
