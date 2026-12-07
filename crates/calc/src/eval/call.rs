@@ -309,6 +309,9 @@ impl<'h> Evaluator<'h> {
             }
             None => None,
         };
+        if !self.spend(grid.out.len() as u64) {
+            return err(CellError::Calc);
+        }
         Ev::V(Value::from(grid.finish(default_val.as_ref())))
     }
 
@@ -320,12 +323,10 @@ impl<'h> Evaluator<'h> {
         if (new_rows, new_cols) == (grid.rows, grid.cols) {
             return Ok(());
         }
-        let replays_prior = (grid.rows > 1 && new_rows > grid.rows) || (grid.cols > 1 && new_cols > grid.cols);
-        if replays_prior && !self.spend((new_n as u64).saturating_mul(grid.prior.len() as u64)) {
+        if !self.spend(new_n as u64) {
             return Err(CellError::Calc);
         }
-        grid.expand(new_rows, new_cols, new_n, value);
-        Ok(())
+        grid.expand(new_rows, new_cols, new_n, value, |units| self.spend(units))
     }
 
     fn row_column_call(&mut self, name: &str, args: &[Expr]) -> Ev {
@@ -621,7 +622,7 @@ impl SwitchGrid {
         Some(Self { rows, cols, out, prior: Vec::new(), retained_line_cells: 0 })
     }
 
-    fn expand(&mut self, new_rows: usize, new_cols: usize, new_n: usize, value: &Value) {
+    fn expand(&mut self, new_rows: usize, new_cols: usize, new_n: usize, value: &Value, mut spend: impl FnMut(u64) -> bool) -> Result<(), CellError> {
         let old_rows = self.rows;
         let old_cols = self.cols;
         let mut expanded = Vec::with_capacity(new_n);
@@ -648,7 +649,17 @@ impl SwitchGrid {
                         if let Value::Error(error) = cell_value {
                             Some(Value::Error(error))
                         } else {
-                            self.prior.iter().find_map(|(pc, pr)| switch_matches(&cell_value, &pc.get_new(r, c)).then(|| pr.get_new(r, c)))
+                            let mut matched = None;
+                            for (pc, pr) in &self.prior {
+                                if !spend(1) {
+                                    return Err(CellError::Calc);
+                                }
+                                if switch_matches(&cell_value, &pc.get_new(r, c)) {
+                                    matched = Some(pr.get_new(r, c));
+                                    break;
+                                }
+                            }
+                            matched
                         }
                     }
                 };
@@ -658,6 +669,7 @@ impl SwitchGrid {
         self.out = expanded;
         self.rows = new_rows;
         self.cols = new_cols;
+        Ok(())
     }
 
     fn apply_pair(&mut self, value: &Value, candidate: &Value, result: &Value) {
