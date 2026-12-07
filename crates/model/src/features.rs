@@ -1300,6 +1300,10 @@ pub struct ShapeFormat {
     /// No text wrapping (`a:bodyPr wrap="none"`): Excel's WordArt text effect default.
     #[serde(default)]
     pub no_wrap: bool,
+    /// The drawing frame's `xdr:cNvSpPr@txBox`: `Some(true)` is a text box, `Some(false)` a
+    /// WordArt/shape frame (Excel keeps a 3-D card on these), `None` unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_box: Option<bool>,
     /// 3-D format of the shape and its text (`a:scene3d`/`a:sp3d` on `xdr:spPr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub three_d: Option<Shape3d>,

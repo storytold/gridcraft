@@ -522,10 +522,12 @@ impl Sheet {
         y
     }
     pub fn col_left(&self, col: u32) -> f64 {
-        let mut x = col as f64 * self.default_col_width as f64;
+        // A sheet read without an explicit default keeps Excel's 48 pt (8.43-character) columns.
+        let default = if self.default_col_width > 0.0 { self.default_col_width } else { 48.0 };
+        let mut x = col as f64 * default as f64;
         for (_, info) in self.cols.range(..col) {
-            let w = if info.hidden { 0.0 } else { info.size.unwrap_or(self.default_col_width) };
-            x += w as f64 - self.default_col_width as f64;
+            let w = if info.hidden { 0.0 } else { info.size.unwrap_or(default) };
+            x += w as f64 - default as f64;
         }
         x
     }

@@ -422,6 +422,7 @@ fn sample() -> Workbook {
             anchor: Some(ShapeTextAnchor::Bottom),
             rtl: true,
             no_wrap: false,
+            tx_box: None,
             three_d: None,
         },
         rotation: 0.0,

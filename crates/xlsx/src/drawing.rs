@@ -333,6 +333,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     let mut format = read_text_format(obj.child("txBody"));
     format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
     format.three_d = read_shape_3d(sp);
+    format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr("txBox")).map(|v| v == "1");
     let rotation = sp
         .child("xfrm")
         .and_then(|x| x.attr("rot"))
@@ -874,6 +875,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation => ("rect", true),
         ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
     };
+    let tx = sh.format.tx_box.unwrap_or(tx);
     let _ = write!(
         s,
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",

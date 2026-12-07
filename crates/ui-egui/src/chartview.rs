@@ -283,8 +283,12 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
     let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
     let depth = depth.max(1.0);
     let rotation = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref());
-    if fill != Color32::TRANSPARENT {
-        let rgba = [fill.r(), fill.g(), fill.b(), fill.a()];
+    // A text-box frame with no fill is Excel's text box (no card); a WordArt/shape frame keeps
+    // its 3-D card even without a fill that GridCraft models.
+    let text_box_frame = sp.format.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt));
+    if fill != Color32::TRANSPARENT || !text_box_frame {
+        let base = if fill == Color32::TRANSPARENT { Color32::from_gray(200) } else { fill };
+        let rgba = [base.r(), base.g(), base.b(), base.a()];
         let mut outline = vec![
             [f64::from(r.left()), f64::from(r.top())],
             [f64::from(r.right()), f64::from(r.top())],
@@ -392,7 +396,13 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     }
     // A 3-D WordArt's letters are hollow: outline colour around a white or card-coloured inside.
     let fill = if sp.kind == ShapeKind::WordArt && f.three_d.is_some() {
-        sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::WHITE)
+        let text_box_frame = f.tx_box.unwrap_or(true);
+        let card = !text_box_frame || sp.fill.resolve(&wb.theme).is_some();
+        if card {
+            sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::from_gray(200))
+        } else {
+            Color32::WHITE
+        }
     } else {
         color
     };
