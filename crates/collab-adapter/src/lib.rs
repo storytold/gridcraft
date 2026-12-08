@@ -7,15 +7,24 @@
 //! on who applied it. Sheets are addressed by a session-stable [`SheetKey`], not by name or
 //! index, and a rename therefore cannot retarget a concurrent edit.
 //!
-//! This is the fourth increment: cell writes, merges and unmerges, sheet rename/add/delete/move,
-//! row/column insertion and deletion, ephemeral presence and the relay's authoritative role check,
-//! plus a `.xlsx` commit and reconnect catch-up. A structural set is undoable through a document
-//! image: the engine cannot invert a deleted row cell by cell, so a structural step records the
-//! workbook before and after it and restores the image only while the document still holds exactly
-//! the state that step produced. Presence never enters the document, and a viewer is refused by
-//! [`Room::submit`] even when it bypasses the local gate in [`Replica::author`]. The transport stays
-//! behind the `craft-libs` session trait; until those contracts land this is a preliminary surface,
-//! not a pin (see `docs/collab/adapters.md`).
+//! This is the fifth increment: cell writes, merges and unmerges, sheet rename/add/delete/move,
+//! row/column insertion and deletion, ephemeral presence, the relay's authoritative role check, a
+//! `.xlsx` commit and reconnect catch-up, and the structural limits closed or refused by name.
+//! A line edit moves floating objects, PivotTables, table columns and Python `xl("…")` literals
+//! through the same model rule the app's commands use, so the collaborative path and the command
+//! path produce one document. What cannot be carried faithfully is refused: kept form controls and
+//! embedded objects (their anchors live in raw file XML) and a Python rewrite that would not fit a
+//! cell raise [`ApplyError::Unsupported`], and a structural image recorded at or after the set that
+//! carries it raises [`ApplyError::Stale`].
+//!
+//! A structural set is undoable through a document image: the engine cannot invert a deleted row
+//! cell by cell, so a structural step records the workbook before and after it and restores the
+//! image only while the document still holds exactly the state that step produced. Kept file
+//! content and a sheet's file id never cross the wire; the receiver keeps its own by [`SheetKey`].
+//! Presence never enters the document, and a viewer is refused by [`Room::submit`] even when it
+//! bypasses the local gate in [`Replica::author`]. The transport stays behind the `craft-libs`
+//! session contract; until those contracts land this is a preliminary surface, not a pin (see
+//! `docs/collab/adapters.md`).
 //!
 //! Every change set is applied to a copy of the workbook and committed only if all of its
 //! operations succeed, so a rejected set leaves the document untouched. Formula results are
@@ -32,7 +41,6 @@ use gridcraft_calc::Calc;
 use gridcraft_core::parse::parse_input;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::adjust;
-use gridcraft_formula::{Anchor, Expr, RefKind, Reference, SheetSel};
 use gridcraft_model::{Cell, CellPicture, Formula, Sheet, Visibility, Workbook};
 use serde::{Deserialize, Serialize};
 
@@ -295,6 +303,11 @@ impl Axis {
 pub struct DocumentImage {
     pub workbook: Workbook,
     pub keys: Vec<SheetKey>,
+    /// The version the image was taken at. A set only ever carries a state from *before* it, so a
+    /// receiver refuses an image recorded at or after its own version ([`ApplyError::Stale`]): an
+    /// image cannot be the inverse of a document it has not happened to yet.
+    #[serde(default)]
+    pub version: u64,
 }
 
 /// One operation in a change set.
@@ -456,6 +469,10 @@ pub enum ApplyError {
     Forbidden(String),
     #[error("undo and redo operations are built by the replica, not by a caller")]
     ReservedOp,
+    #[error("the structural image records version {image} and cannot be applied by the change set at {set}")]
+    Stale { image: u64, set: u64 },
+    #[error("this change set cannot be carried faithfully: {0}")]
+    Unsupported(String),
 }
 
 /// Why a local edit failed.
@@ -518,7 +535,7 @@ impl Document {
 
     /// The document as it stands, for a structural history step.
     pub fn image(&self) -> DocumentImage {
-        DocumentImage { workbook: self.wb.clone(), keys: self.keys.clone() }
+        DocumentImage { workbook: self.wb.clone(), keys: self.keys.clone(), version: self.version }
     }
 
     /// A key for a newly added sheet. Only the author of the add chooses it; every replica receives
@@ -600,7 +617,19 @@ impl Document {
                     changed.push((*sheet, *at));
                 }
                 Op::RestoreStructure { image } => {
-                    wb = image.workbook.clone();
+                    // An image is an absolute state. It can only be one the document has already
+                    // been through, so an image recorded at or after this set is stale: it is not
+                    // the inverse of anything the receiver holds.
+                    if image.version >= version {
+                        return Err(ApplyError::Stale { image: image.version, set: version });
+                    }
+                    let mut restored = image.workbook.clone();
+                    // Kept file content and file ids are a local read of the file, not document
+                    // state: they are not on the wire and an image cannot restore them. The
+                    // receiver keeps its own per key, so applying a peer's structural step never
+                    // drops unmodelled parts it holds.
+                    keep_local_provenance(&mut restored, &image.keys, &wb, &keys);
+                    wb = restored;
                     keys = image.keys.clone();
                     structural = true;
                 }
@@ -922,7 +951,7 @@ impl Replica {
             }
             Step::Structure { before, after } => {
                 let (expected, target) = if undo { (after, before) } else { (before, after) };
-                if &self.doc.image() != expected.as_ref() {
+                if !same_image(&self.doc.image(), expected) {
                     return Err(EditError::StructureChanged);
                 }
                 Ok(vec![Op::RestoreStructure { image: Box::new(target.as_ref().clone()) }])
@@ -1113,6 +1142,19 @@ fn rename_sheet(wb: &mut Workbook, key: SheetKey, index: usize, name: &str) -> R
             }
         }
     }
+    // A PivotChart keeps its `Sheet!PivotTable` link to this report; the link follows the rename
+    // the way the app's Rename Sheet rewrites it.
+    for sheet_index in 0..wb.sheets.len() {
+        let Some(sheet) = wb.sheet_mut(sheet_index) else { continue };
+        for chart in sheet.charts.iter_mut() {
+            if let Some(link) = chart.pivot.as_deref() {
+                chart.pivot = Some(retarget_pivot_link(link, &old, name));
+            }
+        }
+    }
+    // Chart series, a control's linked cell and a Python `xl("…")` literal name the sheet too.
+    wb.rewrite_cell_links(|_, expr| adjust::rename_sheet(expr, &old, name));
+    wb.rewrite_python_refs(&|_, expr| adjust::rename_sheet(expr, &old, name)).map_err(|error| ApplyError::Unsupported(error.to_string()))?;
     for defined in wb.names.iter_mut() {
         if let Ok(expr) = gridcraft_formula::parse_name(&defined.formula) {
             defined.formula = gridcraft_formula::print(&adjust::rename_sheet(expr, &old, name));
@@ -1154,14 +1196,14 @@ fn insert_lines(wb: &mut Workbook, keys: &[SheetKey], key: SheetKey, axis: Axis,
     }
     let index = sheet_index(keys, key)?;
     let name = wb.sheet(index).ok_or(ApplyError::UnknownSheet(key))?.name.clone();
+    check_kept_drawings(wb.sheet(index).ok_or(ApplyError::UnknownSheet(key))?)?;
     let sheet = wb.sheet_mut(index).ok_or(ApplyError::UnknownSheet(key))?;
     match axis {
         Axis::Rows => sheet.cells.shift_rows(at, i64::from(count)),
         Axis::Cols => sheet.cells.shift_cols(at, i64::from(count)),
     }
-    shift_lines(sheet, axis, at, count, true);
-    rewrite_refs(wb, &name, &adjust::Edit::Insert { axis: axis.adjust(), at, count });
-    Ok(())
+    sheet.shift_features(axis.adjust(), at, count, true);
+    rewrite_attached(wb, &name, &adjust::Edit::Insert { axis: axis.adjust(), at, count })
 }
 
 fn delete_lines(wb: &mut Workbook, keys: &[SheetKey], key: SheetKey, axis: Axis, at: u32, count: u32) -> Result<(), ApplyError> {
@@ -1179,6 +1221,7 @@ fn delete_lines(wb: &mut Workbook, keys: &[SheetKey], key: SheetKey, axis: Axis,
     let count = count.min(limit - at);
     let index = sheet_index(keys, key)?;
     let name = wb.sheet(index).ok_or(ApplyError::UnknownSheet(key))?.name.clone();
+    check_kept_drawings(wb.sheet(index).ok_or(ApplyError::UnknownSheet(key))?)?;
     let sheet = wb.sheet_mut(index).ok_or(ApplyError::UnknownSheet(key))?;
     let block = match axis {
         Axis::Rows => RangeRef::rows(at, at.saturating_add(count - 1)),
@@ -1189,9 +1232,8 @@ fn delete_lines(wb: &mut Workbook, keys: &[SheetKey], key: SheetKey, axis: Axis,
         Axis::Rows => sheet.cells.shift_rows(at.saturating_add(count), -i64::from(count)),
         Axis::Cols => sheet.cells.shift_cols(at.saturating_add(count), -i64::from(count)),
     }
-    shift_lines(sheet, axis, at, count, false);
-    rewrite_refs(wb, &name, &adjust::Edit::Delete { axis: axis.adjust(), at, count });
-    Ok(())
+    sheet.shift_features(axis.adjust(), at, count, false);
+    rewrite_attached(wb, &name, &adjust::Edit::Delete { axis: axis.adjust(), at, count })
 }
 
 fn delete_sheet(wb: &mut Workbook, keys: &mut Vec<SheetKey>, key: SheetKey) -> Result<(), ApplyError> {
@@ -1227,6 +1269,10 @@ fn delete_sheet(wb: &mut Workbook, keys: &mut Vec<SheetKey>, key: SheetKey) -> R
             }
         }
     }
+    // Chart series, a control's linked cell and a Python `xl("…")` literal that named the deleted
+    // sheet become `#REF!`/`#BLOCKED!`, as they do through the app's own Delete Sheet.
+    wb.rewrite_python_refs(&|_, expr| adjust::delete_sheet(expr, &name, &order)).map_err(|error| ApplyError::Unsupported(error.to_string()))?;
+    wb.rewrite_cell_links(|_, expr| adjust::delete_sheet(expr, &name, &order));
     wb.names.retain(|defined| defined.scope != Some(index));
     for defined in wb.names.iter_mut() {
         if let Some(scope) = defined.scope.as_mut()
@@ -1276,140 +1322,64 @@ fn move_sheet(wb: &mut Workbook, keys: &mut Vec<SheetKey>, key: SheetKey, to: u3
     Ok(())
 }
 
-/// Where a line lands after inserting or deleting `count` lines at `at`; `None` when the edit
-/// removes it.
-fn map_line(line: u32, at: u32, count: u32, insert: bool) -> Option<u32> {
-    if insert {
-        if line >= at { line.checked_add(count) } else { Some(line) }
-    } else if line < at {
-        Some(line)
-    } else if line >= at.saturating_add(count) {
-        Some(line - count)
-    } else {
-        None
-    }
+/// Whether two structural images depict the same document. The recorded [`DocumentImage::version`]
+/// is lineage metadata, not content: a step's `after` image still describes the document after
+/// later cell sets moved the version on, so undo compares the workbook and the key order only.
+fn same_image(current: &DocumentImage, recorded: &DocumentImage) -> bool {
+    current.workbook == recorded.workbook && current.keys == recorded.keys
 }
 
-/// Moves a range through a structural edit, or drops it when the edit removes it entirely.
-fn map_range(range: RangeRef, edit: &adjust::Edit) -> Option<RangeRef> {
-    let expr = Expr::Ref(Reference {
-        sheet: SheetSel::Current,
-        kind: RefKind::Range(
-            Anchor { row: range.start.row, col: range.start.col, row_abs: false, col_abs: false },
-            Anchor { row: range.end.row, col: range.end.col, row_abs: false, col_abs: false },
-        ),
-    });
-    match adjust::adjust(expr, "S", "S", edit) {
-        Expr::Ref(reference) => Some(reference.range()),
-        _ => None,
-    }
-}
-
-/// Shifts everything attached to a sheet's lines: row/column formats, merges, conditional formats,
-/// validations, tables, the autofilter, notes, links, cell pictures, sparkline anchors and the print
-/// area. Floating objects and PivotTables are not moved by this increment (see `adapters.md`).
-fn shift_lines(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
-    let limit = axis.limit();
-    let edit = if insert { adjust::Edit::Insert { axis: axis.adjust(), at, count } } else { adjust::Edit::Delete { axis: axis.adjust(), at, count } };
-    let map_cell = |cell: CellRef| -> Option<CellRef> {
-        match axis {
-            Axis::Rows => map_line(cell.row, at, count, insert).map(|row| CellRef::new(row, cell.col)),
-            Axis::Cols => map_line(cell.col, at, count, insert).map(|col| CellRef::new(cell.row, col)),
-        }
-    };
-    let lines = match axis {
-        Axis::Rows => &mut sheet.rows,
-        Axis::Cols => &mut sheet.cols,
-    };
-    let old = std::mem::take(lines);
-    for (line, info) in old {
-        if let Some(next) = map_line(line, at, count, insert)
-            && next < limit
-        {
-            lines.insert(next, info);
-        }
-    }
-    sheet.merges = sheet.merges.iter().filter_map(|range| map_range(*range, &edit)).filter(|range| !range.is_single()).collect();
-    for format in sheet.cond_formats.iter_mut() {
-        format.ranges = format.ranges.iter().filter_map(|range| map_range(*range, &edit)).collect();
-    }
-    sheet.cond_formats.retain(|format| !format.ranges.is_empty());
-    for range in sheet.edit_ranges.iter_mut() {
-        range.ranges = range.ranges.iter().filter_map(|range| map_range(*range, &edit)).collect();
-    }
-    sheet.edit_ranges.retain(|range| !range.ranges.is_empty());
-    for validation in sheet.validations.iter_mut() {
-        validation.ranges = validation.ranges.iter().filter_map(|range| map_range(*range, &edit)).collect();
-    }
-    sheet.validations.retain(|validation| !validation.ranges.is_empty());
-    for table in sheet.tables.iter_mut() {
-        table.range = map_range(table.range, &edit).unwrap_or_default();
-    }
-    sheet.tables.retain(|table| table.range != RangeRef::default() && !table.columns.is_empty());
-    if let Some(filter) = sheet.autofilter.as_mut() {
-        match map_range(filter.range, &edit) {
-            Some(range) => filter.range = range,
-            None => sheet.autofilter = None,
-        }
-    }
-    sheet.cell_pictures =
-        std::mem::take(&mut sheet.cell_pictures).into_iter().filter_map(|(cell, picture)| map_cell(cell).map(|cell| (cell, picture))).collect();
-    sheet.comments =
-        std::mem::take(&mut sheet.comments).into_iter().filter_map(|(cell, comment)| map_cell(cell).map(|cell| (cell, comment))).collect();
-    sheet.hyperlinks = std::mem::take(&mut sheet.hyperlinks).into_iter().filter_map(|(cell, link)| map_cell(cell).map(|cell| (cell, link))).collect();
-    for sparkline in sheet.sparklines.iter_mut() {
-        if let Some(cell) = map_cell(sparkline.cell) {
-            sparkline.cell = cell;
-        }
-    }
-    if let Some(area) = sheet.print.print_area {
-        sheet.print.print_area = map_range(area, &edit);
-    }
-}
-
-/// Rewrites every formula, legacy array range, defined name and sparkline source that refers into
-/// the edited sheet, as the app's Insert/Delete Rows and Columns commands do.
-fn rewrite_refs(wb: &mut Workbook, target: &str, edit: &adjust::Edit) {
-    let moves_arrays = matches!(edit, adjust::Edit::Insert { .. } | adjust::Edit::Delete { .. });
-    for si in 0..wb.sheets.len() {
-        let host = wb.sheets.get(si).map(|sheet| sheet.name.clone()).unwrap_or_default();
-        let formulas: Vec<(CellRef, Arc<Formula>)> = wb
-            .sheet(si)
-            .map(|sheet| sheet.cells.iter().filter_map(|(at, cell)| cell.formula.clone().map(|formula| (at, formula))).collect())
-            .unwrap_or_default();
-        let Some(sheet) = wb.sheet_mut(si) else { continue };
-        let on_target = moves_arrays && host.eq_ignore_ascii_case(target);
-        for (at, formula) in formulas {
-            let Some(expr) = formula.expr() else { continue };
-            let adjusted = adjust::adjust(expr, &host, target, edit);
-            let text = gridcraft_formula::print(&adjusted);
-            let array = match formula.array {
-                Some(range) if on_target => map_range(range, edit),
-                range => range,
-            };
-            if (text != formula.text || array != formula.array)
-                && let Some(cell) = sheet.cells.get_mut(at)
-            {
-                let mut next = Formula::from_expr(adjusted);
-                next.array = array;
-                next.dynamic = formula.dynamic;
-                cell.formula = Some(Arc::new(next));
-            }
-        }
-        let fix = |text: &str| -> String {
-            match gridcraft_formula::parse(text) {
-                Ok(expr) => gridcraft_formula::print(&adjust::adjust(expr, &host, target, edit)),
-                Err(_) => text.to_string(),
-            }
+/// Copies the receiver's local read of the file — the runtime sheet identity, the `sheetId` and
+/// the unmodelled parts kept for saving — into a structural image that cannot carry them (the
+/// image is JSON and those fields are skipped). Matched by [`SheetKey`], so a sheet the image does
+/// not have is simply not restored, and a sheet it has keeps the parts this replica read.
+fn keep_local_provenance(restored: &mut Workbook, restored_keys: &[SheetKey], local: &Workbook, local_keys: &[SheetKey]) {
+    for (index, key) in restored_keys.iter().enumerate() {
+        let Some(local_sheet) = local_keys.iter().position(|known| known == key).and_then(|local_index| local.sheets.get(local_index)) else {
+            continue;
         };
-        for sparkline in sheet.sparklines.iter_mut() {
-            sparkline.source = fix(&sparkline.source);
+        let Some(sheet) = restored.sheets.get_mut(index) else { continue };
+        sheet.uid = local_sheet.uid;
+        sheet.file_id = local_sheet.file_id;
+        sheet.preserved = local_sheet.preserved.clone();
+    }
+}
+
+/// Refuses a line edit on a sheet whose kept file content draws form controls or embedded objects:
+/// their positions live in a raw legacy VML drawing the model cannot move, and leaving it behind
+/// would save them at the old coordinates.
+fn check_kept_drawings(sheet: &Sheet) -> Result<(), ApplyError> {
+    if sheet.preserved.as_ref().is_some_and(|kept| kept.has_anchored_drawings()) {
+        return Err(ApplyError::Unsupported(
+            "the sheet keeps form controls or embedded objects whose anchors live in raw file XML, and a line edit cannot move them".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Rewrites the references a line edit moves: every formula, name, chart series, control link and
+/// Python `xl("…")` literal through [`Workbook::rewrite_refs`], then the reference text attached to
+/// the sheets (sparkline and PivotTable sources). A Python rewrite that would not fit one cell
+/// refuses the whole set with [`ApplyError::Unsupported`]; `apply_ops` works on a copy, so the
+/// document is left as it was.
+fn rewrite_attached(wb: &mut Workbook, target: &str, edit: &adjust::Edit) -> Result<(), ApplyError> {
+    wb.rewrite_refs(target, edit).map_err(|error| ApplyError::Unsupported(error.to_string()))?;
+    for index in 0..wb.sheets.len() {
+        let host = wb.sheets.get(index).map(|sheet| sheet.name.clone()).unwrap_or_default();
+        if let Some(sheet) = wb.sheet_mut(index) {
+            sheet.rewrite_attached_refs(&host, target, edit);
         }
     }
-    for defined in wb.names.iter_mut() {
-        if let Ok(expr) = gridcraft_formula::parse_name(&defined.formula) {
-            // Names are workbook-level: there is no host sheet for a current-sheet reference.
-            defined.formula = gridcraft_formula::print(&adjust::adjust(expr, "\0", target, edit));
-        }
+    Ok(())
+}
+
+/// Retargets a PivotChart's `Sheet!PivotTable` link when it names `old`. A link that names another
+/// sheet, or carries an external `[Book.xlsx]` prefix, keeps its text.
+fn retarget_pivot_link(link: &str, old: &str, new: &str) -> String {
+    let Some((sheet, pivot)) = link.rsplit_once('!') else { return link.to_string() };
+    let sheet = gridcraft_core::unquote_sheet(sheet.trim());
+    if !sheet.eq_ignore_ascii_case(old) {
+        return link.to_string();
     }
+    format!("{}!{}", gridcraft_formula::quote_sheet(new), pivot.trim())
 }

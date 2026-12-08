@@ -3,10 +3,14 @@
 //! directly. The names and the assertions are the branch's; only the transport is gone.
 
 use gridcraft_collab_adapter::{
-    ApplyError, Axis, CellInput, ChangeSet, EditError, Op, Origin, Presence, PresenceKind, PresenceValue, Replica, Role, Room, SheetKey,
+    ApplyError, Axis, CellInput, ChangeSet, DocumentImage, EditError, Op, Origin, Presence, PresenceKind, PresenceValue, Replica, Role, Room,
+    SheetKey,
 };
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
-use gridcraft_model::{CellPicture, Workbook};
+use gridcraft_model::{
+    Anchor, AnchorMode, Cell, CellPicture, Chart, ChartKind, LegendPos, PivotTable, Preserved, PreservedPart, PyCode, Series, Table, TableColumn,
+    TotalsFn, Workbook,
+};
 use std::sync::Arc;
 
 fn key(index: u64) -> SheetKey {
@@ -654,4 +658,241 @@ fn a_reconnect_keeps_the_replicas_own_history() {
     assert_eq!(undo.origin, Origin::Undo);
     assert_eq!(bob.value(key(0), "B1"), Some(Value::Empty));
     assert_eq!(bob.value(key(0), "C1"), Some(Value::Number(3.0)));
+}
+
+// ---------------------------------------------------------------- increment 5: structural limits
+
+fn chart(id: u32, cell: &str, mode: AnchorMode, width: f32, height: f32) -> Chart {
+    Chart {
+        id,
+        kind: ChartKind::ColumnClustered,
+        anchor: Anchor { cell: at(cell), dx: 0.0, dy: 0.0, width, height, mode },
+        title: None,
+        series: vec![Series { values: "Sheet1!$A$1:$A$5".into(), ..Default::default() }],
+        legend: LegendPos::Bottom,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 10,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        source: Some("Sheet1!$A$1:$A$5".into()),
+        by_rows: false,
+        pivot: None,
+    }
+}
+
+fn table() -> Table {
+    let column =
+        |name: &str| TableColumn { name: name.into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None };
+    Table {
+        id: 1,
+        name: "Table1".into(),
+        range: address("A1:C5"),
+        header_row: true,
+        totals_row: false,
+        columns: vec![column("Alpha"), column("Beta"), column("Gamma")],
+        style: "TableStyleMedium2".into(),
+        banded_rows: true,
+        banded_cols: false,
+        first_col: false,
+        last_col: false,
+        filter_button: true,
+        filter: vec![],
+        table_type: None,
+        connection_id: None,
+    }
+}
+
+fn python_at(workbook: &mut Workbook, cell: &str, code: &str) {
+    let sheet = workbook.sheet_mut(0).expect("a sheet");
+    sheet.cells.set(at(cell), Cell { value: Value::Empty, formula: None, style: Default::default(), py: Some(Arc::new(PyCode::new(code))) });
+}
+
+fn chart_anchor(replica: &Replica, id: u32) -> Anchor {
+    replica.workbook().sheet(0).and_then(|sheet| sheet.charts.iter().find(|chart| chart.id == id)).map(|chart| chart.anchor).expect("the chart")
+}
+
+#[test]
+fn a_chart_follows_the_lines_it_is_pinned_to() {
+    let mut workbook = Workbook::new();
+    {
+        let sheet = workbook.sheet_mut(0).expect("a sheet");
+        sheet.charts.push(chart(1, "B4", AnchorMode::MoveAndSize, 120.0, 60.0));
+        sheet.charts.push(chart(2, "C8", AnchorMode::MoveOnly, 120.0, 60.0));
+        sheet.charts.push(chart(3, "D4", AnchorMode::Absolute, 120.0, 60.0));
+    }
+    let mut ann = Replica::new("ann", Role::Editor, workbook.clone());
+    let mut bob = Replica::new("bob", Role::Editor, workbook);
+
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 1, count: 2 }]);
+
+    for replica in [&ann, &bob] {
+        let moved = chart_anchor(replica, 1);
+        assert_eq!(moved.cell, at("B6"), "a two-cell anchor moves with its rows");
+        assert_eq!((moved.width, moved.height), (120.0, 60.0), "and keeps its size when the grid below did not change");
+        assert_eq!(chart_anchor(replica, 2).cell, at("C10"), "a one-cell anchor moves but does not size");
+        assert_eq!(chart_anchor(replica, 3), chart_anchor(&ann, 3), "an absolute anchor stays put");
+        assert_eq!(chart_anchor(replica, 3).cell, at("D4"));
+    }
+    // A chart's series move with the lines its data lives on.
+    assert_eq!(ann.workbook().sheet(0).map(|sheet| sheet.charts[0].series[0].values.clone()), Some("Sheet1!$A$1:$A$7".into()));
+    assert_eq!(bob.workbook().sheet(0).map(|sheet| sheet.charts[0].series[0].values.clone()), Some("Sheet1!$A$1:$A$7".into()));
+}
+
+#[test]
+fn a_table_gains_a_column_when_columns_are_inserted_inside_it() {
+    let mut workbook = Workbook::new();
+    workbook.sheet_mut(0).expect("a sheet").tables.push(table());
+    let mut ann = Replica::new("ann", Role::Editor, workbook.clone());
+    let mut bob = Replica::new("bob", Role::Editor, workbook);
+
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Cols, at: 1, count: 1 }]);
+
+    for replica in [&ann, &bob] {
+        let table = &replica.workbook().sheet(0).expect("a sheet").tables[0];
+        assert_eq!(table.range, address("A1:D5"), "the table widens with the inserted column");
+        let names: Vec<&str> = table.columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Column4", "Beta", "Gamma"], "the new column is named like the app names it");
+    }
+}
+
+#[test]
+fn a_pivot_table_follows_its_source_and_report_cells() {
+    let mut workbook = Workbook::new();
+    {
+        let sheet = workbook.sheet_mut(0).expect("a sheet");
+        sheet.pivots.push(PivotTable {
+            id: 1,
+            name: "PivotTable1".into(),
+            source: "Sheet1!$A$1:$C$5".into(),
+            anchor: at("E1"),
+            last_range: Some(address("E1:G6")),
+            ..Default::default()
+        });
+    }
+    let mut ann = Replica::new("ann", Role::Editor, workbook.clone());
+    let mut bob = Replica::new("bob", Role::Editor, workbook);
+
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 1, count: 2 }]);
+
+    for replica in [&ann, &bob] {
+        let pivot = &replica.workbook().sheet(0).expect("a sheet").pivots[0];
+        assert_eq!(pivot.anchor, at("E3"), "the report moves with the rows above it");
+        assert_eq!(pivot.last_range, Some(address("E3:G8")), "and so does the area it last wrote");
+        assert_eq!(pivot.source, "Sheet1!$A$1:$C$7", "a range source grows with the inserted rows");
+    }
+}
+
+#[test]
+fn a_python_literal_is_rewritten_and_a_lost_reference_blocks_the_cell() {
+    let mut workbook = Workbook::new();
+    workbook.sheets.push(Arc::new(gridcraft_model::Sheet::new("Sheet2")));
+    python_at(&mut workbook, "D1", "xl(\"A1:A4\")");
+    python_at(&mut workbook, "D2", "xl(\"Sheet2!A1:A3\")");
+    let mut ann = Replica::new("ann", Role::Editor, workbook.clone());
+    let mut bob = Replica::new("bob", Role::Editor, workbook);
+
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 1, count: 1 }]);
+    let code = |replica: &Replica, cell: &str| {
+        replica.workbook().sheet(0).and_then(|sheet| sheet.cell(at(cell))).and_then(|cell| cell.py.as_ref()).map(|py| py.code.clone())
+    };
+    assert_eq!(code(&ann, "D1").as_deref(), Some("xl(\"A1:A5\")"), "the literal grows with the inserted row");
+    assert_eq!(code(&bob, "D1").as_deref(), Some("xl(\"A1:A5\")"));
+    assert_eq!(code(&ann, "D2").as_deref(), Some("xl(\"Sheet2!A1:A3\")"), "a reference on another sheet stays");
+
+    // Deleting the sheet the literal reads leaves a stale result: the cell becomes new code.
+    commit(&mut bob, &mut ann, vec![Op::DeleteSheet { sheet: key(1) }]);
+    for replica in [&ann, &bob] {
+        let blocked = replica.workbook().sheet(0).and_then(|sheet| sheet.cell(at("D2")));
+        assert_eq!(blocked.map(|cell| cell.value.clone()), Some(Value::Error(CellError::Blocked)), "the cached result is stale and dropped");
+        let code = code(replica, "D2").unwrap_or_default();
+        assert!(code.contains("#REF!"), "the literal names the lost sheet: {code}");
+    }
+}
+
+#[test]
+fn a_python_rewrite_that_would_not_fit_refuses_the_whole_set() {
+    // The largest code that still fits one cell, so that the one character the rewrite adds
+    // ("A1:A9" becoming "A1:A10") is exactly what pushes it over the limit.
+    let base = "xl(\"A1:A9\")";
+    let mut filler = gridcraft_model::python::MAX_FORMULA_CHARS;
+    while !PyCode::new(&format!("{base}{}", "#".repeat(filler))).fits() {
+        filler -= 1;
+    }
+    let code = format!("{base}{}", "#".repeat(filler));
+    let mut workbook = Workbook::new();
+    python_at(&mut workbook, "C1", &code);
+    let before = workbook.sheet(0).and_then(|sheet| sheet.cell(at("C1"))).and_then(|cell| cell.py.as_ref()).map(|py| py.code.clone());
+    let mut ann = Replica::new("ann", Role::Editor, workbook);
+
+    let refused = ann.author(vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 5, count: 1 }]);
+    assert!(matches!(refused, Err(EditError::Apply(ApplyError::Unsupported(_)))), "a rewrite that would overflow the cell refuses the set");
+    assert_eq!(ann.version(), 0, "the document did not move");
+    let after = ann.workbook().sheet(0).and_then(|sheet| sheet.cell(at("C1"))).and_then(|cell| cell.py.as_ref()).map(|py| py.code.clone());
+    assert_eq!(after, before, "the code is unchanged, so nothing keeps a reference the edit moved");
+}
+
+#[test]
+fn a_sheet_with_kept_controls_refuses_a_line_edit() {
+    let mut workbook = Workbook::new();
+    {
+        let sheet = workbook.sheet_mut(0).expect("a sheet");
+        sheet.preserved = Some(Arc::new(Preserved {
+            vml: Some(PreservedPart {
+                name: "xl/drawings/vmlDrawing1.vml".into(),
+                content_type: "application/vnd.openxmlformats-officedocument.vmlDrawing".into(),
+                data: Vec::new().into(),
+                rels: vec![],
+            }),
+            ..Default::default()
+        }));
+    }
+    let mut ann = Replica::new("ann", Role::Editor, workbook);
+
+    let refused = ann.author(vec![Op::DeleteLines { sheet: key(0), axis: Axis::Rows, at: 0, count: 1 }]);
+    assert!(matches!(refused, Err(EditError::Apply(ApplyError::Unsupported(_)))), "raw VML anchors cannot follow a line edit");
+    assert_eq!(ann.version(), 0);
+}
+
+#[test]
+fn a_structural_undo_keeps_the_receivers_kept_file_content() {
+    let mut bob_workbook = Workbook::new();
+    {
+        let sheet = bob_workbook.sheet_mut(0).expect("a sheet");
+        sheet.file_id = 7;
+        sheet.preserved = Some(Arc::new(Preserved {
+            elements: vec![gridcraft_model::PreservedXml { slot: "pageSetup".into(), xml: "rId1".into() }],
+            ..Default::default()
+        }));
+    }
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::new("bob", Role::Editor, bob_workbook);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1")]);
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 0, count: 1 }]);
+    undo(&mut ann, &mut bob);
+
+    let sheet = bob.workbook().sheet(0).expect("a sheet");
+    assert_eq!(sheet.file_id, 7, "the sheet keeps its file id across a peer's structural undo");
+    assert!(sheet.preserved.is_some(), "and the unmodelled parts this replica read from the file");
+    assert_eq!(bob.value(key(0), "A1"), Some(Value::Number(1.0)), "the undo put the document back");
+}
+
+#[test]
+fn a_structural_image_recorded_at_or_after_its_set_is_stale() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1")]);
+
+    let forced = ChangeSet {
+        version: 2,
+        actor: "ann".into(),
+        origin: Origin::Undo,
+        ops: vec![Op::RestoreStructure { image: Box::new(DocumentImage { workbook: Workbook::new(), keys: vec![key(0)], version: 5 }) }],
+    };
+    assert_eq!(bob.apply_remote(&forced), Err(ApplyError::Stale { image: 5, set: 2 }), "an image cannot be a state the set has not reached");
+    assert_eq!(bob.version(), 1, "the document did not move");
+    assert_eq!(bob.value(key(0), "A1"), Some(Value::Number(1.0)));
 }
