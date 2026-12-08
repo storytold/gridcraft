@@ -258,7 +258,7 @@ impl Sheet {
         self.cells.get(c)
     }
 
-    /// Replaces the pane layout after a Freeze Panes or Unfreeze Panes command.
+    /// Replaces the pane layout when freezing or unfreezing panes, or restoring a custom view's freeze setting.
     pub fn set_frozen_panes(&mut self, freeze: Option<(u32, u32)>) {
         self.freeze = freeze;
         self.split_pane = None;
