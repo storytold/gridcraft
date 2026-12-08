@@ -574,6 +574,53 @@ fn closing_an_edited_csv_saves_a_workbook_and_leaves_the_csv_unchanged() {
 }
 
 #[test]
+fn closing_an_edited_csv_opened_from_bytes_saves_a_workbook() {
+    use serde_json::json;
+
+    let dir = std::env::temp_dir().join(format!("gridcraft-close-csv-bytes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("Copy.csv");
+    let workbook = dir.join("Bytes.xlsx");
+    let destinations = Mutex::new([None, Some(copy.clone()), Some(workbook.clone())].into_iter());
+    let mut h = harness(Services {
+        pick_save: Some(Box::new(move |suggested| {
+            assert_eq!(suggested, "Bytes.xlsx");
+            destinations.lock().unwrap().next().unwrap().map(|path| path.to_string_lossy().into_owned())
+        })),
+        ..Default::default()
+    });
+    let bytes = gridcraft_engine::io::base64_encode(b"Name,Count\r\nWidget,1\r\n");
+    h.state_mut().run("file.open", json!({"name": "Bytes.csv", "base64": bytes})).unwrap();
+    let doc = h.state().session.active().unwrap();
+    assert!(doc.path.is_none());
+    let imported = doc.uid;
+    h.state_mut().run("cell.set", json!({"cell": "B2", "input": "42"})).unwrap();
+    h.run_steps(2);
+
+    for (case, expect_message) in [("picker cancelled", false), ("copy-only destination", true)] {
+        request_window_close(&mut h);
+        let sent = click_commands(&mut h, "Save");
+        assert!(!sent.contains(&egui::ViewportCommand::Close), "{case}: {sent:?}");
+        let doc = h.state().session.active().unwrap();
+        assert_eq!(doc.uid, imported, "{case}: the imported workbook stays open");
+        assert!(doc.path.is_none() && doc.is_dirty(), "{case}: the edit is still unsaved");
+        assert_eq!(doc.wb.active().unwrap().value(CellRef::new(1, 1)), Value::Number(42.0));
+        assert_eq!(h.state_mut().message.take().is_some(), expect_message, "{case}");
+    }
+    assert!(!copy.exists());
+
+    request_window_close(&mut h);
+    let sent = click_commands(&mut h, "Save");
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    assert!(h.state().session.document_index(imported).is_none());
+    let (wb, _) = gridcraft_engine::io::open_bytes("Bytes.xlsx", &std::fs::read(&workbook).unwrap()).unwrap();
+    let sheet = wb.active().unwrap();
+    assert_eq!(sheet.value(CellRef::new(1, 0)), Value::text("Widget"));
+    assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(42.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn quitting_with_one_of_two_workbooks_unsaved_asks_once() {
     let mut h = harness(Services::default());
     h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();

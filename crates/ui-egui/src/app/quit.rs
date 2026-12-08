@@ -89,10 +89,10 @@ impl SheetApp {
 
     /// CSV, TSV and HTML saves write copies. Saving before closing requires a workbook format.
     pub(super) fn close_save_needs_workbook_format(&self) -> bool {
-        matches!(
-            self.session.active().and_then(|d| d.path.as_deref()).and_then(FileKind::from_path),
-            Some(FileKind::Csv | FileKind::Tsv | FileKind::Html)
-        )
+        let Some(doc) = self.session.active() else { return false };
+        // A byte import has no save path, but the workbook still knows the name it came from.
+        let path = doc.path.as_deref().map(std::path::Path::new).or(doc.wb.source_path.as_deref());
+        matches!(path.and_then(std::path::Path::to_str).and_then(FileKind::from_path), Some(FileKind::Csv | FileKind::Tsv | FileKind::Html))
     }
 
     fn close_if_saved(&mut self, quitting: bool, ctx: &egui::Context) {
@@ -256,6 +256,15 @@ impl SheetApp {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_new_workbook_with_a_csv_title_has_no_import_source() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.doc_mut().unwrap().title = "Report.csv".into();
+        let app = SheetApp::new(session, crate::Services::default());
+        assert!(!app.close_save_needs_workbook_format());
+    }
 
     /// Save Anyway answers for the workbook that asked: with another one active, nothing is
     /// written and nothing is agreed to for it.
