@@ -851,9 +851,7 @@ fn axis_item_cache(
             // label no shared item names and that ends in "Total" is a generated subtotal row.
             // A leaf of any axis field can carry a member name that ends in "Total"; only labels
             // no axis member names are generated subtotals.
-            let named = row.iter().any(|label| {
-                label.as_deref().is_some_and(|label| known.iter().flatten().any(|member| member == label))
-            });
+            let named = row.iter().any(|label| label.as_deref().is_some_and(|label| known.iter().flatten().any(|member| member == label)));
             let subtotal = subtotals
                 && !named
                 && row.iter().any(|label| {
@@ -1379,7 +1377,6 @@ fn is_pivot_part(part: &PreservedPart) -> bool {
     let lower = part.name.to_ascii_lowercase();
     lower.starts_with("xl/pivottables/") && lower.ends_with(".xml")
 }
-
 
 /// The PivotTable definition part named `name` and the cache it uses, recovered from the part's
 /// own `pivotCacheDefinition` relationship.

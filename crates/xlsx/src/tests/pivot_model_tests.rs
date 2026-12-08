@@ -1378,7 +1378,15 @@ fn multiple_values_name_their_data_field_on_column_items() {
             Value::text("Grand Total Amount"),
             Value::text("Grand Total Quantity"),
         ],
-        vec![Value::text("East"), Value::number(10.0), Value::number(2.0), Value::number(20.0), Value::number(3.0), Value::number(30.0), Value::number(5.0)],
+        vec![
+            Value::text("East"),
+            Value::number(10.0),
+            Value::number(2.0),
+            Value::number(20.0),
+            Value::number(3.0),
+            Value::number(30.0),
+            Value::number(5.0),
+        ],
     ];
     let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).unwrap();
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");

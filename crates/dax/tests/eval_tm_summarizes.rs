@@ -811,12 +811,8 @@ fn a_trailing_rollup_filter_leaves_the_grand_total_unfiltered() {
     )
     .expect("trailing filter");
     assert!(!table.rows.iter().any(|row| row[0] == text("West")), "detail rows are filtered: {:?}", table.rows);
-    let widget_total = table
-        .rows
-        .iter()
-        .find(|row| row[0] == text("Widget") && row[2] == Scalar::Boolean(true))
-        .map(|row| row[3].clone())
-        .expect("Widget subtotal");
+    let widget_total =
+        table.rows.iter().find(|row| row[0] == text("Widget") && row[2] == Scalar::Boolean(true)).map(|row| row[3].clone()).expect("Widget subtotal");
     assert_eq!(widget_total, money(35.0), "the per-Product total keeps every region: {:?}", table.rows);
 }
 
