@@ -4195,6 +4195,47 @@ fn reopen(s: &mut Session) {
 }
 
 #[test]
+fn formula_entry_reports_only_new_circular_references() {
+    let mut s = s();
+    let pending = s.execute("cell.set", json!({"cell": "A1", "input": "=B1"})).unwrap();
+    assert!(pending.get("newCircularReferences").is_none());
+    let closed = s.execute("cell.set", json!({"cell": "B1", "input": "=A1"})).unwrap();
+    let original = s.execute("formulas.errorChecking", json!({})).unwrap()["circular"].clone();
+    assert_eq!(closed["value"], "#CIRC!");
+    assert_eq!(closed["newCircularReferences"], original);
+    assert_eq!(original.as_array().unwrap().len(), 1);
+    assert!(s.take_ui_requests().is_empty(), "a headless entry only reports its result");
+
+    let dependent = s.execute("cell.set", json!({"cell": "C1", "input": "=A1"})).unwrap();
+    assert_eq!(dependent["value"], "#CIRC!");
+    assert!(dependent.get("newCircularReferences").is_none());
+    let unrelated = s.execute("cell.set", json!({"cell": "D1", "input": "17"})).unwrap();
+    assert!(unrelated.get("newCircularReferences").is_none());
+
+    let batch = s.execute("range.setValues", json!({"range": "A3:B3", "values": [["=B3", "=A3"]]})).unwrap();
+    assert_eq!(batch["cells"], 2);
+    let all = s.execute("formulas.errorChecking", json!({})).unwrap()["circular"].clone();
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    let new_refs = batch["newCircularReferences"].as_array().unwrap();
+    assert_eq!(new_refs.len(), 1);
+    assert!(all.as_array().unwrap().contains(&new_refs[0]));
+    assert!(!original.as_array().unwrap().contains(&new_refs[0]));
+
+    let restored = s.execute("edit.undo", json!({})).unwrap();
+    assert!(restored.get("newCircularReferences").is_none());
+    assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], original);
+}
+
+#[test]
+fn iterative_formula_entry_does_not_report_a_circular_warning() {
+    let mut s = s();
+    s.execute("formulas.calculationOptions", json!({"iterative": true})).unwrap();
+    let result = s.run("cell.set", json!({"cell": "A1", "input": "=(1+A1)/2"})).unwrap();
+    assert!(result.get("newCircularReferences").is_none());
+    assert!(s.take_ui_requests().is_empty());
+}
+
+#[test]
 fn calculation_options_enable_iterative_calculation() {
     let mut s = s();
     let near = |s: &Session, a: &str, want: f64| {

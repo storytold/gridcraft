@@ -96,6 +96,32 @@ fn error_checking_button_opens_the_dialog_and_its_arrow_opens_the_menu() {
 }
 
 #[test]
+fn first_entered_circular_reference_is_announced_once_and_keyboard_dismissible() {
+    let mut h = harness(false);
+    let app = h.state_mut();
+    app.run("cell.set", json!({"cell": "A1", "input": "=B1"})).unwrap();
+    app.run("formulas.errorChecking", json!({})).unwrap();
+    assert!(app.message.is_none());
+    app.run("selection.set", json!({"cell": "B1"})).unwrap();
+    app.begin_edit(Some("=A1".into()), false);
+    assert!(app.commit_edit(0, 0, false, false));
+
+    h.run_steps(2);
+    let (title, message) = h.state().message.clone().expect("the first loop shows a warning");
+    assert_eq!(title, CIRCULAR);
+    assert!(message.contains("Sheet1!A1") || message.contains("Sheet1!B1"), "{message}");
+    assert_eq!(h.get_by_label(&message).accesskit_node().live(), egui::accesskit::Live::Polite);
+
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().message.is_none());
+    let next = h.state_mut().run("cell.set", json!({"cell": "C1", "input": "=C1+1"})).unwrap();
+    assert_eq!(next["newCircularReferences"], json!(["Sheet1!C1"]));
+    h.run_steps(2);
+    assert!(h.state().message.is_none(), "later loops are still reported to commands without opening a second warning");
+}
+
+#[test]
 fn circular_references_is_unavailable_without_a_circular_reference() {
     let mut h = harness(false);
     open_menu(&mut h);

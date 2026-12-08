@@ -580,7 +580,16 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
 
 /// Draws the modal warning/error message; OK, Enter or Esc clears it and restores editor focus when an edit exists.
 pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
+    const CIRCULAR_TITLE: &str = "Circular References";
+    if app.message.is_none()
+        && let Some(at) = app.pending_circular_reference.take()
+    {
+        app.circular_reference_shown = true;
+        let message = app.ui.language.tr("GridCraft found a circular reference at {cell}.").replace("{cell}", &at);
+        app.message = Some((CIRCULAR_TITLE.into(), message));
+    }
     let Some((title, msg)) = app.message.clone() else { return };
+    let announce = title == CIRCULAR_TITLE;
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
     // Dismissal keys belong to this message, not `Modal` or the dialog underneath; key-repeat and modified
@@ -614,7 +623,10 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", theme::ui_bold(20.0), t.on_warning);
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new(title).strong());
-                ui.add(egui::Label::new(msg).wrap());
+                let label = ui.add(egui::Label::new(msg).wrap());
+                if announce {
+                    ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                }
             });
         });
         ui.add_space(8.0);

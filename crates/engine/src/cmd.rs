@@ -399,19 +399,23 @@ pub struct Ctx<'a> {
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
     let d = s.doc_mut()?;
-    commit(d, |cx| {
+    let (result, circular) = commit(d, |cx| {
         let r = f(cx)?;
         crate::tables::auto_expand_tables(cx);
         crate::tables::sync_headers(cx);
         Ok(r)
-    })
+    })?;
+    if s.journal_paused == 0 {
+        s.circular_references.extend(circular);
+    }
+    Ok(result)
 }
 
 fn wall_clock() -> std::time::Duration {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default()
 }
 
-pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
+pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<(R, Vec<String>)> {
     // `GRIDCRAFT_PROFILE` timing, never on wasm where the clock traps. `elapsed` on the epoch
     // reads the wall clock without the (disallowed) `now`.
     let t0 = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("GRIDCRAFT_PROFILE").map(|_| wall_clock()) };
@@ -431,7 +435,8 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         entry: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
+    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, entry, .. } = ctx;
+    let previous_circular = (entry && !wb.calc.iterative).then(|| d.calc.circular.iter().copied().collect::<std::collections::HashSet<_>>());
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -496,9 +501,17 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
     }
+    let circular = previous_circular.map_or_else(Vec::new, |before| {
+        d.calc
+            .circular
+            .iter()
+            .filter(|key| !before.contains(key))
+            .filter_map(|(sheet, cell)| wb.sheet(*sheet).map(|sh| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), cell.a1())))
+            .collect()
+    });
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;
-    Ok(r)
+    Ok((r, circular))
 }
 
 /// "Set precision as displayed": a number typed, pasted or reformatted is stored as its format

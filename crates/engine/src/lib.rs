@@ -488,6 +488,7 @@ impl Default for Prefs {
 pub enum UiRequest {
     Dialog(String, Json),
     Message(String),
+    CircularReference(String),
     /// Start editing the active cell (F2) with optional initial text.
     EditCell(Option<String>),
     /// Put a defined name at the caret of the cell being edited, in place of selected text; with
@@ -527,6 +528,8 @@ pub struct Session {
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
     pub ui_requests: Vec<UiRequest>,
+    /// Newly detected circular references from the current command and its nested commands.
+    circular_references: Vec<String>,
     /// Format painter source style (sticky when double-clicked).
     pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
     /// Find state (last search).
@@ -769,6 +772,7 @@ impl Session {
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
+        let circular_before = self.circular_references.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
         self.depth = self.depth.saturating_add(1);
@@ -823,6 +827,7 @@ impl Session {
                     self.trim_history();
                     self.group_step = None;
                 }
+                self.circular_references.truncate(circular_before);
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
         };
@@ -831,6 +836,7 @@ impl Session {
         // command that succeeds keeps a group it opened (a debugger's start).
         if result.is_err() {
             self.rollback_groups_from(first_group);
+            self.circular_references.truncate(circular_before);
         }
         if spec.journal && result.is_ok() {
             // A command that started recording is not part of the recording; one that stopped it
@@ -933,7 +939,17 @@ impl Session {
         } else if let Some(uid) = doc_uid {
             self.bound_tail(uid);
         }
-        result
+        let circular = if self.depth == 0 {
+            std::mem::take(&mut self.circular_references)
+        } else {
+            self.circular_references.get(circular_before..).unwrap_or_default().to_vec()
+        };
+        result.map(|mut value| {
+            if !circular.is_empty() && (value.is_object() || value.is_null()) {
+                value["newCircularReferences"] = json!(circular);
+            }
+            value
+        })
     }
 
     /// Runs `f` as one undo step labelled `label` on the active document: whatever commands `f`
@@ -1150,7 +1166,11 @@ impl Session {
     }
 
     pub fn run(&mut self, id: &str, params: Json) -> std::result::Result<Json, String> {
-        self.execute(id, params).map_err(|e| e.to_string())
+        let result = self.execute(id, params).map_err(|e| e.to_string())?;
+        if let Some(at) = result["newCircularReferences"].get(0).and_then(Json::as_str) {
+            self.ui_requests.push(UiRequest::CircularReference(at.to_string()));
+        }
+        Ok(result)
     }
 
     pub fn take_ui_requests(&mut self) -> Vec<UiRequest> {
