@@ -620,6 +620,120 @@ fn a_query_table_keeps_its_type_and_connection() {
     assert_eq!((written.attr("tableType"), written.attr("connectionId")), (Some("queryTable"), Some("1")), "the binding is written back");
 }
 
+/// A kept query table part can be written in UTF-16, name its columns with character references
+/// and quote its attributes with single quotes: the part is decoded before it is read, a reference
+/// written as `&#53;` is the number it stands for, and the values are escaped again on the way
+/// out, so the saved part is well-formed.
+#[test]
+fn a_query_table_part_is_decoded_and_escaped_on_save() {
+    /// The same XML in UTF-16 with a byte-order mark, as a file may hold it.
+    fn utf16_le(xml: &str) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xFE];
+        for unit in xml.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let cells = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row></sheetData>"#;
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:B2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="2"><tableColumn id="5" name="Item"/><tableColumn id="9" name="Qty"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    // The part is written in UTF-16, names its column with a character reference and quotes an
+    // attribute with single quotes around a value that holds a double quote.
+    let query = r#"<?xml version="1.0"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="2"><queryTableField id="1" tableColumnId="&#53;" name='Note"x'/><queryTableField id="2" tableColumnId="9" name="Qty"/></queryTableFields></queryTableRefresh></queryTable>"#;
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", QUERY_TABLE_TYPES.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", utf16_le(query).as_slice()),
+        ("xl/connections.xml", CONNECTIONS.as_bytes()),
+    ]);
+    /// (field name, `tableColumnId`) of a query table part.
+    fn fields(data: &[u8]) -> Vec<(String, u32)> {
+        let x = xml::parse(data).unwrap();
+        let refs = x.path(&["queryTableRefresh", "queryTableFields"]).expect("queryTableFields");
+        refs.kids("queryTableField").map(|q| (q.attr("name").unwrap_or("").to_string(), q.attr_u32("tableColumnId").unwrap_or(0))).collect()
+    }
+
+    let (wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(
+        fields(u.text(&query_part).as_bytes()),
+        [("Note\"x".to_string(), 1), ("Qty".to_string(), 2)],
+        "the character reference names the column it belongs to and the name keeps its quote"
+    );
+}
+
+/// A file that numbered only some of a table's columns still gets the references to those columns
+/// reconciled: the table is written with its columns numbered 1..n, so a query field that kept
+/// the file's number would name the column that took it.
+#[test]
+fn a_query_table_follows_the_columns_a_partly_numbered_file_named() {
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let cells = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c></row></sheetData>"#;
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
+    );
+    // The first column carries the file's id, the second has none.
+    let table = format!(
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:B2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="2"><tableColumn id="2" name="Item"/><tableColumn name="Qty"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+    );
+    let query = format!(
+        r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="2"><queryTableFields count="1"><queryTableField id="1" tableColumnId="2" name="Item"/></queryTableFields></queryTableRefresh></queryTable>"#
+    );
+    let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
+    let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
+    let table_rels = rels(&[("rId1", "queryTable", "../queryTables/queryTable1.xml")]);
+    let package = make_zip(&[
+        ("[Content_Types].xml", QUERY_TABLE_TYPES.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/tables/table1.xml", table.as_bytes()),
+        ("xl/tables/_rels/table1.xml.rels", table_rels.as_bytes()),
+        ("xl/queryTables/queryTable1.xml", query.as_bytes()),
+        ("xl/connections.xml", CONNECTIONS.as_bytes()),
+    ]);
+    /// (field name, `tableColumnId`) of a query table part.
+    fn fields(data: &[u8]) -> Vec<(String, u32)> {
+        let x = xml::parse(data).unwrap();
+        let refs = x.path(&["queryTableRefresh", "queryTableFields"]).expect("queryTableFields");
+        refs.kids("queryTableField").map(|q| (q.attr("name").unwrap_or("").to_string(), q.attr_u32("tableColumnId").unwrap_or(0))).collect()
+    }
+
+    let (wb, rep) = read_xlsx(&package).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
+    let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert_eq!(fields(u.text(&query_part).as_bytes()), [("Item".to_string(), 1)], "the field names the column it belongs to");
+}
+
 /// GridCraft writes a table's columns with ids 1..n, so the kept query table's
 /// `queryTableField/@tableColumnId` values are rewritten through the id each column carried: a file
 /// whose column ids are not 1..n (Excel leaves gaps when a column is deleted in it) would otherwise

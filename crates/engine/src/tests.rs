@@ -2411,6 +2411,28 @@ fn tables_and_structured_refs() {
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
 }
 
+/// A column the user added to the sheet has no id in the file: the id belongs to the column that
+/// survives at its address, even when the new column carries the same header.
+#[test]
+fn a_resized_table_keeps_the_file_id_on_the_column_that_survives() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "B1:C2", "values": [["Item", "Qty"], ["widget", 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:C2", "header": true, "name": "T"})).unwrap();
+    {
+        // A file gave the table's columns their ids.
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let cols = &mut wb.sheet_mut(0).unwrap().tables[0].columns;
+        cols[0].file_id = Some(5);
+        cols[1].file_id = Some(9);
+    }
+    // A column with the same header is added to the left of the table.
+    s.execute("cell.set", json!({"cell": "A1", "input": "Item"})).unwrap();
+    s.execute("table.resize", json!({"table": "T", "range": "A1:C2"})).unwrap();
+    let d = s.doc().unwrap();
+    let cols = &d.wb.active().unwrap().tables[0].columns;
+    assert_eq!(cols.iter().map(|c| c.file_id).collect::<Vec<_>>(), [None, Some(5), Some(9)], "the new column has no file id");
+}
+
 #[test]
 fn table_unlink_drops_the_external_binding_and_keeps_the_data() {
     let mut s = s();

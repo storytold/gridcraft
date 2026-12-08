@@ -223,7 +223,10 @@ pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u
 /// Rewrites every `tableColumnId` attribute (any prefix) through `columns`, naming no column (`0`)
 /// where the column is gone. `None` when the XML is damaged, which leaves the kept part unchanged.
 fn map_query_table_columns(data: &[u8], columns: &HashMap<u32, u32>) -> Option<Vec<u8>> {
-    let mut reader = Reader::from_reader(data);
+    // A kept part can be written in UTF-16: quick-xml reads UTF-8 only, so the part is decoded
+    // first, as the sibling rewrites do.
+    let data = crate::xml::to_utf8(data);
+    let mut reader = Reader::from_reader(data.as_ref());
     let mut writer = Writer::new(Vec::with_capacity(data.len()));
     let mut buf = vec![];
     let fix = |e: &BytesStart<'_>| -> Option<BytesStart<'static>> {
@@ -232,15 +235,20 @@ fn map_query_table_columns(data: &[u8], columns: &HashMap<u32, u32>) -> Option<V
         for a in e.attributes().with_checks(false) {
             let a = a.ok()?;
             let k = a.key.local_name();
+            // The value is decoded before it is read: a character reference (`&#50;`) is a
+            // number in the file, and the decoded value is escaped again when it is written
+            // back, so an attribute holding a quote stays well-formed.
+            let value = a.unescape_value().ok()?;
             let new = if k.as_ref().as_bytes() == b"tableColumnId" {
-                a.value.trim().parse::<u32>().ok().map(|id| *columns.get(&id).unwrap_or(&0))
+                value.trim().parse::<u32>().ok().map(|id| *columns.get(&id).unwrap_or(&0))
             } else {
                 None
             };
-            match new {
-                Some(id) => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(id.to_string()) }),
-                None => out.push_attribute(Attribute { key: a.key, value: Cow::Owned(a.value.to_string()) }),
-            }
+            let value = match new {
+                Some(id) => id.to_string(),
+                None => value.into_owned(),
+            };
+            out.push_attribute(Attribute { key: a.key, value: Cow::Owned(crate::xml::esc_attr(&value)) });
         }
         Some(out)
     };

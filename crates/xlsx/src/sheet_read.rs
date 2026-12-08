@@ -410,9 +410,11 @@ fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Re
     let tables = cx.pkg.craft_mut().tables(sp).map_err(craft_error)?;
     let mut table_parts = Vec::with_capacity(tables.len());
     for (part, t) in tables {
-        // Whether the file numbered every column: what makes rewriting the kept query table's
-        // references at save safe (sheet_write keeps it as read otherwise).
-        let numbered = !t.columns.is_empty() && t.columns.iter().all(|c| c.id.is_some_and(|i| i != 0));
+        // Whether the file numbered the table's columns: what makes rewriting the kept query
+        // table's references at save safe (sheet_write keeps it as read otherwise). A file that
+        // numbered only some of them still gets those references reconciled, so a query field
+        // keeps naming its own column.
+        let numbered = t.columns.iter().any(|c| c.id.is_some_and(|i| i != 0));
         let mut model = parts::from_craft_table(cx, &t);
         model.id = cx.next_object_id();
         sheet.tables.push(model);

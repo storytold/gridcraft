@@ -73,7 +73,17 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                 None
             };
             cols.push(match existing {
-                Some(x) => TableColumn { name: name.clone(), ..x.clone() },
+                Some(x) => {
+                    // The file's column id belongs to the column that survives at its address: a
+                    // column the user added to the sheet has none, even when its header matches
+                    // an old column.
+                    let at_address = (c >= old.start.col && c <= old.end.col).then(|| old_cols.get((c - old.start.col) as usize)).flatten();
+                    let keeps_id = match (at_address, x.file_id) {
+                        (Some(p), Some(id)) => p.file_id == Some(id),
+                        _ => false,
+                    };
+                    TableColumn { file_id: keeps_id.then_some(x.file_id).flatten(), name: name.clone(), ..x.clone() }
+                }
                 None => TableColumn {
                     name: name.clone(),
                     totals: TotalsFn::None,
