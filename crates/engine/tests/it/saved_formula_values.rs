@@ -13,12 +13,18 @@ fn unavailable_saved_formulas_survive_headless_edit_and_xlsx_reopen() {
     let linked = CellRef::new(0, 1);
     let addin = CellRef::new(1, 1);
     let output = CellRef::new(0, 2);
+    let condition = CellRef::new(1, 0);
+    let branch = CellRef::new(1, 2);
+    let branch_output = CellRef::new(1, 3);
     let mut source = Workbook::new();
     let sheet = source.sheet_mut(0).unwrap();
     sheet.set_value(input, Value::Number(2.0));
     sheet.cells.set(linked, Cell { value: Value::Number(40.0), ..Cell::formula(Formula::new("=INDEX([1]Output!$K$4:$K$99,A1)")) });
     sheet.cells.set(addin, Cell { value: Value::text("old saved text"), ..Cell::formula(Formula::new("=_xll.Absent(A1)")) });
     sheet.cells.set(output, Cell::formula(Formula::new("=B1+A1")));
+    sheet.set_value(condition, Value::Bool(false));
+    sheet.cells.set(branch, Cell { value: Value::Number(50.0), ..Cell::formula(Formula::new("=IF(A2,'[1]Output'!$K$4,A1)")) });
+    sheet.cells.set(branch_output, Cell::formula(Formula::new("=C2+100")));
 
     const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const PART: &str = "xl/externalLinks/externalLink1.xml";
@@ -59,13 +65,21 @@ fn unavailable_saved_formulas_survive_headless_edit_and_xlsx_reopen() {
         [((0, linked), SavedFormulaReason::ExternalWorkbook), ((0, addin), SavedFormulaReason::UnknownFunction)]
     );
     assert_eq!(wb.sheet(0).unwrap().value(output), Value::Number(42.0));
+    assert_eq!(wb.sheet(0).unwrap().value(branch_output), Value::Number(102.0));
     wb.sheet_mut(0).unwrap().set_value(input, Value::Number(4.0));
     calc.cells_changed(&mut wb, &[(0, input)]);
     assert_eq!(wb.sheet(0).unwrap().value(output), Value::Number(44.0));
+    assert_eq!(wb.sheet(0).unwrap().value(branch_output), Value::Number(104.0));
+    wb.sheet_mut(0).unwrap().set_value(condition, Value::Bool(true));
+    calc.cells_changed(&mut wb, &[(0, condition)]);
+    assert_eq!(wb.sheet(0).unwrap().value(branch_output), Value::Number(150.0));
 
     let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     let sheet = reopened.sheet(0).unwrap();
     assert_eq!(sheet.value(output), Value::Number(44.0));
+    assert_eq!(sheet.value(branch), Value::Number(50.0));
+    assert_eq!(sheet.value(branch_output), Value::Number(150.0));
+    assert!(sheet.cell(branch).unwrap().formula.as_ref().unwrap().text.contains("[1]Output"));
     assert_eq!(sheet.value(linked), Value::Number(40.0));
     assert_eq!(sheet.value(addin), Value::text("old saved text"));
     assert_eq!(sheet.cell(linked).unwrap().formula.as_ref().unwrap().text, linked_formula);

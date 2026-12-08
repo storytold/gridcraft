@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gridcraft_core::{CellRef, Value};
+use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_formula::{Expr, same_name, workbook_reference_ordinals};
 use gridcraft_model::{Cell, Formula, Workbook};
 
@@ -20,7 +20,7 @@ pub enum SavedFormulaReason {
 pub(super) struct SavedFormula {
     formula: Arc<Formula>,
     value: Value,
-    pub(super) reason: SavedFormulaReason,
+    pub(super) unparsed_external: bool,
 }
 
 impl SavedFormula {
@@ -32,24 +32,30 @@ impl SavedFormula {
         {
             return None;
         }
-        let reason = if workbook_reference_ordinals(&formula.text).any(|(_, ordinal)| ordinal > 0) {
-            SavedFormulaReason::ExternalWorkbook
-        } else if formula.with_expr(|e| contains_unknown_call(wb, sheet, e)) == Some(true) {
-            SavedFormulaReason::UnknownFunction
-        } else {
+        let external = workbook_reference_ordinals(&formula.text).any(|(_, ordinal)| ordinal > 0);
+        let has_candidate = formula.with_expr(|e| external || contains_unknown_call(wb, sheet, e));
+        if !external && has_candidate != Some(true) {
             return None;
-        };
-        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), reason })
+        }
+        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), unparsed_external: has_candidate.is_none() })
     }
 
-    pub(super) fn still_unavailable(&self, wb: &Workbook, (sheet, at): Key) -> bool {
-        let Some(sh) = wb.sheet(sheet) else { return false };
-        let Some(cell) = sh.cell(at) else { return false };
-        cell.formula.as_ref().is_some_and(|formula| Arc::ptr_eq(formula, &self.formula))
-            && self.value == cell.value
-            && !sh.spill_ranges.contains_key(&at)
-            && (self.reason == SavedFormulaReason::ExternalWorkbook
-                || self.formula.with_expr(|expr| contains_unknown_call(wb, sheet, expr)) == Some(true))
+    pub(super) fn same_formula(&self, wb: &Workbook, (sheet, at): Key) -> bool {
+        wb.sheet(sheet).and_then(|sh| sh.cell(at)).and_then(|cell| cell.formula.as_ref()).is_some_and(|f| Arc::ptr_eq(f, &self.formula))
+    }
+
+    pub(super) fn resolve(&self, value: Value) -> (Value, Option<SavedFormulaReason>) {
+        let reason = unavailable_error(&value);
+        if reason.is_some() { (self.value.clone(), reason) } else { (value, None) }
+    }
+}
+
+fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
+    match value {
+        Value::Error(CellError::UnavailableWorkbook) => Some(SavedFormulaReason::ExternalWorkbook),
+        Value::Error(CellError::UnavailableFunction) => Some(SavedFormulaReason::UnknownFunction),
+        Value::Array(a) => a.data.iter().find_map(unavailable_error),
+        _ => None,
     }
 }
 

@@ -29,6 +29,14 @@ pub enum CellError {
     Timeout,
     /// Python can't run here: the workbook's content isn't enabled, or this build has no Python.
     Blocked,
+    /// Evaluation-only form of #REF! for an unavailable workbook. Never saved in a cell.
+    #[doc(hidden)]
+    #[serde(skip)]
+    UnavailableWorkbook,
+    /// Evaluation-only form of #NAME? for an unavailable function. Never saved in a cell.
+    #[doc(hidden)]
+    #[serde(skip)]
+    UnavailableFunction,
 }
 
 impl CellError {
@@ -53,8 +61,8 @@ impl CellError {
             CellError::Null => "#NULL!",
             CellError::Div0 => "#DIV/0!",
             CellError::Value => "#VALUE!",
-            CellError::Ref => "#REF!",
-            CellError::Name => "#NAME?",
+            CellError::Ref | CellError::UnavailableWorkbook => "#REF!",
+            CellError::Name | CellError::UnavailableFunction => "#NAME?",
             CellError::Num => "#NUM!",
             CellError::NA => "#N/A",
             CellError::GettingData => "#GETTING_DATA",
@@ -76,8 +84,8 @@ impl CellError {
             CellError::Null => 1,
             CellError::Div0 => 2,
             CellError::Value => 3,
-            CellError::Ref => 4,
-            CellError::Name => 5,
+            CellError::Ref | CellError::UnavailableWorkbook => 4,
+            CellError::Name | CellError::UnavailableFunction => 5,
             CellError::Num => 6,
             CellError::NA => 7,
             CellError::GettingData => 8,

@@ -3873,7 +3873,7 @@ fn opt_in_keeps_saved_unavailable_results_and_recalculates_dependents() {
 }
 
 #[test]
-fn opt_in_keeps_dynamic_and_array_if_conditions_conservative() {
+fn opt_in_recalculates_scalar_if_and_keeps_a_saved_scalar_for_an_unavailable_array() {
     use crate::SavedFormulaReason::UnknownFunction;
 
     let mut t = T::new();
@@ -3894,7 +3894,59 @@ fn opt_in_keeps_dynamic_and_array_if_conditions_conservative() {
     assert_eq!(ordinary.sheet(0).unwrap().value(c("B1")), Value::Error(CellError::Name));
 
     let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
-    assert_eq!(retained, [((0, c("B1")), UnknownFunction), ((0, c("B2")), UnknownFunction)]);
-    assert_eq!(t.num("B1"), 13.0);
+    assert_eq!(retained, [((0, c("B2")), UnknownFunction)]);
+    assert_eq!(t.num("B1"), 7.0);
     assert_eq!(t.num("B2"), 23.0);
+    t.set("A1", "TRUE");
+    assert_eq!(t.num("B1"), 13.0);
+    t.set("A1", "FALSE");
+    assert_eq!(t.num("B1"), 7.0);
+}
+
+#[test]
+fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
+    use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
+
+    let mut t = T::new();
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.set_value(c("A1"), Value::Bool(false));
+    sh.set_value(c("A2"), Value::Number(7.0));
+    for (at, formula) in [
+        ("B1", "=IF(A1,AddInFunction(),A2)"),
+        ("B2", "=IF(A1,'[2]Output'!A1,A2)"),
+        ("B3", "=IFERROR(AddInFunction(),A2)"),
+        ("B4", "=IFERROR('[2]Output'!A1,A2)"),
+        ("B5", "=IFERROR(AddInFunction(),#NAME?)"),
+        ("B6", "=IFERROR('[2]Output'!A1,#REF!)"),
+        ("B7", "=#NAME?+AddInFunction()"),
+        ("B8", "=#REF!+'[2]Output'!A1"),
+        ("B9", "=IFNA(AddInFunction(),A2)"),
+        ("B10", "=IFNA('[2]Output'!A1,A2)"),
+        ("B11", "=ERROR.TYPE(AddInFunction())"),
+        ("B12", "=ERROR.TYPE('[2]Output'!A1)"),
+        ("B13", "=IF(FALSE,'[2]Output'!A1,A2)"),
+    ] {
+        sh.cells.set(c(at), Cell { value: Value::Number(4.0), ..Cell::formula(Formula::new(formula)) });
+    }
+    sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+B2")));
+
+    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), [((0, c("B9")), UnknownFunction), ((0, c("B10")), ExternalWorkbook)]);
+    for at in ["B1", "B2", "B3", "B4", "B13"] {
+        assert_eq!(t.num(at), 7.0, "{at}");
+    }
+    for (at, error) in [("B5", CellError::Name), ("B6", CellError::Ref), ("B7", CellError::Name), ("B8", CellError::Ref)] {
+        assert_eq!(t.get(at), Value::Error(error), "{at}");
+    }
+    assert_eq!(t.num("B11"), 5.0);
+    assert_eq!(t.num("B12"), 4.0);
+    assert_eq!(t.num("C1"), 14.0);
+    t.set("A2", "9");
+    assert_eq!(t.num("B13"), 9.0);
+    assert_eq!(t.num("C1"), 18.0);
+    t.set("A1", "TRUE");
+    assert_eq!(t.num("C1"), 8.0);
+    t.set("A2", "11");
+    assert_eq!(t.num("C1"), 8.0);
+    t.set("A1", "FALSE");
+    assert_eq!(t.num("C1"), 22.0);
 }

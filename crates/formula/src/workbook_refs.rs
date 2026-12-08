@@ -62,6 +62,11 @@ pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<us
     })
 }
 
+/// A parsed sheet or name qualifier has no quoting left around its workbook prefix.
+pub fn is_external_workbook_qualifier(qualifier: &str) -> bool {
+    ordinal_at(qualifier, 0).is_some_and(|(_, ordinal)| ordinal > 0)
+}
+
 fn ordinal_at(text: &str, start: usize) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     if bytes.get(start) != Some(&b'[') {

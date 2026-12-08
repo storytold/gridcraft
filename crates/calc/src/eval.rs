@@ -177,6 +177,8 @@ pub struct Evaluator<'h> {
     pub at: CellRef,
     env: Vec<(String, Ev)>,
     depth: usize,
+    /// Mark unavailable inputs before ordinary error handling so a formula can catch them.
+    track_unavailable: bool,
     /// LAMBDA calls in progress.
     calls: usize,
     /// `stack_position()` at the outermost `eval`.
@@ -288,6 +290,7 @@ impl<'h> Evaluator<'h> {
             at,
             env: Vec::new(),
             depth: 0,
+            track_unavailable: false,
             calls: 0,
             stack_top: 0,
             fuel: LAMBDA_FUEL,
@@ -295,6 +298,10 @@ impl<'h> Evaluator<'h> {
             exhausted: false,
             active_criteria: Vec::new(),
         }
+    }
+
+    pub(crate) fn track_unavailable(&mut self) {
+        self.track_unavailable = true;
     }
 
     /// Gives this evaluation `work` units instead of [`EVAL_WORK`] (never more than that).
@@ -372,7 +379,21 @@ impl<'h> Evaluator<'h> {
 
     pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
         let range = r.range();
-        Ok(self.resolve_sheet(&r.sheet)?.into_iter().map(|sheet| Area { sheet, range }).collect())
+        let sheets = self.resolve_sheet(&r.sheet).map_err(|error| {
+            let external = gridcraft_formula::is_external_workbook_qualifier;
+            if self.track_unavailable
+                && match &r.sheet {
+                    SheetSel::Current => false,
+                    SheetSel::Named(s) => external(s),
+                    SheetSel::Span(a, b) => external(a) || external(b),
+                }
+            {
+                CellError::UnavailableWorkbook
+            } else {
+                error
+            }
+        })?;
+        Ok(sheets.into_iter().map(|sheet| Area { sheet, range }).collect())
     }
 
     /// Dereferences: one cell → its value; a block → an array; several areas → `#VALUE!`.
@@ -520,6 +541,10 @@ impl<'h> Evaluator<'h> {
     }
 
     fn name(&mut self, n: &str) -> Ev {
+        self.name_or_error(n, CellError::Name)
+    }
+
+    fn name_or_error(&mut self, n: &str, missing: CellError) -> Ev {
         if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
             return v.clone();
         }
@@ -529,7 +554,10 @@ impl<'h> Evaluator<'h> {
         let (scope_sheet, bare) = match n.rsplit_once('!') {
             Some((s, b)) => match wb.sheet_index(s) {
                 Some(i) => (i, b),
-                None => return err(CellError::Name),
+                None if self.track_unavailable && gridcraft_formula::is_external_workbook_qualifier(s) => {
+                    return err(CellError::UnavailableWorkbook);
+                }
+                None => return err(missing),
             },
             None => (self.sheet, n),
         };
@@ -573,7 +601,7 @@ impl<'h> Evaluator<'h> {
         {
             return Ev::R(vec![Area { sheet: si, range: d }]);
         }
-        err(CellError::Name)
+        err(missing)
     }
 
     fn structured(&mut self, s: &StructRef) -> Ev {
