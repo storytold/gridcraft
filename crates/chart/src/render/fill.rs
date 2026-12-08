@@ -464,7 +464,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
             if mirror.contains('x') && k.rem_euclid(2) == 1 {
                 source.swap(0, 2);
             }
-            if mirror.contains('y') && l.rem_euclid(2) == 1 {
+            if mirror.contains('y') && j.rem_euclid(2) == 1 {
                 source.swap(1, 3);
             }
             let cropped = source != full;

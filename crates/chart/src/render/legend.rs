@@ -100,7 +100,6 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
                         ChartKind::Scatter | ChartKind::Bubble => Swatch::Marker,
                         _ => Swatch::Box,
                     };
-                    let spec = chart.format.series.get(&i);
                     let sw = if matches!(sw, Swatch::Line | Swatch::LineMarker | Swatch::Marker) && super::cartesian::marker_visible(chart, i, s.kind)
                     {
                         if sw == Swatch::Line { Swatch::LineMarker } else { sw }

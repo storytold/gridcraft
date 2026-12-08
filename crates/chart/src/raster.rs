@@ -454,14 +454,13 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                 }
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| {
-                    if let Some(image) = &image {
-                        let bytes = (image.width() as u64).saturating_mul(image.height() as u64).saturating_mul(4);
-                        if retained.saturating_add(bytes) > image_budget {
-                            return None;
-                        }
-                        retained = retained.saturating_add(bytes);
+                    let image = decode_picture(data, mime)?;
+                    let bytes = (image.width() as u64).saturating_mul(image.height() as u64).saturating_mul(4);
+                    if retained.saturating_add(bytes) > image_budget {
+                        return None;
                     }
-                    image
+                    retained = retained.saturating_add(bytes);
+                    Some(image)
                 });
                 if let Some(image) = decoded.as_ref() {
                     draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_deref());
