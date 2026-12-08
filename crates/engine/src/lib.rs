@@ -604,6 +604,9 @@ pub struct Session {
     /// Which write last touched each entity of the session's data-model state: a rollback takes
     /// back only the writes no later write has replaced (see [`daxstate::Writes`]).
     dax_writes: daxstate::Writes,
+    /// One lazy panic snapshot per running command: a model copy is taken only when the command
+    /// actually edits DAX state, and a nested edit fills its caller's frame too.
+    dax_snapshots: Vec<Option<DaxSnapshot>>,
     /// Counts group begins and ends, so `execute` can tell that a command opened or closed one.
     group_epoch: u64,
     /// Where the last group ended, so `execute` can tell a command's own changes from its group's.
@@ -630,6 +633,7 @@ pub struct Session {
 
 /// The data-model state, its write log and where the group records stand, as they were before a
 /// command ran: [`Session::restore_dax`] puts them back after a panic (see [`Session::execute`]).
+#[derive(Clone)]
 pub(crate) struct DaxSnapshot {
     model: Option<gridcraft_dax::DataModel>,
     metadata: gridcraft_dax::model::ModelMetadata,
@@ -832,7 +836,7 @@ impl Session {
         });
         // The data-model state a panic has to put back: a query cannot change it, so only the
         // other commands pay for the copy (as they do for `history_before`).
-        let dax_before = (!query).then(|| self.dax_snapshot());
+        self.dax_snapshots.push(None);
         // The groups open on the document before the command (usually none), for the same reason.
         let groups_before: Vec<GroupShot> = match &before {
             Some((uid, ..)) => self
@@ -875,7 +879,7 @@ impl Session {
                 // that was already open, handed over by a `grouped` call that ended, or made with
                 // no group open survives it — and the workbook above is restored whole, so the
                 // model has to agree with it again (eliets2, #3412).
-                if let Some(snapshot) = dax_before {
+                if let Some(snapshot) = self.dax_snapshots.last().and_then(Option::as_ref).cloned() {
                     self.restore_dax(snapshot);
                 }
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
@@ -942,6 +946,18 @@ impl Session {
                     _ => cmd::journal_params(&params),
                 };
                 let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
+                if kept {
+                    // A group owns the step even when its document closed while it was running:
+                    // its rollback must take the step out of the recording (CodeRabbit, #3412).
+                    let owner = self
+                        .groups
+                        .iter()
+                        .rposition(|g| g.doc == doc)
+                        .or_else(|| self.groups.iter().rposition(|g| g.doc_state.is_none()))
+                        .map(|index| self.groups[index].doc)
+                        .unwrap_or(doc);
+                    rec.set_owner(rec.steps.len() - 1, owner);
+                }
                 // A script or macro run is kept with the steps it ran, so editing or deleting the
                 // script or macro before the recording stops does not change what was recorded.
                 if let Some(ran) = self.script_ran.take()
@@ -1017,6 +1033,14 @@ impl Session {
             // group becomes a step, and `group_rollback` puts it back as it was.
             d.revision += 1;
         }
+        // Carry a nested command's snapshot to its caller: a panic there has to restore the state
+        // the outer command found, even when only the nested one edited it.
+        let snapshot = self.dax_snapshots.pop().flatten();
+        if let Some(parent) = self.dax_snapshots.last_mut()
+            && parent.is_none()
+        {
+            *parent = snapshot;
+        }
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.
         if self.depth == 0 {
@@ -1027,18 +1051,31 @@ impl Session {
         }
         result
     }
+    /// Takes the running command's panic snapshot on its first DAX edit. A command that only
+    /// changes the workbook (a selection, for one) never copies the data model (CodeRabbit, #3412).
+    fn begin_dax_edit(&mut self) {
+        if self.dax_snapshots.last().is_some_and(|snapshot| snapshot.is_none()) {
+            let snapshot = self.dax_snapshot();
+            if let Some(slot) = self.dax_snapshots.last_mut() {
+                *slot = Some(snapshot);
+            }
+        }
+    }
 
     /// Replaces the data model (the last step of a `dataModel.*` edit), recording the change on
     /// the undo group open on the active document. Those edits make no undo step of their own, so
     /// a rollback takes them back from what is recorded here (see [`daxstate`]).
     pub fn set_dax_model(&mut self, model: Option<gridcraft_dax::DataModel>) {
+        self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_model, model);
         let changes = daxstate::model_changes(&before, self.dax_model.as_ref());
         self.record_dax(changes);
     }
+
     /// Replaces the model with an explicit assignment to `measures` recorded even when the value
     /// did not change, so a group rollback can restore the right write (CodeRabbit, #3412).
     pub fn set_dax_model_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, measures: &[String]) {
+        self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_model, model);
         let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
         if let Some(after) = self.dax_model.as_ref() {
@@ -1055,6 +1092,7 @@ impl Session {
 
     /// Replaces the model metadata, recording the change as [`Session::set_dax_model`] does.
     pub fn set_dax_metadata(&mut self, metadata: gridcraft_dax::model::ModelMetadata) {
+        self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_metadata, metadata);
         let changes = daxstate::metadata_changes(&before, &self.dax_metadata);
         self.record_dax(changes);
@@ -1064,12 +1102,14 @@ impl Session {
     /// [`Session::set_dax_model`] does. Edits a clone so a panic inside `f`
     /// leaves the stored view untouched instead of reset to default.
     pub fn edit_dax_view(&mut self, f: impl FnOnce(&mut cmd::dax::ModelView)) {
+        self.begin_dax_edit();
         let mut view = self.dax_view.clone();
         f(&mut view);
         let before = std::mem::replace(&mut self.dax_view, view);
         let changes = daxstate::view_changes(&before, &self.dax_view);
         self.record_dax(changes);
     }
+
 
     /// Hands data-model changes to the innermost undo group open on the active document, where the
     /// command that made them is running. With no group open they are nobody's to take back.
@@ -1086,7 +1126,11 @@ impl Session {
         // Every edit is a write to the shared state, whether a group takes it back or not: the
         // write's identity says which edit is the newest one to an entity (see [`daxstate`]).
         self.dax_writes.record(&mut changes);
-        let Some(position) = position else { return };
+        let Some(position) = position else {
+            // No group can take these edits back: an older write must not wait for them.
+            self.dax_writes.mark_permanent(&changes);
+            return;
+        };
         self.groups[position].dax.extend(changes);
     }
 

@@ -63,12 +63,15 @@ pub struct Recorder {
     generation: u64,
     next_seq: u64,
     seqs: Vec<u64>,
+    /// Which undo group owns each step, for a rollback after its document closed: the playback
+    /// `doc` is then 0, but `cut_back` must still match the group's document (CodeRabbit, #3412).
+    owners: Vec<u64>,
 }
 
 impl Default for Recorder {
     fn default() -> Self {
         let generation = NEXT_RECORDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Recorder { steps: Vec::new(), dropped: 0, bytes: 0, ran: BTreeMap::new(), generation, next_seq: 0, seqs: Vec::new() }
+        Recorder { steps: Vec::new(), dropped: 0, bytes: 0, ran: BTreeMap::new(), generation, next_seq: 0, seqs: Vec::new(), owners: Vec::new() }
     }
 }
 
@@ -105,14 +108,21 @@ impl Recorder {
         }
         let size = serde_json::to_vec(&step).map_or(0, |v| v.len());
         if self.bytes.saturating_add(size) <= RECORD_MAX_BYTES {
-            self.bytes = self.bytes.saturating_add(size);
+            let owner = step.doc;
             self.steps.push(step);
             self.seqs.push(self.next_seq);
+            self.owners.push(owner);
             self.next_seq = self.next_seq.saturating_add(1);
             true
         } else {
             self.dropped = self.dropped.saturating_add(1);
             false
+        }
+    }
+    /// Sets the undo owner of the step just pushed, when a group owns the edit it recorded.
+    pub(crate) fn set_owner(&mut self, index: usize, owner: u64) {
+        if let Some(slot) = self.owners.get_mut(index) {
+            *slot = owner;
         }
     }
 
@@ -141,12 +151,12 @@ impl Recorder {
     /// means every step of this one came after it.
     pub(crate) fn cut_back(&mut self, (generation, seq): (u64, u64), doc: u64) {
         let from = if generation == self.generation { seq } else { 0 };
-        let gone = |i: usize, step: &RecordedStep| step.doc == doc && self.seqs.get(i).is_some_and(|&n| n >= from);
+        let gone = |i: usize, step: &RecordedStep| self.owners.get(i).copied().unwrap_or(step.doc) == doc && self.seqs.get(i).is_some_and(|&n| n >= from);
         if !self.steps.iter().enumerate().any(|(i, s)| gone(i, s)) {
             return;
         }
         let mut ran = std::mem::take(&mut self.ran);
-        let (mut steps, mut seqs) = (Vec::with_capacity(self.steps.len()), Vec::with_capacity(self.seqs.len()));
+        let (mut steps, mut seqs, mut owners) = (Vec::with_capacity(self.steps.len()), Vec::with_capacity(self.seqs.len()), Vec::with_capacity(self.owners.len()));
         for (i, step) in self.steps.iter().enumerate() {
             if gone(i, step) {
                 continue;
@@ -156,10 +166,35 @@ impl Recorder {
             }
             steps.push(step.clone());
             seqs.push(self.seqs.get(i).copied().unwrap_or(0));
+            owners.push(self.owners.get(i).copied().unwrap_or(step.doc));
         }
-        (self.steps, self.seqs) = (steps, seqs);
+        (self.steps, self.seqs, self.owners) = (steps, seqs, owners);
         let size = |v: Result<Vec<u8>, serde_json::Error>| v.map_or(0, |v| v.len());
         self.bytes = self.steps.iter().map(|s| size(serde_json::to_vec(s))).sum::<usize>()
             + self.ran.values().map(|r| size(serde_json::to_vec(r))).sum::<usize>();
+    }
+
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_back_matches_the_rollback_owner_not_the_playback_document() {
+        let mut rec = Recorder::default();
+        let step = RecordedStep {
+            doc: 0,
+            sheet: 0,
+            sheet_name: String::new(),
+            selection: Selection::default(),
+            id: "dataModel.addMeasure".into(),
+            params: Json::Null,
+        };
+        let mark = rec.mark();
+        assert!(rec.push(step));
+        // The document closed while the group ran: playback says 0, the group's rollback owns 7.
+        rec.set_owner(0, 7);
+        rec.cut_back(mark, 7);
+        assert!(rec.steps.is_empty(), "the failed group's step must leave the recording");
     }
 }

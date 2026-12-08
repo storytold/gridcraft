@@ -128,17 +128,24 @@ pub(crate) struct Writes {
     /// Writes whose group's rollback found a later write over the entity: they go back once that
     /// write does (CodeRabbit, #3412).
     blocked: HashMap<u64, Change>,
+    /// Every write made so far, so a blocked whole-model rollback can find the child write that
+    /// changed its value and wait for that write instead of dropping the rollback.
+    history: HashMap<u64, Change>,
+    /// Writes no live undo group can revert: an older change must not wait for them.
+    permanent: HashSet<u64>,
+    /// Whole-model rollbacks waiting for a child write to be taken back.
+    deferred: HashMap<u64, Vec<Change>>,
 }
 
 impl Writes {
     /// Stamps `changes` as the writes they make: each becomes the write its entity holds, and
-    /// remembers the write it replaced.
     pub(crate) fn record(&mut self, changes: &mut [Change]) {
         for change in changes {
             change.previous = self.current.get(&change.key).copied().unwrap_or(0);
             self.next = self.next.saturating_add(1);
             change.write = self.next;
             self.current.insert(change.key.clone(), change.write);
+            self.history.insert(change.write, change.clone());
         }
     }
 
@@ -146,6 +153,13 @@ impl Writes {
     /// a snapshot of the log took (see [`crate::Session::restore_dax`]).
     pub(crate) fn recorded(&self) -> u64 {
         self.next
+    }
+
+    /// Marks writes that no open group can take back, so blocked rollbacks do not keep them alive.
+    pub(crate) fn mark_permanent(&mut self, writes: &[Change]) {
+        for change in writes {
+            self.permanent.insert(change.write);
+        }
     }
 
     /// Puts `change`'s `before` value back, but only while its write is the write the entity
@@ -160,14 +174,32 @@ impl Writes {
             if !seen.insert(change.write) {
                 continue;
             }
-            if self.current.get(&change.key).copied().unwrap_or(0) != change.write {
-                // A later write holds the entity: this change waits for it and goes back with it.
-                self.blocked.entry(change.write).or_insert_with(|| change.clone());
+            let current = self.current.get(&change.key).copied().unwrap_or(0);
+            if current != change.write {
+                // A later write holds the entity: wait for it only when some live group can
+                // still take it back; a permanent write would never release this change.
+                if !self.permanent.contains(&current) {
+                    self.blocked.entry(change.write).or_insert_with(|| change.clone());
+                }
                 continue;
             }
-            // The entity holds another value than the change left: an edit the session made
-            // outside a group stands.
             if read(model, metadata, view, &change.key) != change.after {
+                // A whole-model write whose value a child edit since replaced stays pending:
+                // retry it when that child write is taken back (CodeRabbit, #3412).
+                let blocker = self
+                    .history
+                    .iter()
+                    .filter(|(id, later)| {
+                        **id > change.write
+                            && later.key != change.key
+                            && self.current.get(&later.key) == Some(id)
+                            && !self.permanent.contains(id)
+                    })
+                    .max_by_key(|(id, _)| **id)
+                    .map(|(id, _)| *id);
+                if let Some(blocker) = blocker {
+                    self.deferred.entry(blocker).or_default().push(change.clone());
+                }
                 continue;
             }
             write(model, metadata, view, &change.key, change.before.clone(), change.at);
@@ -176,9 +208,11 @@ impl Writes {
             } else {
                 self.current.insert(change.key.clone(), change.previous);
             }
-            // A change that waited for this write goes back now: the entity holds its write.
             if let Some(waiting) = self.blocked.remove(&change.previous) {
                 queue.push(waiting);
+            }
+            if let Some(waiting) = self.deferred.remove(&change.write) {
+                queue.extend(waiting);
             }
         }
     }
@@ -808,5 +842,45 @@ mod tests {
         let names: Vec<&str> = current.as_ref().expect("model").measures.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["X", "M", "N"], "the insert stays, nothing reordered");
         assert_eq!(current.as_ref().expect("model").measures[2].formula, "1", "the formula went back");
+    }
+
+    #[test]
+    fn a_child_edit_releases_a_deferred_model_rollback() {
+        let empty = None;
+        let loaded = Some(loaded_model());
+        let mut with_measure = loaded.clone();
+        with_measure.as_mut().expect("model").measures.push(measure("Extra", "1"));
+        let mut load = model_changes(&empty, loaded.as_ref());
+        let mut child = model_changes(&loaded, with_measure.as_ref());
+        assert_eq!((load.len(), child.len()), (1, 1));
+
+        let mut writes = Writes::default();
+        writes.record(&mut load);
+        writes.record(&mut child);
+        let mut current = with_measure.clone();
+        let mut metadata = loaded_metadata();
+        let mut view = ModelView::default();
+        writes.revert(&load[0], &mut current, &mut metadata, &mut view);
+        assert!(current.is_some(), "the child edit still stands");
+        writes.revert(&child[0], &mut current, &mut metadata, &mut view);
+        assert!(current.is_none(), "the deferred model rollback ran after the child edit went");
+    }
+
+    #[test]
+    fn a_blocked_change_is_not_kept_for_a_permanent_write() {
+        let zero = Some(DataModel { measures: vec![measure("M", "0")], ..DataModel::default() });
+        let one = Some(DataModel { measures: vec![measure("M", "1")], ..DataModel::default() });
+        let two = Some(DataModel { measures: vec![measure("M", "2")], ..DataModel::default() });
+        let mut first = model_changes(&zero, one.as_ref());
+        let mut second = model_changes(&one, two.as_ref());
+        let mut writes = Writes::default();
+        writes.record(&mut first);
+        writes.record(&mut second);
+        writes.mark_permanent(&second);
+        let mut current = two;
+        let mut metadata = ModelMetadata::default();
+        let mut view = ModelView::default();
+        writes.revert(&first[0], &mut current, &mut metadata, &mut view);
+        assert!(writes.blocked.is_empty(), "a permanent write can never release this change");
     }
 }
