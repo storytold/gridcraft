@@ -5,7 +5,7 @@ use super::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-const PAD_PX: f32 = 2.0;
+pub(super) const PAD_PX: f32 = 2.0;
 
 /// Most lines [`wrap_lines`] returns (it may return one more, the rest of a paragraph).
 const MAX_WRAP_LINES: usize = 2000;
@@ -147,7 +147,7 @@ fn break_measured_word(word: &str, fits: &impl Fn(&str) -> bool, direction: Text
     }
 }
 
-fn font_for(style: &Style) -> Font {
+pub(super) fn font_for(style: &Style) -> Font {
     Font::styled(Font::family_for(&style.font.name), style.font.bold, style.font.italic)
 }
 
@@ -178,7 +178,7 @@ fn text_align(align: HAlign, value: &Value, direction: TextDirection, right_to_l
 }
 
 /// Is a cell free for text to overflow into?
-fn empty_for_overflow(sh: &Sheet, c: CellRef, merges: &[RangeRef]) -> bool {
+pub(super) fn empty_for_overflow(sh: &Sheet, c: CellRef, merges: &[RangeRef]) -> bool {
     sh.value_ref(c).is_none_or(|v| v.is_empty()) && !merges.iter().any(|m| m.contains(c))
 }
 
@@ -228,6 +228,31 @@ pub(super) fn center_across_width(styles: &StyleTable, sh: &Sheet, c: CellRef, m
     ext
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread formatted a cell value for print (tests check each cell is formatted once).
+    pub(super) static FORMAT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A printed cell's value through the look's number format `code`.
+fn format_for_print(v: &Value, code: &str, wb: &gridcraft_model::Workbook) -> gridcraft_numfmt::Formatted {
+    #[cfg(test)]
+    FORMAT_CALLS.with(|n| n.set(n.get() + 1));
+    crate::display::format(v, code, wb)
+}
+
+/// `text` with a single space where a `*x` repeat fill would expand (at byte `fill.1`), as
+/// [`crate::display::value_text_as`] gives it.
+fn with_fill_space(mut text: String, fill: Option<(char, usize)>) -> String {
+    if let Some((_, pos)) = fill
+        && pos <= text.len()
+        && text.is_char_boundary(pos)
+    {
+        text.insert(pos, ' ');
+    }
+    text
+}
+
 pub(super) struct TextPlacement<'a> {
     pub cell: CellRef,
     pub look: &'a Look,
@@ -256,7 +281,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let indent = st.align.indent as f32 * 9.0 * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
     let code = st.num_fmt.as_str();
-    let formatted = crate::display::format(&v, code, wb);
+    let formatted = format_for_print(&v, code, wb);
     let mut color = formatted.color.and_then(gridcraft_numfmt::FormatColor::rgb).or_else(|| rgb_of(st.font.color, wb)).unwrap_or([0, 0, 0]);
     if l.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto) {
         color = rgb_of(st.font.color, wb).unwrap_or(color);
@@ -272,8 +297,8 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         let max_chars = (avail / digit).floor().max(1.0) as usize;
         gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
     } else {
-        // The look's code, which a conditional format can override (#1163).
-        crate::display::value_text_as(wb, &v, code)
+        // The look's code, which a conditional format can override (#1163), formatted once above.
+        with_fill_space(formatted.text, formatted.fill)
     };
     if !wrap {
         text = text.replace(['\n', '\r'], " ");
