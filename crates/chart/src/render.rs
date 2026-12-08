@@ -187,14 +187,16 @@ pub(crate) fn point_label<'a>(
 fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
     style.name = text.name.clone().or_else(|| style.name.clone());
     style.size = text.size.or(style.size);
-    style.color = text.color.or(style.color);
-    if text.gradient.is_some() {
+    // Fill alternatives are one choice: the nearest layer stating any of them replaces the
+    // whole fill, matching the reader's inheritance rule.
+    if text.color.is_some() || text.gradient.is_some() || text.pattern.is_some() || text.picture.is_some() {
+        style.color = None;
+        style.gradient = None;
+        style.pattern = None;
+        style.picture = None;
+        style.color = text.color;
         style.gradient = text.gradient.clone();
-    }
-    if text.pattern.is_some() {
         style.pattern = text.pattern.clone();
-    }
-    if text.picture.is_some() {
         style.picture = text.picture.clone();
     }
     style.bold = text.bold.or(style.bold);
@@ -906,5 +908,25 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    #[test]
+    fn a_series_fill_choice_replaces_the_inherited_fill_alternatives() {
+        let mut style = gridcraft_model::ChartTextFormat {
+            picture: Some(gridcraft_model::ChartPictureFill::default()),
+            size: Some(9.0),
+            ..Default::default()
+        };
+        let override_fill = gridcraft_model::ChartTextFormat { color: Some([1, 2, 3, 255]), ..Default::default() };
+        merge_label_text(&mut style, &override_fill);
+        assert!(style.picture.is_none(), "the inherited picture is dropped by the colour choice");
+        assert!(style.gradient.is_none() && style.pattern.is_none());
+        assert_eq!(style.color, Some([1, 2, 3, 255]));
+        assert_eq!(style.size, Some(9.0), "unrelated properties survive");
     }
 }

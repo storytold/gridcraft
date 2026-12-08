@@ -268,7 +268,11 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
 
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32)) {
     let fill = rgb_of(shp.fill, wb);
-    let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, (0.75 * b.k).max(0.25)));
+    // An automatic line colour still draws: fall back to black, but respect an explicit no-line.
+    let line = (!shp.format.no_line).then(|| {
+        let c = rgb_of(shp.line, wb).unwrap_or([0, 0, 0]);
+        (c, (0.75 * b.k).max(0.25))
+    });
     let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
     let (sn, cs) = angle.sin_cos();
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -301,15 +305,20 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 pg.compound(&contours, fill, line);
             }
         }
-        // An imported line with an arrow end is `kind: Arrow` with the Line preset: the preset
-        // draws the shaft, so the head must still be drawn on its far end. A block arrow preset
-        // already draws its own head and must not get a second triangle.
-        if shp.kind == ShapeKind::Arrow && matches!(preset, gridcraft_model::ShapePreset::Line | gridcraft_model::ShapePreset::StraightConnector1) {
-            let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
-            let ang = h.atan2(w);
-            let al = 8.0 * b.k;
-            let p = |da: f32| turn([x + w - al * (ang + da).cos(), y + h - al * (ang + da).sin()]);
-            pg.polygon(&[turn([x + w, y + h]), p(0.4), p(-0.4)], Some(c), None);
+        // An arrow preset draws a complete block; an open connector only draws a shaft, so put
+        // its head at the endpoint of the last open path using that segment's direction.
+        if shp.kind == ShapeKind::Arrow
+            && let Some((i, _)) = paths.iter().enumerate().rev().find(|(_, path)| !path.closed)
+        {
+            let pts = &turned[i];
+            if let [.., prev, end] = pts.as_slice() {
+                let (prev, end) = (*prev, *end);
+                let ang = (end[1] - prev[1]).atan2(end[0] - prev[0]);
+                let al = 8.0 * b.k;
+                let p = |da: f32| [end[0] - al * (ang + da).cos(), end[1] - al * (ang + da).sin()];
+                let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
+                pg.polygon(&[end, p(0.4), p(-0.4)], Some(c), None);
+            }
         }
     } else {
         match shp.kind {

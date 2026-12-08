@@ -1191,11 +1191,26 @@ fn read_format(
             if label.number_format.is_some() {
                 stored.number_format = label.number_format;
             }
-            if !label.fill.is_default() {
-                stored.fill = label.fill;
+            // An effect list the native entry explicitly states (including an empty one) wins;
+            // when it is absent the stored effect is kept rather than replaced by a default.
+            let effects_stated = dl
+                .children
+                .iter()
+                .find(|d| d.name == "dLbl" && d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) == Some(idx))
+                .is_some_and(part_states_effects);
+            if !label.fill.is_default() || effects_stated {
+                let mut fill = label.fill;
+                if !effects_stated {
+                    fill.effects = stored.fill.effects.clone();
+                }
+                stored.fill = fill;
             }
-            if label.text != gridcraft_model::ChartTextFormat::default() {
-                stored.text = label.text;
+            if label.text != gridcraft_model::ChartTextFormat::default() || effects_stated {
+                let mut text = label.text;
+                if !effects_stated {
+                    text.effects = stored.text.effects.clone();
+                }
+                stored.text = text;
             }
         }
         if !points.is_empty() {
@@ -2279,14 +2294,14 @@ impl PictureSink for ChartMedia<'_> {
 /// element was omitted can be kept in the extension as a fallback.
 struct TrackingSink<'a> {
     inner: &'a mut dyn PictureSink,
-    written: std::collections::HashSet<[u8; 32]>,
+    written: std::collections::HashMap<[u8; 32], usize>,
 }
 
 impl PictureSink for TrackingSink<'_> {
     fn embed(&mut self, picture: &ChartPictureFill) -> Option<String> {
         let rid = self.inner.embed(picture);
         if rid.is_some() {
-            self.written.insert(sha2::Sha256::digest(&*picture.data).into());
+            *self.written.entry(sha2::Sha256::digest(&*picture.data).into()).or_insert(0) += 1;
         }
         rid
     }
@@ -2563,17 +2578,41 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     });
 }
 
-/// `written` is the set of picture payloads a native relationship was emitted for. Fills absent
-/// from it (a hidden legend, an undrawn element) stay in the extension as a fallback; `None`
-/// means no native output exists and every picture is stripped.
-fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashSet<[u8; 32]>>) {
+/// `written` counts the native relationships emitted for each picture payload. A property whose
+/// payload was emitted somewhere else (a visible series sharing bytes with a hidden label) must
+/// keep its extension fallback, so a payload is only cleared when every copy in the format was
+/// written natively. `None` means no native output exists and every picture is stripped.
+fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashMap<[u8; 32], usize>>) {
+    let mut total: std::collections::HashMap<[u8; 32], usize> = std::collections::HashMap::new();
+    let mut count = |picture: &Option<ChartPictureFill>| {
+        if let Some(picture) = picture {
+            *total.entry(sha2::Sha256::digest(&*picture.data).into()).or_insert(0) += 1;
+        }
+    };
+    for surface in [&format.chart_area, &format.plot_area, &format.legend] {
+        count(&surface.picture);
+    }
+    if let Some(options) = &format.data_label_options {
+        count(&options.fill.picture);
+        count(&options.text.picture);
+    }
+    for style in format.text.values() {
+        count(&style.picture);
+    }
+    for style in format.series.values() {
+        count(&style.picture);
+        for label in style.label_points.values() {
+            count(&label.fill.picture);
+            count(&label.text.picture);
+        }
+    }
     let clear = |picture: &mut Option<ChartPictureFill>| {
         if picture.as_ref().is_some_and(|picture| {
-            written.is_none()
-                || written.is_some_and(|written| {
-                    let hash: [u8; 32] = sha2::Sha256::digest(&*picture.data).into();
-                    written.contains(&hash)
-                })
+            let hash: [u8; 32] = sha2::Sha256::digest(&*picture.data).into();
+            match written {
+                None => true,
+                Some(written) => written.get(&hash).copied().unwrap_or(0) >= total.get(&hash).copied().unwrap_or(0),
+            }
         }) {
             *picture = None;
         }
@@ -2614,7 +2653,7 @@ pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &s
 
 /// As [`format_extension`], but keeps pictures whose native output was omitted as an extension
 /// fallback, so a hidden element's fill survives a save/reopen cycle.
-pub(crate) fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashSet<[u8; 32]>) -> String {
+pub(crate) fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashMap<[u8; 32], usize>) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, Some(written));
     extension_xml(&stored, prefix)
@@ -3935,7 +3974,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
 
 /// Chart part XML for a model chart on sheet `si`, writing picture-fill media through `sink`.
 pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_name: &str, sink: &mut dyn PictureSink) -> String {
-    let mut sink = TrackingSink { inner: sink, written: std::collections::HashSet::new() };
+    let mut sink = TrackingSink { inner: sink, written: std::collections::HashMap::new() };
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:roundedCorners val=\"0\"/>",
     );

@@ -306,6 +306,33 @@ fn chart_data_label_point_controls(
     changed
 }
 
+/// Edits the point label that is actually effective: an imported XLSX override lives in the
+/// owning series' map, while a chart-group override lives in `data_label_options.points`.
+fn edit_label_point<T>(
+    format: &mut gridcraft_engine::model::ChartFormat,
+    point: usize,
+    edit: impl FnOnce(&mut gridcraft_engine::model::ChartPointLabels) -> T,
+) -> T {
+    let index = (point.saturating_sub(1)) as u16;
+    let owner = format.series.iter().find(|(_, s)| s.label_points.contains_key(&index)).map(|(i, _)| *i);
+    if let Some(i) = owner {
+        let mut spec = format.series.entry(i).or_default().label_points.remove(&index).unwrap_or_default();
+        let out = edit(&mut spec);
+        if spec != gridcraft_engine::model::ChartPointLabels::default() {
+            format.series.entry(i).or_default().label_points.insert(index, spec);
+        }
+        out
+    } else {
+        let options = format.data_label_options.get_or_insert_default();
+        let mut spec = options.points.remove(&index).unwrap_or_default();
+        let out = edit(&mut spec);
+        if spec != gridcraft_engine::model::ChartPointLabels::default() {
+            format.data_label_options.get_or_insert_default().points.insert(index, spec);
+        }
+        out
+    }
+}
+
 /// The marker-shape dropdown shared by series and point formatting.
 fn chart_marker_picker(ui: &mut Ui, id_salt: &str, marker: &mut Option<String>) -> bool {
     let old = marker.clone();
@@ -1377,11 +1404,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     changed |= chart_surface(app, ui, &mut format.legend);
                 }
                 ChartElement::DataLabels if page == 0 => {
-                    let options = format.data_label_options.get_or_insert_default();
                     if label_point > 0 {
-                        let point = options.points.entry((label_point - 1) as u16).or_default();
-                        changed |= chart_surface(app, ui, &mut point.fill);
+                        changed |= edit_label_point(&mut format, label_point, |spec| chart_surface(app, ui, &mut spec.fill));
                     } else {
+                        let options = format.data_label_options.get_or_insert_default();
                         changed |= chart_surface(app, ui, &mut options.fill);
                     }
                 }
@@ -1408,8 +1434,15 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 }
                 ChartElement::DataLabels if page == 1 => {
                     if label_point > 0 {
-                        let options = format.data_label_options.get_or_insert_default();
-                        changed |= chart_data_label_point_controls(ui, chart, options, label_point);
+                        let mut inherited_options = format.data_label_options.clone().unwrap_or_default();
+                        inherited_options.points.clear();
+                        changed |= edit_label_point(&mut format, label_point, |spec| {
+                            let index = (label_point.saturating_sub(1)) as u16;
+                            inherited_options.points.insert(index, spec.clone());
+                            let edited = chart_data_label_point_controls(ui, chart, &mut inherited_options, label_point);
+                            *spec = inherited_options.points.remove(&index).unwrap_or_default();
+                            edited
+                        });
                     } else {
                         chart_section(ui, "Label Options", |ui| {
                             let mut on = chart.data_labels;
@@ -3067,6 +3100,22 @@ mod chart_numeric_tests {
         assert_eq!(crop_source_rect([10.0, 0.0, 0.0, 0.0]), Some([10.0, 0.0, 100.0, 100.0]), "a left inset on a new picture is kept");
         assert_eq!(crop_insets(Some([10.0, 5.0, 90.0, 95.0])), [10.0, 5.0, 10.0, 5.0]);
         assert_eq!(crop_insets(None), [0.0; 4]);
+    }
+
+    #[test]
+    fn label_point_edits_reach_an_imported_series_override() {
+        let mut format = gridcraft_engine::model::ChartFormat::default();
+        format.series.entry(0).or_default().label_points.insert(
+            1,
+            gridcraft_engine::model::ChartPointLabels { delete: true, ..Default::default() },
+        );
+        edit_label_point(&mut format, 2, |spec| {
+            spec.delete = false;
+            spec.show_value = Some(false);
+        });
+        let edited = &format.series[&0].label_points[&1];
+        assert!(!edited.delete && edited.show_value == Some(false), "the series override was edited");
+        assert!(format.data_label_options.is_none(), "no chart-group override was invented");
     }
 
     #[test]

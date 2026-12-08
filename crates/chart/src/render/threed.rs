@@ -367,6 +367,12 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     let model_shape = shape(td);
     let spans = normalized(data, chart, n, &scale);
     let colors: Vec<Rgba> = data.series.iter().take(nser).map(|s| s.color).collect();
+    // The shared renderer has no pyramid-to-max geometry. Never preview it as a box.
+    if td.bar_shape == "pyramidToMax" {
+        notice(ctx, area, "pyramidToMax is not available in the preview");
+        return;
+    }
+
     let bar_shape = match td.bar_shape.as_str() {
         "cylinder" => render::BarShape::Cylinder,
         "cone" => render::BarShape::Cone,
@@ -626,6 +632,48 @@ mod tests {
         assert!((spans[1][0].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][0]);
     }
 
+
+    #[test]
+    fn pyramid_to_max_preview_says_it_is_unsupported() {
+        let data = data(&[&[Some(10.0), Some(20.0)]]);
+        let td = Chart3d { bar_shape: "pyramidToMax".into(), ..Default::default() };
+        let chart = Chart {
+            id: 1,
+            kind: ChartKind::ColumnClustered,
+            anchor: gridcraft_model::Anchor::default(),
+            title: None,
+            series: Vec::new(),
+            legend: gridcraft_model::LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 0,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat::default(),
+            three_d: Some(td.clone()),
+        };
+        let measure = crate::ApproxMeasure;
+        let mut ctx = Ctx {
+            out: Vec::new(),
+            m: &measure,
+            format: &chart.format,
+            size: [400.0, 300.0],
+            plot: None,
+            pattern_ranges: Vec::new(),
+            series_ranges: Vec::new(),
+        };
+        super::render(&mut ctx, &chart, &data, Bx { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, &td);
+        assert!(
+            ctx.out.iter().any(|p| matches!(p, Prim::Text { text, .. } if text.contains("pyramidToMax"))),
+            "the preview must state the unsupported shape instead of drawing a box"
+        );
+    }
     /// A horizontal bar's cylinder caps its value endpoint: the cap ellipse varies only across
     /// the bar's thickness and depth, while the body spans the bar's value length. The shared
     /// (vertical) cylinder instead lays the cap along the value axis.
