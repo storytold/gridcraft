@@ -1119,12 +1119,10 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
             return id;
         }
         // Reusing a worksheet connection's id would make both caches point at the same
-        // declaration, so keep the requested id only when no connection already owns it.
+        // declaration, so keep the requested id only when no connection already owns it. If the
+        // search reaches u32::MAX, wrap to the low ids instead of spinning on saturation.
         let used = used_connection_ids(&text);
-        let mut wanted = wanted;
-        while used.contains(&wanted) {
-            wanted = wanted.saturating_add(1);
-        }
+        let wanted = (wanted..=u32::MAX).chain(1..wanted).find(|id| !used.contains(id)).unwrap_or(wanted);
         if let Some(patched) = insert_model_connection(&text, &model_connection_xml(wanted)) {
             part.data = Arc::from(patched.into_bytes());
             return wanted;
@@ -2098,6 +2096,19 @@ mod tests {
         let text = String::from_utf8_lossy(&preserved.parts[0].data);
         assert!(text.contains(r#"id="1" name="Source""#), "the worksheet connection survives");
         assert_eq!(model_connection_id(&text), Some(2), "the cache points at its own connection");
+    }
+
+    #[test]
+    fn connection_id_allocation_wraps_at_the_upper_bound() {
+        let xml = format!(r#"<connections xmlns="{NS_MAIN}"><connection id="{}" name="Max"/></connections>"#, u32::MAX);
+        let mut preserved = Preserved {
+            parts: vec![PreservedPart { name: "xl/connections.xml".into(), data: Arc::from(xml.into_bytes()), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(ensure_connections(&mut preserved, u32::MAX), 1);
+        let text = String::from_utf8_lossy(&preserved.parts[0].data);
+        assert!(text.contains(&format!(r#"id="{}" name="Max""#, u32::MAX)));
+        assert_eq!(model_connection_id(&text), Some(1));
     }
 
     #[test]
