@@ -1389,6 +1389,7 @@ fn cache_is_shared(wb: &Workbook, table_part: &str, cache: &str) -> bool {
 fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
     let part = pivot_part_named(wb, name)?;
     let table_part = part.name.clone();
+    let source_conflict = std::cell::Cell::new(false);
     let usable = (|| {
         let root = crate::xml::parse(&part.data).ok()?;
         let cache_id = root.attr_u32("cacheId").filter(|id| *id > 0)?;
@@ -1403,20 +1404,15 @@ fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
         // subquery support. A server-backed cache with the same name is not ours to replace
         // (CodeRabbit, #3412).
         if !text.contains("x14:pivotCacheDefinition") || !text.contains("supportSubquery=\"1\"") {
+            source_conflict.set(true);
             return None;
         }
         Some((cache.name.clone(), cache_id))
     })();
     match usable {
         Some((cache_part, cache_id)) => Some(ExistingPivot::Usable { table_part, cache_part, cache_id }),
-        None => {
-            let has_cache_id = crate::xml::parse(&part.data).is_ok_and(|root| root.attr_u32("cacheId").is_some());
-            if has_cache_id {
-                Some(ExistingPivot::Conflict { table_part })
-            } else {
-                Some(ExistingPivot::Stale { table_part })
-            }
-        }
+        None if source_conflict.get() => Some(ExistingPivot::Conflict { table_part }),
+        None => Some(ExistingPivot::Stale { table_part }),
     }
 }
 
