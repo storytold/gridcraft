@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gridcraft_core::addr::{letters_to_col, parse_a1_prefix};
 use gridcraft_core::{CellError, MAX_COLS, MAX_ROWS};
 
-use crate::ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp};
+use crate::ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp, book_prefix};
 use crate::lexer::{Tok, Token, tokenize_locale};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -486,17 +486,32 @@ impl Parser {
                 Ok(Expr::Call(name, args))
             }
             Tok::Sheet(a, b) => {
+                // `[0]` is this workbook (MS-XLSX): `[0]Sheet1!A1` is `Sheet1!A1`, so structural
+                // edits and evaluation see the same sheet.
+                let a = match book_prefix(&a) {
+                    Some((0, rest)) if !rest.is_empty() => rest.to_string(),
+                    _ => a,
+                };
                 let sheet = match b {
                     Some(b) => SheetSel::Span(a, b),
                     None => SheetSel::Named(a),
                 };
                 match self.next() {
                     Tok::Word(w) => self.reference_from_word(sheet, &w),
-                    Tok::Error(CellError::Ref) => Ok(Expr::Error(CellError::Ref)),
+                    // A reference Excel found deleted in a linked workbook keeps the link
+                    // (`[1]Data!#REF!`), so it prints back as written.
+                    Tok::Error(CellError::Ref) => Ok(match &sheet {
+                        SheetSel::Named(s) | SheetSel::Span(s, _) if book_prefix(s).is_some_and(|(n, _)| n > 0) => Expr::LinkedRefError(sheet),
+                        _ => Expr::Error(CellError::Ref),
+                    }),
                     t => Err(self.err(format!("expected a reference after the sheet name, found {}", describe(&t)))),
                 }
             }
             Tok::Word(w) => {
+                if let Some(bare) = w.strip_prefix(crate::WORKBOOK_NAME_PREFIX) {
+                    let book = crate::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
+                    return self.reference_from_word(SheetSel::Named(book.into()), bare);
+                }
                 if let Tok::Struct(_) = self.peek()
                     && word_is_cell(&w).is_none()
                 {
@@ -564,8 +579,11 @@ impl Parser {
             }
         }
         if sheet != SheetSel::Current {
-            // Sheet-scoped name `Sheet1!MyName`.
+            // A qualified name: `Sheet1!MyName`, `[0]!MyName`, or `[1]!MyName`.
             if let SheetSel::Named(s) = sheet {
+                if book_prefix(&s) == Some((0, "")) {
+                    return Ok(Expr::Name(format!("{}{w}", crate::WORKBOOK_NAME_PREFIX)));
+                }
                 return Ok(Expr::Name(format!("{s}!{w}")));
             }
             return Err(self.err("invalid 3-D reference"));

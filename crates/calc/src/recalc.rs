@@ -13,11 +13,51 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
-use gridcraft_formula::Expr;
+use gridcraft_formula::{Expr, external_book_prefix};
 use gridcraft_model::{CalcMode, Workbook};
 
-use crate::eval::{Evaluator, Host, precedents, stack_position};
+use crate::eval::{Area, Evaluator, Host, precedents, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
+
+/// Whether a formula reads a linked workbook (`[1]Data!B:B`, `[1]!Rates`, `[1]Data!#REF!`),
+/// directly or through defined names. LET and LAMBDA parameters are looked up as names too: one
+/// that shadows a name that reads a link only costs a snapshot, which `PassHost::saved_value`
+/// uses only for a formula that met a link it can't calculate.
+fn reads_linked(wb: &Workbook, sheet: usize, formula: &gridcraft_model::Formula) -> bool {
+    let Some(expr) = formula.expr_arc() else { return false };
+    reads_linked_expr(wb, sheet, &expr, &mut Vec::new())
+}
+
+/// `seen`: the names already followed (by evaluation sheet, scope and name), so each is read
+/// once in its caller context and a cycle of names ends.
+fn reads_linked_expr<'a>(wb: &'a Workbook, sheet: usize, expr: &Expr, seen: &mut Vec<(usize, Option<usize>, &'a str)>) -> bool {
+    use gridcraft_formula::SheetSel;
+    let mut linked = false;
+    let mut names = Vec::new();
+    expr.walk(&mut |e| match e {
+        Expr::Ref(r) => linked |= matches!(&r.sheet, SheetSel::Named(s) | SheetSel::Span(s, _) if external_book_prefix(s).is_some()),
+        Expr::LinkedRefError(_) => linked = true,
+        Expr::Name(n) if external_book_prefix(n).is_some() => linked = true,
+        Expr::Name(n) => names.push(n.as_str()),
+        // A defined name that holds a LAMBDA, called like a function.
+        Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() => names.push(n.as_str()),
+        _ => {}
+    });
+    linked || names.into_iter().any(|n| reads_linked_name(wb, sheet, n, seen))
+}
+
+/// Looks the name up as the evaluator does, including explicit workbook scope, then follows it.
+fn reads_linked_name<'a>(wb: &'a Workbook, sheet: usize, name: &str, seen: &mut Vec<(usize, Option<usize>, &'a str)>) -> bool {
+    let Some((_, _, Some(def))) = wb.parsed_name_reference(sheet, name) else { return false };
+    let scope = def.scope.unwrap_or(sheet);
+    let key = (scope, def.scope, def.name.as_str());
+    if seen.contains(&key) {
+        return false;
+    }
+    seen.push(key);
+    let Ok(expr) = gridcraft_formula::parse_name(&def.formula) else { return false };
+    reads_linked_expr(wb, scope, &expr, seen)
+}
 
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
 const INDEX_SPILLS_FROM: usize = 16;
@@ -36,7 +76,7 @@ mod pass_host;
 use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
-use pass_host::{PassHost, spills_as_before};
+use pass_host::{PassHost, saved_arrays, spills_as_before};
 
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
@@ -329,7 +369,24 @@ impl Calc {
 
     /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
     pub fn recalc_all(&mut self, wb: &mut Workbook) {
+        self.recalc_every_formula(wb, None);
+    }
+
+    /// Recalculates every formula after a structural edit (rows, columns, sheets, sorting, names,
+    /// row heights…): as [`Calc::recalc_all`], except that a formula over something uncalculable
+    /// in a linked workbook is calculated, rather than keeping its value, when it reads one of the
+    /// `changed` cells (where they are after the edit) or uses one of the `changed_names`,
+    /// directly or through other formulas, names and tables, or uses INDIRECT or OFFSET (see
+    /// [`Calc::kept_value_readers`]). Edits that change nothing it reads keep its value.
+    pub fn recalc_all_after_edit(&mut self, wb: &mut Workbook, changed: &[Key], changed_names: &[String]) {
+        self.recalc_every_formula(wb, Some((changed, changed_names)));
+    }
+
+    /// `changed`: the cells and names a structural edit changed, `None` for F9 and loading.
+    fn recalc_every_formula(&mut self, wb: &mut Workbook, changed: Option<(&[Key], &[String])>) {
         self.rebuild(wb);
+        let reached = changed.filter(|_| !wb.external_books.is_empty()).map(|(c, names)| self.kept_value_readers(wb, c, &[], names));
+        let saved = saved_arrays(wb);
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
         let mut areas: HashMap<Key, RangeRef> = HashMap::default();
@@ -356,7 +413,7 @@ impl Calc {
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
-        self.run(wb, all, true);
+        self.run(wb, all, true, reached.as_ref(), Some(&saved));
         self.standing = Standing::default();
     }
 
@@ -399,9 +456,7 @@ impl Calc {
                     if let Some(sh) = wb.sheet_mut(k.0)
                         && let Some(r) = sh.spill_ranges.remove(&k.1)
                     {
-                        for c in r.iter() {
-                            sh.spill.remove(&c);
-                        }
+                        sh.clear_spill(r);
                         cleared.push((k.0, r));
                     }
                     // A formula that doesn't parse evaluates to #NAME?.
@@ -418,7 +473,7 @@ impl Calc {
         if wb.calc.mode == CalcMode::Manual {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
-            self.run(wb, own, false);
+            self.run(wb, own, false, None, None);
             return;
         }
         let mut seeds: Vec<Key> = changed.to_vec();
@@ -488,34 +543,127 @@ impl Calc {
             }
         }
         let t0 = prof_now();
-        let dirty = self.dirty_closure(wb, &seeds, &areas);
+        let reached = (!wb.external_books.is_empty()).then(|| self.kept_value_readers(wb, &seeds, &areas, &[]));
+        let dirty = self.dirty_closure_from(wb, reached.as_ref(), &seeds, &areas);
         let t1 = prof_now();
         let n = dirty.len();
-        self.run(wb, dirty, false);
+        self.run(wb, dirty, false, reached.as_ref(), None);
         if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
             eprintln!("recalc: {} seeds, closure {} cells {:.1} ms, run {:.1} ms", seeds.len(), n, t1 - t0, prof_now() - t1);
         }
     }
 
-    /// The formulas to recalculate after `seeds` and every cell of `areas` changed: the seeds
-    /// that are formulas, and everything that reads them, directly or through other formulas.
     fn dirty_closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)]) -> Vec<Key> {
+        self.dirty_closure_from(wb, None, seeds, areas)
+    }
+
+    /// The formulas that read one of `seeds`, directly or through other formulas (a seed itself
+    /// only when it reads another).
+    fn readers(&self, seeds: &[Key], areas: &[(usize, RangeRef)]) -> HashSet<Key> {
         let mut seen: HashSet<Key> = HashSet::default();
         let mut queue: VecDeque<Key> = VecDeque::new();
-        // Each range-index entry is listed once in the whole walk: many changed cells under one
-        // broad reference (or many formulas inside one) would otherwise list every formula reading
-        // it once per cell, which squared the work.
+        let mut taken = Taken::default();
+        let mut deps = Vec::new();
+        for &(si, range) in areas {
+            deps.clear();
+            self.graph.dependents_of_range(si, range, &mut deps);
+            queue.extend(deps.drain(..).filter(|d| seen.insert(*d)));
+        }
+        for k in seeds {
+            deps.clear();
+            self.graph.dependents_untaken(k.0, k.1, &mut taken, &mut deps);
+            for d in deps.drain(..) {
+                if seen.insert(d) {
+                    queue.push_back(d);
+                }
+            }
+        }
+        while let Some(k) = queue.pop_front() {
+            deps.clear();
+            self.graph.dependents_untaken(k.0, k.1, &mut taken, &mut deps);
+            for d in deps.drain(..) {
+                if seen.insert(d) {
+                    queue.push_back(d);
+                }
+            }
+        }
+        seen
+    }
+
+    /// The formulas whose saved value gives way to a calculation after an edit that changed
+    /// `seeds` and the names `names` (see `PassHost::reached`): the [`Calc::readers`] of the
+    /// seeds, and formulas that read one of them, or a changed name, through a local name or a
+    /// table (see [`crate::eval::dynamic_reads`]), with their own readers. A formula over
+    /// INDIRECT, OFFSET, CELL or INFO is calculated after any edit, a structural one that changed
+    /// no cell (an inserted row) too, as Excel recalculates those functions each time.
+    fn kept_value_readers(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)], names: &[String]) -> HashSet<Key> {
+        let mut seen = self.readers(seeds, areas);
+        let mut pending: Vec<(Key, Option<crate::eval::DynamicReads>)> = self
+            .graph
+            .dynamic
+            .iter()
+            .filter(|k| !seen.contains(*k))
+            .filter_map(|&k| {
+                let expr = wb.sheet(k.0)?.cell(k.1)?.formula.as_ref()?.expr_arc()?;
+                Some((k, crate::eval::dynamic_reads(wb, k.0, &expr)))
+            })
+            .collect();
+        // Changed cells, and formulas that will be calculated, by (sheet, column, row).
+        let mut marks: BTreeSet<(usize, u32, u32)> = seeds.iter().chain(seen.iter()).map(|(s, c)| (*s, c.col, c.row)).collect();
+        let hit = |marks: &BTreeSet<(usize, u32, u32)>, a: &Area| {
+            let (r, s) = (a.range, a.sheet);
+            if (r.width() as usize) <= 64 {
+                (r.start.col..=r.end.col).any(|col| marks.range((s, col, r.start.row)..=(s, col, r.end.row)).next().is_some())
+            } else {
+                marks.range((s, r.start.col, 0)..=(s, r.end.col, u32::MAX)).any(|(_, col, row)| r.contains(CellRef::new(*row, *col)))
+            }
+        };
+        loop {
+            let mut found = Vec::new();
+            pending.retain(|(k, reads)| {
+                let reads_changed = match reads {
+                    None => true,
+                    Some(r) => {
+                        r.names.iter().any(|n| names.iter().any(|c| c.eq_ignore_ascii_case(n)))
+                            || r.areas.iter().any(|a| hit(&marks, a) || areas.iter().any(|(s, r)| *s == a.sheet && r.intersects(&a.range)))
+                    }
+                };
+                if reads_changed {
+                    found.push(*k);
+                }
+                !reads_changed
+            });
+            if found.is_empty() {
+                return seen;
+            }
+            let more = self.readers(&found, &[]);
+            for k in found.into_iter().chain(more) {
+                if seen.insert(k) {
+                    marks.insert((k.0, k.1.col, k.1.row));
+                }
+            }
+            pending.retain(|(k, _)| !seen.contains(k));
+        }
+    }
+
+    /// What a change to `seeds` and `areas` recalculates: the seeds' own formulas, their `readers`,
+    /// the formulas in and reading `areas`, and every dynamic formula with what reads it.
+    fn dirty_closure_from(&self, wb: &Workbook, readers: Option<&HashSet<Key>>, seeds: &[Key], areas: &[(usize, RangeRef)]) -> Vec<Key> {
+        let mut seen = readers.cloned().unwrap_or_default();
+        let mut queue: VecDeque<Key> = VecDeque::new();
         let mut taken = Taken::default();
         let mut deps = Vec::new();
         for k in seeds {
             if self.graph.nodes.contains_key(k) && seen.insert(*k) {
                 queue.push_back(*k);
             }
-            deps.clear();
-            self.graph.dependents_untaken(k.0, k.1, &mut taken, &mut deps);
-            for d in deps.drain(..) {
-                if seen.insert(d) {
-                    queue.push_back(d);
+            if readers.is_none() {
+                deps.clear();
+                self.graph.dependents_untaken(k.0, k.1, &mut taken, &mut deps);
+                for d in deps.drain(..) {
+                    if seen.insert(d) {
+                        queue.push_back(d);
+                    }
                 }
             }
         }
@@ -527,11 +675,13 @@ impl Calc {
                     }
                 }
             }
-            deps.clear();
-            self.graph.dependents_of_range(si, r, &mut deps);
-            for d in deps.drain(..) {
-                if seen.insert(d) {
-                    queue.push_back(d);
+            if readers.is_none() {
+                deps.clear();
+                self.graph.dependents_of_range(si, r, &mut deps);
+                for d in deps.drain(..) {
+                    if seen.insert(d) {
+                        queue.push_back(d);
+                    }
                 }
             }
         }
@@ -552,8 +702,9 @@ impl Calc {
         seen.into_iter().collect()
     }
 
-    /// Evaluates the dirty set and writes results (and spills) back.
-    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool) {
+    /// Evaluates the dirty set and writes results (and spills) back. `reached`: after an edit, the
+    /// formulas that read a changed cell (see `PassHost::reached`).
+    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, reached: Option<&HashSet<Key>>, saved: Option<&HashMap<Key, Value>>) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
         let mut seen: HashSet<Key> = HashSet::default();
@@ -595,9 +746,10 @@ impl Calc {
             let mut rng = self.rng;
             let tp = prof_now();
             let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+                let mut host = PassHost::new(wb, &exprs, &mut rng, now, saved).with_python(python);
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
+                host.reached = reached;
                 for k in &dirty {
                     host.calculate(*k);
                 }
@@ -627,9 +779,6 @@ impl Calc {
             if dynamic_again && !spills.is_empty() {
                 dynamic_again = false;
                 spill_changes.extend(self.graph.dynamic.iter().copied());
-            }
-            if full {
-                // Everything was already evaluated once; spill dependents need another pass.
             }
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
                 eprintln!("  write-back {:.1} ms", prof_now() - tw);
@@ -686,9 +835,7 @@ impl Calc {
                 continue;
             }
             if let Some(range) = old {
-                for cell in range.iter() {
-                    sheet.spill.remove(&cell);
-                }
+                sheet.clear_spill(range);
                 sheet.spill_ranges.remove(&key.1);
             }
             let mut changed_range = old;
@@ -721,9 +868,7 @@ impl Calc {
                 let blocked = spill_is_blocked(sheet, (*key, old), range, end, standing, array.data.len());
                 if !blocked {
                     for (o, r) in outranked {
-                        for c in r.iter() {
-                            sheet.spill.remove(&c);
-                        }
+                        sheet.clear_spill(r);
                         sheet.spill_ranges.remove(&o);
                         if let Some(cell) = sheet.cells.get_mut(o) {
                             cell.value = Value::Error(CellError::Spill);
@@ -837,7 +982,7 @@ pub fn evaluate_inner_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr
 fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root: bool) -> Value {
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
-    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial(), None);
     let mut ev = Evaluator::new(&mut host, sheet, at);
     if root { ev.value_root(expr) } else { ev.value(expr) }
 }
@@ -861,7 +1006,7 @@ pub fn evaluate_bounded(wb: &Workbook, sheet: usize, at: CellRef, formula: &str,
     let Ok(expr) = gridcraft_formula::parse(body) else { return Bounded::Value(Value::Error(CellError::Name)) };
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
-    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial(), None);
     let mut ev = Evaluator::new(&mut host, sheet, at).with_work(work);
     let r = ev.eval(&expr);
     if ev.is_exhausted() {
@@ -935,7 +1080,7 @@ pub(crate) mod tests {
 
         let exprs = HashMap::default();
         let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0, None);
         let mut ev = Evaluator::new(&mut host, 0, at("S1"));
         for (src, expected) in [("B2.:.Q40001", "C3:N39999"), ("TRIMRANGE(B2:Q40001,1,2)", "B3:N40001")] {
             let expr = gridcraft_formula::parse(src).unwrap();
@@ -966,14 +1111,14 @@ pub(crate) mod tests {
         sh.set_cell(at("H5"), Cell::value(Value::Number(1.0)));
 
         let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0, None);
         host.calculate(anchor);
         host.calculate((0, target));
         assert_eq!(host.results.get(&(0, target)), Some(&Value::Number(5.0)), "new spill in the current pass");
 
         Calc::new().recalc_all(&mut wb);
         let exprs = HashMap::default();
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0, None);
         let consumer = gridcraft_formula::parse("COLUMNS(TRIMRANGE(C2:G4))").unwrap();
         let result = Evaluator::new(&mut host, 0, target).value(&consumer);
         assert_eq!(result, Value::Number(5.0), "stored spill from a completed recalculation");
@@ -1005,7 +1150,7 @@ pub(crate) mod tests {
         let (wb, python) = big_python_spill();
         let exprs = HashMap::default();
         let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0).with_python(python);
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0, None).with_python(python);
         assert_eq!(host.cell_value(0, CellRef::new(0, 0)), Value::Number(0.0));
         // Beside the spill (column ALM, the 1,001st), over the rows it covers.
         let beside = RangeRef::parse("ALM1:ALM1000").unwrap();
@@ -1044,7 +1189,7 @@ pub(crate) mod tests {
             python.insert((0, anchor), Value::Array(std::sync::Arc::new(array)));
             let exprs = HashMap::default();
             let mut rng = 1u64;
-            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0).with_python(python);
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0, None).with_python(python);
             assert_eq!(host.cell_value(0, anchor), Value::Number(1.0));
             let all = RangeRef::parse("A1:C3").unwrap();
             let sum: f64 = host.range_values(0, all).iter().map(|v| if let Value::Number(n) = v { *n } else { 0.0 }).sum();
@@ -1402,7 +1547,7 @@ pub(crate) mod tests {
             put(&mut wb, format!("B{r}"), format!("={r}*2"));
         }
         let mut rng = 1u64;
-        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0, None);
         host.calculate((0, CellRef::parse("A1").unwrap()));
         let total = (WIDTH * (WIDTH + 1)) as f64;
         assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(total + 63.0)));
@@ -1424,7 +1569,7 @@ pub(crate) mod tests {
         // of a real pass partway through; `visit_range` has to cope with the formulas it reads
         // being calculated under it.
         let mut rng = 1u64;
-        let mut host = PassHost::new(wb, &exprs, &mut rng, 0.0);
+        let mut host = PassHost::new(wb, &exprs, &mut rng, 0.0, None);
 
         let mut seen = Vec::new();
         host.visit_range(0, range, &mut |v| {

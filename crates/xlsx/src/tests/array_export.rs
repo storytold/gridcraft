@@ -517,6 +517,73 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
     );
 }
 
+/// A legacy formula over a linked workbook (read without `cm`) is saved as it was read, even when
+/// it spills here: Excel reads it with implicit intersection. One read as a dynamic array, or
+/// typed, is saved by its shape, whether or not it spills.
+#[test]
+fn legacy_formulas_into_linked_workbooks_stay_legacy_even_when_they_spill() {
+    let body = r#"<sheetData><row r="6"><c r="D6"><f>[1]Data!B:B</f><v>14</v></c><c r="E6" cm="1"><f t="array" ref="E6:E8">[1]Data!B2:B4</f><v>1</v></c></row></sheetData>"#;
+    let (mut wb, _) = read_xlsx(&super::minimal(body, &[], "", "")).unwrap();
+    let sh = wb.sheet_mut(0).unwrap();
+    // As calculated: both spill.
+    for (a, r) in [("D6", "D6:D11"), ("E6", "E6:E8")] {
+        sh.spill_ranges.insert(at(a), range(r));
+        for c in range(r).iter().skip(1) {
+            sh.spill.insert(c, Value::Number(1.0));
+        }
+    }
+    // Typed, blocked by a value under it: no spill.
+    sh.cells.set(at("F6"), formula("[1]Data!B2:B4", 0.0));
+    sh.cells.set(at("F7"), Cell::value(Value::Number(1.0)));
+    let bytes = write_xlsx(&wb).unwrap();
+    let sheet = Package::open(&bytes).unwrap().read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+    assert_scalar(&sheet, "D6");
+    assert_eq!(cell(&sheet, "D6").child("f").unwrap().text, "[1]Data!B:B");
+    assert!(sheet.child("sheetData").unwrap().kids("row").flat_map(|r| r.kids("c")).all(|c| c.attr("r") != Some("D7")), "no spilled values");
+    assert_dynamic(&sheet, "E6", "E6:E8");
+    assert_eq!(cell(&sheet, "F6").attr("cm"), Some("1"));
+}
+
+#[test]
+fn typed_external_names_preserve_array_evaluation_and_explicit_intersection() {
+    let body = r#"<sheetData><row r="3"><c r="A3"><f>SUM([1]!Rates*2)</f><v>4</v></c><c r="B3"><f>_xlfn.SINGLE([1]!Rates)</f><v>2</v></c></row></sheetData>"#;
+    let link = r#"<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rId1"><sheetNames><sheetName val="Data"/></sheetNames><definedNames><definedName name="Rates" refersTo="Data!$B$2:$B$4"/></definedNames></externalBook></externalLink>"#;
+    let link_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="Source.xlsx" TargetMode="External"/></Relationships>"#;
+    let rel = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/>"#;
+    let refs = r#"<externalReferences><externalReference r:id="rId2"/></externalReferences>"#;
+    let parts = [("xl/externalLinks/externalLink1.xml", link), ("xl/externalLinks/_rels/externalLink1.xml.rels", link_rels)];
+    let (mut wb, _) = read_xlsx(&super::minimal(body, &parts, rel, refs)).unwrap();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.cells.set(at("C3"), formula("SUM([1]!Rates*2)", 12.0));
+    let mut blocked = formula("[1]!Rates", 0.0);
+    blocked.value = Value::Error(gridcraft_core::CellError::Spill);
+    sh.cells.set(at("D3"), blocked);
+    sh.cells.set(at("D4"), Cell::value(Value::Number(1.0)));
+    sh.cells.set(at("E3"), formula("@[1]!Rates", 2.0));
+    sh.cells.set(at("F3"), formula("SUM([1]Data!Rates*2)", 12.0));
+
+    let bytes = write_xlsx(&wb).unwrap();
+    let sheet = Package::open(&bytes).unwrap().read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+    let cases = [
+        ("A3", "SUM([1]!Rates*2)", "SUM([1]!Rates*2)", false),
+        ("B3", "_xlfn.SINGLE([1]!Rates)", "@[1]!Rates", false),
+        ("C3", "SUM([1]!Rates*2)", "SUM([1]!Rates*2)", true),
+        ("D3", "[1]!Rates", "[1]!Rates", true),
+        ("E3", "_xlfn.SINGLE([1]!Rates)", "@[1]!Rates", true),
+        ("F3", "SUM([1]Data!Rates*2)", "SUM([1]Data!Rates*2)", true),
+    ];
+    let (reopened, _) = read_xlsx(&bytes).unwrap();
+    for (address, saved, formula, dynamic) in cases {
+        if dynamic {
+            assert_dynamic(&sheet, address, address);
+        } else {
+            assert_scalar(&sheet, address);
+        }
+        assert_eq!(cell(&sheet, address).child("f").unwrap().text, saved, "{address}");
+        assert_eq!(reopened.sheet(0).unwrap().cell(at(address)).unwrap().formula.as_ref().unwrap().text, formula, "{address}");
+    }
+}
+
 /// How `export` saved a formula, as comparable text.
 fn export_text(wb: &Workbook, at: CellRef, text: &str, names: &mut crate::array_formula::NameCache) -> String {
     use crate::array_formula::{Export, export};
@@ -648,7 +715,6 @@ fn shared_name_analysis_of_names_defined_by_names_matches_fresh_in_both_orders()
         assert_eq!(read(&cells, true), read(&cells, false));
     }
 }
-
 #[test]
 fn long_flat_chains_are_scalar_formulas() {
     // `=A1+A2+…` nests one level per operator. Past the scan's depth limit of 64, a plain sum

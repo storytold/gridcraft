@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_core::CellRef;
-use gridcraft_formula::{BinOp, Expr, RefKind, SheetSel, StructItem, UnOp};
+use gridcraft_formula::{BinOp, Expr, RefKind, SheetSel, StructItem, UnOp, external_book_prefix};
 use gridcraft_model::{Formula, Workbook};
 
 use crate::FunctionInfo;
@@ -89,7 +89,7 @@ pub(crate) enum Export {
 }
 
 pub(crate) fn export(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut NameCache) -> Export {
-    let Some(expr) = formula.expr_arc() else { return Export::Unchanged };
+    let Some(expr) = formula.expr_arc().filter(|_| !crate::external::saved_as_read(formula)) else { return Export::Unchanged };
     let mut explicit = false;
     expr.walk(&mut |e| explicit |= matches!(e, Expr::Unary(UnOp::At, _)));
     let mut legacy = Legacy::new(wb, at, functions, names);
@@ -119,7 +119,8 @@ pub(crate) fn export(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula
             candidates.insert(0, unwrap_at(x.as_ref().clone()));
         }
         for text in candidates {
-            let read = self::legacy(wb, sheet, at, &Formula::from_expr(text.clone()), functions, names);
+            let candidate = Formula { legacy: true, ..Formula::from_expr(text.clone()) };
+            let read = self::legacy(wb, sheet, at, &candidate, functions, names);
             if read.map_or(text == *expr, |f| f.expr_arc().is_some_and(|e| *e == *expr)) {
                 return reads_back(text).map_or(Export::Dynamic, Export::Legacy);
             }
@@ -165,7 +166,7 @@ pub(crate) fn apply_legacy(wb: &mut Workbook, cells: Vec<(usize, Vec<CellRef>)>,
 
 /// The dynamic-array reading of a legacy formula, when it differs.
 fn legacy(wb: &Workbook, sheet: usize, at: CellRef, formula: &Formula, functions: FunctionInfo, names: &mut NameCache) -> Option<Formula> {
-    if formula.array.is_some() {
+    if formula.array.is_some() || crate::external::saved_as_read(formula) {
         return None;
     }
     let expr = formula.expr_arc()?;
@@ -504,6 +505,11 @@ impl<'a> Legacy<'a> {
     }
 
     fn name(&mut self, n: &str, sheet: usize, depth: usize) -> Kind {
+        if external_book_prefix(n).is_some() {
+            // The link may define a multi-cell name, even when it lacks a saved definition.
+            self.certain = false;
+            return Kind::Array;
+        }
         let workbook_name = n.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX);
         if !workbook_name && let Some((_, kind)) = self.locals.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case(n)) {
             return *kind;
