@@ -1006,7 +1006,7 @@ fn indirect_calc_qualifiers_resolve_quotes_and_ranges_in_the_selected_dialect() 
     let mut sheet = gridcraft_model::Sheet::new("O'Brien.Q1");
     sheet.set_value(c("A1"), Value::Number(71.0));
     sheet.set_value(c("A2"), Value::Number(3.0));
-    t.wb.sheets.push(sheet);
+    t.wb.sheets.push(sheet.into());
     let bad_ref = Value::Error(CellError::Ref);
     for (setting, dot, bang, range) in [
         (CalcA1, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
