@@ -188,6 +188,16 @@ pub fn find_rel<'r>(rels: &'r [Rel], kind: &str) -> Option<&'r Rel> {
 /// out and counts in a warning, and drops the rest.
 const STRING_CHILDREN: &[(&str, usize)] = &[("t", usize::MAX), ("phoneticPr", 1), ("r", usize::MAX), ("rPh", usize::MAX)];
 
+/// One `Arc` per distinct shared string. Lookup borrows the map key as `str`.
+fn intern_shared(index: &mut HashMap<Arc<str>, ()>, text: &str) -> Arc<str> {
+    if let Some((existing, _)) = index.get_key_value(text) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(text);
+    index.insert(Arc::clone(&arc), ());
+    arc
+}
+
 fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError> {
     // Shared strings, streamed item by item from the inflate and not retained. Phonetic (furigana)
     // runs are kept next to the text they annotate, so an open + save does not delete them.
@@ -201,6 +211,7 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
         let mut lost = 0usize;
         let mut unplaced = 0usize;
         let mut props_lost = 0usize;
+        let mut intern: HashMap<Arc<str>, ()> = HashMap::new();
         let parsed = cx.pkg.parse_xml_streaming(&r.target, xml::Streaming { split: &["si"], children: STRING_CHILDREN }, &mut |si| {
             if sst.len() >= MAX_STRINGS {
                 return Err(IoError::TooLarge(format!("the workbook has more than {MAX_STRINGS} shared strings")));
@@ -242,7 +253,7 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
                     phonetics.push(PhoneticString { text: text.clone(), runs, props });
                 }
             }
-            sst.push(Some(Arc::from(text)));
+            sst.push(Some(intern_shared(&mut intern, &text)));
             Ok(())
         })?;
         let Some(parsed) = parsed else {
