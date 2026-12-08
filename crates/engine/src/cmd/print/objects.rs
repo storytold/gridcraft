@@ -291,6 +291,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             let pts = [[x + w / 2.0, y], [x + w, y + h], [x, y + h]].map(turn);
             pg.polygon(&pts, fill, line);
         }
+        ShapeKind::Line | ShapeKind::Arrow if shp.format.no_line => {}
         ShapeKind::Line | ShapeKind::Arrow => {
             let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
             let [x0, y0] = turn([x, y]);
