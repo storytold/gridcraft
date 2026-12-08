@@ -200,6 +200,45 @@ fn a_long_acyclic_measure_chain_is_rejected_instead_of_overflowing() {
 }
 
 #[test]
+fn a_reverse_ordered_measure_chain_is_bounded_by_the_depth_limit() {
+    // The chain is written bottom-up: M0 is the leaf and every other measure depends on the one
+    // before it. The graph then visits a measure whose dependency is already complete, so the
+    // depth of the chain is only visible in the heights of the completed measures.
+    let chain = |depth: usize| -> Vec<Measure> {
+        (0..depth)
+            .map(|index| Measure {
+                name: format!("M{index}"),
+                formula: if index == 0 { "1".into() } else { format!("[M{}]", index - 1) },
+                table: None,
+                format: None,
+                expr: None,
+            })
+            .collect()
+    };
+    let model_with = |measures: Vec<Measure>| {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![ModelColumn { name: "A".into(), data_type: Some("Int64".into()) }],
+                rows: vec![],
+            }],
+            relationships: vec![],
+            measures,
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    // A chain of the limit's length still evaluates.
+    Evaluator::new(&model_with(chain(MAX_MEASURE_DEPTH))).expect("a chain within the limit is accepted");
+    // One measure more exceeds it.
+    let error = match Evaluator::new(&model_with(chain(MAX_MEASURE_DEPTH + 1))) {
+        Ok(_) => panic!("the chain exceeds the depth limit"),
+        Err(error) => error,
+    };
+    assert!(error.message.contains("nested too deeply"), "unexpected error: {}", error.message);
+}
+
+#[test]
 fn model_validation_rejects_duplicates_and_missing_relationship_columns() {
     let mut model = sample_model();
     model.tables.push(ModelTable { name: "sales".into(), columns: vec![], rows: vec![] });

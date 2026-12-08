@@ -147,13 +147,23 @@ impl<'a> Binder<'a> {
             graph.insert(bound.name, bound.dependencies);
         }
         let mut state: BTreeMap<String, u8> = BTreeMap::new();
+        // The height of every completed measure: the length of the longest chain of measures
+        // that ends at it. A chain of measures is followed by the evaluator, so its length is
+        // what the depth limit has to bound.
+        let mut heights: BTreeMap<String, usize> = BTreeMap::new();
         for name in graph.keys() {
-            self.visit(name, &graph, &mut state)?;
+            self.visit(name, &graph, &mut state, &mut heights)?;
         }
         Ok(graph)
     }
 
-    fn visit(&self, name: &str, graph: &BTreeMap<String, BTreeSet<String>>, state: &mut BTreeMap<String, u8>) -> Result<(), BindError> {
+    fn visit(
+        &self,
+        name: &str,
+        graph: &BTreeMap<String, BTreeSet<String>>,
+        state: &mut BTreeMap<String, u8>,
+        heights: &mut BTreeMap<String, usize>,
+    ) -> Result<(), BindError> {
         // Iterative: a measure chain comes from the model JSON, so its length must not grow the
         // call stack (a long chain would otherwise abort the process instead of returning an error).
         if state.get(name).copied() == Some(2) {
@@ -181,6 +191,20 @@ impl<'a> Binder<'a> {
                     }
                 },
                 None => {
+                    // The measure is complete: its height is one more than the tallest of its
+                    // dependencies. A dependency that is already complete has its height
+                    // recorded, so a chain the graph visits bottom-up is bounded too.
+                    let height = 1 + graph
+                        .get(*current)
+                        .map(|dependencies| dependencies.iter().filter_map(|dependency| heights.get(dependency)).copied().max().unwrap_or(0))
+                        .unwrap_or(0);
+                    if height > MAX_MEASURE_DEPTH {
+                        return Err(BindError::new(
+                            format!("measure dependency chain is nested too deeply (limit {MAX_MEASURE_DEPTH})"),
+                            crate::Span::empty(),
+                        ));
+                    }
+                    heights.insert((*current).to_string(), height);
                     state.insert((*current).to_string(), 2);
                     stack.pop();
                 }

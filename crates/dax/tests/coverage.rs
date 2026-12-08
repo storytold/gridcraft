@@ -139,9 +139,12 @@ fn every_catalogued_function_has_an_evaluator_path() {
             } else {
                 evaluator.evaluate(&bound)
             };
+            // A function of an unlinked family may be deferred, but the core's own dispatch
+            // must answer for it: an unlinked family cannot.
+            let dispatched = category_is_linked(spec.category) || gridcraft_dax::eval::core_dispatches(spec.name);
             if let Err(error) = result
                 && error.message.contains("not implemented")
-                && category_is_linked(spec.category)
+                && dispatched
             {
                 failures.push(format!("{}: `{source}` -> {error}", spec.name));
             }

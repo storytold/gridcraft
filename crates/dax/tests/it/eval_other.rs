@@ -162,9 +162,12 @@ mod inner {
             let error = eval(source).expect_err("no remote model connection");
             assert!(error.contains("remote model"), "{source}: {error}");
         }
-        // No hierarchy/visual-level model exists, so a column is never at the current level.
-        assert_eq!(scalar("ISATLEVEL(Sales[Amount])"), Scalar::Boolean(false));
-        assert_eq!(scalar("ISATLEVEL([Region])"), Scalar::Boolean(false));
+        // No hierarchy/visual-level model exists, so the evaluator cannot answer the question:
+        // it says so instead of reporting that the column is not at the level.
+        for source in ["ISATLEVEL(Sales[Amount])", "ISATLEVEL([Region])"] {
+            let error = eval(source).expect_err("the visual level is unknown");
+            assert!(error.contains("visual level"), "{source}: {error}");
+        }
     }
 
     fn fnv(seed: &mut u64, bytes: &[u8]) {
@@ -510,32 +513,14 @@ mod inner {
     }
 
     #[test]
-    fn info_storage_tables_has_the_documented_schema() {
-        let table = match eval_table("INFO.STORAGETABLES()") {
-            Ok(table) => table,
-            Err(error) => panic!("INFO.STORAGETABLES failed: {error}"),
-        };
-        let names: Vec<&str> = table.columns.iter().map(|column| column.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "Database_Name",
-                "Cube_Name",
-                "Measure_Group_Name",
-                "Dimension_Name",
-                "Table_ID",
-                "Table_Partitions_Count",
-                "Hint_Table_Type",
-                "Rows_Count",
-                "RIViolation_Count",
-            ]
-        );
-        assert!(table.rows.is_empty());
-
-        let restricted = eval_table("INFO.STORAGETABLES(\"DATABASE_NAME\", \"Sales\")").expect("restricted storage tables");
-        assert_eq!(restricted.columns, table.columns);
-        assert!(restricted.rows.is_empty());
-
+    fn info_storage_tables_reports_that_the_statistics_are_unavailable() {
+        // The storage statistics of a model are not available here. An empty table would read as a
+        // model without storage tables, so the call reports that instead.
+        for source in ["INFO.STORAGETABLES()", "INFO.STORAGETABLES(\"DATABASE_NAME\", \"Sales\")"] {
+            let error = eval_table(source).expect_err("the storage statistics are unavailable");
+            assert!(error.contains("storage statistics"), "{source}: {error}");
+        }
+        // A malformed restriction is still reported as such.
         assert!(eval_table("INFO.STORAGETABLES(\"DATABASE_NAME\")").is_err());
     }
 

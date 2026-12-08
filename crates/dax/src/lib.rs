@@ -43,7 +43,7 @@ pub use ast::{
     SortDirection, Span, StartValue, TableDef, UnaryOp, VarDecl, VarDef, VisualShape,
 };
 pub use binder::{BindError, Binder, BoundExpr, BoundMeasure, BoundVariable, bind_formula};
-pub use eval::{Evaluator, FilterContext, StorageStats};
+pub use eval::{Evaluator, FilterContext, RowTuples, StorageStats, TupleGroup};
 pub use functions::{BlankPolicy, FunctionCategory, FunctionFlags, FunctionSpec, Overload, ParamKind, Parameter, ReturnType, catalog, lookup};
 pub use integrity::{
     Cardinality, IntegrityCheck, IntegrityFinding, IntegrityReport, MAX_REPORTED_CYCLES, MAX_REPORTED_KEYS, MAX_REPORTED_ROWS, RelationshipCheck,

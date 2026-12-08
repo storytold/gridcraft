@@ -89,8 +89,14 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let rows = source
         .column(*column)
         .into_iter()
-        // Filter keys are folded (lower-cased) for text, so the column value is folded too.
-        .filter(|value| direct.is_none_or(|keys| keys.contains(&folded_key(&ScalarKey::from(value)))))
+        // The filter keys keep the spelling of the source row, and the column value is compared
+        // with them under the model collation.
+        .filter(|value| {
+            direct.is_none_or(|keys| {
+                let wanted = folded_key(&ScalarKey::from(value));
+                keys.iter().any(|allowed| folded_key(allowed) == wanted)
+            })
+        })
         // Text dedupes case-insensitively, like `VALUES`/`DISTINCTCOUNT`, so `FILTERS` and
         // `VALUES` agree on mixed-case columns.
         .filter(|value| seen.insert(folded_key(&ScalarKey::from(value))))

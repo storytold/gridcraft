@@ -278,9 +278,9 @@ fn hash_value(state: &mut u64, value: &Scalar) {
 // ISATLEVEL
 // ---------------------------------------------------------------------------------------------
 
-/// Visual levels are not modelled by the in-memory evaluator, so a column is never reported as
-/// being at the current grid level. The column argument is validated but not evaluated: it only
-/// names the column, exactly as in the engine.
+/// Visual levels are not modelled by the in-memory evaluator, so it cannot say whether a column
+/// is at the current grid level. The column argument is validated, and the call then reports that
+/// the question cannot be answered: reporting `FALSE` would answer a question nobody asked.
 fn is_at_level(exprs: &[BoundExpr]) -> Result<Scalar, EvalError> {
     let Some(expr) = exprs.first() else {
         return Err(EvalError::new("ISATLEVEL needs a column reference"));
@@ -288,7 +288,7 @@ fn is_at_level(exprs: &[BoundExpr]) -> Result<Scalar, EvalError> {
     if !matches!(expr, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }) {
         return Err(EvalError::new("ISATLEVEL expects a column reference"));
     }
-    Ok(Scalar::Boolean(false))
+    Err(EvalError::new("ISATLEVEL needs the visual level of the report, which this evaluator does not model"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -424,8 +424,11 @@ fn parse_window<'a>(name: &str, exprs: &'a [BoundExpr], rank: bool) -> Result<Wi
                     "LAST" => BlanksOrder::Last,
                     _ => BlanksOrder::Default,
                 };
-            } else if matches!(keyword.as_str(), "NONE" | "LOWESTPARENT" | "HIGHESTPARENT") {
-                // Reset: no visual parent hierarchy exists, so it is accepted and ignored.
+            } else if keyword == "NONE" {
+                // Reset: `NONE` asks for no reset, which the flat axis already is.
+            } else if matches!(keyword.as_str(), "LOWESTPARENT" | "HIGHESTPARENT") {
+                // The reset needs a visual parent hierarchy, which the evaluator does not model.
+                return Err(EvalError::new(format!("{name} cannot reset the rank to `{text}`: no visual hierarchy is available")));
             } else if spec.relation.is_none() && spec.relation_keyword.is_none() {
                 // Resolved against the model's table names while evaluating (see `window`).
                 spec.relation_keyword = Some(text.clone());
@@ -449,12 +452,37 @@ fn parse_window<'a>(name: &str, exprs: &'a [BoundExpr], rank: bool) -> Result<Wi
                 // a later positional such as the `Reset` literal must not be evaluated as one.
                 if spec.relation.is_none() && spec.relation_keyword.is_none() {
                     spec.relation = Some(expr);
+                } else if let Some(value) = reset_literal(expr) {
+                    // The reset needs a visual parent hierarchy, which the evaluator does not
+                    // model: a reset of zero asks for none and is accepted.
+                    if value != 0.0 {
+                        return Err(EvalError::new(format!("{name} cannot reset the rank to {value}: no visual hierarchy is available")));
+                    }
                 }
                 // Later positional arguments (Reset) do not affect an in-memory table.
             }
         }
     }
     Ok(spec)
+}
+
+/// The numeric value of a `Reset` argument, if the expression is one.
+fn reset_literal(expr: &BoundExpr) -> Option<f64> {
+    match expr {
+        BoundExpr::Literal(Literal::Integer(value)) => Some(*value as f64),
+        BoundExpr::Literal(Literal::Decimal(value)) => Some(*value),
+        BoundExpr::Unary { op: UnaryOp::Neg, expr } => match &**expr {
+            BoundExpr::Literal(Literal::Integer(value)) => Some(-(*value as f64)),
+            BoundExpr::Literal(Literal::Decimal(value)) => Some(-*value),
+            _ => None,
+        },
+        BoundExpr::Unary { op: UnaryOp::Plus, expr } => match &**expr {
+            BoundExpr::Literal(Literal::Integer(value)) => Some(*value as f64),
+            BoundExpr::Literal(Literal::Decimal(value)) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// A keyword argument, written either as a bare name (bound by the catalog's `Text` parameter
@@ -537,7 +565,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }
         relation_table = candidate;
-        table = default_relation(ev, relation_table, &spec.order, &spec.partition, &ctx.filters);
+        table = default_relation(ev, relation_table, &spec.order, &spec.partition, &spec.match_by, &ctx.filters);
     }
 
     let mut order = spec.order;
@@ -567,10 +595,25 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         // A RANK tie is a set of rows with equal keys, so every one of them answers the same rank.
         // ROWNUMBER numbers rows individually, so an identity that still matches several relation
         // rows must not silently take the first one's number.
-        CurrentRow::Ambiguous(_) if !rank => {
+        CurrentRow::Ambiguous(_candidates) if !rank => {
             return Err(EvalError::new(format!("{name} cannot identify the current row: more than one relation row matches")));
         }
-        CurrentRow::Unique(index) | CurrentRow::Ambiguous(index) => index,
+        CurrentRow::Ambiguous(candidates) => {
+            // A RANK tie is a set of rows with equal keys, so every one of them answers the same
+            // rank. Candidates that differ in their partition or their order keys are not a tie:
+            // the rank would depend on which one was picked.
+            let first = &rows[candidates[0]];
+            let tied = candidates.iter().all(|index| {
+                let candidate = &rows[*index];
+                compare_partition(&first.partition, &candidate.partition) == Ordering::Equal
+                    && compare_keys(&order, spec.blanks, &first.keys, &candidate.keys) == Ordering::Equal
+            });
+            if !tied {
+                return Err(EvalError::new(format!("{name} cannot identify the current row: more than one relation row matches")));
+            }
+            candidates[0]
+        }
+        CurrentRow::Unique(index) => index,
     };
 
     // Partition first, then the ordering keys; stable so equal rows keep the relation's order.
@@ -616,6 +659,7 @@ fn default_relation<'a>(
     relation_table: usize,
     order: &[OrderKey<'a>],
     partition: &[&'a BoundExpr],
+    match_by: &[&'a BoundExpr],
     filters: &FilterContext,
 ) -> TableValue {
     let mut projected: Vec<usize> = Vec::new();
@@ -632,6 +676,18 @@ fn default_relation<'a>(
         }
     }
     for expr in partition {
+        match column_reference(expr) {
+            Some((table, column)) if table == relation_table => {
+                if !projected.contains(&column) {
+                    projected.push(column);
+                }
+            }
+            _ => return ev.table(relation_table, filters),
+        }
+    }
+    // A `MATCHBY` column identifies the current row, so the default relation keeps it: a
+    // relation without it could never identify the row and the rank would be blank.
+    for expr in match_by {
         match column_reference(expr) {
             Some((table, column)) if table == relation_table => {
                 if !projected.contains(&column) {
@@ -717,8 +773,8 @@ enum CurrentRow {
     Missing,
     /// Exactly one relation row matches.
     Unique(usize),
-    /// Several relation rows match; the first is kept so `RANK` can use a tie.
-    Ambiguous(usize),
+    /// Several relation rows match.
+    Ambiguous(Vec<usize>),
 }
 
 /// Identifies the current row by the innermost frame of the relation's table (or by a
@@ -744,14 +800,22 @@ fn current_row_index(
             }
         } else {
             for expr in match_by {
-                let (_, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
+                let (match_table, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
+                // The qualifier names the table the column belongs to: a column of another table
+                // would silently read the relation's column of the same name.
+                if match_table != relation_table {
+                    return Err(EvalError::new("MATCHBY column must belong to the relation table"));
+                }
                 let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
                 wanted.push((column, value));
             }
             // `matchBy` identifies the row together with `partitionBy`, so a `MATCHBY` column only
             // has to be unique inside its partition.
             for expr in partition {
-                let (_, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
+                let (partition_table, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
+                if partition_table != relation_table {
+                    return Err(EvalError::new("PARTITIONBY column must belong to the relation table"));
+                }
                 if wanted.iter().any(|(existing, _)| *existing == column) {
                     continue;
                 }
@@ -792,7 +856,8 @@ fn current_row_index(
         .filter(|(_, row)| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| identity_match(candidate, value))))
         .map(|(index, _)| index);
     let Some(first) = matches.next() else { return Ok(CurrentRow::Missing) };
-    Ok(if matches.next().is_some() { CurrentRow::Ambiguous(first) } else { CurrentRow::Unique(first) })
+    let candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();
+    Ok(if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(first) })
 }
 
 /// Identity of a `MATCHBY`/`PARTITIONBY` value: the same exact folded key `compare_partition`
@@ -871,19 +936,8 @@ fn compare_partition(left: &[Scalar], right: &[Scalar]) -> Ordering {
 
 /// The documented columns of `INFO.STORAGETABLES` (the `DISCOVER_STORAGE_TABLES` view). The
 /// in-memory evaluator has no storage layer, so the table carries the schema with no rows.
-pub(crate) const STORAGE_TABLES_COLUMNS: [&str; 9] = [
-    "Database_Name",
-    "Cube_Name",
-    "Measure_Group_Name",
-    "Dimension_Name",
-    "Table_ID",
-    "Table_Partitions_Count",
-    "Hint_Table_Type",
-    "Rows_Count",
-    "RIViolation_Count",
-];
-
 fn storage_tables(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+    // The restriction arguments are still checked, so a malformed call reports its own error.
     if !exprs.len().is_multiple_of(2) {
         return Err(EvalError::new(format!("{name} restrictions must be name/value pairs")));
     }
@@ -892,12 +946,12 @@ fn storage_tables(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut
         if !matches!(restriction, Scalar::String(_) | Scalar::Blank) {
             return Err(EvalError::new(format!("{name} restriction names must be text")));
         }
-        // Restriction values are evaluated for their side effects and errors; there are no rows
-        // to restrict in an empty storage table.
         ev.eval(&pair[1], ctx)?;
     }
-    let columns = STORAGE_TABLES_COLUMNS.iter().map(|name| TableColumn { name: (*name).to_string() }).collect();
-    Ok(TableValue::new(columns, Vec::new()))
+    // The storage statistics of a model are not available here, and an empty table would read as
+    // a model without storage tables: the call says so instead.
+    let _ = (ev, name);
+    Err(EvalError::new("INFO.STORAGETABLES needs the storage statistics of the model, which this evaluator does not provide"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -939,7 +993,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         points.push((index, x, y, radius));
     }
     if points.is_empty() {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins));
     }
 
     let x_min = points.iter().map(|point| point.1).fold(f64::INFINITY, f64::min);
@@ -976,7 +1030,9 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
             kept.push(source.clone());
         }
     }
-    Ok(TableValue::new(table.columns, kept).with_lineage_if(table.lineage))
+    // The sampler changes the rows, not the columns, so the input's column origins stay with the
+    // result and a later filter can still map an output column back to its model column.
+    Ok(TableValue::new(table.columns, kept).with_lineage_if(table.lineage).with_column_origins(table.origins))
 }
 
 fn coordinate(value: &Scalar) -> Option<f64> {
@@ -1025,7 +1081,9 @@ fn cell_span(radius: f64, width: f64, height: f64, cells: usize) -> usize {
     if !cell_size.is_finite() || cell_size <= 0.0 {
         return 0;
     }
-    (radius / cell_size).ceil().clamp(0.0, 4.0) as usize
+    // The grid edges bound the coverage: the cell range is clamped to them below, so a large
+    // radius reaches the edge of the grid instead of a fixed number of cells.
+    (radius / cell_size).ceil().max(0.0) as usize
 }
 
 #[cfg(test)]

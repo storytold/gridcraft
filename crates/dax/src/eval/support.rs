@@ -84,21 +84,54 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 /// Builds a row frame for one row of a table value, mapping columns back to the model by name
 /// when the table keeps its lineage.
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
-    frame_for_at_position(ev, table, row, None)
+    frame_for_at_position(ev, table, row, None, None)
 }
 
 /// [`frame_for`] for an iterator that knows the row's position in `table`.
-pub(crate) fn frame_for_at(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: usize) -> RowFrame {
-    frame_for_at_position(ev, table, row, Some(position))
+///
+/// `fingerprint` identifies the table the rows came from: it is computed once for the table, so
+/// the iterator does not hash it again for every row.
+pub(crate) fn frame_for_at(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: usize, fingerprint: u64) -> RowFrame {
+    frame_for_at_position(ev, table, row, Some(position), Some(fingerprint))
 }
 
-fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: Option<usize>) -> RowFrame {
+fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: Option<usize>, fingerprint: Option<u64>) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
     let model_columns: Vec<Option<usize>> = match table.lineage {
         Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
         None => vec![None; names.len()],
     };
-    RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns, position, table_rows: position.map(|_| table.rows.len()) }
+    RowFrame {
+        lineage: table.lineage,
+        names,
+        values: row.to_vec(),
+        model_columns,
+        position,
+        table_rows: position.map(|_| table.rows.len()),
+        table_fingerprint: fingerprint,
+    }
+}
+
+/// A fingerprint of a table's rows: two tables with the same fingerprint hold the same rows in
+/// the same order. The visual axis uses it to tell an iterated table apart from the axis itself:
+/// a row position identifies an axis row only when the table it came from is the axis.
+pub(crate) fn table_fingerprint(rows: &[Vec<Scalar>]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for row in rows {
+        for value in row {
+            for byte in value.to_text().as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(PRIME);
+            }
+            hash ^= 0xff;
+            hash = hash.wrapping_mul(PRIME);
+        }
+        hash ^= 0xfe;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
 }
 
 /// Builds a frame for a plain model table row whose values follow the model column order.
@@ -106,12 +139,12 @@ pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scal
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
     let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
-    RowFrame { lineage: Some(table), names, values, model_columns, position: None, table_rows: None }
+    RowFrame { lineage: Some(table), names, values, model_columns, position: None, table_rows: None, table_fingerprint: None }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
 pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
-    RowFrame { lineage, names, values, model_columns, position: None, table_rows: None }
+    RowFrame { lineage, names, values, model_columns, position: None, table_rows: None, table_fingerprint: None }
 }
 
 /// Eagerly evaluated scalar argument access for functions that already hold `Vec<Scalar>`.
@@ -128,9 +161,9 @@ pub(crate) fn args<'a>(name: &'a str, values: &'a [Scalar]) -> Args<'a> {
 ///
 /// This ordering ranks whole classes instead, so mixed columns sort predictably:
 ///
-/// 1. numbers (`Integer`, `Currency`, `Decimal`, `DateTime`) by numeric value, through
-///    `f64::total_cmp`, so NaN has a fixed place (after every other number) and `-0.0` sorts
-///    before `0.0`;
+/// 1. numbers (`Integer`, `Currency`, `Decimal`, `DateTime`) by numeric value, exactly for whole
+///    values and through `f64::total_cmp` for the rest, so NaN has a fixed place (after every
+///    other number) and `-0.0` sorts before `0.0`;
 /// 2. text, case-insensitively (Unicode lowercase, matching [`Scalar::compare`]); strings equal
 ///    under lowercasing tie-break on the raw strings, so `"A"` and `"a"` still have a fixed
 ///    order;
@@ -155,11 +188,28 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         value.to_number().unwrap_or(f64::NAN)
     }
 
+    // A whole value in the currency scale (10,000 hundredths), or `None` when the value has a
+    // fraction and cannot be compared exactly. `Integer` and `Currency` are exact integers, so
+    // two of them keep their order however large they are: the `f64` route would report
+    // `9007199254740992` and `9007199254740993` as the same number.
+    fn scaled(value: &Scalar) -> Option<i128> {
+        const SCALE: i128 = 10_000;
+        match value {
+            Scalar::Integer(number) => Some(i128::from(*number) * SCALE),
+            Scalar::Currency(number) => Some(i128::from(*number)),
+            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128 * SCALE),
+            _ => None,
+        }
+    }
+
     match class(left).cmp(&class(right)) {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
-            _ => number(left).total_cmp(&number(right)),
+            _ => match (scaled(left), scaled(right)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                _ => number(left).total_cmp(&number(right)),
+            },
         },
         ordering => ordering,
     }
@@ -693,6 +743,26 @@ mod tests {
         assert_eq!(days_in_month(2023, 2), 28);
         assert_eq!(days_in_month(1900, 2), 28);
         assert_eq!(days_in_month(2000, 2), 29);
+    }
+
+    #[test]
+    fn whole_numbers_keep_their_exact_order() {
+        // Two integers above 2^53 are distinct values: the `f64` route would report them as the
+        // same number and let the stable sort keep them in storage order.
+        let big = Scalar::Integer(9_007_199_254_740_993);
+        let bigger = Scalar::Integer(9_007_199_254_740_992);
+        assert_eq!(total_order(&big, &bigger), Ordering::Greater);
+        assert_eq!(total_order(&bigger, &big), Ordering::Less);
+        // Two currency amounts are exact too, and one hundredth apart.
+        let cents = Scalar::Currency(10_000_000_000_000_001);
+        let more_cents = Scalar::Currency(10_000_000_000_000_002);
+        assert_eq!(total_order(&cents, &more_cents), Ordering::Less);
+        // A whole number and the same value in another variant stay equal.
+        assert_eq!(total_order(&Scalar::Integer(1), &Scalar::Currency(10_000)), Ordering::Equal);
+        assert_eq!(total_order(&Scalar::Integer(1), &Scalar::Decimal(1.0)), Ordering::Equal);
+        // A fractional value keeps the `f64` route, which orders it against the whole numbers.
+        assert_eq!(total_order(&Scalar::Decimal(1.5), &Scalar::Integer(1)), Ordering::Greater);
+        assert_eq!(total_order(&Scalar::Decimal(1.5), &Scalar::Integer(2)), Ordering::Less);
     }
 
     #[test]

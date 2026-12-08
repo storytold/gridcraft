@@ -114,9 +114,14 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
     let matches = |row: &Vec<Scalar>| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
-    // A frame's position identifies an axis row only when the iterator walked a table with as
-    // many rows as the axis: a derived table's index (after `FILTER` dropped rows) means nothing.
-    let positioned = frame.position.filter(|position| frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some_and(matches));
+    // A frame's position identifies an axis row only when the iterator walked the axis itself:
+    // a derived table's index (after `FILTER` dropped rows) means nothing, and a reordered table
+    // (a `TOPN` over the axis) holds the same rows in another order, so its position would point
+    // at a different row. The fingerprint of the iterated table tells the two apart.
+    let fingerprint = super::support::table_fingerprint(&value.rows);
+    let positioned = frame.position.filter(|position| {
+        frame.table_fingerprint == Some(fingerprint) && frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some_and(matches)
+    });
     let current = match positioned {
         Some(position) => position,
         None => {
@@ -169,6 +174,7 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
     // axis with duplicate keys. Ordinary model iteration leaves both fields unset.
     frame.position = Some(position);
     frame.table_rows = Some(axis.rows.len());
+    frame.table_fingerprint = Some(super::support::table_fingerprint(&axis.rows));
     ctx.rows.push(frame);
     let result = ev.eval(expr, ctx);
     ctx.rows.pop();
@@ -283,15 +289,18 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
                     return Err(EvalError::new(format!("{name} cannot apply reset {value}: the flat axis has no column hierarchy")));
                 }
             }
-            BoundExpr::Unary { op: UnaryOp::Neg, expr } => match &**expr {
-                // A negated numeric literal (`-1`) is a nonzero reset too; it must not become a
-                // constant sort key.
+            BoundExpr::Unary { op, expr } if matches!(op, UnaryOp::Neg | UnaryOp::Plus) => match &**expr {
+                // A signed numeric literal (`-1`, `+1`) is a reset; it must not become a constant
+                // sort key. A reset of zero asks for none and is ignored.
                 BoundExpr::Literal(Literal::Integer(value)) if *value != 0 => {
-                    return Err(EvalError::new(format!("{name} cannot apply reset -{value}: the flat axis has no column hierarchy")));
+                    let sign = if matches!(op, UnaryOp::Neg) { "-" } else { "" };
+                    return Err(EvalError::new(format!("{name} cannot apply reset {sign}{value}: the flat axis has no column hierarchy")));
                 }
                 BoundExpr::Literal(Literal::Decimal(value)) if *value != 0.0 => {
-                    return Err(EvalError::new(format!("{name} cannot apply reset -{value}: the flat axis has no column hierarchy")));
+                    let sign = if matches!(op, UnaryOp::Neg) { "-" } else { "" };
+                    return Err(EvalError::new(format!("{name} cannot apply reset {sign}{value}: the flat axis has no column hierarchy")));
                 }
+                BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {}
                 _ => keys.push((arg, false)),
             },
             other => keys.push((other, false)),

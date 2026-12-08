@@ -21,7 +21,7 @@ use super::super::FilterContext;
 use super::super::support::{SubtotalGuard, frame_for};
 use super::*;
 use crate::ast::{BinaryOp, Literal};
-use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key, relationship_key};
+use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key};
 
 /// Hard cap on the rows a grouping function materializes: group sets come from the model and the
 /// cartesian product of column domains is unbounded otherwise.
@@ -624,7 +624,7 @@ fn prepare_group(
         && !group.rows.is_empty()
     {
         let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec()).with_lineage(lineage);
-        group_sets.extend(apply_table_values(ev, &rows, &mut filters));
+        group_sets.extend(apply_table_values(ev, &rows, &mut filters)?);
     }
     for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
         if !*active {
@@ -686,12 +686,17 @@ fn prepare_group(
             // this check exists to catch. A set the outer filter already admits narrows exactly,
             // so the common `CALCULATE(SUMMARIZE(...), Sales[Region] = "East")` case still
             // rebuilds nothing.
-            let replaces_outer = group_sets
-                .iter()
-                .any(|(table, column, keys)| ctx.filters.filters.get(&(*table, *column)).is_some_and(|outer| !keys.is_subset(outer)));
+            let replaces_outer = group_sets.iter().any(|(table, column, keys)| {
+                // The group's keys are folded and the outer filter keeps the spelling of the
+                // source row, so the two are compared under the model collation.
+                ctx.filters
+                    .filters
+                    .get(&(*table, *column))
+                    .is_some_and(|outer| !keys.iter().all(|key| outer.iter().any(|candidate| folded_key(candidate) == folded_key(key))))
+            });
             // Tuple filters this group installed on the lineage table narrow in memory as well;
             // one on another table has to go through the evaluator.
-            let mut group_tuples: Option<&Vec<crate::eval::RowTuples>> = None;
+            let mut group_tuples: Option<&Vec<crate::eval::TupleGroup>> = None;
             let mut tuple_elsewhere = false;
             for (table, groups) in &filters.tuples {
                 if ctx.filters.tuples.get(table) == Some(groups) {
@@ -993,30 +998,45 @@ fn apply_level_filter(
     expr: &BoundExpr,
     selection_filters: &mut FilterContext,
     level_filters: &mut FilterContext,
+    inherited: &FilterContext,
     ctx: &mut Context,
 ) -> Result<(), EvalError> {
-    apply_filter_arg(ev, expr, level_filters, ctx)?;
+    apply_filter_arg(ev, expr, level_filters, inherited, ctx)?;
     if !matches!(expr, BoundExpr::Call { spec, .. } if spec.name == "NONVISUAL") {
-        apply_filter_arg(ev, expr, selection_filters, ctx)?;
+        apply_filter_arg(ev, expr, selection_filters, inherited, ctx)?;
     }
     Ok(())
 }
 
-fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
+/// Applies one filter argument to `filters`.
+///
+/// `inherited` holds the filters the evaluation carried into the call. A filter argument replaces
+/// an inherited filter on the columns it names, but a filter a sibling argument installed stays:
+/// the arguments of a call are ANDed with each other, so the order of the arguments must not
+/// change the result.
+fn apply_filter_arg(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    filters: &mut FilterContext,
+    inherited: &FilterContext,
+    ctx: &mut Context,
+) -> Result<(), EvalError> {
     if let BoundExpr::Call { spec, args } = expr {
         match spec.name {
             "NONVISUAL" => {
                 let inner = args.first().ok_or_else(|| EvalError::new(format!("{} needs a table filter", spec.name)))?;
-                return apply_filter_arg(ev, inner, filters, ctx);
+                return apply_filter_arg(ev, inner, filters, inherited, ctx);
             }
             "KEEPFILTERS" => {
                 // KEEPFILTERS intersects its inner filter with the filters already in context.
                 let inner = args.first().ok_or_else(|| EvalError::new("KEEPFILTERS needs a table filter"))?;
                 let mut applied = filters.clone();
-                apply_filter_arg(ev, inner, &mut applied, ctx)?;
+                apply_filter_arg(ev, inner, &mut applied, inherited, ctx)?;
                 for (key, values) in applied.filters {
+                    // The intersection follows the model collation: a filter for `"East"` and one
+                    // for `"east"` meet, as the row scan would match them.
                     let merged = match filters.filters.get(&key) {
-                        Some(existing) => existing.intersection(&values).cloned().collect(),
+                        Some(existing) => fold_intersect(existing, &values),
                         None => values,
                     };
                     filters.filters.insert(key, merged);
@@ -1051,12 +1071,14 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                         filters.set(target_table, column, keys);
                     } else {
                         let columns: Vec<usize> = positions.iter().map(|position| targets[*position].1).collect();
-                        for column in &columns {
-                            filters.filters.remove(&(target_table, *column));
-                        }
+                        // The tuple filter replaces the inherited filter on its own columns, but
+                        // a sibling argument's restriction on them stays: the arguments of a call
+                        // are ANDed, so `Grid[A] = 1` and a `TREATAS` on `Grid[A]` leave no row,
+                        // whichever order they come in.
+                        filters.replace_columns(inherited, target_table, &columns);
                         let rows =
                             table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
-                        filters.push_tuples(target_table, columns, rows);
+                        filters.push_tuples(target_table, columns, rows)?;
                     }
                 }
                 return Ok(());
@@ -1081,7 +1103,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
         return Ok(());
     }
     let table = ev.eval_table(expr, ctx)?;
-    apply_table_values(ev, &table, filters);
+    apply_table_values(ev, &table, filters)?;
     Ok(())
 }
 
@@ -1091,19 +1113,25 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
 /// Returns the value sets it installed, folded exactly as [`FilterContext::set`] stores them, so a
 /// caller that has already materialised the filtered table can narrow its rows with them in memory
 /// instead of rebuilding the table.
-fn apply_table_values(ev: &Evaluator<'_>, table: &TableValue, filters: &mut FilterContext) -> Vec<(usize, usize, BTreeSet<ScalarKey>)> {
+fn apply_table_values(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    filters: &mut FilterContext,
+) -> Result<Vec<(usize, usize, BTreeSet<ScalarKey>)>, EvalError> {
     // A table with several columns on one table is a set of *rows*, so its columns stay together as
     // a tuple filter; the per-column form below would admit value combinations the table never
     // held (`(A=1,B=1)` and `(A=2,B=2)` must not admit `(A=1,B=2)`).
     let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
     for (position, column) in table.columns.iter().enumerate() {
-        let target = match table.lineage {
+        // The recorded origin names the model column exactly. The name lookup cannot: two tables
+        // may carry a column of that name, and the restriction would then land on the wrong one.
+        let target = table.column_origin(position).or_else(|| match table.lineage {
             Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
             None => {
                 let tables = ev.model().tables_with_column(&column.name);
                 if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
             }
-        };
+        });
         let Some((table_index, column_index)) = target else { continue };
         by_table.entry(table_index).or_default().push((position, column_index));
     }
@@ -1111,7 +1139,7 @@ fn apply_table_values(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
     for (table_index, columns) in by_table {
         if columns.len() > 1 {
             let rows = table.rows.iter().map(|row| columns.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
-            filters.push_tuples(table_index, columns.iter().map(|(_, column)| *column).collect(), rows);
+            filters.push_tuples(table_index, columns.iter().map(|(_, column)| *column).collect(), rows)?;
         } else if let Some((position, column_index)) = columns.first() {
             let keys: BTreeSet<ScalarKey> =
                 table.rows.iter().filter_map(|row| row.get(*position)).map(|value| folded_key(&ScalarKey::from(value))).collect();
@@ -1119,7 +1147,7 @@ fn apply_table_values(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
             applied.push((table_index, *column_index, keys));
         }
     }
-    applied
+    Ok(applied)
 }
 
 /// The lineage rows of the table argument under the evaluation's own filters, materialised once
@@ -1148,7 +1176,7 @@ impl LineageBase {
     /// The base rows matching every group value set: a column with several keys is an OR and
     /// different columns are ANDed, exactly as a [`FilterContext`] reads them. Only a matching row
     /// is cloned, so a group pays for its own rows rather than for the whole lineage.
-    fn matching(&self, sets: &[(usize, usize, BTreeSet<ScalarKey>)], tuple: Option<&Vec<crate::eval::RowTuples>>) -> Vec<Vec<Scalar>> {
+    fn matching(&self, sets: &[(usize, usize, BTreeSet<ScalarKey>)], tuple: Option<&Vec<crate::eval::TupleGroup>>) -> Vec<Vec<Scalar>> {
         // Probe the narrowest single-value bucket from the per-column index and check the
         // remaining predicates on those rows only. A tuple filter probes its first column.
         let mut probes: Vec<(usize, ScalarKey)> = sets
@@ -1156,8 +1184,9 @@ impl LineageBase {
             .filter(|(table, _, _)| *table == self.lineage)
             .flat_map(|(_, column, keys)| keys.iter().map(move |key| (*column, key.clone())))
             .collect();
-        if let Some((columns, values)) = tuple.and_then(|groups| groups.first()).and_then(|tuples| tuples.iter().next())
-            && let (Some(column), Some(key)) = (columns.first(), values.first())
+        if let Some(group) = tuple.and_then(|groups| groups.first())
+            && let Some(values) = group.rows.iter().next()
+            && let (Some(column), Some(key)) = (group.columns.first(), values.first())
         {
             probes.push((*column, key.clone()));
         }
@@ -1175,9 +1204,9 @@ impl LineageBase {
                     *table == self.lineage
                         && keys.contains(&row.get(*column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
                 }) && tuple.is_none_or(|groups| {
-                    groups.iter().all(|tuples| {
-                        tuples.iter().any(|(columns, values)| {
-                            columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| distinct_key(value) == *key))
+                    groups.iter().all(|group| {
+                        group.rows.iter().any(|values| {
+                            group.columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| distinct_key(value) == *key))
                         })
                     })
                 })
@@ -1257,11 +1286,12 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         return Err(EvalError::new("SUMMARIZECOLUMNS needs at least one group-by column or expression"));
     }
     let mut group_filters = ev.transitioned_filters(ctx);
+    let inherited = group_filters.clone();
     let mut measure_filters = group_filters.clone();
     for (expr, non_visual) in &parsed.filters {
-        apply_filter_arg(ev, expr, &mut group_filters, ctx)?;
+        apply_filter_arg(ev, expr, &mut group_filters, &inherited, ctx)?;
         if !*non_visual {
-            apply_filter_arg(ev, expr, &mut measure_filters, ctx)?;
+            apply_filter_arg(ev, expr, &mut measure_filters, &inherited, ctx)?;
         }
     }
     let mut columns: Vec<TableColumn> = parsed.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
@@ -1302,7 +1332,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
             for expr in &dimension.grandtotal {
                 if *depth == dimension.levels.len() {
-                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, ctx)?;
+                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, &inherited, ctx)?;
                 }
             }
             for (level, expr) in &dimension.filters {
@@ -1310,7 +1340,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 // start: a filter after level L applies exactly to the selection that retains L
                 // as its deepest level, and never to the grand total.
                 if *depth + *level + 1 == dimension.levels.len() {
-                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, ctx)?;
+                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, &inherited, ctx)?;
                 }
             }
         }
@@ -1347,6 +1377,12 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 if table_rows.iter().all(|row| row.len() >= width) {
                     let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
                     let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+                    if varying.is_empty() {
+                        // The selection keeps no group column: it is the grand total, which is one
+                        // candidate even when a level filter selects no row. The nonblank test of
+                        // the expressions decides whether the row is emitted.
+                        projections.insert(Vec::new());
+                    }
                     for row in &table_rows {
                         // The domains above keep the first spelling of a text value, and
                         // `FilterContext::set` folds filter keys to the model collation, so the
@@ -1569,8 +1605,9 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         return Ok(table);
     }
     let mut domain_filters = ctx.filters.clone();
+    let inherited = domain_filters.clone();
     for expr in &filter_exprs {
-        apply_filter_arg(ev, expr, &mut domain_filters, ctx)?;
+        apply_filter_arg(ev, expr, &mut domain_filters, &inherited, ctx)?;
     }
     let mut domains: Vec<Vec<Scalar>> = Vec::with_capacity(show_all.len());
     let mut combinations = 1usize;
@@ -1671,6 +1708,35 @@ fn compare_scores(left: &[Scalar], right: &[Scalar], keys: &[(&BoundExpr, bool)]
     Ordering::Equal
 }
 
+/// How a `TOPNSKIP` call counts equal order keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TieMode {
+    /// The skip counts rows.
+    Rows,
+    /// The skip counts distinct order-key values, so a whole tied group is skipped.
+    Dense,
+    /// The returned rows include every row tied with the last one.
+    Equal,
+}
+
+/// The tie mode a trailing text argument names, if any. `Dense` and `Equal` are the modes that
+/// change the result; `Skip`, `Ignore` and `IgnoreNulls` all count rows.
+fn tie_mode(arg: &BoundExpr) -> Option<TieMode> {
+    let text = match arg {
+        BoundExpr::Literal(Literal::String(text)) => text.as_str(),
+        BoundExpr::Keyword(word) => word.as_str(),
+        _ => return None,
+    };
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("Dense") {
+        Some(TieMode::Dense)
+    } else if text.eq_ignore_ascii_case("Equal") {
+        Some(TieMode::Equal)
+    } else {
+        None
+    }
+}
+
 fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     if args.len() < 3 {
         return Err(EvalError::new("TOPNSKIP needs Rows, Skip and a table"));
@@ -1681,11 +1747,21 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     let rows = if rows <= 0.0 { 0 } else { rows as usize };
     let skip = if skip <= 0.0 { 0 } else { skip as usize };
     if rows == 0 {
-        return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
     }
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
+    let mut ties = TieMode::Rows;
     let mut index = 3usize;
     while index < args.len() {
+        // The tie mode is a separate argument, not another sort key: a trailing text argument
+        // naming one must not become a constant key that decides the order.
+        if index + 1 == args.len()
+            && let Some(mode) = tie_mode(&args[index])
+        {
+            ties = mode;
+            index += 1;
+            continue;
+        }
         match &args[index] {
             BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Boolean(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {
                 if let Some(last) = keys.last_mut() {
@@ -1713,10 +1789,54 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     }
     scored.sort_by(|left, right| compare_scores(&left.0, &right.0, &keys));
 
-    // TOPNSKIP returns exactly Rows rows after Skip, in order: unlike TOPN it has no ties
-    // parameter and does not expand equal keys (Excel returns the requested count).
-    let selected: Vec<Vec<Scalar>> = scored.into_iter().skip(skip).take(rows).map(|(_, row)| row).collect();
-    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage))
+    // TOPNSKIP returns exactly Rows rows after Skip, in order. Without a tie mode the skip counts
+    // rows; `Dense` counts distinct order-key values and `Equal` keeps every row tied with the
+    // last one.
+    let selected: Vec<Vec<Scalar>> = match ties {
+        TieMode::Rows => scored.into_iter().skip(skip).take(rows).map(|(_, row)| row).collect(),
+        TieMode::Dense => {
+            let mut selected = Vec::new();
+            let mut taken = 0;
+            let mut skipped_ranks = 0;
+            let mut group: Option<Vec<Scalar>> = None;
+            let mut skipping = false;
+            for (scores, row) in scored {
+                if group.as_ref() != Some(&scores) {
+                    group = Some(scores);
+                    skipping = skipped_ranks < skip;
+                    if skipping {
+                        skipped_ranks += 1;
+                    }
+                }
+                if skipping {
+                    continue;
+                }
+                if taken < rows {
+                    selected.push(row);
+                    taken += 1;
+                }
+            }
+            selected
+        }
+        TieMode::Equal => {
+            let mut selected: Vec<Vec<Scalar>> = Vec::new();
+            let mut last: Option<Vec<Scalar>> = None;
+            for (scores, row) in scored.into_iter().skip(skip) {
+                if selected.len() < rows {
+                    last = Some(scores);
+                    selected.push(row);
+                } else if last.as_ref() == Some(&scores) {
+                    selected.push(row);
+                } else {
+                    break;
+                }
+            }
+            selected
+        }
+    };
+    // The sampler of rows does not change the columns, so the input's column origins stay with
+    // the result and a later `GROUPBY` can still map an output column back to its model column.
+    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()))
 }
 
 fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {

@@ -223,6 +223,33 @@ mod inner {
     }
 
     #[test]
+    fn index_orders_whole_numbers_exactly() {
+        // Two integers above 2^53 are distinct values. The sort used to round both to the same
+        // `f64`, so the stable sort kept them in storage order and INDEX picked the wrong row.
+        let scratch = ModelTable {
+            name: "Big".into(),
+            columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }, number_column("Amount")],
+            rows: vec![
+                vec![Scalar::Integer(9_007_199_254_740_993), Scalar::Integer(1)],
+                vec![Scalar::Integer(9_007_199_254_740_992), Scalar::Integer(2)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(scratch);
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).map_err(|error| error.to_string()).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string()).expect("binds");
+            evaluator.evaluate_table(&bound).map_err(|error| error.to_string()).expect("evaluates")
+        };
+        let first = run("INDEX(1, Big, ORDERBY(Big[Id]))");
+        assert_eq!(column(&first, "Id"), vec![Scalar::Integer(9_007_199_254_740_992)], "the smaller whole number sorts first");
+        let last = run("INDEX(-1, Big, ORDERBY(Big[Id]))");
+        assert_eq!(column(&last, "Id"), vec![Scalar::Integer(9_007_199_254_740_993)], "the larger whole number sorts last");
+    }
+
+    #[test]
     fn index_uses_the_current_row_partition_inside_an_iterator() {
         // No outer filter pins Region, so each row supplies its own partition value: the first row of
         // its own region, not the first row of the union of every partition.
@@ -451,6 +478,63 @@ mod inner {
     }
 
     #[test]
+    fn treatas_rejects_an_incomplete_tuple_filter_row() {
+        // The second row of the union carries one value for two columns: it cannot name a row of
+        // the target table, and matching its prefix would admit rows the filter never described.
+        let error = eval("CALCULATE(COUNTROWS(Sales), TREATAS(UNION(ROW(\"A\",1,\"B\",1),ROW(\"A\",2)), Sales[Region], Sales[Amount]))")
+            .expect_err("the incomplete row is rejected");
+        assert!(error.contains("one value per column"), "{error}");
+    }
+
+    #[test]
+    fn treatas_checks_the_target_domain_not_the_current_selection() {
+        // West is a member of the target column even while the outer filter selects East, so the
+        // table-valued TREATAS keeps the West row.
+        assert_eq!(eval("CALCULATE(COUNTROWS(TREATAS({\"West\"}, Sales[Region])), Sales[Region] = \"East\")"), Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
+    fn a_treatas_filter_intersects_a_sibling_filter_on_the_same_column() {
+        // The two arguments are ANDed, so the order they come in must not change the result: no
+        // row satisfies both.
+        assert_eq!(eval("CALCULATE(COUNTROWS(Sales), Sales[Region] = \"East\", TREATAS({\"West\"}, Sales[Region]))"), Ok(Scalar::Blank));
+        assert_eq!(eval("CALCULATE(COUNTROWS(Sales), TREATAS({\"West\"}, Sales[Region]), Sales[Region] = \"East\")"), Ok(Scalar::Blank));
+    }
+
+    #[test]
+    fn allexcept_projects_a_tuple_filter_onto_the_kept_columns() {
+        // The tuple filter on (A, B) keeps the `A = 1` restriction when only A is kept, so the
+        // row (1, 2) is admitted and (2, 1) is not.
+        let grid = ModelTable {
+            name: "Grid".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(1)],
+                vec![Scalar::Integer(1), Scalar::Integer(2)],
+                vec![Scalar::Integer(2), Scalar::Integer(1)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(grid);
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).map_err(|error| error.to_string()).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string()).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.to_string()).expect("evaluates")
+        };
+        // The tuple filter keeps only the row (1, 1).
+        assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]))"#), Scalar::Integer(1));
+        // ALLEXCEPT keeps the restriction on A, so the row (1, 2) is admitted as well, whichever
+        // order the two arguments come in.
+        assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), ALLEXCEPT(Grid, Grid[A]), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]))"#), Scalar::Integer(2));
+        assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]), ALLEXCEPT(Grid, Grid[A]))"#), Scalar::Integer(2));
+    }
+
+    #[test]
     fn window_error_paths() {
         // A `Products` frame does not identify a `Sales` row, so a relative window has no anchor.
         let error = eval_table("ADDCOLUMNS(Products, \"x\", COUNTROWS(WINDOW(-1, REL, 1, REL, Sales, ORDERBY(Sales[OrderKey]))))")
@@ -478,6 +562,15 @@ mod inner {
         assert_eq!(eval("LOOKUPVALUE(Products[Color], Products[Category], \"B\", Products[Price], 40)"), Ok(Scalar::String("Green".into())));
         assert_eq!(eval("LOOKUPVALUE(Products[Name], Products[ProductKey], 99, \"Unknown\")"), Ok(Scalar::String("Unknown".into())));
         assert_eq!(eval("LOOKUPVALUE(Products[Name], Products[ProductKey], 99)"), Ok(Scalar::Blank));
+    }
+
+    #[test]
+    fn lookupvalue_keeps_blank_distinct_from_zero() {
+        // The Notes table holds a blank score and a score of 5: a search for zero must not find the
+        // blank row, and a search for the blank must not find it either.
+        assert_eq!(eval("LOOKUPVALUE(Notes[Key], Notes[Score], 0)"), Ok(Scalar::Blank));
+        assert_eq!(eval("LOOKUPVALUE(Notes[Key], Notes[Score], BLANK())"), Ok(Scalar::Integer(1)));
+        assert_eq!(eval("LOOKUPVALUE(Notes[Key], Notes[Score], 5)"), Ok(Scalar::Integer(2)));
     }
 
     #[test]
