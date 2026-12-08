@@ -6538,8 +6538,7 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
     assert_eq!(sh.merges.iter().filter(|m| m.start.col >= 7).count(), 1);
 }
 
-#[test]
-fn editing_a_note_back_to_its_original_text_does_not_restore_imported_formatting() {
+fn session_with_formatted_legacy_note() -> Session {
     let mut s = s();
     let at = CellRef::new(0, 0);
     s.execute("review.newNote", json!({"cell": "A1", "author": "A", "text": "Original"})).unwrap();
@@ -6549,13 +6548,42 @@ fn editing_a_note_back_to_its_original_text_does_not_restore_imported_formatting
         text: "Original".into(),
         xml: "<text><r><rPr><b/></rPr><t>Original</t></r></text>".into(),
     }));
+    s
+}
 
+#[test]
+fn editing_a_note_back_to_its_original_text_does_not_restore_imported_formatting() {
+    let mut s = session_with_formatted_legacy_note();
+    let at = CellRef::new(0, 0);
     for text in ["Edited", "Original"] {
         s.execute("review.newNote", json!({"cell": "A1", "text": text})).unwrap();
     }
     let note = &s.doc().unwrap().wb.active().unwrap().comments[&at];
     assert_eq!(note.text, "Original");
     assert!(note.preserved_note_text.is_none());
+}
+
+#[test]
+fn replying_to_a_note_or_converting_it_releases_imported_formatting_until_undo() {
+    let at = CellRef::new(0, 0);
+    for (command, params, threaded, reply_count) in
+        [("review.replyComment", json!({"cell": "A1", "text": "Reply"}), false, 1), ("review.convertToComments", json!({}), true, 0)]
+    {
+        let mut s = session_with_formatted_legacy_note();
+        s.execute(command, params).unwrap();
+
+        let note = &s.doc().unwrap().wb.active().unwrap().comments[&at];
+        assert_eq!(note.text, "Original");
+        assert_eq!(note.threaded, threaded, "{command}");
+        assert_eq!(note.replies.len(), reply_count, "{command}");
+        assert!(note.preserved_note_text.is_none(), "{command}");
+
+        s.execute("edit.undo", json!({})).unwrap();
+        let note = &s.doc().unwrap().wb.active().unwrap().comments[&at];
+        assert!(!note.threaded);
+        assert!(note.replies.is_empty());
+        assert!(note.preserved_note_text.as_ref().unwrap().xml.contains("<b/>"));
+    }
 }
 
 #[test]
