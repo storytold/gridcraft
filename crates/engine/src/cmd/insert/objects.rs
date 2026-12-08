@@ -324,7 +324,11 @@ fn parse_scene(v: &Json) -> Result<Scene3d> {
             scene.camera.preset = p.to_string();
         }
         scene.camera.fov = shape_3d_num(c, "fov")?.map(|n| n.clamp(0.0, 180.0) as f32);
-        scene.camera.zoom = shape_3d_num(c, "zoom")?.map(|n| n.clamp(0.1, 10.0) as f32);
+        // DrawingML's zoom can be far smaller than the slider's usual range; clamping an
+        // imported value here would rewrite untouched camera state on the next pane edit.
+        scene.camera.zoom = shape_3d_num(c, "zoom")?
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .map(|n| n.clamp(1e-6, 1000.0) as f32);
         if let Some(r) = c.get("rotation") {
             scene.camera.rotation = Some(parse_rotation(r)?);
         }

@@ -404,12 +404,16 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
         .and_then(|s| s.camera.rotation.as_ref())
         .map(|r| (r.x, r.y, r.z))
         .filter(|(x, y, z)| *x != 0.0 || *y != 0.0 || *z != 0.0);
-    let clip = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let local_clip = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let sheet_clip = p.with_clip_rect(p.clip_rect());
     let draw = |pos: Pos2, g: std::sync::Arc<egui::Galley>, color: Color32| {
-        let shape = egui::epaint::TextShape::new(pos, g, color);
+        // The galley carries the layout's own colour; the tessellator only honours an override.
+        let shape = egui::epaint::TextShape::new(pos, g, color).with_override_text_color(color);
         match rot {
-            None => clip.add(shape),
-            Some(rot) => clip.add(text_mesh(p, &shape, r.center(), rot)),
+            // A projected front can extend far beyond the original short rectangle, so it is
+            // clipped to the sheet instead of the unprojected frame.
+            None => local_clip.add(shape),
+            Some(rot) => sheet_clip.add(text_mesh(p, &shape, r.center(), rot)),
         }
     };
     if let Some(sc) = f.text_shadow.and_then(|c| c.resolve(&wb.theme)).map(theme::color32) {
@@ -537,8 +541,20 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 }
             }
             ShapeKind::Rectangle | ShapeKind::TextBox => {
-                p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
+                // A rotated 3-D TextBox's front is painted by the projected card; painting the
+                // original rectangle too leaves its flat fill and border beside the solid.
+                let projected_card = sp.kind == ShapeKind::TextBox
+                    && sp
+                        .format
+                        .three_d
+                        .as_ref()
+                        .and_then(|td| td.scene.as_ref())
+                        .and_then(|s| s.camera.rotation.as_ref())
+                        .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+                if !projected_card {
+                    p.rect_filled(r, 0.0, fill);
+                    p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
+                }
                 // A text box's 3-D format offers the same controls and now shows on canvas,
                 // through the same extruder the print path uses (a fill-less one extrudes its
                 // letters; a filled one keeps its card).

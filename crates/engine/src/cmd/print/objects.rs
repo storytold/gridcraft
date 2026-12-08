@@ -174,9 +174,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     let (bx, by) = (b.xs.first().copied().unwrap_or(0.0), b.ys.first().copied().unwrap_or(0.0));
     let (bw, bh) = (b.xs.last().copied().unwrap_or(bx) - bx, b.ys.last().copied().unwrap_or(by) - by);
     // A line shape has no height by default (a horizontal line), and the canvas draws it; keep
-    // those in print too. Closed shapes with a zero extent still contribute nothing and stay out.
+    // those in print too, including when it lies exactly on a page band's top edge. Closed shapes
+    // with a zero extent still contribute nothing and stay out.
     let visible = |r: (f64, f64, f64, f64), thin_line: bool| {
-        r.2 > 0.0 && (r.3 > 0.0 || thin_line) && r.0 < sx1 && r.0 + r.2 > sx0 && r.1 < sy1 && r.1 + r.3 > sy0
+        let vertical = if thin_line { r.1 <= sy1 && r.1 + r.3 >= sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
+        r.2 > 0.0 && (r.3 > 0.0 || thin_line) && r.0 < sx1 && r.0 + r.2 > sx0 && vertical
     };
     let place = |r: (f64, f64, f64, f64)| {
         (b.text_x(bx + ((r.0 - sx0) as f32) * b.k, r.2 as f32 * b.k), by + ((r.1 - sy0) as f32) * b.k, r.2 as f32 * b.k, r.3 as f32 * b.k)
@@ -419,32 +421,37 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             Affine { linear, origin: Point::new(ox, oy) }
         };
         if let Some(ext) = &extrusion {
+            // Leave room for the front run and the other decorative passes before spending the
+            // page's content budget on depth copies of this line.
+            let per_copy = l.text.len().saturating_mul(4).saturating_add(160).max(1);
+            let affordable = pg.content_room().saturating_sub(per_copy.saturating_mul(12)) / per_copy;
+            let steps = (ext.steps as usize).min(affordable);
             // The extruder's depth offset is view-space: it travels with the shape's own
             // rotation but not with the camera, as the canvas's glyph sides extrude too.
             let [fx, fy] = turn(camera_pos([lx, yy]));
-            for i in (1..=ext.steps).rev() {
+            for i in (1..=steps).rev() {
                 let t = i as f32 / ext.steps as f32;
                 let (dx, dy) = (ext.dx * t, ext.dy * t);
                 let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
-                pg.text_transformed(Affine { linear, origin }, size, font, ext.side, &l.text, l.direction);
+                pg.text_transformed_artifact(Affine { linear, origin }, size, font, ext.side, &l.text, l.direction);
             }
-            if ext.rim > 0.0 {
+            if ext.rim > 0.0 && steps > 0 {
                 let (dx, dy) = (-ext.rim, -ext.rim * 1.2);
                 let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
-                pg.text_transformed(Affine { linear, origin }, size, font, ext.top, &l.text, l.direction);
+                pg.text_transformed_artifact(Affine { linear, origin }, size, font, ext.top, &l.text, l.direction);
             }
         }
         // WordArt's drop shadow: the line again, offset, in the shadow colour (under the text).
         if let Some(sc) = fm.text_shadow.and_then(|c| rgb_of(c, wb)) {
             let off = (size * 0.06).max(0.5);
-            pg.text_transformed(at(off, off), size, font, sc, &l.text, l.direction);
+            pg.text_transformed_artifact(at(off, off), size, font, sc, &l.text, l.direction);
         }
         // WordArt's text outline, as on screen: the line in the outline colour, offset in eight
         // directions by half the outline width, under the filled text.
         if let Some((oc, ow)) = &outline {
             let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                pg.text_transformed(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
+                pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
             }
         }
         // A 3-D WordArt's letters are hollow only while the outline copies draw them: the front

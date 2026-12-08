@@ -34,6 +34,7 @@ fn wordart_3d_round_trips_through_the_drawing() {
     let (back, _) = crate::read_xlsx(&bytes).unwrap();
     let got = &back.sheet(0).unwrap().shapes[0];
     assert_eq!(got.text, "WordArt 3D");
+    assert_eq!(got.kind, ShapeKind::WordArt, "an absent txBox must not turn WordArt into a rectangle");
     let td = got.format.three_d.as_ref().expect("3-D survives");
     assert_eq!(td.format.material.as_deref(), Some("legacyMetal"));
     assert_eq!(td.format.extrusion_height, Some(6.0));

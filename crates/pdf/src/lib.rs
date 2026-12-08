@@ -983,6 +983,22 @@ impl Page {
         self.text_matrix(matrix, size, font, color, text, direction);
     }
 
+    /// Text used only as a visual copy (a decorative extrusion, shadow or outline). It is marked
+    /// as an artifact so extraction sees the front run once, not every copy.
+    pub fn text_transformed_artifact(&mut self, at: Affine, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+        if text.is_empty() {
+            return;
+        }
+        self.op("/Artifact BMC");
+        self.text_transformed(at, size, font, color, text, direction);
+        self.op("EMC");
+    }
+
+    /// Bytes left in this page's content stream before the hard size limit.
+    pub fn content_room(&self) -> usize {
+        MAX_PAGE_CONTENT.saturating_sub(self.content.len())
+    }
+
     fn text_matrix(&mut self, matrix: String, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
         let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
         let size = size.min(10_000.0);

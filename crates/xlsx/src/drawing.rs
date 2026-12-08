@@ -933,7 +933,9 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     };
     let tx = match sh.format.tx_box {
         Some(v) => v,
-        None => matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation),
+        // An absent value must not turn an unfilled WordArt into a plain rectangle on reload;
+        // only an explicit Some(false) selects the frame form.
+        None => matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation | ShapeKind::WordArt),
     };
     let _ = write!(
         s,
