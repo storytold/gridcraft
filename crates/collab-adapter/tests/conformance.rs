@@ -808,8 +808,8 @@ fn a_python_literal_is_rewritten_and_a_lost_reference_blocks_the_cell() {
     for replica in [&ann, &bob] {
         let blocked = replica.workbook().sheet(0).and_then(|sheet| sheet.cell(at("E1")));
         assert_eq!(blocked.map(|cell| cell.value.clone()), Some(Value::Error(CellError::Blocked)), "the cached result is stale and dropped");
-        let code = code(replica, "E1").unwrap_or_default();
-        assert!(code.contains("#REF!"), "the literal names the lost sheet: {code}");
+        let text = code(replica, "E1").unwrap_or_default();
+        assert!(text.contains("#REF!"), "the literal names the lost sheet: {text}");
         assert_eq!(code(replica, "D1").as_deref(), Some("xl(\"A1:A5\")"), "the literal on the living sheet is untouched");
     }
 }
