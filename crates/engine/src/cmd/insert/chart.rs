@@ -542,7 +542,8 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some(t) = three_d {
-            if !c.supports_3d() {
+            // `null` explicitly means "flat"; only a requested view needs 3-D support.
+            if t.is_some() && !c.supports_3d() {
                 return Err(bad("chart.set", "3-D view isn't available for this chart type"));
             }
             c.three_d = t;

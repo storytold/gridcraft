@@ -134,7 +134,10 @@ fn is_100(kind: ChartKind) -> bool {
 /// bars, with the top rounded up to a whole step. Flat charts keep [`nice_scale`].
 fn scale_3d(lo: f64, hi: f64, percent: bool) -> Scale {
     if percent {
-        return fixed_scale(0.0, 1.0, 0.2);
+        // A negative stack's normalized share can reach -1; keep it on-scale instead of
+        // projecting below the plot against a 0..1 tick set. Positive-only stacks stay 0..1.
+        let (lo, hi) = (clean(lo).min(0.0), clean(hi).max(1.0));
+        return fixed_scale(lo, hi, 0.2);
     }
     let (mut lo, mut hi) = (clean(lo), clean(hi));
     if lo > hi {
@@ -594,6 +597,16 @@ mod tests {
         assert!((spans[1][0].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][0]);
         assert!((spans[1][1].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][1]);
         assert_eq!((lo, hi), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_negative_percentage_stack_gets_a_signed_scale() {
+        let data = data(&[&[Some(30.0)], &[Some(-10.0)]]);
+        let (_, lo, hi) = spans(&data, 1, ChartKind::ColumnStacked100);
+        assert_eq!((lo, hi), (-1.0, 1.0));
+        let scale = scale_3d(lo, hi, true);
+        assert_eq!((scale.min, scale.max), (-1.0, 1.0));
+        assert!(scale.frac(-1.0) >= 0.0, "the negative share must not project below the plot");
     }
 
     #[test]

@@ -2250,6 +2250,35 @@ fn treemap_and_histogram_shapes() {
 }
 
 #[test]
+fn a_histogram_series_point_override_applies_without_group_options() {
+    let vals: Vec<f64> = (0..20).map(|i| i as f64).collect();
+    let data = || ChartData {
+        categories: vec![],
+        series: vec![series("h", &vals, [10, 20, 30, 255], ChartKind::Histogram)],
+        ..Default::default()
+    };
+    let plain = chart(ChartKind::Histogram);
+    let plain = render(&plain, &data(), 600.0, 400.0, &ApproxMeasure);
+    let full = data_labels(&plain).len();
+    assert!(full > 1, "the histogram labels its bins: {full}");
+
+    let mut c = chart(ChartKind::Histogram);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = true;
+    c.format.data_label_options = None;
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            label_points: [(0u16, ChartPointLabels { delete: true, ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data(), 600.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims).len(), full - 1, "a deleted series point hides its bin even with no group options");
+}
+
+#[test]
 fn histogram_boundary_values_match_interval_labels() {
     let heights = |vals: &[f64]| -> Vec<f32> {
         let d = ChartData {
@@ -3992,6 +4021,41 @@ fn a_series_point_label_override_does_not_reach_another_series() {
     };
     let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
     assert_eq!(data_labels(&prims), ["10", "20", "30", "11", "31"], "only series 1 loses point 1's label");
+}
+
+#[test]
+fn a_group_point_text_setting_survives_a_series_point_override() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(1, ChartPointLabels {
+        text: gridcraft_model::ChartTextFormat { bold: Some(true), ..Default::default() },
+        ..Default::default()
+    })]));
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            label_points: [(1u16, ChartPointLabels {
+                text: gridcraft_model::ChartTextFormat { size: Some(12.0), ..Default::default() },
+                ..Default::default()
+            })]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    let label = prims
+        .iter()
+        .find(|p| matches!(p, Prim::Text { role, text, .. } if role == "data_labels" && text == "20"))
+        .expect("point 1's label");
+    match label {
+        Prim::Text { size, bold, .. } => {
+            assert_eq!(*size, 12.0, "the series override wins");
+            assert!(*bold, "the group point's bold still applies");
+        }
+        _ => unreachable!(),
+    }
 }
 
 #[test]

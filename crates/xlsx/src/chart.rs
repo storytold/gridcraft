@@ -1161,10 +1161,45 @@ fn read_format(
     // series at the same point index.
     for (ordinal, ser) in xml_series.iter().enumerate() {
         let Some(dl) = ser.child("dLbls") else { continue };
-        let mut points = std::collections::BTreeMap::new();
-        read_point_labels(&mut points, dl, pictures);
+        let index = model_index(ordinal);
+        // Seed from the stored extension: a native `c:dLbl` that only states `delete` must not
+        // discard the stored number format or styling for that point.
+        let mut points = format.series.get(&index).map(|s| s.label_points.clone()).unwrap_or_default();
+        let mut native = std::collections::BTreeMap::new();
+        read_point_labels(&mut native, dl, pictures);
+        for (idx, label) in native {
+            let stored = points.entry(idx).or_default();
+            stored.delete = label.delete;
+            if label.show_value.is_some() {
+                stored.show_value = label.show_value;
+            }
+            if label.show_series_name.is_some() {
+                stored.show_series_name = label.show_series_name;
+            }
+            if label.show_category_name.is_some() {
+                stored.show_category_name = label.show_category_name;
+            }
+            if label.show_percentage.is_some() {
+                stored.show_percentage = label.show_percentage;
+            }
+            if label.show_legend_key.is_some() {
+                stored.show_legend_key = label.show_legend_key;
+            }
+            if label.position.is_some() {
+                stored.position = label.position;
+            }
+            if label.number_format.is_some() {
+                stored.number_format = label.number_format;
+            }
+            if !label.fill.is_default() {
+                stored.fill = label.fill;
+            }
+            if label.text != gridcraft_model::ChartTextFormat::default() {
+                stored.text = label.text;
+            }
+        }
         if !points.is_empty() {
-            format.series.entry(model_index(ordinal)).or_default().label_points = points;
+            format.series.entry(index).or_default().label_points = points;
         }
     }
     let bar_chart = plot.children.iter().find(|g| g.name == "barChart");

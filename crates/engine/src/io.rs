@@ -1258,6 +1258,14 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
         return Some((u32::from(w), u32::from(h)));
     }
     if data.starts_with(b"BM") {
+        // A 12-byte BITMAPCOREHEADER stores 16-bit dimensions at 18/20; information headers
+        // store signed 32-bit dimensions there. Reading the latter from a core header scales
+        // a 100x100 image to roughly 640x154.
+        if data.get(14..18) == Some(&[12, 0, 0, 0][..]) {
+            let w = u16::from_le_bytes(data.get(18..20)?.try_into().ok()?);
+            let h = u16::from_le_bytes(data.get(20..22)?.try_into().ok()?);
+            return (w > 0 && h > 0).then(|| (u32::from(w), u32::from(h)));
+        }
         let w = i32::from_le_bytes(data.get(18..22)?.try_into().ok()?);
         let h = i32::from_le_bytes(data.get(22..26)?.try_into().ok()?);
         return (w > 0 && h != 0).then(|| (w as u32, h.unsigned_abs()));
@@ -1265,18 +1273,20 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
         let le = data[0] == b'I';
         let u16at = |at: usize| -> Option<u16> {
-            let bytes: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
+            let end = at.checked_add(2)?;
+            let bytes: [u8; 2] = data.get(at..end)?.try_into().ok()?;
             Some(if le { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
         };
         let u32at = |at: usize| -> Option<u32> {
-            let bytes: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+            let end = at.checked_add(4)?;
+            let bytes: [u8; 4] = data.get(at..end)?.try_into().ok()?;
             Some(if le { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
         };
         let ifd = u32at(4)? as usize;
         let entries = (u16at(ifd)? as usize).min(64);
         let mut size = None;
         for i in 0..entries {
-            let at = ifd + 2 + i * 12;
+            let at = ifd.checked_add(2)?.checked_add(i.checked_mul(12)?)?;
             let (tag, kind, count) = (u16at(at)?, u16at(at + 2)?, u32at(at + 4)?);
             if !matches!(tag, 256 | 257) || count != 1 || !matches!(kind, 3 | 4) {
                 continue;

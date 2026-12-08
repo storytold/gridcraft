@@ -1295,3 +1295,19 @@ fn image_size_reads_every_enabled_picture_format() {
     }
     assert_eq!(super::image_size(&tiff), Some((21, 29)));
 }
+
+#[test]
+fn image_size_reads_the_bmp_core_header_width_and_height() {
+    let mut bmp = b"BM".to_vec();
+    bmp.extend_from_slice(&[0; 12]); // file header through offset 13
+    bmp.extend_from_slice(&12u32.to_le_bytes()); // BITMAPCOREHEADER size
+    bmp.extend_from_slice(&100u16.to_le_bytes());
+    bmp.extend_from_slice(&100u16.to_le_bytes());
+    assert_eq!(super::image_size(&bmp), Some((100, 100)), "core-header dimensions are 16-bit");
+}
+
+#[test]
+fn a_hostile_tiff_ifd_offset_does_not_panic() {
+    let tiff = [0x49, 0x49, 0x2a, 0x00, 0xfe, 0xff, 0xff, 0xff];
+    assert_eq!(super::image_size(&tiff), None);
+}

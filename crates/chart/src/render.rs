@@ -101,8 +101,8 @@ pub(crate) struct PointLabel<'a> {
     pub position: Option<&'a str>,
     /// The point's own label backdrop, when it sets one.
     pub fill: Option<&'a ChartSurface>,
-    /// The point's own label text formatting, when it sets any.
-    pub text_format: Option<&'a ChartTextFormat>,
+    /// Group-point and series-point text formatting merged, with the series taking precedence.
+    pub text_format: Option<ChartTextFormat>,
     /// Whether a legend-key swatch precedes the text.
     pub legend_key: bool,
 }
@@ -163,10 +163,14 @@ pub(crate) fn point_label<'a>(
         return None;
     }
     let fill = point.map(|p| &p.fill).filter(|surface| !surface.is_default()).or_else(|| group.map(|p| &p.fill).filter(|s| !s.is_default()));
-    let text_format = point
+    let mut text_format = group
         .map(|p| &p.text)
         .filter(|text| **text != ChartTextFormat::default())
-        .or_else(|| group.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default()));
+        .cloned();
+    if let Some(point) = point.filter(|p| p.text != ChartTextFormat::default()) {
+        let merged = text_format.get_or_insert_with(ChartTextFormat::default);
+        merge_label_text(merged, &point.text);
+    }
     Some(PointLabel {
         text,
         position: point
@@ -348,7 +352,7 @@ impl Ctx<'_> {
         if let Some(options) = self.format.data_label_options.as_ref() {
             merge_label_text(&mut style, &options.text);
         }
-        if let Some(text) = point.and_then(|label| label.text_format) {
+        if let Some(text) = point.and_then(|label| label.text_format.as_ref()) {
             merge_label_text(&mut style, text);
         }
         style

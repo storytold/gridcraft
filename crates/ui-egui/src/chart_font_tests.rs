@@ -26,6 +26,21 @@ fn chart_axis_title_font_steps_from_the_displayed_default_without_changing_cells
 }
 
 #[test]
+fn clearing_a_replaced_chart_selection_reaches_every_window() {
+    let ctx = egui::Context::default();
+    let (doc, id) = (42u64, 7u32);
+    for window in [1u64, 2] {
+        chartview::set_element_scope(&ctx, (doc, window));
+        chartview::select_element(&ctx, id, chartview::ChartElement::Title);
+    }
+    chartview::clear_element_in_windows(&ctx, id, doc, [1u64, 2]);
+    for window in [1u64, 2] {
+        chartview::set_element_scope(&ctx, (doc, window));
+        assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::ChartArea, "window {window} kept a stale selection");
+    }
+}
+
+#[test]
 fn chart_home_font_targets_text_without_touching_source_cells_and_supports_undo() {
     let mut session = Session::new();
     session.new_workbook();

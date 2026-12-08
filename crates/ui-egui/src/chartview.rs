@@ -103,6 +103,18 @@ pub(crate) fn clear_element(ctx: &egui::Context, id: u32) {
     });
 }
 
+/// Drops the selection for one chart in every window of a document. The keys are scoped by
+/// workbook and window, so clearing only the active window leaves a replacement chart inheriting
+/// the old selection when another window becomes active.
+pub(crate) fn clear_element_in_windows(ctx: &egui::Context, id: u32, doc: u64, windows: impl IntoIterator<Item = u64>) {
+    let saved = element_scope(ctx);
+    for window in windows {
+        set_element_scope(ctx, (doc, window));
+        clear_element(ctx, id);
+    }
+    set_element_scope(ctx, saved);
+}
+
 /// Reads transient chart-element selection without changing the worksheet's data selection.
 pub(crate) fn selected_element(ctx: &egui::Context, id: u32) -> ChartElement {
     let key = element_id(ctx, id);
