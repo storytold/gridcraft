@@ -791,6 +791,9 @@ fn regroup(k: ChartKind, first: ChartKind) -> ChartKind {
 }
 
 impl Chart {
+    /// The theme-based style for new charts and imports without a valid explicit style.
+    pub const DEFAULT_STYLE: u32 = 2;
+
     /// The kind series `i` is drawn as, and saved as (the one rule the renderer and every file
     /// format share).
     ///

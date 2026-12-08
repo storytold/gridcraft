@@ -4,8 +4,9 @@ impl SheetApp {
     /// Copy or cut the selected cells to the system clipboard. Engine-only commands keep
     /// their existing internal clipboard behavior and do not write to the host clipboard.
     pub fn copy_to_clipboard(&mut self, ctx: &egui::Context, command: &str) {
-        // Only ask the engine for HTML when the host can publish it.
-        let result = match self.run_command(command, json!({"html": self.services.copy_html.is_some()})) {
+        let markdown = command == "edit.copyMarkdown";
+        // Only ask the engine for HTML when the host can publish it and the command needs it.
+        let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some()})) {
             Ok(result) => result,
             Err(e) => return self.alert(e),
         };
@@ -13,6 +14,11 @@ impl SheetApp {
         // The system clipboard gets this copy, so its text decides what Paste pastes.
         self.clipboard_text_at_copy = None;
         self.cut_text = (command == "edit.cut").then(|| text.replace("\r\n", "\n"));
+        if markdown {
+            // Plain Markdown replaces the prior host copy, including a pending GridCraft cut.
+            self.session.clipboard = None;
+            self.toast = Some(("Copied as Markdown".into(), crate::now_ms()));
+        }
         if let Some(html) = result.get("html").and_then(Json::as_str)
             && let Some(copy_html) = &mut self.services.copy_html
         {
