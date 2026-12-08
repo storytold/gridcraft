@@ -242,6 +242,25 @@ pub fn parse(xml: &[u8]) -> Result<El, IoError> {
     parse_streaming(xml, Streaming { split: &[], children: &[] }, &mut |_| Ok(())).map(|s| s.root).map_err(|f| f.error)
 }
 
+/// Whether any start tag repeats an attribute name. The lenient part parser drops duplicates,
+/// which is right for reading user files but wrong before writing a model string back as markup.
+pub fn has_duplicate_attributes(xml: &[u8]) -> bool {
+    let mut reader = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                if e.attributes().with_checks(true).any(|attr| attr.is_err()) {
+                    return true;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
 /// The first element named `local_name` (namespace prefix dropped) in `xml`, read from its start tag
 /// alone: no children, and nothing after the tag is read, so unbalanced markup around it (a VML
 /// caption's unclosed `<br>`) neither hides nor moves it. `None` when there is none, or when the

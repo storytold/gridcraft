@@ -285,9 +285,9 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
     // The depth the file says and the renderers draw: the 6 pt default when none is stored.
     let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
     let rotation = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref());
-    // A text-box frame with no fill is Excel's text box (no card); a WordArt/shape frame keeps
-    // its 3-D card even without a fill that GridCraft models.
-    let text_box_frame = sp.format.tx_box == Some(true);
+    // An absent tx_box defaults to true for a TextBox (the writer's rule), while a WordArt frame
+    // keeps its card; only an explicit Some(false) forces a frame.
+    let text_box_frame = sp.format.tx_box.unwrap_or(sp.kind == ShapeKind::TextBox);
     if fill != Color32::TRANSPARENT || !text_box_frame {
         let base = if fill == Color32::TRANSPARENT { Tokens::get(p.ctx()).wordart_card } else { fill };
         let rgba = [base.r(), base.g(), base.b(), base.a()];

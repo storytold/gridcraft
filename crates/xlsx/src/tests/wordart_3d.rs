@@ -239,6 +239,30 @@ fn the_depth_a_renderer_draws_is_the_depth_the_file_says() {
     }
 }
 
+#[test]
+fn an_imported_sp3d_without_extrusion_h_keeps_zero_depth() {
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="571500"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="WordArt 1"/><xdr:cNvSpPr/></xdr:nvSpPr>
+<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln><a:sp3d><a:bevelT w="50800" h="50800" prst="circle"/></a:sp3d></xdr:spPr>
+<xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>label</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
+    let shape = read_drawing(drawing);
+    assert_eq!(shape.format.three_d.as_ref().unwrap().format.extrusion_height, Some(0.0), "an absent depth means zero on import");
+}
+
+#[test]
+fn a_backdrop_with_duplicate_attributes_is_not_written_back() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d {
+        scene: Some(Scene3d { backdrop: Some("<a:anchor x=\"1\" x=\"2\" y=\"0\" z=\"0\"/>".into()), ..Scene3d::default() }),
+        ..Shape3d::default()
+    });
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
+    assert!(!xml.contains("x=\"2\""), "duplicate attributes are rejected: {xml}");
+    assert!(xml.contains("<a:backdrop/>"), "the presence flag survives: {xml}");
+}
+
 /// The sheet's drawing part as text, for asserting what was written.
 fn drawing_xml(bytes: &[u8]) -> String {
     use std::io::Read as _;

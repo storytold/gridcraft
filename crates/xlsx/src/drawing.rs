@@ -393,11 +393,17 @@ const EMU_PER_PT: f64 = 12_700.0;
 /// A shape's 3-D format from its `xdr:spPr` (`a:scene3d`/`a:sp3d`), or `None` when it has none.
 fn read_shape_3d(sp: &El) -> Option<Shape3d> {
     let scene = sp.child("scene3d");
-    let format = sp.child("sp3d");
-    if scene.is_none() && format.is_none() {
+    let sp3d = sp.child("sp3d");
+    if scene.is_none() && sp3d.is_none() {
         return None;
     }
-    Some(Shape3d { format: format.map(read_sp3d).unwrap_or_default(), scene: scene.map(read_scene3d) })
+    let mut format = sp3d.map(read_sp3d).unwrap_or_default();
+    // An absent extrusionH is DrawingML's zero depth on import. Keeping `None` would make the
+    // writer substitute its 6 pt default and add extrusion an unchanged save never had.
+    if format.extrusion_height.is_none() {
+        format.extrusion_height = Some(0.0);
+    }
+    Some(Shape3d { format, scene: scene.map(read_scene3d) })
 }
 
 fn read_rotation(e: &El) -> Rotation3d {
@@ -470,6 +476,11 @@ fn backdrop_xml(b: &El) -> String {
 /// written back — a string a script put in the model is text, never markup.
 fn sanitize_backdrop(inner: &str) -> Option<String> {
     let wrapped = format!("<a:scene3d><a:backdrop>{inner}</a:backdrop></a:scene3d>");
+    // The lenient part parser drops duplicate attributes, so writing them back would emit
+    // malformed DrawingML. Reject the string instead of silently repairing it.
+    if crate::xml::has_duplicate_attributes(wrapped.as_bytes()) {
+        return None;
+    }
     let el = crate::xml::parse(wrapped.as_bytes()).ok()?;
     Some(backdrop_xml(el.child("backdrop")?))
 }

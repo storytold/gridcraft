@@ -293,7 +293,11 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(page) = u32_param(p, "page") {
         let one =
             list.get((page as usize).saturating_sub(1)).cloned().ok_or_else(|| bad("file.printPreview", format!("there are only {n} pages")))?;
-        return Ok(json!({"pages": n, "page": one}));
+        let mut out = json!({"pages": n, "page": one});
+        if truncated {
+            out["truncated"] = json!(true);
+        }
+        return Ok(out);
     }
     let mut out = json!({"pages": n, "pageList": list});
     if truncated {

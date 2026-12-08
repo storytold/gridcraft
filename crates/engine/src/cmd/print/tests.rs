@@ -1117,6 +1117,9 @@ fn hostile_settings_never_panic_and_cap_pages() {
     let pv = s.execute("file.printPreview", json!({})).unwrap();
     assert!(pv["pages"].as_u64().unwrap() <= MAX_PAGES as u64);
     assert_eq!(pv["pages"].as_u64().unwrap(), MAX_PAGES as u64);
+    assert_eq!(pv["truncated"], true, "a capped preview must say it is incomplete");
+    let one = s.execute("file.printPreview", json!({"page": 1})).unwrap();
+    assert_eq!(one["truncated"], true, "a single-page preview must say the same");
     let r = s.execute("file.exportPdf", json!({})).unwrap();
     assert_eq!(r["pages"], MAX_PAGES);
     // Over, then down stops at the cap as well, along the first row of pages.

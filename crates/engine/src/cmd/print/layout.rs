@@ -436,14 +436,14 @@ pub fn layouts_limited(wb: &Workbook, opts: &PrintOptions) -> (Vec<SheetLayout>,
     // first sheet that would (never one left out of workbook printing).
     let fallback = if sheets.contains(&wb.active_sheet()) { wb.active_sheet() } else { sheets.first().copied().unwrap_or(wb.active_sheet()) };
     for si in sheets {
-        if pages >= MAX_PAGES {
-            truncated = true;
-            break;
-        }
         let areas: Vec<Option<RangeRef>> =
             if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.iter().copied().map(Some).collect() } else { vec![None] };
         if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(s).is_none()) {
             continue;
+        }
+        if pages >= MAX_PAGES {
+            truncated = true;
+            break;
         }
         for ovr in areas {
             if pages >= MAX_PAGES {
@@ -455,7 +455,10 @@ pub fn layouts_limited(wb: &Workbook, opts: &PrintOptions) -> (Vec<SheetLayout>,
                 // the rows/columns past it (the last band then ends before the area does), or
                 // this sheet's page list is clipped by what earlier sheets already used.
                 let covered = l.row_bands.last().is_some_and(|b| b.1 >= l.area.end.row) && l.col_bands.last().is_some_and(|b| b.1 >= l.area.end.col);
-                if !covered || l.pages.len() > MAX_PAGES - pages {
+                // `page_sequence` caps its list, so its length cannot reveal a cut. Compare the
+                // uncapped band combinations with the budget the document has left.
+                let combinations = l.row_bands.len().saturating_mul(l.col_bands.len());
+                if !covered || combinations > MAX_PAGES.saturating_sub(pages) {
                     truncated = true;
                 }
                 l.pages.truncate(MAX_PAGES - pages);

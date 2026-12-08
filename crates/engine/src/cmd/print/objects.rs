@@ -173,7 +173,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     let (sx1, sy1) = (sh.col_left(block.end.col.saturating_add(1)), sh.row_top(block.end.row.saturating_add(1)));
     let (bx, by) = (b.xs.first().copied().unwrap_or(0.0), b.ys.first().copied().unwrap_or(0.0));
     let (bw, bh) = (b.xs.last().copied().unwrap_or(bx) - bx, b.ys.last().copied().unwrap_or(by) - by);
-    let visible = |r: (f64, f64, f64, f64)| r.2 > 0.0 && r.3 > 0.0 && r.0 < sx1 && r.0 + r.2 > sx0 && r.1 < sy1 && r.1 + r.3 > sy0;
+    // A line shape has no height by default (a horizontal line), and the canvas draws it; keep
+    // those in print too. Closed shapes with a zero extent still contribute nothing and stay out.
+    let visible = |r: (f64, f64, f64, f64), thin_line: bool| {
+        r.2 > 0.0 && (r.3 > 0.0 || thin_line) && r.0 < sx1 && r.0 + r.2 > sx0 && r.1 < sy1 && r.1 + r.3 > sy0
+    };
     let place = |r: (f64, f64, f64, f64)| {
         (b.text_x(bx + ((r.0 - sx0) as f32) * b.k, r.2 as f32 * b.k), by + ((r.1 - sy0) as f32) * b.k, r.2 as f32 * b.k, r.3 as f32 * b.k)
     };
@@ -182,7 +186,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     draw_sparklines(pg, wb, si, sh, b, block);
     for (imi, im) in sh.images.iter().enumerate() {
         let r = anchor_rect(sh, &im.anchor);
-        if !visible(r) {
+        if !visible(r, false) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -201,7 +205,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.clip_rect(0.0, 0.0, pg.width(), pg.height());
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        if !visible(r) {
+        if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -231,7 +235,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     for (chi, ch) in sh.charts.iter().enumerate() {
         let r = anchor_rect(sh, &ch.anchor);
-        if !visible(r) {
+        if !visible(r, false) {
             continue;
         }
         let (x, y, _, _) = place(r);
@@ -318,7 +322,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
     // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
     // applied to the card outline here; the shared extruder has no projection of its own.
-    let text_box_frame = shp.format.tx_box == Some(true);
+    let text_box_frame = shp.format.tx_box.unwrap_or(shp.kind == ShapeKind::TextBox);
     let card =
         shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
     let mut card_front = None;
