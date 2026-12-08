@@ -14,8 +14,8 @@
 //! raises an error for any other locale instead of silently formatting in the wrong language.
 #![allow(unused_imports)]
 
-use std::cmp::Ordering;
 use std::borrow::Cow;
+use std::cmp::Ordering;
 
 use super::support::{date_parts, date_serial, date_weekday, eval_all, eval_table, frame_for};
 use super::*;
@@ -1392,11 +1392,7 @@ fn push_csv_field(out: &mut String, text: &str, quoting: &CsvQuoting<'_>, adjace
     if out.len().saturating_add(reserved) > MAX_TEXT_LEN {
         return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
     }
-    if needs_quotes {
-        push_checked(out, &csv_field(text, true))
-    } else {
-        push_checked(out, text)
-    }
+    if needs_quotes { push_checked(out, &csv_field(text, true)) } else { push_checked(out, text) }
 }
 
 fn csv_field(text: &str, needs_quotes: bool) -> String {

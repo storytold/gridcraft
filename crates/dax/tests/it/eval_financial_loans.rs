@@ -432,6 +432,23 @@ fn xirr_brackets_after_a_stalled_candidate_fails_validation() {
 }
 
 #[test]
+fn xirr_keeps_a_candidate_whose_far_payment_discount_overflows() {
+    // The payment 1100 years out has a discount factor that overflows `f64`; its contribution
+    // rounds to zero, which must not reject the candidate the other two payments pin at rate 1.
+    let source =
+        r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 }, { 1, 446427.0 } }), [Amount], [Date], 1, 42)"#;
+    assert_close(number(source), 1.0, "overflowing XIRR discount factor");
+}
+
+#[test]
+fn xnpv_keeps_exact_amounts_at_a_zero_rate() {
+    // A zero rate must not round the payments through `exp(ln(x))`: the two same-date flows
+    // differ by exactly 2, and that difference is the answer.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 10000000000000002, 44927.0 }, { -10000000000000000, 44927.0 } }), [Amount], [Date], 0)"#;
+    assert_close(number(source), 2.0, "exact zero-rate XNPV");
+}
+
+#[test]
 fn financial_numeric_edge_cases_keep_their_documented_results() {
     // A high-rate long schedule must discount rather than overflow before dividing.
     assert_close(number("PV(1, 1100, -100)"), 100.0, "high-rate PV");
@@ -440,8 +457,21 @@ fn financial_numeric_edge_cases_keep_their_documented_results() {
     // Forward-growth prefixes cancel at rate=1; the balance identity keeps the amortisation.
     assert_close(number("CUMIPMT(1, 60, 1000, 1, 60, 0)"), -59000.0, "large-growth CUMIPMT");
     assert_close(number("CUMPRINC(1, 60, 1000, 1, 60, 0)"), -1000.0, "large-growth CUMPRINC");
+    // The advance payment type cancels the same way: at rate=1 the full schedule charges 29000
+    // of interest and returns the 1000 of principal, not a zero prefix.
+    assert_close(number("CUMIPMT(1, 60, 1000, 1, 60, 1)"), -29000.0, "large-growth advance CUMIPMT");
+    assert_close(number("CUMPRINC(1, 60, 1000, 1, 60, 1)"), -1000.0, "large-growth advance CUMPRINC");
+    // Full-term contract for both payment types: the interest and the principal together are the
+    // sum of the payments, so neither prefix may drift or cancel.
+    for &advance in &[0.0, 1.0] {
+        let interest = number(&format!("CUMIPMT(1, 60, 1000, 1, 60, {advance})"));
+        let principal = number(&format!("CUMPRINC(1, 60, 1000, 1, 60, {advance})"));
+        let payments = 60.0 * number(&format!("PMT(1, 60, 1000, 0, {advance})"));
+        assert_close(interest + principal, payments, "interest + principal = payments");
+    }
     // Large opposite-signed flows must cancel before the result is returned.
-    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e308, 44927.0 }, { -1e308, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], 0)"#;
+    let source =
+        r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e308, 44927.0 }, { -1e308, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], 0)"#;
     assert_close(number(source), 200.0, "large-cancellation XNPV");
     // A denominator the caller never supplied (1/0) must be rejected before the i64 cast.
     assert_error("DOLLARDE(1.5, 1/0)");

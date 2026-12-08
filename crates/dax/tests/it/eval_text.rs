@@ -202,6 +202,14 @@ fn concatenate_x_orders_by_every_pair() {
 }
 
 #[test]
+fn concatenate_x_orders_exact_currency_amounts() {
+    // The two fixture amounts collapse to the same `f64` at 2^53, so an `f64` sort keeps the
+    // source order under DESC; the scaled integers must be compared instead.
+    assert_eq!(text(r##"CONCATENATEX(Money, Money[Amount], "|", Money[Amount], DESC)"##), "900719925474.0993|900719925474.0992");
+    assert_eq!(text(r##"CONCATENATEX(Money, Money[Amount], "|", Money[Amount], ASC)"##), "900719925474.0992|900719925474.0993");
+}
+
+#[test]
 fn fixed_rounds_and_groups() {
     assert_eq!(text("FIXED(384518.16, 2, FALSE)"), "384,518.16");
     assert_eq!(text("FIXED(4392768.29, 0, TRUE)"), "4392768");
@@ -242,6 +250,25 @@ fn format_predefined_numeric_names() {
     assert_eq!(text(r##"FORMAT(FALSE, "True/False")"##), "False");
     assert_eq!(text(r##"FORMAT(TRUE, "On/Off")"##), "On");
     assert_eq!(text(r##"FORMAT(TRUE, "General")"##), "TRUE");
+}
+
+#[test]
+fn format_scientific_keeps_a_subnormal_cell() {
+    // The scaling power for `10^-324` underflows to zero, so the mantissa must be derived in two
+    // steps; otherwise the smallest cell renders as `0.00E+00` instead of `4.94E-324`.
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Small".into(),
+        columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+        // `5E-324` rounds to the smallest subnormal, `4.9406564584124654E-324`.
+        rows: vec![vec![Scalar::Decimal(f64::from_bits(1))]],
+    });
+    model.parse_formulas().expect("model formulas parse");
+    // `CONCATENATEX` gives the cell a row context, which is where a column reference resolves.
+    assert_eq!(
+        eval_with(&model, r#"CONCATENATEX(Small, FORMAT(Small[Value], "Scientific"))"#).expect("a subnormal cell"),
+        Scalar::String("4.94E-324".into())
+    );
 }
 
 #[test]
@@ -341,6 +368,16 @@ fn to_csv_serializes_with_headers_and_escaping() {
     assert_eq!(text("TOCSV(Sales, 1)"), "Region,Amount,Code,Flag,When\r\nEast,10.5,A-1,true,2024-01-05T00:00:00");
     assert!(eval_error(r##"TOCSV(Items, 1, "")"##).contains("Delimiter"));
     assert_eq!(eval_measure("Sales CSV"), eval("TOCSV(Sales, 1, \",\", TRUE)"));
+}
+
+#[test]
+fn to_csv_rejects_a_delimiter_that_conflicts_with_quoting() {
+    // A `"` in the delimiter cannot be told apart from a field's doubled-quote escape: the rows
+    // `["", "\""]` and `["\"", ""]` would serialize to the same five quotes.
+    let error = eval_error(r##"TOCSV(DATATABLE("C", STRING, { { "x" } }), 1, """", FALSE)"##);
+    assert!(error.contains("TOCSV Delimiter must not contain a double quote"), "{error}");
+    // Ordinary delimiters stay valid, including a multi-character one.
+    assert_eq!(text(r##"TOCSV(DATATABLE("C", STRING, { { "x" } }), 1, "||", TRUE)"##), "C\r\nx");
 }
 
 #[test]

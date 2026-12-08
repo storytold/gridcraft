@@ -1966,9 +1966,7 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
         }
         // Microsoft documents `DATE(...) + TIME(...)` as a DATATABLE data value. Both operands
         // must still be constant date/time calls: ordinary arithmetic stays a computed cell.
-        BoundExpr::Binary { op: BinaryOp::Add, left, right } => {
-            datetime_constant_call(left) && datetime_constant_call(right)
-        }
+        BoundExpr::Binary { op: BinaryOp::Add, left, right } => datetime_constant_call(left) && datetime_constant_call(right),
         // A sign on a numeric literal is still a literal, not a computed expression.
         BoundExpr::Unary { op: UnaryOp::Plus | UnaryOp::Neg, expr } => {
             matches!(expr.as_ref(), BoundExpr::Literal(Literal::Integer(_) | Literal::Decimal(_)))

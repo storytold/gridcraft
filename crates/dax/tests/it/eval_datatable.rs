@@ -84,8 +84,7 @@ fn constant_cells_are_accepted() {
 fn a_datetime_cell_can_add_constant_date_and_time() {
     // Microsoft documents `DATE(...) + TIME(...)` as a DATATABLE data value: both operands are
     // constants, so the cell still names a value rather than computing over model data.
-    let table = eval_table(r#"DATATABLE("When", DATETIME, {{DATE(2024, 1, 2) + TIME(14, 30, 0)}})"#)
-        .expect("a DATE + TIME cell");
+    let table = eval_table(r#"DATATABLE("When", DATETIME, {{DATE(2024, 1, 2) + TIME(14, 30, 0)}})"#).expect("a DATE + TIME cell");
     let serial = match table.rows[0][0] {
         Scalar::DateTime(serial) | Scalar::Decimal(serial) => serial,
         ref other => panic!("expected a DateTime cell, got {other:?}"),

@@ -292,10 +292,11 @@ fn cumulative_interest(name: &str, rate: f64, nper: f64, pv: f64, start: f64, en
     let end = end.floor();
     let pmt = payment(name, rate, nper, pv, 0.0, advance)?;
     // Closed form for the sum of IPMT over a period range; avoids a loop whose length is
-    // proportional to `nper`. For large rates the forward-growth form cancels two enormous
-    // annuities, so use the inverse-growth balance identity instead.
+    // proportional to `nper`. Both payment types share the same defect: for large rates their
+    // forward-growth form subtracts two enormous annuities, so both take an inverse-growth
+    // identity that never forms the forward factor.
     let (prefix_end, prefix_start) = if advance {
-        (advance_interest_prefix(rate, end, pv, pmt), if start > 1.0 { advance_interest_prefix(rate, start - 1.0, pv, pmt) } else { 0.0 })
+        (advance_interest_prefix(rate, nper, end, pv, pmt), if start > 1.0 { advance_interest_prefix(rate, nper, start - 1.0, pv, pmt) } else { 0.0 })
     } else {
         (arrear_interest_prefix(rate, nper, end, pv, pmt), if start > 1.0 { arrear_interest_prefix(rate, nper, start - 1.0, pv, pmt) } else { 0.0 })
     };
@@ -328,16 +329,32 @@ fn arrear_interest_prefix(rate: f64, nper: f64, end: f64, pv: f64, pmt: f64) -> 
 }
 
 /// Sum of `IPMT` for periods `1..=end` when payments are in advance.
-fn advance_interest_prefix(rate: f64, end: f64, pv: f64, pmt: f64) -> f64 {
+fn advance_interest_prefix(rate: f64, nper: f64, end: f64, pv: f64, pmt: f64) -> f64 {
     if end <= 1.0 {
         return 0.0;
     }
-    let periods = end - 1.0;
-    let series = growth_minus_one(rate, periods) / rate;
-    // `(1+r)*series - periods = (series - periods) + ((1+r)^periods - 1)`; each part is small at
-    // tiny rates, while the combined form subtracts `end`-scale values.
-    let tail = (growth_minus_one(rate, periods) - periods * rate) / rate;
-    -pv * rate * series - pmt * (tail + growth_minus_one(rate, periods))
+    if rate < 0.01 {
+        let periods = end - 1.0;
+        let series = growth_minus_one(rate, periods) / rate;
+        // `(1+r)*series - periods = (series - periods) + ((1+r)^periods - 1)`; each part is small at
+        // tiny rates, while the combined form subtracts `end`-scale values.
+        let tail = (growth_minus_one(rate, periods) - periods * rate) / rate;
+        return -pv * rate * series - pmt * (tail + growth_minus_one(rate, periods));
+    }
+    // With `q = 1/(1+rate)` the first period charges no interest and each later period charges
+    // `rate` on the balance left after the payment made at its start. Summing those balances in
+    // `q` coordinates closes to the expression below, which only ever evaluates powers of `q`:
+    // the forward form instead subtracts two `(1+rate)^nper`-scale annuities and cancels to zero
+    // for large rates (at `rate = 1` it returns `0` where the schedule charges `-29000`).
+    let log_q = -rate.ln_1p();
+    let denom = -(nper * log_q).exp_m1();
+    if denom <= 0.0 || !denom.is_finite() {
+        return 0.0;
+    }
+    let first = ((nper - end + 1.0) * log_q).exp();
+    let q_nper = (nper * log_q).exp();
+    let one_minus_q = -log_q.exp_m1();
+    pv * (first - q_nper - one_minus_q * (end - 1.0)) / denom
 }
 
 fn ispmt(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
