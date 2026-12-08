@@ -341,12 +341,13 @@ fn save_keeps_the_destination_access_restrictions() {
         write_file(dest.to_str().unwrap(), b"v3").unwrap();
         assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, old);
     }
-    assert!(!dir.path().join("private.xlsx.sctmp").exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "repeated saves leave no temporary files");
     // And a brand-new file is created with the restrictive, not permissive, default.
     let fresh = dir.path().join("new.xlsx");
     write_file(fresh.to_str().unwrap(), b"v").unwrap();
     let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
     assert!(mode & 0o022 == 0, "mode {mode:o}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "a new save leaves no temporary files");
 }
 
 /// A replacement keeps a different original group when the process can assign that group.
@@ -718,11 +719,12 @@ fn save_writes_exact_bytes_and_fails_cleanly_without_a_folder() {
     let bytes: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
     write_file(dest.to_str().unwrap(), &bytes).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), bytes);
-    assert!(!dir.join("Book.xlsx.sctmp").exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "a successful save leaves no temporary files");
     let missing = dir.join("no-such-folder").join("Book.xlsx");
     assert!(write_file(missing.to_str().unwrap(), b"x").is_err());
     assert!(!dir.join("no-such-folder").exists());
     assert_eq!(std::fs::read(&dest).unwrap(), bytes, "the existing workbook is untouched");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "a failed save leaves no temporary files");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
