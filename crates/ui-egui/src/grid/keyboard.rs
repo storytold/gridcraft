@@ -4,6 +4,15 @@ use super::menus::is_checkbox;
 use super::selection::add_mode_move;
 use super::{CellRef, Drag, SelectionMode, Sheet, SheetApp, json};
 
+/// Whether the chart's Current Selection combo holds the keyboard: a chart arrow focuses it so the
+/// element it picked is announced, and with its popup closed it must not swallow the arrows that
+/// keep moving the selection. An open popup owns the arrows itself.
+fn chart_selection_holds_keys(app: &SheetApp, ctx: &egui::Context) -> bool {
+    let Some(id) = app.selected_chart() else { return false };
+    let Some(target) = crate::keymap::chart_selection_widget(ctx, id) else { return false };
+    ctx.memory(|m| m.focused()) == Some(target) && !ctx.any_popup_open()
+}
+
 /// Whether something other than the grid owns the keyboard this frame: an editor, a dialog, a
 /// message, a menu or another focused widget. Kept out of [`keyboard`] to hold its complexity
 /// within the workspace limit.
@@ -15,12 +24,15 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
         resp.request_focus();
     }
     let other_focus = ctx.memory(|m| m.focused()).is_some_and(|f| f != resp.id && (editing || !stale.contains(&f)));
+    // The Current Selection combo takes focus when a chart arrow picks an element; while its popup
+    // is closed the grid keeps the arrows so the selection can keep moving.
+    let chart_combo = other_focus && chart_selection_holds_keys(app, ctx);
     // An open filter menu owns the keyboard even when a click inside it left focus on nothing (#1516).
     // So do the fill menu (its Esc closes it, not the copy) and the right-drag that opens it (an
     // arrow key would move the selection the menu fills from), and a macro's question.
     editing
         || app.dialog.is_some()
-        || other_focus
+        || (other_focus && !chart_combo)
         || app.message.is_some()
         || app.grid.filter_menu.is_some()
         || app.grid.fill_menu.is_some()

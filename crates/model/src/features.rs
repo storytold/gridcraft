@@ -1042,12 +1042,14 @@ impl ChartPictureFill {
         .to_string();
         let source_rect = self.source_rect.map(|rect| {
             let mut rect = rect.map(|value| if value.is_finite() { value.clamp(0.0, 100.0) } else { 0.0 });
-            if rect[0] > rect[2] {
-                rect.swap(0, 2);
-            }
-            if rect[1] > rect[3] {
-                rect.swap(1, 3);
-            }
+            // These are crop insets, not edges: opposite sides add up, so they are not ordered and
+            // must not be swapped (swapping Left=60 with Right=20 crops the wrong 40%). A pair
+            // past the picture would leave no source area, so each side keeps the sliver its
+            // opposite leaves — the same bound the crop pane applies.
+            rect[2] = rect[2].min((100.0 - rect[0] - 1.0).max(0.0));
+            rect[0] = rect[0].min((100.0 - rect[2] - 1.0).max(0.0));
+            rect[3] = rect[3].min((100.0 - rect[1] - 1.0).max(0.0));
+            rect[1] = rect[1].min((100.0 - rect[3] - 1.0).max(0.0));
             rect
         });
         Some(Self {
@@ -2383,7 +2385,12 @@ mod tests {
         fill.source_rect = Some([120.0, f32::NAN, 10.0, 85.0]);
         let sanitized = fill.sanitized().expect("sanitized");
         assert_eq!(sanitized.alpha, Some(100));
-        assert_eq!(sanitized.source_rect, Some([10.0, 0.0, 100.0, 85.0]), "clamped, finite, and ordered");
+        assert_eq!(sanitized.source_rect, Some([99.0, 0.0, 0.0, 85.0]), "clamped, finite, and each inset keeps its sliver");
+        // Insets are not edges: opposite sides add up and are never swapped, so Left=60 with
+        // Right=20 still crops the left 60% and the right 20%.
+        let mut insets = picture(b"png");
+        insets.source_rect = Some([60.0, 5.0, 20.0, 15.0]);
+        assert_eq!(insets.sanitized().expect("sanitized").source_rect, Some([60.0, 5.0, 20.0, 15.0]));
         assert_eq!(picture(b"png").sanitized().expect("png").mime, "image/png");
     }
 

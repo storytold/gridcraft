@@ -382,7 +382,8 @@ fn format_tab_paints_its_seven_group_labels_in_order() {
 }
 
 /// Excel's Size group: two labelled spinners in points and the Size and Properties launcher. One
-/// width edit is one undoable `chart.set`, carrying the other field's current value with it.
+/// width edit is one undoable `chart.set`, carrying the width alone — the height travels only
+/// with a height edit, so an edit cannot send back a height someone else changed meanwhile.
 #[test]
 fn size_group_shows_both_fields_and_commits_one_width_edit() {
     let (session, id) = session_with_chart();
@@ -414,7 +415,7 @@ fn size_group_shows_both_fields_and_commits_one_width_edit() {
     assert_eq!(edits.len(), 1, "a stepper edit is one undoable chart.set");
     let width = edits[0].1["width"].as_f64().expect("Width is a number");
     assert!((width - 300.72).abs() < 1e-3, "the up stepper advances Width by 0.01 inches: {width}");
-    assert_eq!(edits[0].1["height"], json!(200.0), "the untouched Height travels with it");
+    assert!(edits[0].1.get("height").is_none(), "a Width edit sends no Height: {:?}", edits[0].1);
 }
 
 /// Typing the displayed hundredths of an inch keeps the chart's exact point width; a new inch
@@ -451,7 +452,35 @@ fn size_fields_read_and_write_inches() {
     let edit = edits.last().expect("typing the Width sends chart.set");
     let width = edit.1["width"].as_f64().expect("Width is a number");
     assert!((width - 5.91 * 72.0).abs() < 1e-3, "5.91 inches converts to points at 72 per inch: {width}");
-    assert_eq!(edit.1["height"], json!(200.0), "the untouched Height travels with it");
+    assert!(edit.1.get("height").is_none(), "a Width edit sends no Height: {:?}", edit.1);
+}
+
+/// A width edit left open while an automation command changes the height commits the width alone:
+/// the draft the ribbon started with must not send the old height back over the new one.
+#[test]
+fn an_open_width_edit_does_not_send_back_a_height_set_in_the_meantime() {
+    use egui::{Event, Key};
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "height": 250.0})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.journal.clear();
+    h.input_mut().events.push(Event::Text("6.00".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
+    let edit = edits.last().expect("typing the Width sends chart.set");
+    assert!(edit.1.get("height").is_none(), "the open width edit sends no Height: {:?}", edit.1);
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert!((anchor.height - 250.0).abs() < 1e-3, "the height automation set is kept: {}", anchor.height);
+    assert!((anchor.width - 6.0 * 72.0).abs() < 1e-3, "the typed width is committed: {}", anchor.width);
 }
 
 #[test]

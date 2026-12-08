@@ -78,6 +78,9 @@ pub(crate) fn selected_element(ctx: &egui::Context, id: u32) -> ChartElement {
 pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement) {
     if selected_element(ctx, id) != element {
         ctx.data_mut(|d| d.remove::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", id))));
+        // Choosing another group ends the state that stops a repeated Delete from removing the
+        // series that shifted into the deleted one's index.
+        ctx.data_mut(|d| d.remove::<()>(egui::Id::unique(("chart_series_deleted", id))));
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element", id)), element));
 }
@@ -305,10 +308,23 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         }
         inside
     };
+    // A wedge is drawn from 12 o'clock clockwise — its point at angle `a` is
+    // `(cx + r·sin a, cy − r·cos a)` — so the pointer's own angle is `atan2(dx, −dy)`, measured the
+    // same way. The sweep runs `a0 → a1`; outside the radii, including a doughnut's hole, is a miss.
+    let in_wedge = |cx: f32, cy: f32, r_inner: f32, r_outer: f32, a0: f32, a1: f32| {
+        let d = p - vec2(cx, cy);
+        let r = d.length();
+        if r < r_inner || r > r_outer {
+            return false;
+        }
+        let angle = d.x.atan2(-d.y).rem_euclid(std::f32::consts::TAU);
+        (angle - a0).rem_euclid(std::f32::consts::TAU) <= (a1 - a0).max(0.0)
+    };
     for (index, prim) in prims.iter().enumerate().rev() {
         let bounds = match prim {
             Prim::Rect { x, y, w, h, .. } => Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)),
             Prim::Circle { cx, cy, r, .. } => Rect::from_center_size(pos2(*cx, *cy), vec2(*r * 2.0, *r * 2.0)),
+            Prim::Wedge { cx, cy, r_outer, .. } => Rect::from_center_size(pos2(*cx, *cy), vec2(*r_outer * 2.0, *r_outer * 2.0)),
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => {
                 pts.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(pos2(p[0], p[1]), pos2(p[0], p[1]))))
             }
@@ -343,6 +359,10 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         // Whether the point landed on this primitive: the arms below test that before yielding a
         // colour, and ownership must not claim a primitive the click missed.
         let mut hit = false;
+        // The furniture colours are a guess about a primitive the renderer left unbracketed; the
+        // owner recorded below has had its say first, so a series drawn in the gridline colour is
+        // still that series.
+        let mut furniture: Option<ChartElement> = None;
         let color = match prim {
             Prim::Text { x, y, text, size, bold, format, align, valign, rotation, role, .. } => {
                 let font = text_font(format, *size, *bold);
@@ -407,14 +427,17 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 }
                 None
             }
+            Prim::Wedge { cx, cy, r_inner, r_outer, a0, a1, fill, .. } if in_wedge(*cx, *cy, *r_inner, *r_outer, *a0, *a1) => {
+                hit = true;
+                Some(*fill)
+            }
             Prim::Line { pts, color, .. } if near(pts) => {
                 hit = true;
                 if *color == [0xD9, 0xD9, 0xD9, 0xFF]
                     || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color))
                 {
-                    return remember(ChartElement::Gridlines);
-                }
-                if *color == [0xBF, 0xBF, 0xBF, 0xFF]
+                    furniture = Some(ChartElement::Gridlines);
+                } else if *color == [0xBF, 0xBF, 0xBF, 0xFF]
                     || [
                         chart.format.x_axis.line.color,
                         chart.format.y_axis.line.color,
@@ -423,7 +446,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     ]
                     .contains(&Some(*color))
                 {
-                    return remember(if pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs()) {
+                    furniture = Some(if pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs()) {
                         ChartElement::XAxis
                     } else {
                         ChartElement::YAxis
@@ -438,10 +461,13 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         // A primitive the click missed claims nothing: without the hit test, the first owned shape
         // in reverse draw order would win over the title text the pointer is actually on.
         if hit
-            && matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. })
+            && matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. } | Prim::Wedge { .. })
             && let Some(i) = drawing.owner(index)
         {
             return remember(ChartElement::Series(i));
+        }
+        if let Some(element) = furniture {
+            return remember(element);
         }
         if let Some(color) = color
             && let Some(i) = data.series.iter().enumerate().rposition(|(i, s)| {

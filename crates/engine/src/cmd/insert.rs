@@ -909,4 +909,23 @@ mod tests {
         };
         assert_eq!(stops, vec![(CfValueKind::Formula("$B$1".into()), Color::Rgb(0xABCABC)), (CfValueKind::Max, Color::Rgb(0xDEFDEF))]);
     }
+
+    /// A negative size is stored and reaches the shared geometry, whose clamping panics on it.
+    #[test]
+    fn insert_shape_refuses_a_negative_size() {
+        let mut s = Session::new();
+        s.new_workbook();
+        for bad in [json!({"preset": "plaque", "at": "A1", "width": -1, "height": 96}),
+            json!({"preset": "plaque", "at": "A1", "width": 96, "height": -1})]
+        {
+            let err = s.execute("insert.shape", bad).unwrap_err().to_string();
+            assert!(err.contains("insert.shape"), "{err}");
+            assert!(err.contains("must be finite and not negative"), "{err}");
+        }
+        assert!(s.doc().unwrap().wb.active().unwrap().objects.is_empty(), "the refused shapes were never stored");
+        // Zero stays valid: a line shape has no height of its own.
+        s.execute("insert.shape", json!({"kind": "line", "at": "A1", "width": 100, "height": 0})).unwrap();
+        s.execute("insert.shape", json!({"preset": "plaque", "at": "A2", "width": 100, "height": 96})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().objects.len(), 2);
+    }
 }

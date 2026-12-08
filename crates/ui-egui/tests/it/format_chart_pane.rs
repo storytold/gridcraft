@@ -965,3 +965,26 @@ fn stop_transparency_reads_the_color_alpha_and_normalizes_both_fields() {
     assert_eq!(gradient.stops[0].color, [255, 0, 0, 255], "the colour alpha is normalized");
     assert_eq!(gradient.stops[0].alpha, None, "the explicit alpha agrees");
 }
+
+/// Two separate Right arrows with the pane open both move the chart element: the first focuses the
+/// Current Selection combo so the element it picked is announced, and the second must still reach
+/// the grid's chart-arrow handling instead of being swallowed by that focus.
+#[test]
+fn each_right_arrow_moves_the_element_while_the_pane_is_open() {
+    const ELEMENTS: [&str; 7] = ["Chart Area", "Plot Area", "Horizontal Axis", "Vertical Axis", "Gridlines", "Legend", "Data Series"];
+    let element = |h: &Harness| {
+        h.get_all_by_role(Role::ComboBox)
+            .filter(|node| node.rect().left() > 800.0)
+            .filter_map(|node| node.value())
+            .find(|value| ELEMENTS.contains(&value.as_str()))
+            .expect("the pane's element dropdown")
+    };
+    let (mut h, _id) = open_pane();
+    assert_eq!(element(&h), "Chart Area", "the pane starts on the chart area");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    assert_eq!(element(&h), "Plot Area", "the first arrow picked the plot area");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    assert_ne!(element(&h), "Plot Area", "the second arrow moved the element again");
+}

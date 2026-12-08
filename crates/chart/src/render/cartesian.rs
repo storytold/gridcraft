@@ -936,10 +936,21 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         }
     }
     let Some((ylo, yhi)) = value_range(all.iter().flatten().flatten().map(|p| p.1)) else { return };
-    let xlo =
-        if chart.format.x_axis.logarithmic { all.iter().flatten().flatten().map(|p| p.0).filter(|v| *v > 0.0).fold(xhi, f64::min) } else { xlo };
-    let ylo =
-        if chart.format.y_axis.logarithmic { all.iter().flatten().flatten().map(|p| p.1).filter(|v| *v > 0.0).fold(yhi, f64::min) } else { ylo };
+    // A log axis cannot show a non-positive bound. The forecast pass already extended the lower
+    // bound (a backward forecast of 99 under a 100…1000 series leaves 1), so keep it whenever it
+    // is positive and only fall back to the smallest positive plotted value when it is not.
+    let xlo = if chart.format.x_axis.logarithmic {
+        let plotted = all.iter().flatten().flatten().map(|p| p.0).filter(|v| *v > 0.0).fold(xhi, f64::min);
+        if xlo > 0.0 { xlo.min(plotted) } else { plotted }
+    } else {
+        xlo
+    };
+    let ylo = if chart.format.y_axis.logarithmic {
+        let plotted = all.iter().flatten().flatten().map(|p| p.1).filter(|v| *v > 0.0).fold(yhi, f64::min);
+        if ylo > 0.0 { ylo.min(plotted) } else { plotted }
+    } else {
+        ylo
+    };
     let xs = configured_scale(xlo, xhi, false, &chart.format.x_axis);
     let ys = configured_scale(ylo, yhi, false, &chart.format.y_axis);
     let fx = Fmt::new(chart.format.x_axis.number_format.as_deref().unwrap_or("General"));

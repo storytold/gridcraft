@@ -158,9 +158,10 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
         if path.hole {
             // Already cut out of the contour before it: only its boundary shows.
             ui.painter().add(egui::Shape::Path(outline));
-        } else if holes.is_empty() {
-            ui.painter().add(egui::Shape::Path(egui::epaint::PathShape { fill, ..outline }));
         } else {
+            // Triangulate whatever the sheet renderer triangulates: a closed preset with no hole
+            // can still be concave (a Chevron's notch), and epaint's convex-only fan would fill
+            // part of it that the sheet leaves empty.
             let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
             contours.extend(holes.iter().map(|&j| paths[j].points.as_slice()));
             crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), fill);

@@ -173,8 +173,30 @@ fn a_tiled_picture_is_a_grid_clipped_to_the_bar() {
         })
         .collect();
     xs.sort_by(f32::total_cmp);
-    xs.dedup_by(|a, b| (*a - *b).abs() < eps);
+    xs.dedup_by(|a, b| (*a - b).abs() < eps);
     assert!(xs.len() > 1, "tiles start at several columns: {xs:?}");
+}
+
+/// `source_rect` holds crop insets, not edges: a right inset of 20% shows the left 80% of the
+/// picture instead of a zero-height source rectangle that the guard drops as unrenderable.
+#[test]
+fn crop_insets_show_the_picture_the_insets_leave() {
+    let (mut c, data) = bar_chart();
+    let mut fill = red_picture(None);
+    fill.source_rect = Some([0.0, 0.0, 20.0, 0.0]);
+    c.format.series.insert(0, ChartSeriesFormat { picture: Some(fill), ..Default::default() });
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let found = images(&prims);
+    assert!(!found.is_empty(), "a right inset of 20% still shows the picture");
+    let mut checked = 0;
+    for p in &found {
+        let Prim::Image { source, .. } = p else { continue };
+        let Some(source) = source else { continue };
+        checked += 1;
+        assert!((source[0]).abs() < 1e-6 && (source[2] - 0.8).abs() < 1e-6, "the source is the left 80%: {source:?}");
+        assert!((source[3] - 1.0).abs() < 1e-6, "no vertical crop was asked for: {source:?}");
+    }
+    assert!(checked > 0, "the crop reaches the source rect");
 }
 
 #[test]

@@ -370,13 +370,25 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     elements
 }
 
-/// The pane's Current Selection combo is the accessible control for the chosen chart element:
-/// its selected text names the element, so focusing it also announces the change to screen readers.
+/// The pane's Current Selection combo for chart `id`, while the pane is drawing it.
+///
+/// The pane stores the widget together with the frame that drew it: egui keeps temp data until
+/// shutdown, so a pane closed earlier would otherwise leave a focus request aimed at a widget that
+/// no longer exists — the pinned focus manager holds that id and swallows the next key. The value
+/// is accepted one frame behind, because the grid can be drawn before the pane in the same pass.
+pub(crate) fn chart_selection_widget(ctx: &egui::Context, id: u32) -> Option<egui::Id> {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data(|data| data.get_temp::<(egui::Id, u64)>(egui::Id::unique(("chart_current_selection_id", id))))
+        .filter(|(_, frame)| now.saturating_sub(*frame) <= 1)
+        .map(|(widget, _)| widget)
+}
+
+/// Focuses the pane's Current Selection combo so the element a chart arrow just picked is
+/// announced; does nothing when the pane is not drawing that combo.
 fn chart_selection_focus(ctx: &egui::Context, id: u32) {
-    let target = ctx
-        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))))
-        .unwrap_or_else(|| egui::Id::unique(("chart_current_selection", id)));
-    ctx.memory_mut(|memory| memory.request_focus(target));
+    if let Some(target) = chart_selection_widget(ctx, id) {
+        ctx.memory_mut(|memory| memory.request_focus(target));
+    }
 }
 /// Handles a key press in the grid. Returns whether it was a shortcut.
 pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physical: Option<Key>, m: Modifiers, geo: &Geo, sh: &Sheet) -> bool {
@@ -526,8 +538,26 @@ mod chart_cycle_tests {
     fn chart_selection_shortcut_focuses_the_current_selection_combo() {
         let ctx = egui::Context::default();
         let widget = egui::Id::unique("the pane combo");
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), widget));
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), (widget, frame)));
         chart_selection_focus(&ctx, 7);
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+    }
+
+    /// The pane's combo id is temp data, which egui keeps until shutdown: a pane closed earlier
+    /// would still answer, and the focus manager pins an id no widget owns — swallowing the key
+    /// that follows. Only the frames the pane was drawing answer.
+    #[test]
+    fn a_selection_combo_the_pane_stopped_drawing_does_not_take_focus() {
+        let ctx = egui::Context::default();
+        let widget = egui::Id::unique("the closed pane combo");
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), (widget, frame)));
+        for _ in 0..4 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
+        }
+        assert!(chart_selection_widget(&ctx, 7).is_none(), "the closed pane's combo is gone");
+        chart_selection_focus(&ctx, 7);
+        assert_eq!(ctx.memory(|memory| memory.focused()), None, "a widget the pane no longer draws must not be focused");
     }
 }

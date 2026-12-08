@@ -169,14 +169,23 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                 use crate::chartview::ChartElement;
                 let legend = element == ChartElement::Legend;
                 if primary_drag && handle.is_none() && (element == ChartElement::TrendlineText || (legend && chart.format.legend_overlay)) {
-                    let bounds = input
+                    // The renderer clamps the group into the plot, so the drag starts from where it
+                    // actually landed: a stored position past that limit would need a drag back past
+                    // the limit before the group moved at all. The painted bounds are that clamped
+                    // origin, and a position already inside the plot paints to the same origin, so
+                    // the pointer keeps the offset it had either way.
+                    let stored = if legend { chart.format.legend_position } else { chart.format.trendline_label_position };
+                    let painted = input
                         .ui
                         .ctx()
                         .data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", obj.id))))
-                        .map(|(_, r)| r.min)
-                        .unwrap_or_default();
-                    let position = if legend { chart.format.legend_position } else { chart.format.trendline_label_position }
-                        .unwrap_or([bounds.x / chart.anchor.width.max(1.0), bounds.y / chart.anchor.height.max(1.0)]);
+                        .filter(|(painted_element, _)| *painted_element == element)
+                        .map(|(_, r)| r.min);
+                    let origin = painted.unwrap_or_else(|| {
+                        let stored = stored.unwrap_or([0.0, 0.0]);
+                        pos2(stored[0] * chart.anchor.width, stored[1] * chart.anchor.height)
+                    });
+                    let position = [origin.x / chart.anchor.width.max(1.0), origin.y / chart.anchor.height.max(1.0)];
                     label_drag = Some(Drag::ChartLabel {
                         id: obj.id,
                         legend,
@@ -192,6 +201,11 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
             }
             if let Some(drag) = label_drag {
                 app.grid.drag = drag;
+                // The first recognised drag frame already holds movement away from the press.
+                if let Some(now) = pos {
+                    let current = app.grid.drag.clone();
+                    move_chart_label(app, sh, &current, now);
+                }
                 return;
             }
             if primary_drag && let Some(a) = sh.object_anchor(obj) {
@@ -848,23 +862,8 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 app.grid.drag = Drag::Move { grab, to: Some(src.start.offset_clamped(dr, dc)) };
                 scroll_by(app, auto);
             }
-            Drag::ChartLabel { id, legend, start, position, size, edited } => {
-                if let Some(chart) = sh.charts.iter().find(|c| c.id == id) {
-                    let delta = p - start;
-                    let new = [(position[0] + delta.x / size[0]).clamp(0.0, 1.0), (position[1] + delta.y / size[1]).clamp(0.0, 1.0)];
-                    let mut format = chart.format.clone();
-                    if legend {
-                        format.legend_position = Some(new);
-                    } else {
-                        format.trendline_label_position = Some(new);
-                    }
-                    if app.run("chart.set", json!({"chart":id,"format":format})).is_ok() {
-                        if edited {
-                            coalesce_last_undo(app);
-                        }
-                        app.grid.drag = Drag::ChartLabel { id, legend, start, position, size, edited: true };
-                    }
-                }
+            drag @ Drag::ChartLabel { .. } => {
+                move_chart_label(app, sh, &drag, p);
             }
             Drag::Object { .. } => drag_object(app, geo, sh, p),
             Drag::Rotate { obj, rect, .. } => rotate_object(app, obj, rect, p, input.modifiers.shift),
@@ -972,6 +971,14 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
             Drag::MoveCols { source, before: Some(before) } => {
                 if let Err(e) = app.run("sheet.moveColumns", json!({"cols": source.a1(), "before": before})) {
                     app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+                }
+            }
+            // The release may be the first frame to report the pointer's last position, so the
+            // label is placed from there like every other frame of the drag. Escape ends the drag
+            // too and must not move it.
+            drag @ Drag::ChartLabel { .. } => {
+                if resp.drag_stopped() && !crate::framework::consume_escape(&ctx) && let Some(p) = pos {
+                    move_chart_label(app, sh, &drag, p);
                 }
             }
             _ => {}
@@ -1357,9 +1364,40 @@ fn rotate_object(app: &mut SheetApp, obj: ObjRef, rect: Rect, p: Pos2, snap: boo
     }
 }
 
+/// Applies a chart-label drag's offset from its press to the chart's format, keeping the whole
+/// drag to one undo step. The press and the origin stay fixed, so every frame is absolute rather
+/// than incremental. Returns false when the chart is gone, leaving the drag as it was.
+fn move_chart_label(app: &mut SheetApp, sh: &Sheet, drag: &Drag, p: Pos2) -> bool {
+    let Drag::ChartLabel { id, legend, start, position, size, edited } = drag else { return false };
+    let Some(chart) = sh.charts.iter().find(|c| c.id == *id) else { return false };
+    let delta = p - *start;
+    let new = [(position[0] + delta.x / size[0]).clamp(0.0, 1.0), (position[1] + delta.y / size[1]).clamp(0.0, 1.0)];
+    let mut format = chart.format.clone();
+    if *legend {
+        format.legend_position = Some(new);
+    } else {
+        format.trendline_label_position = Some(new);
+    }
+    if app.run("chart.set", json!({"chart": id, "format": format})).is_err() {
+        return false;
+    }
+    if *edited {
+        coalesce_last_undo(app);
+    }
+    app.grid.drag = Drag::ChartLabel { id: *id, legend: *legend, start: *start, position: *position, size: *size, edited: true };
+    true
+}
+
 /// Deletes a selected chart subelement without falling through to whole-object deletion.
 pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh: &Sheet) -> bool {
     let Some(id) = app.selected_chart() else { return app.delete_selected_object() };
+    // Removing a series shifts the next one into its index, so the selection that named the
+    // removed series now names a different one: a repeated Delete must not remove that series
+    // too. The state lasts until the person selects another element; switching straight to Chart
+    // Area would let the repeat delete the whole chart instead.
+    if ctx.data(|d| d.get_temp::<()>(egui::Id::unique(("chart_series_deleted", id))).is_some()) {
+        return true;
+    }
     if let Some(chart) = sh.charts.iter().find(|c| c.id == id) {
         use crate::chartview::ChartElement;
         match crate::chartview::selected_element(ctx, id) {
@@ -1373,7 +1411,10 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
                 format.vertical_gridlines = false;
                 app.run_or_alert("chart.set", json!({"chart":id,"gridlines":false,"format":format}));
             }
-            ChartElement::Series(i) if chart.series.len() > 1 => app.run_or_alert("chart.selectData", json!({"chart":id,"removeSeries":[i]})),
+            ChartElement::Series(i) if chart.series.len() > 1 => {
+                app.run_or_alert("chart.selectData", json!({"chart":id,"removeSeries":[i]}));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_series_deleted", id)), ()));
+            }
             ChartElement::Series(_) => {
                 app.message = Some(("Data Series".into(), "The last series cannot be removed. To delete the entire chart, select Chart Area.".into()))
             }

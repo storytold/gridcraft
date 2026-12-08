@@ -133,3 +133,15 @@ fn legacy_kinds_keep_their_geometry() {
     assert!(arrow[0].closed);
     assert!(arrow[0].points.iter().any(|&[x, y]| x == 100.0 && y == 25.0), "arrow tip missing: {:?}", arrow[0].points);
 }
+
+/// A size the canvas cannot hold has no geometry instead of a panic: the category clamping is
+/// `point.clamp(0.0, w)`, which panics when the bound is negative.
+#[test]
+fn a_size_the_canvas_cannot_hold_has_no_geometry() {
+    for (w, h) in [(-1.0, 96.0), (96.0, -1.0), (f32::NAN, 96.0), (96.0, f32::INFINITY)] {
+        assert!(geometry(ShapePreset::Plaque, w, h).is_empty(), "{w} × {h} has geometry");
+    }
+    // Zero stays valid: a line shape has no height of its own.
+    assert_eq!(geometry(ShapePreset::Line, 100.0, 0.0)[0].points, vec![[0.0, 0.0], [100.0, 0.0]]);
+    assert!(!geometry(ShapePreset::Plaque, 100.0, 0.0).is_empty());
+}

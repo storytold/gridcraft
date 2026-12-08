@@ -616,10 +616,12 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             );
         }
     }
-    s.push_str(&crate::chart::surface_xml(&ch.format.plot_area, "cx"));
+    // `CT_PlotArea` orders the axis elements before `spPr`: the plot-area surface written first
+    // would leave the file out of schema order and Excel repairs or drops the chart on open.
     if pareto {
         s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
     }
+    s.push_str(&crate::chart::surface_xml(&ch.format.plot_area, "cx"));
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
         LegendPos::None => None,

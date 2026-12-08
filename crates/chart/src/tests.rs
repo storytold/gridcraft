@@ -145,6 +145,34 @@ fn logarithmic_axes_keep_fractional_decades_in_rendered_general_labels() {
     }
 }
 
+/// A backward forecast reaches below the smallest plotted value; on a log axis that bound is still
+/// positive and has to be kept, so the axis and the trendline start where the forecast reaches
+/// instead of snapping back to the smallest plotted value.
+#[test]
+fn a_logarithmic_scatter_axis_keeps_a_positive_forecast_lower_bound() {
+    let mut c = chart(ChartKind::Scatter);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.format.x_axis.logarithmic = true;
+    c.format.x_axis.number_format = Some("General".into());
+    let mut values = series("Values", &[100.0, 1000.0], [12, 34, 56, 255], ChartKind::Scatter);
+    values.number_format = "General".into();
+    values.x = Some(vec![Some(100.0), Some(1000.0)]);
+    values.trendlines = vec![TrendlineData { spec: Trendline { backward: 99.0, ..Trendline::default() }, color: [1, 2, 3, 255] }];
+    let data = ChartData { categories: vec!["A".into(), "B".into()], series: vec![values], ..Default::default() };
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let x_labels: Vec<&str> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { role, text, .. } if role == "x_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let below_the_series = x_labels.iter().filter_map(|l| l.parse::<f64>().ok()).any(|v| v < 100.0);
+    assert!(below_the_series, "the forecast bound below the series is on the axis: {x_labels:?}");
+}
+
 #[test]
 fn logarithmic_stacked_line_uses_positive_accumulated_tops() {
     let kind = ChartKind::LineStacked;

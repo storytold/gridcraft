@@ -1109,7 +1109,8 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 );
             }
         });
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_current_selection_id", id)), selection_response.response.id));
+    let frame = ui.ctx().cumulative_frame_nr();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_current_selection_id", id)), (selection_response.response.id, frame)));
     select_element(ui.ctx(), id, selected);
     let category_id = ui.scope_id().with(("chart_pane_category", id, selected));
     let mut category = ui.ctx().data_mut(|d| d.get_temp::<u8>(category_id)).unwrap_or(0);

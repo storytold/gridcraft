@@ -161,6 +161,13 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         Color::Theme(4, -250)
     });
+    // A negative size is stored as-is and reaches `gridcraft_shapes::geometry`, whose clamping
+    // panics on it. Zero stays valid: that is a line shape's height.
+    let width = f64_param(p, "width").unwrap_or(144.0) as f32;
+    let height = f64_param(p, "height").unwrap_or(if kind == ShapeKind::Line { 0.0 } else { 96.0 }) as f32;
+    if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 {
+        return Err(bad("insert.shape", "shape width and height must be finite and not negative"));
+    }
     let shape = Shape {
         id,
         kind,
@@ -169,8 +176,8 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
             cell: at,
             dx: 0.0,
             dy: 0.0,
-            width: f64_param(p, "width").unwrap_or(144.0) as f32,
-            height: f64_param(p, "height").unwrap_or(if kind == ShapeKind::Line { 0.0 } else { 96.0 }) as f32,
+            width,
+            height,
             mode: anchor_mode_param(p).unwrap_or_default(),
         },
         fill,

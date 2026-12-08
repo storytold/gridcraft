@@ -122,9 +122,13 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
 
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let t = Tokens::get(ui.ctx());
-    let draft = ui.scope_id().with(("ribbon_chart_size", id));
+    // Each field keeps its own draft and commits only its own dimension: an automation command that
+    // changed the other one while the edit was open is not the ribbon's to send back.
+    let width_draft = ui.scope_id().with(("ribbon_chart_size_width", id));
+    let height_draft = ui.scope_id().with(("ribbon_chart_size_height", id));
     let current = (chart.anchor.width, chart.anchor.height);
-    let (mut width, mut height) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or(current);
+    let mut width = ui.data_mut(|d| d.get_temp::<f32>(width_draft)).unwrap_or(current.0);
+    let mut height = ui.data_mut(|d| d.get_temp::<f32>(height_draft)).unwrap_or(current.1);
     let range = |value: f32| 40.0..=value.max(4000.0);
     let height_label = tr(ui, "Height");
     let width_label = tr(ui, "Width");
@@ -163,12 +167,25 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         app.grid.pane = Some("formatChart".into());
     }
 
-    if height_edit.commit || width_edit.commit {
-        ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
-        act(app, "chart.set", json!({"chart": id, "width": width, "height": height}));
-    } else if height_edit.active || width_edit.active {
-        ui.data_mut(|d| d.insert_temp(draft, (width, height)));
-    } else {
-        ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
+    let mut payload = serde_json::Map::new();
+    for (edit, draft, value, key) in [
+        (height_edit, height_draft, height, "height"),
+        (width_edit, width_draft, width, "width"),
+    ] {
+        if edit.commit {
+            ui.data_mut(|d| d.remove::<f32>(draft));
+            payload.insert(key.into(), json!(value));
+        } else if edit.active {
+            ui.data_mut(|d| d.insert_temp(draft, value));
+        } else {
+            ui.data_mut(|d| d.remove::<f32>(draft));
+        }
+    }
+    if !payload.is_empty() {
+        let mut params = json!({"chart": id});
+        if let Some(object) = params.as_object_mut() {
+            object.append(&mut payload);
+        }
+        act(app, "chart.set", params);
     }
 }

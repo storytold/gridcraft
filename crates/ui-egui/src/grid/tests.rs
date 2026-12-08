@@ -41,6 +41,46 @@ fn delete_chart_title_keeps_chart_and_axis_delete_is_guarded() {
     assert!(app.message.is_some());
 }
 
+/// Removing a series shifts the next one into its index, so the selection that named the removed
+/// series now names a different one: a repeated Delete must not remove that series too, and must
+/// not fall through to deleting the chart either. Selecting another element re-enables it.
+#[test]
+fn a_repeated_delete_does_not_remove_the_series_that_shifted_into_place() {
+    use super::interact::delete_selected_object;
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session
+        .execute("range.setValues", json!({"range":"A1","values":[["Quarter","North","South","West"],["Q1",10,30,5],["Q2",30,10,15]]}))
+        .unwrap();
+    session.execute("selection.set", json!({"range":"A1:D3"})).unwrap();
+    let result = session.execute("insert.chart", json!({"range":"A1:D3","type":"line"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    app.select_object_id(Some(id));
+    let ctx = egui::Context::default();
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(0));
+    let series = |app: &SheetApp| app.session.active().unwrap().wb.active().unwrap().charts[0].series.len();
+    let chart_count = |app: &SheetApp| app.session.active().unwrap().wb.active().unwrap().charts.len();
+
+    let sh = app.session.active().unwrap().wb.active().unwrap().clone();
+    assert_eq!(series(&app), 3, "three series start");
+    assert!(delete_selected_object(&mut app, &ctx, &sh));
+    assert_eq!(series(&app), 2, "the first Delete removed the selected series");
+
+    // The selection still reads Series(0), which is now the series that shifted into that index.
+    let sh = app.session.active().unwrap().wb.active().unwrap().clone();
+    assert!(delete_selected_object(&mut app, &ctx, &sh));
+    assert_eq!(series(&app), 2, "the repeat must not remove the series that shifted into place");
+    assert_eq!(chart_count(&app), 1, "the repeat must not delete the chart either");
+
+    // Choosing another element re-enables the Delete.
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(1));
+    let sh = app.session.active().unwrap().wb.active().unwrap().clone();
+    assert!(delete_selected_object(&mut app, &ctx, &sh));
+    assert_eq!(series(&app), 1, "a deliberate selection deletes again");
+    assert_eq!(chart_count(&app), 1);
+}
+
 #[test]
 fn explicit_left_and_right_keep_their_side_on_a_right_to_left_sheet() {
     use super::{HAlign, painted_halign};

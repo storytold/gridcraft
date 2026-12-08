@@ -366,7 +366,10 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     }
     let alpha = picture.alpha.map_or(1.0, |a| f32::from(a) / 100.0).clamp(0.0, 1.0);
     let full = [0.0, 0.0, 1.0, 1.0];
-    let crop = picture.source_rect.map_or(full, |r| [r[0] / 100.0, r[1] / 100.0, r[2] / 100.0, r[3] / 100.0]);
+    // `source_rect` holds the crop insets `[left, top, right, bottom]` in percent — the crop pane's
+    // fields and DrawingML's `a:srcRect` alike. The part of the picture that survives is the
+    // rectangle they leave, so the endpoints are `[left/100, top/100, 1-right/100, 1-bottom/100]`.
+    let crop = picture.source_rect.map_or(full, |r| [r[0] / 100.0, r[1] / 100.0, 1.0 - r[2] / 100.0, 1.0 - r[3] / 100.0]);
     if crop[2] - crop[0] <= EPS || crop[3] - crop[1] <= EPS {
         return Some(Vec::new());
     }
@@ -401,17 +404,26 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     let mut l1 = 0;
     let mut ox = 0.0;
     let mut oy = 0.0;
-    for _ in 0..8 {
+    for step in 0..64 {
         ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0) / 100.0 * tw;
         oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0) / 100.0 * th;
-        // Tile indices whose box intersects the shape. Float-to-int casts saturate, and the bound
-        // keeps a hostile tile scale from producing an absurd index.
-        k0 = (((rect.x - ox) / tw).floor() as i64).max(-MAX_IMAGE_TILES);
-        k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
-        l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
-        l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
-        let cells = (k1 - k0).max(0).saturating_mul((l1 - l0).max(0));
-        if cells <= MAX_IMAGE_TILES {
+        // The count has to use the whole intersecting grid: capping the index first reads a
+        // 1,000-column grid as 256, so the loop below decides it fits and the rest of the shape is
+        // left blank. Float-to-int casts saturate and the products are saturating, so a hostile
+        // tile scale cannot overflow the count.
+        let rk0 = ((rect.x - ox) / tw).floor() as i64;
+        let rk1 = ((rect.right() - ox) / tw).ceil() as i64;
+        let rl0 = ((rect.y - oy) / th).floor() as i64;
+        let rl1 = ((rect.bottom() - oy) / th).ceil() as i64;
+        let cells = rk1.saturating_sub(rk0).max(0).saturating_mul(rl1.saturating_sub(rl0).max(0));
+        // The emitted bounds are always capped, so a grid that never fits is still bounded. When
+        // the grid does fit the cap cannot bite: each side is then at most `cells` wide.
+        k0 = rk0.max(-MAX_IMAGE_TILES);
+        k1 = rk1.min(MAX_IMAGE_TILES);
+        l0 = rl0.max(-MAX_IMAGE_TILES);
+        l1 = rl1.min(MAX_IMAGE_TILES);
+        // The last step assigns the bounds the emitter uses, so it must not grow `tw` past them.
+        if cells <= MAX_IMAGE_TILES || step == 63 {
             break;
         }
         let factor = ((cells as f32 / MAX_IMAGE_TILES as f32).sqrt()).max(1.01);
@@ -602,5 +614,26 @@ mod tiling_tests {
         assert!((max_x - rect.right()).abs() < 0.01, "right edge covered: {max_x}");
         assert!((min_y - rect.y).abs() < 0.01, "top edge covered: {min_y}");
         assert!((max_y - rect.bottom()).abs() < 0.01, "bottom edge covered: {max_y}");
+    }
+
+    /// The grid count must run before the index range is capped: clamped first, a grid wider than
+    /// the cap reads as exactly `MAX_IMAGE_TILES` cells, the loop calls it a fit, and the rest of
+    /// the shape is never painted.
+    #[test]
+    fn a_tile_grid_wider_than_the_index_cap_still_covers_the_whole_shape() {
+        let rect = Bx { x: 0.0, y: 0.0, w: 1000.0, h: 50.0 };
+        let fill = gridcraft_model::ChartPictureFill {
+            tile: Some(gridcraft_model::ChartTile { scale_x: Some(0.1), scale_y: Some(100.0), ..Default::default() }),
+            ..picture(1.0)
+        };
+        let prims = picture_prims(rect, &fill, None).expect("the picture tiles");
+        assert!(prims.len() <= MAX_IMAGE_TILES as usize, "{} tiles exceed the budget", prims.len());
+        assert!(!prims.is_empty());
+        let mut max_x = f32::MIN;
+        for p in &prims {
+            let Prim::Image { x, w, .. } = p else { panic!("{p:?}") };
+            max_x = max_x.max(x + w);
+        }
+        assert!((max_x - rect.right()).abs() < 0.01, "the right edge is covered: {max_x}");
     }
 }

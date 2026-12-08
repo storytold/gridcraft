@@ -339,6 +339,11 @@ presets! {
 /// [`ShapePreset::Triangle`], `line` -> [`ShapePreset::Line`] (open path, stroke only) and `arrow`
 /// -> [`ShapePreset::RightArrow`].
 pub fn geometry(preset: ShapePreset, width: f32, height: f32) -> Vec<Path> {
+    // The category clamping is `point.clamp(0.0, w)`, which panics when the bound is negative
+    // (`min > max`). A size the canvas cannot hold has no geometry rather than a panic.
+    if !width.is_finite() || !height.is_finite() || width < 0.0 || height < 0.0 {
+        return Vec::new();
+    }
     categories::geometry(preset, width, height)
 }
 
