@@ -414,6 +414,7 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
     }
     if !spec.column_members.is_empty() && spec.column_members.len() != spec.column_fields.len() {
         return Err(IoError::Format("the model PivotTable has one column-member list per column field".into()));
+    }
     // One item per axis tuple and one `<x>` per field per item: an axis whose item lists exceed the
     // reader's XML-node budget would be written but refused when the workbook is read back
     // (CodeRabbit, #3412).
@@ -1385,6 +1386,9 @@ fn cache_is_shared(wb: &Workbook, table_part: &str, cache: &str) -> bool {
 ///
 /// A cache another PivotTable also uses is not usable: writing this pivot's field layout over it
 /// would leave the other pivot's item indexes pointing into fields it no longer declares.
+fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
+    let part = pivot_part_named(wb, name)?;
+    let table_part = part.name.clone();
     let usable = (|| {
         let root = crate::xml::parse(&part.data).ok()?;
         let cache_id = root.attr_u32("cacheId").filter(|id| *id > 0)?;

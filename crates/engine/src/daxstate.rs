@@ -19,7 +19,7 @@
 //! group's work away: the state is shared by every document, so a snapshot cannot tell whose
 //! edits are in it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gridcraft_dax::model::{ColumnMetadata, ModelMetadata};
 use gridcraft_dax::{DataModel, Measure, ModelTable, Relationship};
@@ -147,25 +147,34 @@ impl Writes {
     /// holds: an edit another group made since stands, even one that left the same value
     /// (CodeRabbit, #3412).
     pub(crate) fn revert(&mut self, change: &Change, model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut ModelView) {
-        if self.current.get(&change.key).copied().unwrap_or(0) != change.write {
-            // A later write holds the entity: this change waits for it and goes back with it.
-            self.blocked.entry(change.write).or_insert_with(|| change.clone());
-            return;
-        }
-        // The entity holds another value than the change left: an edit the session made outside a
-        // group stands.
-        if read(model, metadata, view, &change.key) != change.after {
-            return;
-        }
-        write(model, metadata, view, &change.key, change.before.clone(), change.at);
-        if change.previous == 0 {
-            self.current.remove(&change.key);
-        } else {
-            self.current.insert(change.key.clone(), change.previous);
-        }
-        // A change that waited for this write goes back now: the entity holds its write.
-        if let Some(waiting) = self.blocked.remove(&change.previous) {
-            self.revert(&waiting, model, metadata, view);
+        // Deferred changes are drained in a loop: a long chain of writes to one measure must not
+        // add one stack frame per write (CodeRabbit, #3412).
+        let mut queue = vec![change.clone()];
+        let mut seen = HashSet::new();
+        while let Some(change) = queue.pop() {
+            if !seen.insert(change.write) {
+                continue;
+            }
+            if self.current.get(&change.key).copied().unwrap_or(0) != change.write {
+                // A later write holds the entity: this change waits for it and goes back with it.
+                self.blocked.entry(change.write).or_insert_with(|| change.clone());
+                continue;
+            }
+            // The entity holds another value than the change left: an edit the session made
+            // outside a group stands.
+            if read(model, metadata, view, &change.key) != change.after {
+                continue;
+            }
+            write(model, metadata, view, &change.key, change.before.clone(), change.at);
+            if change.previous == 0 {
+                self.current.remove(&change.key);
+            } else {
+                self.current.insert(change.key.clone(), change.previous);
+            }
+            // A change that waited for this write goes back now: the entity holds its write.
+            if let Some(waiting) = self.blocked.remove(&change.previous) {
+                queue.push(waiting);
+            }
         }
     }
 }
