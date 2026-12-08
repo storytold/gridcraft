@@ -16,6 +16,42 @@ pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::Functio
     is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
 };
 
+/// A file cannot say which of its hidden rows were hidden by hand and which by a filter: the rows
+/// no filter excludes were hidden by hand, and clearing a filter must leave them hidden.
+fn mark_manual_hides(wb: &mut Workbook) {
+    use std::collections::HashSet;
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheet(si) else { continue };
+        let hidden: Vec<u32> = sh.rows.iter().filter(|(_, i)| i.hidden).map(|(r, _)| *r).collect();
+        if hidden.is_empty() {
+            continue;
+        }
+        let af = sh.autofilter.clone();
+        let tables: Vec<(RangeRef, Vec<(u32, gridcraft_model::FilterCriterion)>)> = sh
+            .tables
+            .iter()
+            .filter(|t| !t.filter.is_empty())
+            .filter_map(|t| t.filter_range().map(|r| (r, t.filter.clone())))
+            .collect();
+        // The rows the filters exclude were hidden by a filter; the rest were hidden by hand.
+        let mut by_filter: HashSet<u32> = HashSet::new();
+        if let Some(a) = &af
+            && !a.criteria.is_empty()
+        {
+            by_filter.extend(crate::cmd::data::criteria_hide_rows(wb, sh, a.range, &a.criteria));
+        }
+        for (r, c) in &tables {
+            by_filter.extend(crate::cmd::data::criteria_hide_rows(wb, sh, *r, c));
+        }
+        let manual: Vec<u32> = hidden.into_iter().filter(|r| !by_filter.contains(r)).collect();
+        if let Some(sh) = wb.sheet_mut(si) {
+            for row in manual {
+                sh.rows.entry(row).or_default().manual = true;
+            }
+        }
+    }
+}
+
 /// File formats GridCraft reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
@@ -341,13 +377,14 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     // Text named `.xlsx` is read as text.
     if sniffed == gridcraft_xlsx::Format::Xlsx || (kind == Some(FileKind::Xlsx) && sniffed != gridcraft_xlsx::Format::Csv) {
         // Google Sheets' export wrapper is read as the formula inside when GridCraft calculates it (#2871).
-        let (wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, (XLSX_FUNCTIONS, &gridcraft_calc::is_known_function as &dyn Fn(&str) -> bool))
+        let (mut wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, (XLSX_FUNCTIONS, &gridcraft_calc::is_known_function as &dyn Fn(&str) -> bool))
             .map_err(|e| {
                 EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
                     (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
                     _ => format!("We can't open '{name}': {e}"),
                 })
             })?;
+        mark_manual_hides(&mut wb);
         return Ok((wb, report.warnings));
     }
     if let Some(read) = read_html_table(name, kind, bytes, csv_as_text) {

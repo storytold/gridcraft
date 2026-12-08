@@ -2877,6 +2877,48 @@ fn table_filter_off_reveals_a_row_the_filter_hid_before_its_value_changed() {
     assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the row comes back with the filter");
 }
 
+/// The header is written into the row the table shifts out of: a spilled formula covering that
+/// row would break, so the header is refused there.
+#[test]
+fn table_header_on_refuses_when_a_spill_covers_the_row_it_would_write_into() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A3:A4", "values": [["H"], [""]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A3:A4", "header": true, "name": "T"})).unwrap();
+    s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap();
+    // The formula spills through the row the table holds, from an anchor outside it.
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(4)"})).unwrap();
+    let err = s.execute("table.headerRow", json!({"table": "T", "on": true})).unwrap_err();
+    assert!(err.to_string().contains("spilled"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(!v(&s, "A1").display().contains("SPILL"), "the spill is intact");
+    assert_eq!(d.wb.active().unwrap().tables[0].range.a1(), "A4", "the table is where it was");
+}
+
+/// A file cannot say which of its hidden rows were hidden by hand: the rows no filter excludes
+/// were, and clearing a filter must leave them hidden.
+#[test]
+fn a_reopened_file_keeps_the_rows_hidden_by_hand_hidden() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    // A row the filter keeps, hidden by hand next to the row the filter hid.
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the row a is hidden by hand");
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2), "the filter hid b");
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "t.xlsx", "base64": r["base64"].as_str().unwrap()})).unwrap();
+    // The file keeps both rows hidden; clearing the filter brings back only the row the filter
+    // hid, and leaves the row the user hid by hand hidden.
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "the row hidden by hand stays hidden");
+    assert!(!sh.is_row_hidden(2), "the row the filter hid comes back");
+}
+
 /// A sheet AutoFilter over part of a table is the table's filter: the install path takes it, so
 /// the removal path must take it too.
 #[test]

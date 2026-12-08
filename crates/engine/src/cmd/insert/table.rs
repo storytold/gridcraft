@@ -272,6 +272,11 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                             return Err(EngineError::Other("There's no room below the table for the header row.".into()));
                         }
                     }
+                    // The header is written into the row the table shifts out of: a spilled
+                    // formula covering it would break, so the header is refused there.
+                    if (c0..=c1).any(|c| sh.spill_anchor(CellRef::new(start, c)).is_some()) {
+                        return Err(EngineError::Other("A spilled formula covers the row the header would take.".into()));
+                    }
                     sh.name.clone()
                 };
                 let sh = cx.sheet_mut(si)?;
