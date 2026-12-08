@@ -148,7 +148,8 @@ fn circular_references_lists_the_loops_and_selects_the_cell_picked() {
 #[test]
 fn circular_references_scrolls_to_the_cell_picked() {
     let mut h = harness(false);
-    h.state_mut().run("cell.set", json!({"cell": "C500", "input": "=C500+1"})).unwrap();
+    // Seed an existing loop; this test exercises the ribbon navigation.
+    h.state_mut().session.execute("cell.set", json!({"cell": "C500", "input": "=C500+1"})).unwrap();
     h.state_mut().run("selection.set", json!({"range": "H20"})).unwrap();
     h.run_steps(4);
     assert_eq!(h.state().view().scroll.y, 0.0, "setup: the view is at the top of the sheet");
@@ -165,7 +166,7 @@ fn circular_references_scrolls_to_the_cell_picked() {
 fn circular_references_scrolls_a_list_taller_than_the_window() {
     let mut h = harness(false);
     for row in 1..=100 {
-        h.state_mut().run("cell.set", json!({"cell": format!("A{row}"), "input": format!("=A{row}+1")})).unwrap();
+        h.state_mut().session.execute("cell.set", json!({"cell": format!("A{row}"), "input": format!("=A{row}+1")})).unwrap();
     }
     h.state_mut().run("selection.set", json!({"range": "H20"})).unwrap();
     h.run_steps(4);
