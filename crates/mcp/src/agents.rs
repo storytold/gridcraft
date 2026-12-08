@@ -159,17 +159,25 @@ impl Window {
 
     /// Checks reachability and the challenge handshake without keeping a socket idle.
     pub fn connect(&self) -> Result<(), String> {
-        self.open_connection().map(drop)
+        self.open_connection().map(drop).map_err(AttemptError::message)
     }
 
-    fn open_connection(&self) -> Result<(BufReader<TcpStream>, TcpStream), String> {
-        let stream = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT).map_err(|e| e.to_string())?;
+    fn open_connection(&self) -> Result<(BufReader<TcpStream>, TcpStream), AttemptError> {
+        let stream = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT)
+            .map_err(|e| AttemptError::Unsent(format!("could not connect to the GridCraft window ({e})")))?;
         stream.set_nodelay(true).ok();
-        stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
-        let mut conn = (BufReader::new(stream.try_clone().map_err(|e| e.to_string())?), stream);
+        let setup_error = |e: io::Error| AttemptError::Unsent(e.to_string());
+        stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(setup_error)?;
+        stream.set_write_timeout(Some(CALL_TIMEOUT)).map_err(setup_error)?;
+        let mut conn = (BufReader::new(stream.try_clone().map_err(setup_error)?), stream);
+        self.authenticate(&mut conn)
+            .map_err(|e| AttemptError::Handshake(format!("the GridCraft window handshake failed ({e}); the command was not sent")))?;
+        Ok(conn)
+    }
+
+    fn authenticate(&self, conn: &mut (BufReader<TcpStream>, TcpStream)) -> Result<(), String> {
         let client_nonce = security::generate_nonce().map_err(|e| e.to_string())?;
-        let challenge = round_trip(&mut conn, 0, &request_line(0, security::CHALLENGE_METHOD, json!({"clientNonce": client_nonce})))
+        let challenge = round_trip(conn, 0, &request_line(0, security::CHALLENGE_METHOD, json!({"clientNonce": client_nonce})))
             .map_err(AttemptError::message)?
             .map_err(|e| format!("{} refused challenge authentication ({e}); the control token was not used", self.addr))?;
         let field = |key: &str| challenge.get(key).and_then(Value::as_str).filter(|v| security::is_hex256(v)).map(str::to_owned);
@@ -180,22 +188,23 @@ impl Window {
             return Err(format!("{} could not prove it holds GridCraft's agent token; nothing was sent to it", self.addr));
         }
         let proof = security::handshake_proof(&self.token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| e.to_string())?;
-        round_trip(&mut conn, 0, &request_line(0, security::AUTH_METHOD, json!({"proof": proof})))
+        round_trip(conn, 0, &request_line(0, security::AUTH_METHOD, json!({"proof": proof})))
             .map_err(AttemptError::message)?
             .map_err(|e| format!("GridCraft refused the agent token: {e}"))?;
-        Ok(conn)
+        Ok(())
     }
 }
 
 enum AttemptError {
     Unsent(String),
+    Handshake(String),
     OutcomeUnknown(String),
 }
 
 impl AttemptError {
     fn message(self) -> String {
         match self {
-            Self::Unsent(message) | Self::OutcomeUnknown(message) => message,
+            Self::Unsent(message) | Self::Handshake(message) | Self::OutcomeUnknown(message) => message,
         }
     }
 
@@ -252,13 +261,14 @@ impl Backend for Window {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let line = request_line(id, method, params);
         match retry_unsent(|| {
-            let mut conn = self.open_connection().map_err(AttemptError::Unsent)?;
+            let mut conn = self.open_connection()?;
             round_trip(&mut conn, id, &line)
         }) {
             Ok(answer) => answer,
             Err(AttemptError::Unsent(e)) => Err(format!("could not send the request to the GridCraft window ({e})")),
+            Err(AttemptError::Handshake(e)) => Err(e),
             Err(AttemptError::OutcomeUnknown(e)) => {
-                Err(format!("lost the connection to the GridCraft window ({e}); the request may or may not have run"))
+                Err(format!("lost the reply from the GridCraft window ({e}); the command may have run. Check the workbook before retrying."))
             }
         }
     }

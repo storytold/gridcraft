@@ -173,7 +173,7 @@ fn remote_backend_over_tcp() {
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
         let mut book = crate::Headless::new();
-        for id in 1..=4 {
+        for id in 1..=6 {
             let (mut stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -193,6 +193,11 @@ fn remote_backend_over_tcp() {
                 Ok(value) => json!({"id": id, "ok": true, "result": value}),
                 Err(error) => json!({"id": id, "ok": false, "error": error}),
             };
+            if id == 5 {
+                // The app applied the command before its reply was lost.
+                assert_eq!(reply["ok"], true);
+                continue;
+            }
             writeln!(stream, "{reply}").unwrap();
             // Each reply is followed by closing its socket. The next MCP call must still succeed.
         }
@@ -213,5 +218,69 @@ fn remote_backend_over_tcp() {
     let response = call_tool(&mut window, "execute_command", &json!({"command": "nope"}));
     assert!(response.is_error);
     assert!(response.content[0]["text"].as_str().unwrap().contains("unknown command"));
+    let response = call_tool(&mut window, "set_cell", &json!({"cell": "A1", "input": "11"}));
+    assert!(response.is_error);
+    let message = response.content[0]["text"].as_str().unwrap();
+    assert!(message.contains("the command may have run. Check the workbook before retrying"), "{message}");
+    let response = call_tool(&mut window, "get_cell", &json!({"cell": "A1"}));
+    assert!(!response.is_error, "{:?}", response.content);
+    let result: Value = serde_json::from_str(response.content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["value"], json!(11.0));
     handle.join().unwrap();
+}
+
+#[test]
+fn remote_backend_does_not_retry_a_refused_handshake() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc::{self, TryRecvError};
+    use std::time::Instant;
+
+    use craft_automation::security::{AuthStep, ServerHandshake};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let (finished, done) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut attempts = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    attempts += 1;
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut line = String::new();
+                    assert_ne!(BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap(), 0);
+                    let (reply, step) = ServerHandshake::new().reply(&line, &"2".repeat(64));
+                    assert_eq!(step, AuthStep::Challenged);
+                    writeln!(stream, "{reply}").unwrap();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if !matches!(done.try_recv(), Err(TryRecvError::Empty)) {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "client did not finish");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        attempts
+    });
+    let mut window = Window::new(port, "1".repeat(64));
+    let response = crate::call_tool(&mut window, "get_cell", &json!({"cell": "A1"}));
+    finished.send(()).unwrap();
+    assert_eq!(handle.join().unwrap(), 1);
+    assert!(response.is_error);
+    let message = response.content[0]["text"].as_str().unwrap();
+    assert!(message.contains("handshake failed") && message.contains("the command was not sent"), "{message}");
+    assert!(!message.contains("Check the workbook"), "{message}");
+
+    let response = crate::call_tool(&mut window, "get_cell", &json!({"cell": "A1"}));
+    assert!(response.is_error);
+    let message = response.content[0]["text"].as_str().unwrap();
+    assert!(message.contains("could not connect to the GridCraft window"), "{message}");
+    assert!(!message.contains("handshake failed") && !message.contains("Check the workbook"), "{message}");
 }
