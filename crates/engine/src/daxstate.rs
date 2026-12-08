@@ -720,7 +720,7 @@ mod tests {
         before.tables.insert("sales".into(), TableView::default());
         let mut after = before.clone();
         after.tables.get_mut("sales").expect("table").sort =
-            Some(crate::cmd::dax::TableSort { column: "Amount".into(), by_table: None, by_column: None, descending: true });
+            Some(crate::cmd::dax::TableSort { column: "Amount".into(), by_table: None, by_column: None, by_key_column: None, descending: true });
         let changes = view_changes(&before, &after);
         assert_eq!(changes.len(), 1, "one table's view changed");
 

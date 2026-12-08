@@ -414,6 +414,16 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
     }
     if !spec.column_members.is_empty() && spec.column_members.len() != spec.column_fields.len() {
         return Err(IoError::Format("the model PivotTable has one column-member list per column field".into()));
+    // One item per axis tuple and one `<x>` per field per item: an axis whose item lists exceed the
+    // reader's XML-node budget would be written but refused when the workbook is read back
+    // (CodeRabbit, #3412).
+    let axis_elements = |fields: usize, members: &[Vec<ModelPivotScalar>]| -> usize {
+        let tuples = members.iter().take(fields).fold(1usize, |acc, list| acc.saturating_mul(list.len().max(1)));
+        tuples.saturating_mul(fields.saturating_add(1))
+    };
+    let nodes = axis_elements(spec.row_fields.len(), &spec.row_members).saturating_add(axis_elements(spec.column_fields.len(), &spec.column_members));
+    if nodes > crate::xml::MAX_XML_NODES {
+        return Err(IoError::TooLarge("the PivotTable item lists exceed the reader's XML-node budget".into()));
     }
     let mut seen = std::collections::HashSet::new();
     for f in spec.row_fields.iter().chain(&spec.column_fields) {
@@ -1037,14 +1047,15 @@ fn ensure_rel(p: &mut Preserved, kind: &str, target: &str) -> String {
 }
 
 /// A part name in `dir` that no kept part of the workbook or of its sheets uses.
-fn fresh_part_name(wb: &Workbook, dir: &str, stem: &str, ext: &str, start: u32) -> String {
+fn fresh_part_name(wb: &Workbook, dir: &str, stem: &str, ext: &str, start: u32) -> Result<String, IoError> {
     let mut n = start.max(1);
     loop {
         let name = format!("{dir}/{stem}{n}{ext}");
         if kept_part(wb, &name).is_none() {
-            return name;
+            return Ok(name);
         }
-        n = n.saturating_add(1);
+        // A saturated suffix would test the same taken name forever; fail instead.
+        n = n.checked_add(1).ok_or_else(|| IoError::Format(format!("no free pivot part name after {stem}{n}{ext}")))?;
     }
 }
 
@@ -1093,13 +1104,18 @@ fn connection_ids(xml: &str) -> HashSet<u32> {
 }
 
 /// A connection id no connection of `xml` uses, starting at `wanted`.
-fn free_connection_id(xml: &str, wanted: u32) -> u32 {
+fn free_connection_id(xml: &str, wanted: u32) -> Option<u32> {
     let taken = connection_ids(xml);
     let mut id = wanted.max(1);
     while id < u32::MAX && taken.contains(&id) {
         id += 1;
     }
-    id
+    if taken.contains(&id) {
+        // The maximum id is occupied: wrap to the first free one rather than naming two
+        // connections with the same id (CodeRabbit, #3412).
+        id = (1..u32::MAX).find(|candidate| !taken.contains(candidate))?;
+    }
+    Some(id)
 }
 
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
@@ -1116,7 +1132,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Option<u32> {
         }
         // A new model connection takes an id the workbook's other connections do not have: one id
         // naming two connections leaves the cache pointing at whichever Excel reads first.
-        let id = free_connection_id(&text, wanted);
+        let id = free_connection_id(&text, wanted)?;
         let mut patched = text;
         if !append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
             return None;
@@ -1320,6 +1336,9 @@ enum ExistingPivot {
     /// one, or another kept PivotTable shares that cache: it cannot be updated in place, so it is
     /// removed and the pivot is recreated.
     Stale { table_part: String },
+    /// The name belongs to a PivotTable on another source (a server-backed OLAP cache, for one):
+    /// only its owner may replace it, so attaching must fail rather than dropping its definition.
+    Conflict { table_part: String },
 }
 
 /// Whether `part` is a kept PivotTable definition.
@@ -1366,20 +1385,34 @@ fn cache_is_shared(wb: &Workbook, table_part: &str, cache: &str) -> bool {
 ///
 /// A cache another PivotTable also uses is not usable: writing this pivot's field layout over it
 /// would leave the other pivot's item indexes pointing into fields it no longer declares.
-fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
-    let part = pivot_part_named(wb, name)?;
-    let table_part = part.name.clone();
     let usable = (|| {
         let root = crate::xml::parse(&part.data).ok()?;
         let cache_id = root.attr_u32("cacheId").filter(|id| *id > 0)?;
         let rel = part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE))?;
         // The cache itself is a workbook part: a read keeps it with the workbook's `<pivotCaches>`.
         let cache = wb.preserved.as_deref()?.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&rel.target))?;
-        (!cache_is_shared(wb, &table_part, &cache.name)).then(|| (cache.name.clone(), cache_id))
+        if cache_is_shared(wb, &table_part, &cache.name) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&cache.data);
+        // Only a cache written for the workbook Data Model carries the model extension and
+        // subquery support. A server-backed cache with the same name is not ours to replace
+        // (CodeRabbit, #3412).
+        if !text.contains("x14:pivotCacheDefinition") || !text.contains("supportSubquery=\"1\"") {
+            return None;
+        }
+        Some((cache.name.clone(), cache_id))
     })();
     match usable {
         Some((cache_part, cache_id)) => Some(ExistingPivot::Usable { table_part, cache_part, cache_id }),
-        None => Some(ExistingPivot::Stale { table_part }),
+        None => {
+            let has_cache_id = crate::xml::parse(&part.data).is_ok_and(|root| root.attr_u32("cacheId").is_some());
+            if has_cache_id {
+                Some(ExistingPivot::Conflict { table_part })
+            } else {
+                Some(ExistingPivot::Stale { table_part })
+            }
+        }
     }
 }
 
@@ -1542,6 +1575,12 @@ fn stage_model_pivot(
     // A field-list pane re-applies one pivot as its fields change, so update the pivot the workbook
     // already keeps under this name instead of accumulating a second definition and cache.
     let existing = existing_pivot(wb, &spec.name);
+    if let Some(ExistingPivot::Conflict { table_part }) = &existing {
+        return Err(IoError::Format(format!(
+            "a PivotTable named `{}` already belongs to another source ({table_part})",
+            spec.name
+        )));
+    }
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         drop_stale_pivot(wb, table_part);
     }
@@ -1559,8 +1598,8 @@ fn stage_model_pivot(
     let (cache_part, table_part) = match reused {
         Some((table_part, cache_part, _)) => (cache_part, table_part),
         None => (
-            fresh_part_name(wb, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id),
-            fresh_part_name(wb, "xl/pivotTables", "pivotTable", ".xml", built.cache_id),
+            fresh_part_name(wb, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
+            fresh_part_name(wb, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
         ),
     };
     built.cache_id = free_cache_id(preserved(wb), built.cache_id, &cache_part);

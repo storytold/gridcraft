@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Evaluate DAX",
             ["Data", "Data Model"],
             None,
-            "{formula?, measure?, table?: bool} → scalar or table",
+            "{formula?, measure?, implicit?: bool, table?: bool|text} → scalar or table",
             always,
             evaluate
         ),
@@ -299,6 +299,10 @@ pub struct TableSort {
     pub column: String,
     pub by_table: Option<String>,
     pub by_column: Option<String>,
+    /// The related table's endpoint of the chosen relationship. A sort must keep the exact
+    /// relationship it was set through: another relationship can share the local key column
+    /// without mapping rows the same way (CodeRabbit, #3412).
+    pub by_key_column: Option<String>,
     pub descending: bool,
 }
 
@@ -614,6 +618,12 @@ fn default_summarize(column: &gridcraft_dax::ModelColumn, metadata: Option<&Colu
     }
 }
 
+/// Escapes one part of an implicit measure's id so a bracket or backslash in a table/column name
+/// cannot be read as the id's delimiter. Ordinary names keep their `Table[Caption]` spelling.
+fn escape_member_part(part: &str) -> String {
+    part.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]")
+}
+
 /// Every implicit measure the model exposes: one per visible column with a summarization other
 /// than `None`.
 fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<ImplicitMeasure> {
@@ -635,7 +645,7 @@ fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<Imp
             };
             let name = format!("{aggregate} of {}", column.name);
             out.push(ImplicitMeasure {
-                id: format!("{}[{name}]", table.name),
+                id: format!("{}[{}]", escape_member_part(&table.name), escape_member_part(&name)),
                 name,
                 table: table.name.clone(),
                 column: column.name.clone(),
@@ -741,7 +751,12 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     } else if let Some(path) = p.get("path").and_then(Json::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            std::fs::read_to_string(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?
+            // A native path load is a file read like any other: it must pass the engine's
+            // automation roots and the macro file-read policy (CodeRabbit, #3412).
+            let mut file = crate::file_access::open_read(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
+            text
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -765,11 +780,14 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
 /// `dataModel.evaluate`: a scalar for `formula` or `measure`, or with `table: true` the table the
 /// formula evaluates to. A stored measure wins over an implicit one, which is resolved by its
 /// table-qualified id, by its name plus `table`, or by an unqualified name only when it is unique.
+/// `implicit: true` selects the advertised implicit id explicitly, so a stored measure named the
+/// same as that id cannot answer a request for the implicit measure (CodeRabbit, #3412).
 fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
     let evaluator = Evaluator::new(model).map_err(|error| EngineError::Other(error.to_string()))?;
+    let implicit_id = p.get("implicit").and_then(Json::as_bool).unwrap_or(false);
     if let Some(measure) = p.get("measure").and_then(Json::as_str) {
-        if let Some(index) = model.measure_index(measure) {
+        if !implicit_id && let Some(index) = model.measure_index(measure) {
             let value =
                 evaluator.evaluate_measure(&model.measures[index].name, Default::default()).map_err(|error| EngineError::Other(error.to_string()))?;
             let format = model.measures[index].format.clone();
@@ -782,7 +800,11 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
         // Implicit measures are not stored, so an explicit measure of the same name always wins.
         if s.dax_view.show_implicit_measures {
             let list = implicit_measure_list(model, &s.dax_metadata);
-            let implicit = find_implicit(&list, measure, p.get("table").and_then(Json::as_str))?;
+            let implicit = if implicit_id {
+                find_implicit_id(&list, measure, p.get("table").and_then(Json::as_str))?
+            } else {
+                find_implicit(&list, measure, p.get("table").and_then(Json::as_str))?
+            };
             let expr = parse_expression(&implicit.formula).map_err(|error| EngineError::Other(error.to_string()))?;
             let bound = Binder::new(model).bind_expression(&expr).map_err(|error| EngineError::Other(error.to_string()))?;
             let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
@@ -807,6 +829,21 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
     Ok(json!({"value": value_json(&value), "display": display_scalar(&value, None)}))
+}
+
+/// Resolves an advertised implicit id without letting a stored measure of the same name answer:
+/// the caller asked for the id shown by `status`, not for a measure expression (CodeRabbit, #3412).
+fn find_implicit_id<'a>(list: &'a [ImplicitMeasure], id: &str, table: Option<&str>) -> Result<&'a ImplicitMeasure> {
+    let matches: Vec<&ImplicitMeasure> = list
+        .iter()
+        .filter(|entry| table.is_none_or(|name| entry.table.eq_ignore_ascii_case(name)))
+        .filter(|entry| entry.id.eq_ignore_ascii_case(id))
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok(only),
+        [] => Err(EngineError::Other(format!("unknown implicit measure id `{id}`"))),
+        _ => Err(EngineError::Other(format!("implicit measure id `{id}` is ambiguous; pass `table`"))),
+    }
 }
 
 /// Finds the implicit measure named by a caller: a qualified id, a bare name narrowed by `table`,
@@ -1181,7 +1218,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
             let column = model.column_index(index, &sort.column)?;
             let by_table = sort.by_table.as_deref().unwrap_or_default();
             let by_column = sort.by_column.as_deref().unwrap_or_default();
-            Some(related_sort_map(model, index, column, by_table, by_column))
+            Some(related_sort_map(model, index, column, by_table, by_column, sort.by_key_column.as_deref()))
         });
     let sort = sort.filter(|_| !matches!(related, Some(None)));
     if let Some(sort) = sort
@@ -1241,10 +1278,17 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
 
 /// A sort key map for a sort that follows a relationship: each of the sorted table's key values
 /// maps to the related table's sort-key value. `None` when the relationship or column is gone.
-fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table: &str, by_column: &str) -> Option<BTreeMap<ScalarKey, ScalarKey>> {
+fn related_sort_map(
+    model: &DataModel,
+    table: usize,
+    key_column: usize,
+    by_table: &str,
+    by_column: &str,
+    by_key_column: Option<&str>,
+) -> Option<BTreeMap<ScalarKey, ScalarKey>> {
     let by_index = model.table_index(by_table)?;
     let by_column = model.column_index(by_index, by_column)?;
-    let by_key = related_key_column(model, table, key_column, by_index)?;
+    let by_key = related_key_column(model, table, key_column, by_index, by_key_column)?;
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
@@ -1256,17 +1300,23 @@ fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table
 
 /// The column of `by_table` that joins it to `table`'s `key_column`, from the first relationship
 /// that connects the two on that column.
-fn related_key_column(model: &DataModel, table: usize, key_column: usize, by_index: usize) -> Option<usize> {
+fn related_key_column(model: &DataModel, table: usize, key_column: usize, by_index: usize, by_key_column: Option<&str>) -> Option<usize> {
     for relationship in &model.relationships {
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
         let Some(from_column) = model.column_index(from, &relationship.from_column) else { continue };
         let Some(to_column) = model.column_index(to, &relationship.to_column) else { continue };
         if from == table && to == by_index && from_column == key_column {
-            return Some(to_column);
+            let name = &model.tables[to].columns[to_column].name;
+            if by_key_column.is_none_or(|chosen| name.eq_ignore_ascii_case(chosen)) {
+                return Some(to_column);
+            }
         }
         if to == table && from == by_index && to_column == key_column {
-            return Some(from_column);
+            let name = &model.tables[from].columns[from_column].name;
+            if by_key_column.is_none_or(|chosen| name.eq_ignore_ascii_case(chosen)) {
+                return Some(from_column);
+            }
         }
     }
     None
@@ -1345,7 +1395,7 @@ fn sort_table(s: &mut Session, p: &Json) -> Result<Json> {
         (table, column)
     };
     s.edit_dax_view(|view| {
-        view.tables.entry(table.to_ascii_lowercase()).or_default().sort = Some(TableSort { column, by_table: None, by_column: None, descending });
+        view.tables.entry(table.to_ascii_lowercase()).or_default().sort = Some(TableSort { column, by_table: None, by_column: None, by_key_column: None, descending });
     });
     Ok(view_state_json(&s.dax_view, &table))
 }
@@ -1425,7 +1475,7 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
     let by_column_name = required_str(p, CMD, "by_column")?;
     let descending = bool_param(p, "descending").unwrap_or(false);
     let key_name = optional_string(p, "column").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
-    let (table, by_table, by_column, key_column) = {
+    let (table, by_table, by_column, key_column, by_key_column) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         let table = known_table(model, CMD, table_name)?;
         let by_table = known_table(model, CMD, by_table_name)?;
@@ -1456,11 +1506,12 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let key_column =
             model.tables[table_index].columns.get(chosen.0).map(|column| column.name.clone()).ok_or_else(|| bad(CMD, "no key column"))?;
-        (table, by_table, by_column, key_column)
+        let by_key_column = model.tables[by_index].columns.get(chosen.1).map(|column| column.name.clone());
+        (table, by_table, by_column, key_column, by_key_column)
     };
     s.edit_dax_view(|view| {
         view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
-            Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), descending });
+            Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), by_key_column, descending });
     });
     Ok(view_state_json(&s.dax_view, &table))
 }
