@@ -13,6 +13,7 @@ pub mod password;
 pub mod preserved;
 pub mod python;
 pub mod sheet;
+pub mod shift;
 pub mod store;
 pub mod style;
 pub mod workbook;
@@ -24,6 +25,7 @@ pub use password::PasswordHash;
 pub use preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
 pub use python::{PyCode, PyOutput};
 pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, Visibility, points_to_chars};
+pub use shift::{RewriteError, range_after};
 pub use store::CellStore;
 pub use style::{
     Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, Style, StyleId, StyleTable, Theme, Underline,
