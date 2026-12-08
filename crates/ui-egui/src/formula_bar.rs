@@ -635,6 +635,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         // when this frame's secondary click opens the menu. Close that menu, not the edit.
         let popup = if cancel && resp.secondary_clicked() {
             cancel = false;
+            resp.request_focus();
             popup.open_memory(egui::SetOpenCommand::Bool(false))
         } else {
             popup

@@ -278,6 +278,8 @@ fn escape_in_the_frame_the_copy_menu_opens_keeps_the_edit() {
     let mut h = crate::common::os_harness(blank(), egui::os::OperatingSystem::Nix);
     h.state_mut().begin_edit(Some("unsaved text".into()), true);
     h.run_steps(3);
+    let id = egui::Id::unique("gridcraft.formula_bar");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(id), "the editor initially owns the keyboard");
     let pos = h.get_by_label("Formula Bar").rect().left_center() + vec2(20.0, 0.0);
     h.input_mut().events.push(Event::PointerMoved(pos));
     h.run_steps(1);
@@ -288,6 +290,7 @@ fn escape_in_the_frame_the_copy_menu_opens_keeps_the_edit() {
     h.run_steps(1);
     assert_eq!(h.state().editor.as_ref().map(|edit| edit.text.as_str()), Some("unsaved text"), "the opening menu owns Escape");
     assert!(!egui::Popup::is_any_open(&h.ctx), "Escape also closes the opening menu");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(id), "closing the opening menu restores editor focus");
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(h.state().editor.is_none(), "ordinary Escape still cancels the edit");
