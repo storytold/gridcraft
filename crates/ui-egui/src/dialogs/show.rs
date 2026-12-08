@@ -404,7 +404,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             }
                             let reload = egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("Reload"))).color(t.on_accent)).fill(t.accent);
                             if ui.add(reload).clicked() {
-                                app.reload_changed_file(true);
+                                let _ = app.reload_changed_file(true);
                                 open = false;
                             }
                         });

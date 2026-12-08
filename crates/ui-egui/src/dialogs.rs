@@ -1170,7 +1170,7 @@ impl Dialog {
             // A workbook with unsaved changes whose file another program changed: OK (Reload)
             // reads the file again and discards them, Cancel keeps them.
             "fileChanged" => {
-                let mut dialog = Dialog::custom("fileChanged", "File Changed", json!({"title": p("title"), "force": true}));
+                let mut dialog = Dialog::custom("fileChanged", "File Changed", json!({"title": p("title"), "doc": p("doc"), "force": true}));
                 dialog.command = Some("file.reload");
                 dialog
             }

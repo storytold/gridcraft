@@ -155,7 +155,9 @@ fn reload(s: &mut Session, p: &Json) -> Result<Json> {
     // The sheet in front stays in front when the new version still has it.
     let front = d.wb.active().map(|sh| sh.name.clone());
     let same_sheets = d.wb.sheets.iter().map(|sh| &sh.name).eq(wb.sheets.iter().map(|sh| &sh.name));
-    if let Some(i) = front.and_then(|name| wb.sheets.iter().position(|sh| sh.name == name)) {
+    // Not one the new version hides: a hidden sheet is never the one in front.
+    let shown = |sh: &gridcraft_model::Sheet| sh.visibility == gridcraft_model::Visibility::Visible;
+    if let Some(i) = front.and_then(|name| wb.sheets.iter().position(|sh| sh.name == name && shown(sh))) {
         wb.set_active_sheet(i);
     }
     // Built as Open builds it (calculated, equations laid out, scripts untrusted until the user
@@ -169,9 +171,13 @@ fn reload(s: &mut Session, p: &Json) -> Result<Json> {
     d.scripts_trusted = fresh.scripts_trusted;
     d.trust = fresh.trust;
     d.unlocked_ranges.clear();
+    d.file_io = d.file_io.wrapping_add(1);
     if !same_sheets {
         d.sheet_selections.clear();
         d.selection = fresh.selection;
+    } else if let Some(sh) = d.wb.active() {
+        // A cell the new version merged is selected whole, as a click on it selects it.
+        d.selection.expand_merges(sh);
     }
     let sheets: Vec<String> = d.wb.sheets.iter().map(|sh| sh.name.clone()).collect();
     Ok(json!({"index": i, "title": d.display_title(), "sheets": sheets, "warnings": warnings, "reloaded": true}))
@@ -229,6 +235,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
+    }
+    // The workbook's own file was written, also in a format that keeps its unsaved changes.
+    if d.path.as_deref() == Some(path.as_str()) {
+        d.file_io = d.file_io.wrapping_add(1);
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));

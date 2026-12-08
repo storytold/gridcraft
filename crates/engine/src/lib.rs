@@ -211,6 +211,10 @@ pub struct DocState {
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
     pub read_only_source: Option<String>,
+    /// How many times the workbook was read from its file (`path`) or written to it since it
+    /// was opened: a Save that wrote that file, whatever the format, and `file.reload`. A front
+    /// end that watches the file tells the engine's own versions of it by this.
+    pub file_io: u64,
     /// Whether the scripts stored in this workbook may run (`automate.runScript`). A workbook
     /// that arrives already carrying scripts (opened from a file) starts untrusted until the
     /// user trusts it in this session (`automate.trustScripts`); one with no scripts starts
@@ -370,6 +374,7 @@ impl DocState {
             unlocked_ranges: vec![],
             content_kind: None,
             read_only_source: None,
+            file_io: 0,
             scripts_trusted,
             trust,
             touched: None,

@@ -5,8 +5,9 @@
 //! changes until the file changes again.
 //!
 //! - **GridCraft's own reads and writes** (open, save, a reload) are recorded with the watcher,
-//!   so they never count as a change: a workbook's saved version or path is another one than the
-//!   frame before, or a Save wrote its file ([`DocWatch::wrote`]).
+//!   so they never count as a change: the engine counts them for each workbook
+//!   (`DocState::file_io`), and a count or a path other than the frame before's is one of them.
+//!   A Save to another file or format, and a changed view, are not.
 //! - **Only the workbook in front** is reloaded or asked about; a change to another open
 //!   workbook's file waits until that workbook is in front.
 //! - **A version that is no longer the file's** when its turn comes (a newer one was written, or
@@ -15,8 +16,8 @@
 //!   writer's finished version is read in its turn.
 //! - **Not while busy:** nothing is applied while a dialog, a message or the Backstage is open,
 //!   a cell or text box is being edited, or a pointer button is down or was let go this frame.
-//! - **AutoSave waits** while a change is waiting or being asked about, so it doesn't write over
-//!   the version the question offers.
+//! - **AutoSave waits** while a change is waiting or being asked about (in any of the
+//!   workbook's windows), so it doesn't write over the version the question offers.
 //! - **A workbook an agent opened** is read again with that agent's folders in force
 //!   ([`DocWatch::agent_opened`]), as its open was: a file that now leads outside them is not
 //!   read, and the notice says why.
@@ -26,13 +27,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 use craft_host::Wake;
 use craft_platform::watch::{Changed, FileStamp, FileWatch};
 use gridcraft_engine::file_access::{self, AutomationRoots};
-use gridcraft_engine::model::Workbook;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use crate::{Notice, NoticeKind, SheetApp};
 
@@ -44,9 +44,10 @@ pub(crate) struct DocWatch {
     /// The window's context once a frame has run: the watcher's [`Wake`] repaints it.
     ctx: Arc<OnceLock<egui::Context>>,
     watch: FileWatch<u64>,
-    /// Each open workbook with a full path: the path and the saved version it was last seen
-    /// with. Another path or version means GridCraft read or wrote the file since.
-    seen: HashMap<u64, (String, Weak<Workbook>)>,
+    /// Each open workbook with a full path: the path and the engine's count of its reads and
+    /// writes of that file (`DocState::file_io`) it was last seen with. Another path or count
+    /// means GridCraft read or wrote the file since.
+    seen: HashMap<u64, (String, u64)>,
     /// Those of them whose path names a file on disk, as handed to the watcher. Looked up again
     /// when `seen` changes and while one is missing (a writer that replaces the file removes it
     /// for a moment).
@@ -81,21 +82,10 @@ impl Default for DocWatch {
 }
 
 impl DocWatch {
-    /// GridCraft just wrote workbook `uid`'s file without it becoming the saved version (a CSV
-    /// keeps its unsaved changes): the file's version now is not a change.
-    pub(crate) fn wrote(&mut self, uid: u64) {
-        self.seen.remove(&uid);
-    }
-
     /// An agent whose folders are `roots` opened workbook `uid`: its file is only ever read
     /// again with those folders in force.
     pub(crate) fn agent_opened(&mut self, uid: u64, roots: Arc<AutomationRoots>) {
         self.agents.insert(uid, roots);
-    }
-
-    /// Whether a new version of workbook `uid`'s file is waiting to be reloaded or asked about.
-    pub(crate) fn is_waiting(&self, uid: u64) -> bool {
-        self.waiting.contains_key(&uid)
     }
 
     /// Tests: the watcher looks at the files on the caller's thread, once each frame.
@@ -125,15 +115,14 @@ impl SheetApp {
         }
         for d in docs {
             let Some(path) = d.path.as_deref().filter(|p| Path::new(p).is_absolute()) else { continue };
-            let saved = Arc::downgrade(&d.saved);
-            if w.seen.get(&d.uid).is_some_and(|(seen, version)| seen == path && version.ptr_eq(&saved)) {
+            if w.seen.get(&d.uid).is_some_and(|(seen, count)| seen == path && *count == d.file_io) {
                 continue;
             }
             // Opened, saved or reloaded since the last frame: the file as it is now is the
             // workbook's own version, and one found before it is older than the workbook.
             w.watch.known_now(d.uid, Path::new(path));
             w.waiting.remove(&d.uid);
-            w.seen.insert(d.uid, (path.to_owned(), saved));
+            w.seen.insert(d.uid, (path.to_owned(), d.file_io));
             w.untold = true;
         }
         if w.untold || w.files.len() != w.seen.len() {
@@ -169,6 +158,10 @@ impl SheetApp {
     fn file_changed(&mut self) {
         let Some(d) = self.session.active() else { return };
         let (uid, dirty, title) = (d.uid, d.is_dirty(), d.display_title());
+        // Asked about already, in another of its windows: the newer version waits for the answer.
+        if self.asking_about_file(uid) {
+            return;
+        }
         let Some(change) = self.doc_watch.waiting.remove(&uid) else { return };
         // No longer the file's version: the workbook was saved elsewhere, or the file was written
         // again (the watcher reports that version next).
@@ -176,36 +169,62 @@ impl SheetApp {
             return;
         }
         if !dirty {
-            self.reload_changed_file(false);
+            let _ = self.reload_changed_file(false);
             return;
         }
-        self.open_dialog(DIALOG, json!({"title": title}));
+        self.open_dialog(DIALOG, json!({"title": title, "doc": uid}));
         // The question could not open (a text-box draft that can't be saved): it waits.
-        if !self.dialog.as_ref().is_some_and(|d| d.name == DIALOG) {
+        if !self.asking_about_file(uid) {
             self.doc_watch.waiting.insert(uid, change);
         }
     }
 
-    /// Reads the file of the workbook in front again. `force` discards its unsaved changes (the
-    /// question's Reload). A file that can't be read leaves the workbook as it is and says why.
-    pub(crate) fn reload_changed_file(&mut self, force: bool) {
-        let Some((uid, name)) = self.session.active().map(|d| (d.uid, d.display_title())) else { return };
+    /// Whether the File Changed question about workbook `uid` is open, in the window in front or
+    /// in another one.
+    fn asking_about_file(&self, uid: u64) -> bool {
+        self.dialogs_named(DIALOG).any(|d| d.values.get("doc").and_then(Json::as_u64) == Some(uid))
+    }
+
+    /// Whether AutoSave waits for workbook `uid`: another program wrote its file, and that
+    /// version is waiting or being asked about. Saving now would write over it.
+    pub(crate) fn autosave_waits_for_file(&self, uid: u64) -> bool {
+        self.doc_watch.waiting.contains_key(&uid) || self.asking_about_file(uid)
+    }
+
+    /// Reads the file of the workbook in front again and says so; the result is `file.reload`'s.
+    /// `force` discards its unsaved changes (the question's Reload). A file that can't be read
+    /// leaves the workbook as it is and says why.
+    pub(crate) fn reload_changed_file(&mut self, force: bool) -> Result<Json, String> {
+        let Some((uid, name, path)) = self.session.active().map(|d| (d.uid, d.display_title(), d.path.clone())) else {
+            return Err("no workbook open".into());
+        };
         let lang = self.ui.language;
+        // The file's version before it is read: one written during the read is found as a change.
+        let before = path.as_deref().map(Path::new).filter(|p| p.is_absolute()).map(|p| (p.to_path_buf(), FileStamp::at(p)));
         // A workbook an agent opened is read inside that agent's folders, as it was opened.
         let roots = self.doc_watch.agents.get(&uid).cloned();
-        match file_access::confine(roots.as_ref(), || self.run("file.reload", json!({"force": force}))) {
+        let result = file_access::confine(roots.as_ref(), || self.run("file.reload", json!({"force": force})));
+        match &result {
             Ok(r) => {
+                if let (Some((path, stamp)), Some(d)) = (before, self.session.documents().iter().find(|d| d.uid == uid)) {
+                    let w = &mut self.doc_watch;
+                    w.watch.known_as(uid, &path, stamp);
+                    w.waiting.remove(&uid);
+                    w.seen.insert(uid, (path.to_string_lossy().into_owned(), d.file_io));
+                    w.untold = true;
+                }
                 // The new version's open warnings replace the old one's.
-                self.show_open_warnings(&r);
+                self.show_open_warnings(r);
                 self.toast = Some((lang.tr_fill("Reloaded {name}: it changed on disk", &[("name", name.as_str())]), crate::now_ms()));
             }
             Err(e) => {
-                let error = crate::clean_error(&e);
+                let error = crate::clean_error(e);
                 let text = lang.tr_fill("{name} changed on disk and can't be read: {error}", &[("name", name.as_str()), ("error", error.as_str())]);
                 self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: None });
             }
         }
         self.after_engine();
+        result
     }
 }
 

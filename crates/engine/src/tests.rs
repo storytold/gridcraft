@@ -3308,6 +3308,67 @@ fn reload_refuses_unsaved_changes_unless_forced() {
     assert!(!s.doc().unwrap().is_dirty());
 }
 
+/// The sheet in front stays in front across a reload, unless the new version hides it; and a
+/// selected cell the new version merged is selected whole.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_keeps_the_sheet_in_front_unless_hidden_and_selects_merges_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    s.execute("edit.goTo", json!({"reference": "B1"})).unwrap();
+    let front = |s: &Session| s.doc().unwrap().wb.active().unwrap().name.clone();
+    assert_eq!(front(&s), "Two");
+
+    // Another program merges A1:B1 on Two and leaves the other sheet in front.
+    let mut other = crate::Session::new();
+    other.execute("file.open", json!({"path": path})).unwrap();
+    other.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    other.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    let first = other.doc().unwrap().wb.sheets[0].name.clone();
+    other.execute("sheet.activate", json!({"sheet": first})).unwrap();
+    other.execute("file.save", json!({})).unwrap();
+    s.execute("file.reload", json!({"force": true})).unwrap();
+    assert_eq!(front(&s), "Two");
+    let selected = s.doc().unwrap().selection.ranges[0];
+    assert!(selected.contains(CellRef::parse("A1").unwrap()) && selected.contains(CellRef::parse("B1").unwrap()), "{selected:?}");
+
+    // Now it hides Two: the sheet the file has in front shows.
+    other.execute("sheet.hide", json!({"sheet": "Two"})).unwrap();
+    other.execute("file.save", json!({})).unwrap();
+    s.execute("file.reload", json!({"force": true})).unwrap();
+    assert_ne!(front(&s), "Two");
+}
+
+/// The engine counts its own reads and writes of the workbook's file, and nothing else: a front
+/// end that watches the file tells GridCraft's versions of it from another program's by this.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn file_io_counts_only_reads_and_writes_of_the_workbooks_own_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut s = s();
+    let count = |s: &Session| s.doc().unwrap().file_io;
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let saved = count(&s);
+
+    // Another file or format, the bytes alone, a changed view: not the workbook's file.
+    s.execute("file.save", json!({"path": dir.path().join("copy.csv")})).unwrap();
+    s.execute("file.saveBytes", json!({})).unwrap();
+    s.doc_mut().unwrap().store_view(&[(0, CellRef::parse("C9").unwrap())]);
+    assert_eq!(count(&s), saved);
+
+    s.execute("file.save", json!({})).unwrap();
+    assert_ne!(count(&s), saved);
+    let saved = count(&s);
+    s.execute("file.reload", json!({})).unwrap();
+    assert_ne!(count(&s), saved);
+}
+
 /// A file caught half-written can't be read: the workbook stays as it was.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]

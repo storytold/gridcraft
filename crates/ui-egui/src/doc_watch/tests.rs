@@ -108,7 +108,7 @@ fn unsaved_changes_ask_first_and_reload_reads_the_new_version() {
 
     // Reload.
     app.dialog = None;
-    app.reload_changed_file(true);
+    app.reload_changed_file(true).unwrap();
     assert_eq!(value(&app, "A1"), Value::Number(2.0));
     assert_eq!(value(&app, "B1"), Value::Empty);
     assert!(!app.session.active().unwrap().is_dirty());
@@ -185,4 +185,63 @@ fn a_workbook_an_agent_opened_is_reloaded_only_inside_its_folders() {
     assert_eq!(value(&app, "A1"), Value::Number(1.0));
     assert!(app.toast.is_none());
     assert!(app.notice.is_some(), "the refusal is said");
+}
+
+/// A change found while the app is busy waits. A Save to another format, the workbook's bytes
+/// and a changed view meanwhile are not GridCraft's version of the file: the change still shows.
+#[test]
+fn a_waiting_change_outlives_a_save_elsewhere() {
+    let folder = Folder::new("elsewhere");
+    let (mut app, path) = app(&folder);
+    app.message = Some(("GridCraft".into(), "busy".into()));
+    rewrite(&path, "2");
+    frames(&mut app);
+    assert_eq!(value(&app, "A1"), Value::Number(1.0), "nothing is applied under a message");
+
+    app.run("file.save", json!({"path": folder.0.join("copy.csv")})).unwrap();
+    app.run("file.saveBytes", json!({})).unwrap();
+    app.session.doc_mut().unwrap().store_view(&[(0, CellRef::parse("C9").unwrap())]);
+    app.message = None;
+    frames(&mut app);
+    assert_eq!(value(&app, "A1"), Value::Number(2.0));
+}
+
+/// AutoSave waits for a workbook whose question is open, also once another of its windows is
+/// in front and the question's window is not.
+#[test]
+fn autosave_waits_while_the_question_is_open_in_another_window() {
+    let folder = Folder::new("windows");
+    let (mut app, path) = app(&folder);
+    let uid = app.session.active().unwrap().uid;
+    app.run("cell.set", json!({"cell": "B1", "input": "mine"})).unwrap();
+    rewrite(&path, "2");
+    frames(&mut app);
+    assert!(asking(&app) && app.autosave_waits_for_file(uid));
+
+    app.run("view.newWindow", json!({})).unwrap();
+    app.after_engine();
+    assert!(!asking(&app), "the new window has no question of its own");
+    assert!(app.autosave_waits_for_file(uid));
+    frames(&mut app);
+    assert!(!asking(&app), "and is not asked the same question again");
+}
+
+/// The control channel's answer to the question does what the window's Reload does.
+#[test]
+fn confirming_the_question_over_the_control_channel_reloads_and_says_so() {
+    let folder = Folder::new("control");
+    let (mut app, path) = app(&folder);
+    app.run("cell.set", json!({"cell": "B1", "input": "mine"})).unwrap();
+    rewrite(&path, "2");
+    frames(&mut app);
+    assert!(asking(&app));
+
+    let ctx = egui::Context::default();
+    let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, "ui.dialog.confirm", &json!({})) else {
+        panic!("ui.dialog.confirm answers at once")
+    };
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    assert_eq!(value(&app, "A1"), Value::Number(2.0));
+    assert!(app.toast.is_some());
+    assert!(!asking(&app));
 }
