@@ -58,7 +58,8 @@ const USAGE: &str = "usage:
   gridcraft-cli send <port> <method> [json]
   gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
                      whether this system confines programs (no program: a confined self-test)
-  gridcraft-cli version";
+  gridcraft-cli version
+  --plugin FILE.json (repeatable) adds a plugin's worksheet functions; see docs/plugins.md";
 
 /// stdout went away. A reader that stopped early (a closed pipe) ends the program quietly; any
 /// other write error is reported.
@@ -99,7 +100,15 @@ fn main() -> ExitCode {
         eprintln!("gridcraft-cli: {flag} belongs to the GridCraft desktop app, not this CLI");
         return ExitCode::from(2);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Plugins are loaded before the subcommand runs, so its formulas find their functions.
+    while let Some(i) = args.iter().position(|a| a == "--plugin") {
+        let manifest: Vec<String> = args.drain(i..(i + 2).min(args.len())).skip(1).collect();
+        if let Err(e) = gridcraft_plugin::load(std::path::Path::new(manifest.first().map_or("", String::as_str))) {
+            eprintln!("gridcraft-cli: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     let rest = args.get(1..).unwrap_or_default();
     let r = match args.first().map(String::as_str) {
         Some("--version" | "-V" | "version") => {

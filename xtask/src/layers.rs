@@ -39,6 +39,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("model", Class::Layer(2)),
     ("calc", Class::Layer(2)),
     ("xlsx", Class::Layer(2)),
+    // Beside the crates that read a workbook, so it can't depend on one: a workbook can't name
+    // the program a plugin starts.
+    ("plugin", Class::Layer(2)),
     ("chart", Class::Layer(3)),
     ("engine", Class::Layer(5)),
     ("ui-egui", Class::Layer(6)),

@@ -3795,3 +3795,40 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
 }
+
+/// A volatile external function (a plugin's constructor) is evaluated on every pass, like RAND:
+/// the object it builds exists again after the plugin has lost it.
+#[test]
+fn volatile_external_functions_recalculate_every_pass() {
+    use gridcraft_functions::{ExternalCaller, ExternalSpec, register_external};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[derive(Default)]
+    struct Calls(AtomicU32);
+    impl ExternalCaller for Calls {
+        fn call(&self, _: &str, _: &[Value]) -> Value {
+            Value::Number(f64::from(self.0.fetch_add(1, Ordering::SeqCst)))
+        }
+    }
+    let spec = |name: &str, volatile| ExternalSpec {
+        name: name.into(),
+        min_args: 0,
+        max_args: 0,
+        volatile,
+        signature: String::new(),
+        description: String::new(),
+    };
+    register_external(vec![spec("CALC_T_TICK", true)], std::sync::Arc::new(Calls::default()));
+    register_external(vec![spec("CALC_T_ONCE", false)], std::sync::Arc::new(Calls::default()));
+
+    let mut t = T::new();
+    t.set("A1", "=CALC_T_TICK()");
+    t.set("B1", "=A1+0");
+    t.set("C1", "=CALC_T_ONCE()");
+    let (tick, once) = (t.num("A1"), t.num("C1"));
+    // An unrelated edit: the volatile cell and the cell that reads it move on, the other stays.
+    t.set("Z9", "1");
+    assert!(t.num("A1") > tick);
+    assert_eq!(t.num("B1"), t.num("A1"));
+    assert_eq!(t.num("C1"), once);
+}
