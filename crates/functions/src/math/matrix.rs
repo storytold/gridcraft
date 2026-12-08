@@ -112,9 +112,9 @@ pub(super) fn mdeterm(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 /// {1,2,3;4,5,6;7,8,9}, gives a huge inverse as in Excel.
 ///
 /// The substitutions only visit non-zero factors (and a forward step only starts at the row
-/// where the identity column has its 1), so identity, diagonal and other sparse matrices cost
-/// about O(n^2) instead of O(n^3), and a zero factor never multiplies an overflowed value
-/// (`0 * inf`), which would turn unrelated inverse entries into #NUM!.
+/// where the identity column has its 1), keeping the solve quadratic for identity and diagonal
+/// matrices and when the LU factors have only O(n) nonzero entries. A zero factor never multiplies
+/// an overflowed value (`0 * inf`), which would turn unrelated inverse entries into #NUM!.
 pub(super) fn minverse(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let (n, mut m) = square(a)?;
     let scale = m.iter().fold(0.0f64, |acc, x| acc.max(x.abs())).max(1e-300);
@@ -211,6 +211,11 @@ struct Factors {
     entries: Vec<(usize, f64)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FACTOR_VISITS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 impl Factors {
     /// Rows of the strict upper triangle: line `i` holds `(column, value)`.
     fn upper_rows(m: &[f64], n: usize) -> Self {
@@ -259,7 +264,13 @@ impl Factors {
 
     fn line(&self, line: usize) -> &[(usize, f64)] {
         let range = self.start.get(line).copied().unwrap_or(0)..self.start.get(line + 1).copied().unwrap_or(0);
-        self.entries.get(range).unwrap_or_default()
+        let entries = self.entries.get(range).unwrap_or_default();
+        #[cfg(test)]
+        FACTOR_VISITS.with(|visits| {
+            let (lines, factors) = visits.get();
+            visits.set((lines + 1, factors + entries.len()));
+        });
+        entries
     }
 }
 

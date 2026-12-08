@@ -430,36 +430,18 @@ fn minverse_tiny_pivot_keeps_unrelated_entries() {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)] // a native test: the clock is there
-fn minverse_diagonal_and_identity_stay_quadratic() {
-    // A diagonal matrix needs about n^2 work (zero factors are skipped); a substitution that visits
-    // every factor needs n^3, about 25x a dense 150x150 inversion at this size. The diagonal one must
-    // stay within 5x of that dense run. Both are timed in the same process, so the ratio holds on
-    // slow machines and in debug builds.
-    let time = |m: &[f64], n: usize| {
-        let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
-        let args = vec![av(grid)];
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                std::hint::black_box(ev("MINVERSE", args.clone()));
-                start.elapsed()
-            })
-            .min()
-            .unwrap_or_default()
-    };
+fn minverse_diagonal_skips_off_diagonal_factors() {
     let n = 500;
     let mut diagonal = vec![0.0; n * n];
     for i in 0..n {
         diagonal[i * n + i] = 1.0 + i as f64;
     }
+    matrix::FACTOR_VISITS.with(|visits| visits.set((0, 0)));
     let inv = minverse_numbers(&diagonal, n);
     assert!((0..n).all(|i| inv[i * n + i] == 1.0 / (1.0 + i as f64)));
     assert_eq!(inv.iter().filter(|&&x| x != 0.0).count(), n);
-    let mut next = xorshift(0x1234_5678_9abc_def1);
-    let dense: Vec<f64> = (0..150 * 150).map(|_| next()).collect();
-    let (sparse, dense) = (time(&diagonal, n), time(&dense, 150));
-    assert!(sparse < dense * 5, "diagonal {n}x{n} took {sparse:?}, dense 150x150 took {dense:?}");
+    // One forward line and n backward lines per inverse column, with no off-diagonal factors.
+    assert_eq!(matrix::FACTOR_VISITS.with(std::cell::Cell::get), (n + n * n, 0));
 }
 
 #[test]
