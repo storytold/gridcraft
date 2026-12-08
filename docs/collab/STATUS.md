@@ -147,4 +147,29 @@ fix), `cargo xtask ci` — run 48016343815, all ten steps, 3602 tests.
 fork refuses a push carrying `.github/workflows` changes (`workflow` scope missing; measured on an
 update and a new branch). The merge is built as artifact
 `20261208/gridcraft-5230-increment5-on-main.patch`; queue: a maintainer or a `workflow` token
-merges `main`, then applies it.
+merges `main`, then applies it (§41 closes this differently: the head leaves the engine files at
+the base and the merge is clean without it).
+
+## 41. The `main` drift on `#5230` closed without a workflow-scoped push (2026-12-08)
+
+Upstream `main` `a812c942` rewrote `crates/engine/src/cmd/sheet.rs` in place, so merging it into
+`collab/adapter-increment1` conflicted only there and in `crates/engine/src/cmd/edit/paste_special.rs`
+— the two files increment 5 had moved into `crates/model/src/shift.rs`. A merge commit carrying
+`main`'s `.github/workflows` changes cannot be pushed to the fork (the `copoka` token has no
+`workflow` scope; measured on an update and on a new branch), and a branch whose tree reverts those
+workflows would show a CI revert in the PR.
+
+The branch now leaves both engine files at its base `640fbf22` and keeps the model rule for the
+adapter. Code head `a27b8ddf` (docs on top): `git merge-tree` of `a812c942` against it is clean (`rc 0`), and the diff
+`640fbf22..HEAD` touches no `.github` file. The engine half of increment 5 is therefore absent from
+the PR rather than merged: upstream's command path keeps its own implementation, the replicated path
+uses the model rule, and moving the engine onto the model rule is the next follow-up.
+`TableColumn` gained `Default` so the inserted-column code compiles against both the branch's struct
+and upstream's (which adds `query_field_id`).
+
+Fork gate: PR `copoka/gridcraft#8`, branch `gate/adapter-increment6` (head plus the old-base
+`ref_edit.rs` lint fix), `cargo xtask ci` — run 48022034500, the gate job green in 19m51s; Nix and
+SonarCloud also green. `agents` still refuses the key. `#5230` head is the docs commit on top, 0 unresolved;
+GitHub reports it MERGEABLE. The semantic patch from the
+earlier attempt stays at `.craft/artifacts/20261208/gridcraft-5230-increment5-on-main.patch` as the
+starting point for that follow-up.

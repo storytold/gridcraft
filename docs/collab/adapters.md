@@ -39,7 +39,7 @@ in the ordered set before they can be asserted across replicas.
 | piece | what it does |
 |---|---|
 | `Axis` | `Rows` or `Cols` in the wire form, independent of the formula crate's non-serialisable `adjust::Axis`. |
-| `Op::InsertLines` / `Op::DeleteLines` | insert or delete `count` rows/columns before/at a 0-based index. Cells move, and every formula, legacy array range, defined name and sparkline source that refers into the sheet is rewritten with the formula crate's `adjust` — the same rule the app's Insert/Delete Rows and Columns commands apply. |
+| `Op::InsertLines` / `Op::DeleteLines` | insert or delete `count` rows/columns before/at a 0-based index. Cells move, and every formula, legacy array range, defined name and sparkline source that refers into the sheet is rewritten with the formula crate's `adjust` — the model rule this crate applies (see increment 5; upstream's command path has its own equivalent implementation). |
 | `Op::DeleteSheet` / `Op::MoveSheet` | remove a sheet (references to it become `#REF!`, its scoped names go, later scopes shift) or move it to a new position. A delete refuses to leave the workbook without a visible sheet; both refuse a protected structure. |
 | `DocumentImage` | the workbook plus the `SheetKey` order at one point of history. A structural edit cannot be inverted cell by cell — a deleted row's content is gone and other sheets' references have been rewritten — so the step records the image on both sides. |
 | `Op::RestoreStructure` | reserved for undo/redo; replaces the workbook and key order with an image. |
@@ -91,10 +91,15 @@ tail is whatever the relay keeps, and compaction is its concern.
 
 ## Increment 5 in this branch: the structural limits, carried or refused
 
-The rule for a line edit now lives in `gridcraft-model` — `Sheet::shift_features`,
-`Workbook::rewrite_refs`, `Sheet::rewrite_attached_refs`, `Table::shift_columns` — where the
-engine's own Insert/Delete Rows and Columns commands and this crate both call it. A change set and
-the app's command therefore move one document, not two similar ones.
+The rule for a line edit lives in `gridcraft-model` — `Sheet::shift_features`,
+`Workbook::rewrite_refs`, `Sheet::rewrite_attached_refs`, `Table::shift_columns` — and this crate
+calls it. Upstream `main` (`a812c942`) rewrote the same rule in place in
+`crates/engine/src/cmd/sheet.rs` (`shift_sheet_features`, plus rehosted conditional-format and
+validation formulas and the pivot data index) while this branch moved it to the model. The two
+versions are close but not one: the model rule adds the floating-object anchor modes and the table
+column list, upstream's adds the rehosted rule formulas and the pivot index. The branch therefore
+leaves the two engine files at their base and keeps the model rule for replicated changes; moving
+the command path onto the model rule is the next follow-up against upstream's new code.
 
 | piece | what it does |
 |---|---|
