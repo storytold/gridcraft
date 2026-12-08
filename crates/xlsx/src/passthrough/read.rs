@@ -200,7 +200,7 @@ impl KeptReader {
         wb_part: &str,
         wb_xml: &xml::El,
         file_to_model: &[Option<usize>],
-        libreoffice_ref_syntax: Option<&str>,
+        has_reference_syntax: bool,
     ) -> Option<Arc<Preserved>> {
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
@@ -304,7 +304,7 @@ impl KeptReader {
             x.push_str("/>");
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
-        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), libreoffice_ref_syntax, &mut p);
+        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), has_reference_syntax, &mut p);
         (!p.is_empty()).then(|| Arc::new(p))
     }
 

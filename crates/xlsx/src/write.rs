@@ -528,7 +528,10 @@ fn write_workbook_xml(
     if !names.is_empty() {
         let _ = write!(w, "<definedNames>{names}</definedNames>");
     }
-    let exts = crate::passthrough::workbook_elements(wb, "ext");
+    let mut exts = crate::passthrough::workbook_elements(wb, "ext");
+    if let Some(syntax) = wb.calc.indirect_reference_syntax {
+        exts.push_str(&crate::extlist::reference_syntax_extension(syntax));
+    }
     w.push_str("<calcPr calcId=\"191029\"");
     match wb.calc.mode {
         CalcMode::Automatic => {}
@@ -552,7 +555,7 @@ fn write_workbook_xml(
     }
     if wb.calc.r1c1 {
         w.push_str(" refMode=\"R1C1\"");
-    } else if exts.contains(&format!(r#"<ext uri="{}""#, crate::extlist::LIBREOFFICE_CALC_URI)) {
+    } else if calc.indirect_reference_syntax.is_some() {
         // Write the ordinary reference style explicitly beside the separate string setting.
         w.push_str(" refMode=\"A1\"");
     }
