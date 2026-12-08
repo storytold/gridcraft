@@ -199,6 +199,28 @@ fn crop_insets_show_the_picture_the_insets_leave() {
     assert!(checked > 0, "the crop reaches the source rect");
 }
 
+/// A left inset of 50% keeps the right half of the picture, not the left half.
+#[test]
+fn a_left_crop_keeps_the_right_half_of_the_source() {
+    let (mut c, data) = bar_chart();
+    let mut fill = red_picture(None);
+    fill.source_rect = Some([50.0, 0.0, 0.0, 0.0]);
+    c.format.series.insert(0, ChartSeriesFormat { picture: Some(fill), ..Default::default() });
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let sources: Vec<[f32; 4]> = images(&prims)
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Image { source, .. } => Some(*source),
+            _ => None,
+        })
+        .collect();
+    assert!(!sources.is_empty(), "the cropped picture still paints");
+    assert!(
+        sources.iter().all(|source| (source[0] - 0.5).abs() < 1e-6 && (source[2] - 1.0).abs() < 1e-6),
+        "the source starts halfway in and keeps the right edge: {sources:?}"
+    );
+}
+
 #[test]
 fn a_text_picture_paints_behind_its_text_role() {
     let mut c = chart(ChartKind::ColumnClustered);

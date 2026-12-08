@@ -479,6 +479,50 @@ impl Ctx<'_> {
         };
         self.out.extend(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None).unwrap_or_default());
     }
+
+    /// Paints a text role's picture behind a rotated text box. The image primitive cannot rotate,
+    /// so the box is rotated about the anchor first and the picture painted into its bounding box;
+    /// for the quarter turns chart titles use that is the same rectangle as the glyph box.
+    #[allow(clippy::too_many_arguments)]
+    fn text_picture_rotated(
+        &mut self,
+        x: f32,
+        y: f32,
+        s: &str,
+        size: f32,
+        align: HAlign,
+        valign: VAlign,
+        picture: Option<&ChartPictureFill>,
+        rotation: f32,
+    ) {
+        let Some(picture) = picture else { return };
+        if rotation.abs() < 1e-6 {
+            return self.text_picture(x, y, s, size, align, valign, Some(picture));
+        }
+        let w = self.tw(s, size);
+        if w <= 0.0 {
+            return;
+        }
+        let h = size * 1.3;
+        let x0 = x - match align {
+            HAlign::Left => 0.0,
+            HAlign::Center => w / 2.0,
+            HAlign::Right => w,
+        };
+        let y0 = y - match valign {
+            VAlign::Top => 0.0,
+            VAlign::Middle => h / 2.0,
+            VAlign::Bottom => h,
+        };
+        let (sin, cos) = rotation.sin_cos();
+        let corners = [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]]
+            .map(|p| [x + (p[0] - x) * cos - (p[1] - y) * sin, y + (p[0] - x) * sin + (p[1] - y) * cos]);
+        let (minx, maxx, miny, maxy) =
+            corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY), |(ax, bx, ay, by), p| {
+                (ax.min(p[0]), bx.max(p[0]), ay.min(p[1]), by.max(p[1]))
+            });
+        self.out.extend(fill::picture_prims(Bx { x: minx, y: miny, w: maxx - minx, h: maxy - miny }, picture, None).unwrap_or_default());
+    }
     fn line(&mut self, pts: Vec<[f32; 2]>, color: Rgba, width: f32) {
         if pts.len() >= 2 && width > 0.0 {
             self.out.push(Prim::Line { pts, color, width, dash: false });
