@@ -1002,7 +1002,7 @@ fn data_label_position_label(position: &str) -> Option<&'static str> {
 fn data_label_position_supported(kind: gridcraft_engine::model::ChartKind, position: &str) -> bool {
     use gridcraft_engine::model::ChartKind::*;
     match kind {
-        ColumnClustered | ColumnStacked | ColumnStacked100 | BarClustered | BarStacked | BarStacked100 | Histogram | Waterfall | Funnel | Pareto => {
+        ColumnClustered | ColumnStacked | ColumnStacked100 | BarClustered | BarStacked | BarStacked100 | Histogram | Funnel | Pareto => {
             matches!(position, "center" | "insideEnd" | "insideBase" | "outsideEnd")
         }
         Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines | Bubble => {
@@ -1013,6 +1013,18 @@ fn data_label_position_supported(kind: gridcraft_engine::model::ChartKind, posit
         Radar | Stock => matches!(position, "center"),
         Treemap | Sunburst | BoxWhisker => false,
         Combo => true,
+    }
+}
+
+#[cfg(test)]
+mod label_position_tests {
+    use super::data_label_position_supported;
+    use gridcraft_engine::model::ChartKind;
+
+    #[test]
+    fn waterfall_does_not_offer_positions_its_renderer_ignores() {
+        assert!(!data_label_position_supported(ChartKind::Waterfall, "outsideEnd"));
+        assert!(data_label_position_supported(ChartKind::ColumnClustered, "outsideEnd"));
     }
 }
 

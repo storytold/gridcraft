@@ -319,10 +319,13 @@ fn draw_picture(
     if crop[2] <= crop[0] || crop[3] <= crop[1] {
         return;
     }
-    let x0 = x.floor().max(0.0).min(cv.w as f32) as usize;
-    let x1 = (x + w).ceil().max(0.0).min(cv.w as f32) as usize;
-    let y0 = y.floor().max(0.0).min(cv.h as f32) as usize;
-    let y1 = (y + h).ceil().max(0.0).min(cv.h as f32) as usize;
+    // Pixel centres, not tile edges, decide ownership: an outward-rounded edge would assign the
+    // same pixel to two adjacent tiles and blend it twice. Integer-aligned boxes keep their old
+    // bounds.
+    let x0 = ((x - 0.5).ceil().max(0.0) as usize).min(cv.w);
+    let x1 = ((x + w - 0.5).ceil().max(0.0) as usize).min(cv.w);
+    let y0 = ((y - 0.5).ceil().max(0.0) as usize).min(cv.h);
+    let y1 = ((y + h - 0.5).ceil().max(0.0) as usize).min(cv.h);
     let raw = image.as_raw();
     let alpha = alpha.clamp(0.0, 1.0);
     for py in y0..y1 {
@@ -444,9 +447,13 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                 }
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
+                // A spent scan budget means this picture cannot paint: do not decode it or fill
+                // the decode cache with bytes that will never be sampled.
+                if cv.work == 0 {
+                    continue;
+                }
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| {
-                    let image = decode_picture(data, mime);
                     if let Some(image) = &image {
                         let bytes = (image.width() as u64).saturating_mul(image.height() as u64).saturating_mul(4);
                         if retained.saturating_add(bytes) > image_budget {

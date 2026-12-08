@@ -160,7 +160,8 @@ pub(crate) fn point_label<'a>(
         parts.push(Fmt::new(code).format(percentage, None));
     }
     let text = parts.join(separator);
-    if text.is_empty() {
+    // A key-only label is still drawn: `data_label_point` paints its swatch before the text.
+    if text.is_empty() && !show_legend_key {
         return None;
     }
     Some(PointLabel {
@@ -232,7 +233,12 @@ impl Ctx<'_> {
     /// A label with a line break is not monotone (the ellipsis moves to a new line and the widest
     /// line can get shorter), so it takes the linear scan, longest prefix first.
     fn fit(&self, s: &str, size: f32, maxw: f32) -> String {
-        if self.tw(s, size) <= maxw {
+        self.fit_weight(s, size, maxw, false)
+    }
+    /// [`Self::fit`] with the weight of the text that will be painted (`text_role` reads the same
+    /// role's `bold` flag), so a bold string is never fitted as if it were regular weight.
+    fn fit_weight(&self, s: &str, size: f32, maxw: f32, bold: bool) -> String {
+        if self.tw_weight(s, size, bold) <= maxw {
             return s.to_string();
         }
         // Byte offset where each of the first 400 characters starts; a prefix of `k` characters
@@ -244,7 +250,7 @@ impl Ctx<'_> {
             let mut t = String::with_capacity(end + 3);
             t.push_str(s.get(..end).unwrap_or(""));
             t.push('…');
-            self.tw(&t, size) <= maxw
+            self.tw_weight(&t, size, bold) <= maxw
         };
         if s.contains('\n') {
             let k = (1..=top).rev().find(|&k| fits(k));

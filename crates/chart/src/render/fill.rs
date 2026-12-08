@@ -452,12 +452,21 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
             }
             let u0 = ((x0 - tx) / tw).clamp(0.0, 1.0);
             let u1 = ((x1 - tx) / tw).clamp(0.0, 1.0);
-            let source = [
+            let mut source = [
                 crop[0] + (crop[2] - crop[0]) * u0,
                 crop[1] + (crop[3] - crop[1]) * v0,
                 crop[0] + (crop[2] - crop[0]) * u1,
                 crop[1] + (crop[3] - crop[1]) * v1,
             ];
+            // `a:tile@flip` mirrors alternate tiles. Do it in source space so the sampler sees the
+            // reversed picture without adding a rotation to the image primitive.
+            let mirror = tile.mirror.as_deref().unwrap_or("");
+            if mirror.contains('x') && k.rem_euclid(2) == 1 {
+                source.swap(0, 2);
+            }
+            if mirror.contains('y') && l.rem_euclid(2) == 1 {
+                source.swap(1, 3);
+            }
             let cropped = source != full;
             out.push(image(x0, y0, x1 - x0, y1 - y0, cropped.then_some(source), clip.clone()));
         }

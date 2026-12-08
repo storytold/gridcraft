@@ -8,6 +8,34 @@ use crate::Chart;
 use gridcraft_model::{ChartEffects, ChartGradient};
 use std::collections::HashSet;
 
+/// One marker allowance shared by the base and point-override passes. Slots for explicit marker
+/// overrides are reserved so the base pass cannot spend them first.
+pub(super) struct MarkerBudget {
+    used: usize,
+    reserved: usize,
+}
+
+impl MarkerBudget {
+    pub(super) fn new(chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], plot: Option<Bx>) -> Self {
+        let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
+        let reserved =
+            pts.iter().enumerate().filter(|(j, p)| p.as_ref().is_some_and(|p| inside(p)) && points::replaces_marker(chart, si, *j)).count();
+        Self { used: 0, reserved }
+    }
+
+    fn base_limit(&self) -> usize {
+        MAX_MARKERS.saturating_sub(self.reserved)
+    }
+
+    fn spend(&mut self) -> bool {
+        if self.used >= MAX_MARKERS {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+}
+
 // ---------------------------------------------------------------- helpers
 
 /// Reduces a long polyline to first/min/max/last per pixel column.
@@ -215,10 +243,10 @@ fn catmull(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f
     o
 }
 
-pub(super) fn draw_markers(ctx: &mut Ctx, pts: impl Iterator<Item = [f32; 2]>, r: f32, color: Rgba) {
+pub(super) fn draw_markers(ctx: &mut Ctx, pts: impl Iterator<Item = [f32; 2]>, r: f32, color: Rgba, limit: usize) {
     let mut seen = HashSet::new();
     for p in pts {
-        if seen.len() >= MAX_MARKERS {
+        if seen.len() >= limit {
             break;
         }
         if seen.insert(((p[0] * 0.5) as i32, (p[1] * 0.5) as i32)) {
@@ -234,13 +262,22 @@ pub(super) fn inside_plot(p: [f32; 2], plot: Bx) -> bool {
 
 /// The series' regular markers, leaving out points whose own format replaces or hides theirs
 /// (those are drawn after [`style_series`] so the series style cannot overwrite them).
-pub(super) fn draw_base_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], r: f32, color: Rgba, plot: Option<Bx>) {
+pub(super) fn draw_base_markers(
+    ctx: &mut Ctx,
+    chart: &Chart,
+    si: usize,
+    pts: &[Option<[f32; 2]>],
+    r: f32,
+    color: Rgba,
+    plot: Option<Bx>,
+    budget: &MarkerBudget,
+) {
     let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
     if !points::has_overrides(chart, si) {
         let it = pts.iter().flatten().copied();
         match plot {
-            Some(b) => draw_markers(ctx, it.filter(|p| inside_plot(*p, b)), r, color),
-            None => draw_markers(ctx, it, r, color),
+            Some(b) => draw_markers(ctx, it.filter(|p| inside_plot(*p, b)), r, color, budget.base_limit()),
+            None => draw_markers(ctx, it, r, color, budget.base_limit()),
         }
         return;
     }
@@ -250,7 +287,7 @@ pub(super) fn draw_base_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[
         if !inside(p) || points::hides_marker(chart, si, j) || points::replaces_marker(chart, si, j) {
             continue;
         }
-        if seen.len() >= MAX_MARKERS {
+        if seen.len() >= budget.base_limit() {
             break;
         }
         if seen.insert(((p[0] * 0.5) as i32, (p[1] * 0.5) as i32)) {
@@ -260,36 +297,75 @@ pub(super) fn draw_base_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[
 }
 
 /// Markers a point's own format asks for, drawn over the series-styled line and markers.
-pub(super) fn draw_point_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], r: f32, color: Rgba, plot: Option<Bx>) {
+pub(super) fn draw_point_markers(
+    ctx: &mut Ctx,
+    chart: &Chart,
+    si: usize,
+    pts: &[Option<[f32; 2]>],
+    r: f32,
+    color: Rgba,
+    plot: Option<Bx>,
+    budget: &mut MarkerBudget,
+) {
     if !points::has_overrides(chart, si) {
         return;
     }
     let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
-    let mut drawn = 0usize;
     for (j, p) in pts.iter().enumerate() {
         let Some(p) = p else { continue };
-        if !inside(p) || drawn >= MAX_MARKERS {
+        if !inside(p) || !budget.spend() {
             continue;
         }
         if let Some(m) = points::mark(chart, si, j, r, color) {
             points::draw_mark(ctx, *p, &m);
-            drawn += 1;
         }
     }
 }
 
-/// Redraws the segments that end at a point with the point's line colour. The segment runs from
-/// the previous plotted point, so a gap (or a point outside the plot) keeps the series colour.
-pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, plot: Option<Bx>) {
+/// Recolours the original line segments that end at points with a line-colour override. The
+/// segment keeps its width and dash: no solid stroke is painted over the dashed one (which would
+/// show the original colour through a translucent override).
+pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, plot: Option<Bx>, from: usize) {
     if !points::has_overrides(chart, si) {
         return;
     }
     let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
+    let dash = chart.format.series.get(&si).is_some_and(|s| s.dashed);
     for (j, p) in pts.iter().enumerate().skip(1) {
         let Some(color) = points::line_color(chart, si, j) else { continue };
         let (Some(a), Some(b)) = (pts.get(j - 1).copied().flatten(), p.as_ref().copied()) else { continue };
-        if inside(&a) && inside(&b) {
-            ctx.line(vec![a, b], color, width);
+        if !(inside(&a) && inside(&b)) {
+            continue;
+        }
+        let same = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).abs() < 0.01 && (p[1] - q[1]).abs() < 0.01;
+        let mut replaced = false;
+        let mut idx = from;
+        while idx < ctx.out.len() {
+            let (line_pts, original, line_width, line_dash) = match &ctx.out[idx] {
+                Prim::Line { pts, color, width, dash } => (pts.clone(), *color, *width, *dash),
+                _ => {
+                    idx += 1;
+                    continue;
+                }
+            };
+            let Some(k) = line_pts.windows(2).position(|w| (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a))) else {
+                idx += 1;
+                continue;
+            };
+            let mut parts = Vec::with_capacity(3);
+            if k > 0 {
+                parts.push(Prim::Line { pts: line_pts[..=k].to_vec(), color: original, width: line_width, dash: line_dash });
+            }
+            parts.push(Prim::Line { pts: vec![a, b], color, width: line_width, dash: line_dash });
+            if k + 2 < line_pts.len() {
+                parts.push(Prim::Line { pts: line_pts[k + 1..].to_vec(), color: original, width: line_width, dash: line_dash });
+            }
+            ctx.out.splice(idx..idx + 1, parts);
+            replaced = true;
+            break;
+        }
+        if !replaced {
+            ctx.out.push(Prim::Line { pts: vec![a, b], color, width, dash });
         }
     }
 }
@@ -407,6 +483,8 @@ pub(super) fn draw_area_run(
     mut base: Vec<[f32; 2]>,
     cw: f32,
     color: Rgba,
+    fill: Rgba,
+    stroke: Option<(Rgba, f32)>,
     gradient: Option<&ChartGradient>,
     fx: Option<&ChartEffects>,
 ) {
@@ -440,7 +518,7 @@ pub(super) fn draw_area_run(
     }
     let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
     if poly.len() >= 3 {
-        ctx.out.push(Prim::Polygon { pts: poly, fill: color, stroke: None });
+        ctx.out.push(Prim::Polygon { pts: poly, fill, stroke });
     }
     if let Some(fx) = fx {
         ctx.out.extend(effects::overlay(&shape, color, fx));

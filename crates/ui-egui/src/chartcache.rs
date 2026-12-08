@@ -70,19 +70,19 @@ fn prim_bytes(p: &Prim) -> usize {
         }
 }
 
-/// The primitives of one chart plus their distinct picture payloads: a tiled fill lays out many
-/// prims over one `Arc`, and its bytes belong to the entry only once.
-fn entry_bytes(prims: &[Prim]) -> usize {
+/// The primitives of one chart, their distinct picture payloads and the per-primitive series
+/// owners: a tiled fill lays out many prims over one `Arc`, and its bytes belong to the entry once.
+fn entry_bytes(drawing: &Drawing) -> usize {
     let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    let mut shared = 0usize;
-    for p in prims {
+    let mut shared = drawing.owners.len().saturating_mul(std::mem::size_of::<Option<usize>>());
+    for p in &drawing.prims {
         if let Prim::Image { data, .. } = p
             && seen.insert(std::sync::Arc::as_ptr(data) as usize)
         {
             shared = shared.saturating_add(data.len());
         }
     }
-    prims.iter().map(prim_bytes).fold(shared, usize::saturating_add)
+    drawing.prims.iter().map(prim_bytes).fold(shared, usize::saturating_add)
 }
 
 impl ChartCache {
@@ -121,7 +121,7 @@ impl ChartCache {
             self.builds += 1;
         }
         let drawing: Arc<Drawing> = Arc::new(build());
-        let bytes = entry_bytes(&drawing.prims);
+        let bytes = entry_bytes(&drawing);
         let Some(doc) = self.docs.get_mut(&uid) else { return drawing };
         if let Some(old) = doc.charts.remove(&(sheet, index)) {
             self.bytes = self.bytes.saturating_sub(old.bytes);
@@ -189,6 +189,18 @@ mod tests {
     use gridcraft_chart::ApproxMeasure;
     use gridcraft_engine::Session;
     use serde_json::json;
+
+    #[test]
+    fn the_cache_budget_counts_series_owners() {
+        let prims = vec![Prim::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0, fill: None, stroke: None, radius: 0.0 }];
+        let plain = Drawing { prims: prims.clone(), owners: vec![] };
+        let owned = Drawing { prims, owners: vec![Some(0)] };
+        assert_eq!(
+            entry_bytes(&owned),
+            entry_bytes(&plain) + std::mem::size_of::<Option<usize>>(),
+            "ownership costs bytes and must be in the eviction budget"
+        );
+    }
 
     type Harness = egui_kittest::Harness<'static, SheetApp>;
 

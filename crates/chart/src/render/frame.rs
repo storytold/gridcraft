@@ -47,14 +47,15 @@ impl AxisUnit {
     pub(super) const NONE: Self = Self { divisor: None, label: false };
 
     /// The unit configured on `axis`; invalid divisors are ignored like an absent one.
-    pub(super) fn of(axis: &gridcraft_model::ChartAxis) -> Self {
-        // Also reject divisors whose reciprocal is not finite (or exceeds the largest scaled value):
-        // dividing any visible tick by such a value overflows to infinity, and the formatter would
-        // turn every affected tick into "0". Unscaled ticks stay truthful instead.
+    pub(super) fn of(axis: &gridcraft_model::ChartAxis, scale: &Scale) -> Self {
+        // A divisor is only usable when every visible tick and the step survive division: a tiny
+        // divisor can pass the reciprocal check yet still overflow a large tick to infinity, which
+        // the formatter would print as zero. Unscaled ticks stay truthful instead.
         let divisor = axis
             .display_unit
             .filter(|d| d.is_finite() && *d > 0.0 && (1.0 / *d).is_finite() && 1.0 / *d <= super::MAX_DISPLAY_UNIT)
-            .map(|d| d.min(super::MAX_DISPLAY_UNIT));
+            .map(|d| d.min(super::MAX_DISPLAY_UNIT))
+            .filter(|d| [scale.min, scale.max, scale.step].iter().all(|v| !v.is_finite() || (*v / d).is_finite()));
         Self { divisor, label: axis.display_unit_label }
     }
 

@@ -175,8 +175,8 @@ fn shifted(prim: Prim, dx: f32, dy: f32) -> Prim {
     }
 }
 
-/// Emits the shape's outline grown by `grow` points, stroked `width` points wide. A wedge that
-/// crosses 12 o'clock is split for the same reason as [`grown`].
+/// Emits the shape's outline grown by `grow` points, stroked `width` points wide. A wedge is
+/// stroked as one complete sector, including slices that cross 12 o'clock.
 fn outline(shape: &Shape<'_>, grow: f32, color: Rgba, width: f32, emit: &mut dyn FnMut(Prim)) {
     let stroke = Some((color, width));
     match *shape {
@@ -193,13 +193,7 @@ fn outline(shape: &Shape<'_>, grow: f32, color: Rgba, width: f32, emit: &mut dyn
             let outer = r_outer + grow;
             if outer > 0.0 {
                 let inner = r_inner.clamp(0.0, outer);
-                let piece = |a0, a1| Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill: CLEAR, stroke };
-                if a1 <= TAU {
-                    emit(piece(a0, a1));
-                } else {
-                    emit(piece(a0, TAU));
-                    emit(piece(0.0, a1 - TAU));
-                }
+                emit(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0, a1, fill: CLEAR, stroke });
             }
         }
     }

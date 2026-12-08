@@ -2,7 +2,9 @@ use super::effects;
 use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
-use super::lines::{draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series};
+use super::lines::{
+    MarkerBudget, draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series,
+};
 use super::pattern;
 use super::points;
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
@@ -75,6 +77,12 @@ fn is_line(f: Fam) -> bool {
 fn has_markers(chart: &Chart, series: usize, kind: ChartKind) -> bool {
     matches!(kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers)
         || chart.format.series.get(&series).is_some_and(|style| style.marker.is_some())
+}
+
+/// The marker rule the plot uses, also used to decide whether a legend swatch gets a marker:
+/// an explicit `marker="none"` never draws one even on a marker kind.
+pub(super) fn marker_visible(chart: &Chart, series: usize, kind: ChartKind) -> bool {
+    has_markers(chart, series, kind) && chart.format.series.get(&series).map_or(true, |s| s.marker.as_deref() != Some("none"))
 }
 
 /// Stroke widths for explicitly selected Excel chart styles.
@@ -363,7 +371,7 @@ fn axis_scales(
             scale.reversed = primary_options.reversed;
         }
         let fmt = if !axis { primary_options.number_format.as_deref().map(Fmt::new).unwrap_or(fmt) } else { fmt };
-        let unit = if axis { AxisUnit::NONE } else { AxisUnit::of(primary_options) };
+        let unit = if axis { AxisUnit::NONE } else { AxisUnit::of(primary_options, &scale) };
         axes.push((scale, fmt, unit));
         if !axis && sec.iter().all(|s| !s) {
             break;
@@ -451,6 +459,8 @@ fn draw_area_run_pattern(
     mut base: Vec<[f32; 2]>,
     cw: f32,
     color: Rgba,
+    fill: Rgba,
+    stroke: Option<(Rgba, f32)>,
     picture: Option<&gridcraft_model::ChartPictureFill>,
     pattern: Option<&gridcraft_model::ChartPattern>,
     gradient: Option<&gridcraft_model::ChartGradient>,
@@ -482,24 +492,24 @@ fn draw_area_run_pattern(
         return;
     }
     let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
-        draw_area_run(ctx, top, base, cw, color, gradient, fx);
+        draw_area_run(ctx, top, base, cw, color, fill, stroke, gradient, fx);
         return;
     };
-    let fill = pattern::mid_color(p).unwrap_or(color);
+    let fill = pattern::mid_color(p).unwrap_or(fill);
     let shape = effects::Shape::Polygon(&outline);
     let fx = fx.filter(|e| !e.is_default());
     if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, fill, fx));
+        ctx.out.extend(effects::backdrop(&shape, color, fx));
     }
     if let Some(prims) = pattern::area_prims(&top, &base, p) {
         let from = ctx.out.len();
         ctx.out.extend(prims);
         ctx.pattern_ranges.push((from, ctx.out.len()));
     } else if outline.len() >= 3 {
-        ctx.out.push(Prim::Polygon { pts: outline.clone(), fill, stroke: None });
+        ctx.out.push(Prim::Polygon { pts: outline.clone(), fill, stroke });
     }
     if let Some(fx) = fx {
-        ctx.out.extend(effects::overlay(&shape, fill, fx));
+        ctx.out.extend(effects::overlay(&shape, color, fx));
     }
 }
 
@@ -521,12 +531,25 @@ fn draw_area_series<'a>(
     let gradient = style.and_then(|f| f.gradient.as_ref());
     let pattern = style.and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let fx = style.map(|f| &f.effects);
+    let (fill, stroke) = points::fill(chart, series_index, None, s.color, None);
     let mut top = Vec::with_capacity(row.len() * 2);
     let mut base = Vec::with_capacity(row.len());
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, picture, pattern, gradient, fx);
+            draw_area_run_pattern(
+                ctx,
+                std::mem::take(&mut top),
+                std::mem::take(&mut base),
+                g.cw,
+                s.color,
+                fill,
+                stroke,
+                picture,
+                pattern,
+                gradient,
+                fx,
+            );
             continue;
         }
         let c = cat_center(g, j);
@@ -551,7 +574,10 @@ fn draw_area_series<'a>(
             area_labels.push((c, y, label, valign, s.color));
         }
     }
-    draw_area_run_pattern(ctx, top, base, g.cw, s.color, picture, pattern, gradient, fx);
+    let from = ctx.out.len();
+    draw_area_run_pattern(ctx, top, base, g.cw, s.color, fill, stroke, picture, pattern, gradient, fx);
+    // The series style pass must not recolour the shadow, overlay or the fill we just resolved.
+    ctx.pattern_ranges.push((from, ctx.out.len()));
 }
 
 /// Per-point overrides a bar series takes from its format.
@@ -664,8 +690,9 @@ fn draw_bar_series(
                 Some("left") => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (lo + len + 3.0, TEXT, HAlign::Left, VAlign::Middle),
                 _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
-                _ if v >= 0.0 => (pb.max(pt) + 3.0, TEXT, HAlign::Left, VAlign::Middle),
-                _ => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
+                // A reversed value axis puts `pt` on the left of `pb`; anchor to the value end.
+                _ if pt > pb => (pt + 3.0, TEXT, HAlign::Left, VAlign::Middle),
+                _ => (pt - 3.0, TEXT, HAlign::Right, VAlign::Middle),
             };
             ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
         } else {
@@ -677,8 +704,9 @@ fn draw_bar_series(
                 Some("left") => (mid, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (mid, TEXT, HAlign::Left, VAlign::Middle),
                 _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
-                _ if v >= 0.0 => (lo - 2.0, TEXT, HAlign::Center, VAlign::Bottom),
-                _ => (lo + len + 2.0, TEXT, HAlign::Center, VAlign::Top),
+                // Screen-space direction from the baseline to the value end, not the value's sign.
+                _ if pt < pb => (pt - 2.0, TEXT, HAlign::Center, VAlign::Top),
+                _ => (pt + 2.0, TEXT, HAlign::Center, VAlign::Bottom),
             };
             let x = match label.position {
                 Some("left") => x - g.bw / 2.0 - 2.0,
@@ -734,18 +762,19 @@ fn draw_line_series(
             *width = opts.width;
         }
     }
+    let mut budget = MarkerBudget::new(chart, opts.series, &pts, Some(g.plot));
     if opts.markers && g.cw >= 3.0 {
-        draw_base_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot));
+        draw_base_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot), &budget);
     }
     let spec = chart.format.series.get(&opts.series);
     style_series(ctx, start, spec, s.color);
     // A smoothed curve has no straight segment to recolour, so its points keep the series line.
     let width = spec.and_then(|s| s.line_width).unwrap_or(opts.width);
     if !opts.smooth && !spec.is_some_and(|s| s.no_line) {
-        draw_point_segments(ctx, chart, opts.series, &pts, width, Some(g.plot));
+        draw_point_segments(ctx, chart, opts.series, &pts, width, Some(g.plot), start);
     }
     if g.cw >= 3.0 {
-        draw_point_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot));
+        draw_point_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot), &mut budget);
     }
     if g.labels_on {
         for (j, p) in pts.iter().enumerate() {
@@ -961,8 +990,8 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let plot = frame(
         ctx,
         area,
-        CatAxis::Numeric(xs, &fx, AxisUnit::of(&chart.format.x_axis)),
-        &ValAxis { scale: ys, fmt: &fy, unit: AxisUnit::of(&chart.format.y_axis) },
+        CatAxis::Numeric(xs, &fx, AxisUnit::of(&chart.format.x_axis, &xs)),
+        &ValAxis { scale: ys, fmt: &fy, unit: AxisUnit::of(&chart.format.y_axis, &ys) },
         None,
         false,
         chart,
@@ -1004,18 +1033,19 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             let lines = chart.kind == ChartKind::ScatterLines
                 || s.kind == ChartKind::ScatterLines
                 || spec.is_some_and(|s| s.line_width.is_some() && !s.no_line);
+            let mut budget = MarkerBudget::new(chart, i, &px, Some(plot));
             if lines {
                 draw_clipped_runs(ctx, &px, s.color, plot, smooth);
             }
             if !lines || spec.is_some_and(|s| s.no_line) || px.len() <= 500 {
-                draw_base_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));
+                draw_base_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot), &budget);
             }
             style_series(ctx, style_start, spec, s.color);
             let width = spec.and_then(|s| s.line_width).unwrap_or(2.25);
             if lines && !smooth && !spec.is_some_and(|s| s.no_line) {
-                draw_point_segments(ctx, chart, i, &px, width, Some(plot));
+                draw_point_segments(ctx, chart, i, &px, width, Some(plot), style_start);
             }
-            draw_point_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));
+            draw_point_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot), &mut budget);
         }
         if chart.data_labels && pts.len() <= MAX_LABELS {
             let x_format = Fmt::new("General");

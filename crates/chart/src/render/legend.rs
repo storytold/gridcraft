@@ -3,7 +3,7 @@ use super::lines::style_series;
 use super::trend::supports_trendline;
 use super::{
     Chart, ChartData, ChartKind, Ctx, DOWN, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign,
-    auto_name, effects, fill, pattern, series_color,
+    auto_name, effects, fill, pattern, points, series_color,
 };
 use gridcraft_model::LegendPos;
 
@@ -22,6 +22,12 @@ pub(super) fn point_color(data: &ChartData, j: usize) -> Rgba {
         (0, Some(s)) => s.color,
         _ => j.checked_rem(data.palette.len()).and_then(|k| data.palette.get(k)).copied().unwrap_or_else(|| series_color(&Theme::default(), j)),
     }
+}
+
+/// Fill of pie/doughnut category `j`: the same resolution the slice renderer uses, so a point
+/// override colours both the slice and its legend key. With no override the palette colour stays.
+fn category_key_color(chart: &Chart, data: &ChartData, j: usize) -> Rgba {
+    points::point_fill(chart, 0, j, point_color(data, j), None).0
 }
 
 fn first_len(data: &ChartData) -> usize {
@@ -66,7 +72,7 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
         // and the legend names categories rather than series), treemap and sunburst.
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
             let n = first_len(data).min(MAX_CATS);
-            (0..n).map(|j| (cat_label(data, j), point_color(data, j), Swatch::Box)).collect()
+            (0..n).map(|j| (cat_label(data, j), category_key_color(chart, data, j), Swatch::Box)).collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
         ChartKind::Pareto => match data.series.first() {
@@ -95,8 +101,7 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
                         _ => Swatch::Box,
                     };
                     let spec = chart.format.series.get(&i);
-                    let sw = if matches!(sw, Swatch::Line | Swatch::LineMarker | Swatch::Marker)
-                        && spec.is_some_and(|s| s.marker_size.is_some() || s.marker.as_deref().is_some_and(|m| m != "none"))
+                    let sw = if matches!(sw, Swatch::Line | Swatch::LineMarker | Swatch::Marker) && super::cartesian::marker_visible(chart, i, s.kind)
                     {
                         if sw == Swatch::Line { Swatch::LineMarker } else { sw }
                     } else {
@@ -162,6 +167,11 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
 
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx, chart: &Chart, series_count: usize) -> Bx {
     let size = ctx.font_size("legend", LABEL_SIZE);
+    // Fit the text the renderer will paint: `text_role` uppercases and bolds from the role style.
+    let style = ctx.format.text_style("legend");
+    let caps = style.caps.unwrap_or(false);
+    let bold = style.bold.unwrap_or(false);
+    let display = |s: &str| if caps { s.to_uppercase() } else { s.to_string() };
     // An explicit role colour still wins inside `text_role`; this is only the automatic default.
     let text_color = legend_fill(chart).filter(|fill| fill[3] == 255).map(on).unwrap_or(TEXT);
     // Category entries do not correspond to series indices.
@@ -174,7 +184,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
     let s = (size * 0.8).max(marker_size / 2.0);
     let gap = 4.0;
     let spacing = size * 1.3;
-    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw(&e.0, size);
+    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw_weight(&display(&e.0), size, bold);
     match pos {
         LegendPos::None => area,
         LegendPos::Top | LegendPos::Bottom => {
@@ -211,7 +221,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                             style_series(ctx, start, chart.format.series.get(&i), e.1);
                         }
                         let sx = swatch_w(e.2, s) + gap;
-                        let t = ctx.fit(&e.0, size, (iw - sx).max(0.0) + 0.5);
+                        let t = ctx.fit_weight(&display(&e.0), size, (iw - sx).max(0.0) + 0.5, bold);
                         ctx.text_role("legend", x + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
                     }
                     x += iw + spacing;
@@ -245,7 +255,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                     style_series(ctx, start, chart.format.series.get(&i), e.1);
                 }
                 let sx = swatch_w(e.2, s) + gap;
-                let t = ctx.fit(&e.0, size, (colw - sx).max(0.0) + 0.5);
+                let t = ctx.fit_weight(&display(&e.0), size, (colw - sx).max(0.0) + 0.5, bold);
                 ctx.text_role("legend", x0 + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
             }
             let used = colw + 8.0;
