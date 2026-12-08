@@ -123,17 +123,21 @@ impl Mask {
         Mask { w: self.w, h, alpha }
     }
 
-    /// The tinted RGBA image, with an extra per-pixel alpha from `shadow`.
-    fn rgba(&self, color: Color32, shadow: Option<&Mask>) -> ColorImage {
+    /// The tinted RGBA image, with an optional inner shadow in its own colour and opacity.
+    fn rgba(&self, color: Color32, shadow: Option<(&Mask, Color32, u8)>) -> ColorImage {
         let mut pixels = Vec::with_capacity(self.w * self.h);
         for (i, cov) in self.alpha.iter().enumerate() {
-            let s = shadow.map_or(0.0, |s| s.alpha[i].min(1.0));
-            // Inner shadow over the text: shadow colour where the mask is cut, text elsewhere.
-            let (r, g, b, a) = if s > 0.0 {
-                let text = (cov * (1.0 - s) * (color.a() as f32 / 255.0)).clamp(0.0, 1.0);
-                let shadow_a = s * (color.a() as f32 / 255.0);
+            // `ChartShadow.alpha` is a 0–100 percentage; zero opacity leaves the text untouched.
+            let (shadow, shadow_color) = match shadow {
+                Some((mask, color, alpha)) => (mask.alpha[i].min(1.0) * (alpha as f32 / 100.0).clamp(0.0, 1.0), color),
+                None => (0.0, color),
+            };
+            let (r, g, b, a) = if shadow > 0.0 {
+                // Inner shadow over the text: shadow colour where the mask is cut, text elsewhere.
+                let text = (cov * (1.0 - shadow) * (color.a() as f32 / 255.0)).clamp(0.0, 1.0);
+                let shadow_a = shadow * (color.a() as f32 / 255.0);
                 let alpha = (text + shadow_a * (1.0 - text)).clamp(0.0, 1.0);
-                (color.r(), color.g(), color.b(), (alpha * 255.0).round() as u8)
+                (shadow_color.r(), shadow_color.g(), shadow_color.b(), (alpha * 255.0).round() as u8)
             } else {
                 (color.r(), color.g(), color.b(), (cov.clamp(0.0, 1.0) * color.a() as f32).round() as u8)
             };
@@ -183,10 +187,12 @@ pub(crate) fn paint(
     let pad = effect_padding(effects);
     // The expansion must cover each effect's reach in mask pixels: pad points × zoom × density.
     let border = (pad * zoom * scale).ceil() as usize;
-    let mask = expand(&glyph, border);
-    if mask.w * mask.h > MAX_PIXELS {
+    // Reject oversized masks before `expand` allocates: a 3072-pixel border on a small title
+    // would otherwise allocate >144 MiB before the budget check could reject it.
+    if !within_mask_budget(glyph.w, glyph.h, border) {
         return false;
     }
+    let mask = expand(&glyph, border);
     let layer_origin = glyph_origin - vec2(border as f32 / scale, border as f32 / scale);
     let text_rect = Rect::from_min_size(glyph_origin, vec2(glyph.w as f32 / scale, glyph.h as f32 / scale));
 
@@ -202,13 +208,17 @@ pub(crate) fn paint(
     let shadow = effects.inner_shadow.as_ref().and_then(|s| {
         let (dx, dy) = shadow_xy(s, rotation);
         let sigma = s.blur.unwrap_or(0.0).max(0.0) * 0.5 * zoom * scale;
-        (dx != 0.0 || dy != 0.0 || sigma > 0.0)
-            .then(|| base.inner_shadow((dx * zoom * scale).round() as i64, (dy * zoom * scale).round() as i64, sigma))
+        if dx == 0.0 && dy == 0.0 && sigma <= 0.0 {
+            return None;
+        }
+        let shadow_color = s.color.map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).unwrap_or(color);
+        let offset = base.inner_shadow((dx * zoom * scale).round() as i64, (dy * zoom * scale).round() as i64, sigma);
+        Some((offset, shadow_color, s.alpha.unwrap_or(100)))
     });
 
     let layer = Layer {
         rect: Rect::from_min_size(layer_origin, vec2(mask.w as f32 / scale, mask.h as f32 / scale)),
-        image: base.rgba(color, shadow.as_ref()),
+        image: base.rgba(color, shadow.as_ref().map(|(m, c, a)| (m, *c, *a))),
     };
     if layer.rect.width() <= 0.0 || layer.rect.height() <= 0.0 {
         return false;
@@ -407,7 +417,9 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
     any.then_some((Mask { w, h, alpha }, origin))
 }
 
-/// The shadow offset, honouring `align` and `rotateWithShape`.
+/// The shadow offset in the layer's local coordinates: `draw_layer` applies the final rotation.
+/// When the shadow follows the text, the configured direction is already local; otherwise the
+/// text rotation must be removed so the final rotation cancels it exactly once.
 fn shadow_xy(shadow: &ChartShadow, rotation: f32) -> (f32, f32) {
     let distance = shadow.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
     let align = shadow.align.as_deref().map(|a| a.to_ascii_lowercase()).and_then(|a| match a.as_str() {
@@ -422,9 +434,16 @@ fn shadow_xy(shadow: &ChartShadow, rotation: f32) -> (f32, f32) {
         _ => None,
     });
     let degrees = align.unwrap_or_else(|| shadow.direction.filter(|v| v.is_finite()).unwrap_or(0.0));
-    let rotation = if shadow.rotate_with_shape.unwrap_or(true) { rotation } else { 0.0 };
-    let angle = degrees.to_radians() + rotation;
+    let rotation = if shadow.rotate_with_shape.unwrap_or(true) { 0.0 } else { rotation };
+    let angle = degrees.to_radians() - rotation;
     (distance * angle.cos(), distance * angle.sin())
+}
+
+/// Whether a mask expanded by `border` stays inside the pixel budget, without allocating it.
+fn within_mask_budget(w: usize, h: usize, border: usize) -> bool {
+    let Some(grow) = border.checked_mul(2) else { return false };
+    let (Some(w), Some(h)) = (w.checked_add(grow), h.checked_add(grow)) else { return false };
+    w.checked_mul(h).is_some_and(|pixels| pixels <= MAX_PIXELS)
 }
 
 #[cfg(test)]
@@ -463,5 +482,38 @@ mod tests {
         let inner = mask.inner_shadow(2, 0, 2.0);
         assert!(inner.alpha[10 * 21 + 10] < 0.01, "clear interior");
         assert!(inner.alpha[10 * 21 + 2] > 0.2, "shadowed edge");
+    }
+
+    #[test]
+    fn rgba_uses_the_configured_inner_shadow_color_and_opacity() {
+        let mask = Mask { w: 1, h: 1, alpha: vec![1.0] };
+        let shadow = Mask { w: 1, h: 1, alpha: vec![1.0] };
+        let text = Color32::from_rgb(255, 0, 0);
+        let ink = Color32::from_rgb(0, 0, 0);
+        let image = mask.rgba(text, Some((&shadow, ink, 100)));
+        assert_eq!(image.pixels[0], ink, "a full black shadow replaces red text");
+        let image = mask.rgba(text, Some((&shadow, ink, 0)));
+        assert_eq!(image.pixels[0], text, "zero shadow opacity leaves text unchanged");
+        let image = mask.rgba(text, Some((&shadow, ink, 50)));
+        let pixel = image.pixels[0];
+        assert!(pixel.r() > 0 && pixel.r() < 255, "half opacity blends: {pixel:?}");
+    }
+
+    #[test]
+    fn shadow_offset_is_layer_local_for_rotated_text() {
+        let mut shadow = ChartShadow { distance: Some(10.0), direction: Some(0.0), ..ChartShadow::default() };
+        let rotation = std::f32::consts::FRAC_PI_2;
+        let (x, y) = shadow_xy(&shadow, rotation);
+        assert!((x - 10.0).abs() < 0.01 && y.abs() < 0.01, "a following shadow stays at 0° locally: {x},{y}");
+        shadow.rotate_with_shape = Some(false);
+        let (x, y) = shadow_xy(&shadow, rotation);
+        assert!(x.abs() < 0.01 && (y + 10.0).abs() < 0.01, "a fixed shadow cancels the layer rotation: {x},{y}");
+    }
+
+    #[test]
+    fn an_oversized_expansion_is_rejected_without_allocating() {
+        assert!(within_mask_budget(32, 32, 8));
+        assert!(!within_mask_budget(32, 32, 1_000_000));
+        assert!(!within_mask_budget(usize::MAX, 1, 1));
     }
 }
