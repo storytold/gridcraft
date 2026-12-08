@@ -123,16 +123,13 @@ impl SheetApp {
         self.framework_dialogs.run(ui);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(open) = &self.services.open_url {
-            let url = self
-                .framework_dialogs
-                .get::<craft_update::stack_dialogs::UpdatePromptDialog>()
-                .map(|prompt| prompt.release().html_url.as_str())
-                .or(releases_url.as_deref());
-            if let Some(url) = url
-                && take_update_dialog_link(ui.ctx(), commands_before, url)
-                && !self.synthetic_pending
-            {
-                open(url);
+            let prompt_url =
+                self.framework_dialogs.get::<craft_update::stack_dialogs::UpdatePromptDialog>().map(|prompt| prompt.release().html_url.as_str());
+            // Closing the result can open a queued prompt at the end of this pass.
+            for url in prompt_url.into_iter().chain(releases_url.as_deref()) {
+                if take_update_dialog_link(ui.ctx(), commands_before, url) && !self.synthetic_pending {
+                    open(url);
+                }
             }
         }
     }

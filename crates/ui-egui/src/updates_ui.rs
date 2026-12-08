@@ -117,6 +117,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use craft_ui::dialog::StartupStage;
     use craft_update::{CheckError, release::Release, stack_dialogs::UpdatePromptDialog};
     use egui::accesskit::{Action, ActionRequest, Role};
     use egui::{Event, Modifiers, PointerButton};
@@ -212,6 +213,9 @@ mod tests {
                 harness.step();
                 harness.input_mut().events.push(pointer(false));
             }
+            // Open the queued prompt on the pass that closes the result, without clicking its link.
+            let queued_release = Release { tag: "v99.0.0".into(), html_url: NOTES_URL.into(), ..Default::default() };
+            harness.state_mut().framework_dialogs.enqueue(StartupStage::Update, UpdatePromptDialog::new(queued_release, VERSION, false));
             // Batch the real link release (if any) with the dialog's real OK action. Kittest's
             // queued node clicks would otherwise deliver each event in a separate frame.
             let (target_node, target_tree) = harness.get_by_role_and_label(Role::Button, "OK").accesskit_node().locate();
@@ -223,6 +227,7 @@ mod tests {
             }));
             harness.step();
             assert!(!harness.state().framework_dialogs.is_open::<UpdateCheckDialog>(), "OK closes the result in this pass");
+            assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>(), "the queued prompt opens in the same pass");
             let expected_calls = if click_link { vec![expected_url] } else { Vec::new() };
             assert_eq!(opened.borrow().as_slice(), expected_calls, "closing forwards only the actual link click: {status:?}");
             assert_eq!(pending_urls(harness.output()), [expected_url, OTHER_URL], "earlier URL commands stay pending even when the dialog closes");
