@@ -33,6 +33,9 @@ fn an_imported_texture_is_listed_and_reused() {
     let again = s.execute("draw.textureImport", json!({"name": "same.png", "base64": b64(&bytes)})).unwrap();
     assert_eq!(again["added"], false, "the same bytes reuse the entry");
     assert_eq!(again["id"].as_str().unwrap(), id);
+    // The reused entry describes itself: the name it was first given, not the name this call
+    // carried, so the answer and the store agree.
+    assert_eq!(again["name"], "stripes.png", "the reused entry keeps its own name: {again}");
     let list = s.execute("draw.textureList", json!({})).unwrap();
     assert_eq!(list["textures"].as_array().unwrap().len(), 1);
     assert_eq!(list["textures"][0]["name"], "stripes.png");
@@ -129,7 +132,9 @@ fn a_texture_undone_from_the_workbook_paints_plainly() {
     s.execute("draw.pen", json!({"texture": id})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.execute("draw.textureList", json!({})).unwrap()["textures"].as_array().unwrap().len(), 0);
-    assert_eq!(s.execute("draw.textureList", json!({})).unwrap()["texture"], id, "the session still names the gone texture");
+    // The query names the texture the pen paints with: a gone one paints plainly, so it is not
+    // reported (the session keeps the id, so a redo brings the texture back).
+    assert_eq!(s.execute("draw.textureList", json!({})).unwrap()["texture"], "", "the gone texture is not the pen's texture");
     s.execute("draw.stroke", json!({"points": [[0, 0], [40, 40]]})).unwrap();
     let d = s.doc().unwrap();
     let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
@@ -161,6 +166,114 @@ fn an_explicit_empty_stroke_texture_paints_plainly() {
     let d = s.doc().unwrap();
     let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
     assert_eq!(shape.ink.as_ref().and_then(|i| i.texture.as_deref()), None, "an explicit empty texture paints plainly");
+}
+
+/// An explicit plain stroke does not inherit the pen's built-in effect.
+#[test]
+fn an_explicit_plain_stroke_ignores_the_pen_s_effect() {
+    // `texture: ""` is documented as an explicit plain stroke, so it must not paint the effect
+    // the pen holds either.
+    let mut s = s();
+    s.execute("draw.pen", json!({"effect": "galaxy"})).unwrap();
+    s.execute("draw.stroke", json!({"points": [[0, 0], [40, 40]], "texture": ""})).unwrap();
+    let d = s.doc().unwrap();
+    let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
+    assert_eq!(shape.ink.as_ref().and_then(|i| i.effect), None, "an explicit plain stroke paints plainly");
+    // Without the explicit texture the effect is inherited, as before.
+    s.execute("draw.stroke", json!({"points": [[0, 0], [40, 40]]})).unwrap();
+    let d = s.doc().unwrap();
+    let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
+    assert_eq!(shape.ink.as_ref().and_then(|i| i.effect), Some(gridcraft_model::InkEffect::Galaxy), "the pen's effect is inherited");
+}
+
+/// The pen in hand is the gallery pen it was taken from, not a pen that looks like it.
+#[test]
+fn the_pen_in_hand_is_the_gallery_pen_it_came_from() {
+    // Two pens with the same settings: the second is in hand, so changing or deleting the first
+    // must leave the pen in hand alone. The appearance comparison the commands used to make
+    // could not tell the two apart.
+    let mut s = s();
+    let first = s.execute("draw.addPen", json!({"brush": "pen", "color": "#C00000"})).unwrap()["id"].as_u64().unwrap();
+    let second = s.execute("draw.addPen", json!({"brush": "pen", "color": "#C00000"})).unwrap()["id"].as_u64().unwrap();
+    assert_ne!(first, second);
+    let in_hand = s.execute("draw.pen", json!({"on": true})).unwrap();
+    assert_eq!(in_hand["width"], 0.25, "the pen in hand is the one that was added last");
+    s.execute("draw.updatePen", json!({"id": first, "width": 2.0})).unwrap();
+    let in_hand = s.execute("draw.pen", json!({"on": true})).unwrap();
+    assert_eq!(in_hand["width"], 0.25, "changing the other pen leaves the pen in hand alone");
+    s.execute("draw.deletePen", json!({"id": first})).unwrap();
+    let in_hand = s.execute("draw.pen", json!({"on": true})).unwrap();
+    assert_eq!(in_hand["width"], 0.25, "deleting the other pen leaves the pen in hand alone");
+    // The pen in hand does follow its own gallery entry.
+    s.execute("draw.updatePen", json!({"id": second, "width": 3.0})).unwrap();
+    let in_hand = s.execute("draw.pen", json!({"on": true})).unwrap();
+    assert_eq!(in_hand["width"], 3.0, "the pen in hand follows its own gallery entry");
+}
+
+/// A stroke painted with an imported texture keeps the colour it was given.
+#[test]
+fn a_textured_stroke_keeps_the_colour_it_was_given() {
+    // The Galaxy pen, then an imported texture and a green colour: the renderer paints the image
+    // (an imported texture wins over a built-in effect), so the stroke keeps the green the
+    // preview showed, not Galaxy's base colour.
+    let mut s = s();
+    let id = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&png(4, 4))})).unwrap()["id"].as_str().unwrap().to_string();
+    s.execute("draw.pen", json!({"effect": "galaxy"})).unwrap();
+    s.execute("draw.pen", json!({"texture": id, "color": "#00B050"})).unwrap();
+    s.execute("draw.stroke", json!({"points": [[0, 0], [40, 40]]})).unwrap();
+    let d = s.doc().unwrap();
+    let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
+    assert_eq!(shape.ink.as_ref().and_then(|i| i.texture.as_deref()), Some(id.as_str()), "the stroke paints with the image");
+    assert_eq!(shape.line, gridcraft_model::Color::from_hex("#00B050").unwrap(), "the stroke keeps the colour it was given");
+    // A stroke that really paints with the built-in effect keeps the effect's base colour.
+    s.execute("draw.pen", json!({"texture": "", "color": "#00B050"})).unwrap();
+    s.execute("draw.stroke", json!({"points": [[0, 0], [40, 40]]})).unwrap();
+    let d = s.doc().unwrap();
+    let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
+    assert_eq!(shape.line, gridcraft_model::Color::from_hex("#5B3EA8").unwrap(), "the effect's own colour");
+}
+
+/// Choosing a built-in effect on a gallery pen replaces its imported texture, as `draw.pen` does.
+#[test]
+fn choosing_an_effect_on_a_gallery_pen_replaces_its_texture() {
+    // The renderer gives an imported texture priority, so a pen holding both would never show the
+    // effect the caller just chose.
+    let mut s = s();
+    let id = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&png(4, 4))})).unwrap()["id"].as_str().unwrap().to_string();
+    let pen_id = s.execute("draw.addPen", json!({"brush": "pen", "texture": id})).unwrap()["id"].as_u64().unwrap();
+    let pen = s.execute("draw.updatePen", json!({"id": pen_id, "effect": "galaxy"})).unwrap();
+    assert_eq!(pen["effect"], "galaxy");
+    assert_eq!(pen["texture"], "", "the effect replaces the imported texture: {pen}");
+    // A texture the caller names itself is kept, even with an effect.
+    let pen = s.execute("draw.updatePen", json!({"id": pen_id, "effect": "lava", "texture": id})).unwrap();
+    assert_eq!(pen["texture"], id, "an explicit texture is kept: {pen}");
+}
+
+/// An explicit repeat size is clamped into the documented range, a zero included.
+#[test]
+fn an_explicit_repeat_size_clamps_to_the_documented_range() {
+    let mut s = s();
+    // A zero is a number, so it is clamped to the minimum and not treated as "no value".
+    assert_eq!(s.execute("draw.pen", json!({"textureScale": 0})).unwrap()["textureScale"], 0.5);
+    assert_eq!(s.execute("draw.pen", json!({"textureScale": -3})).unwrap()["textureScale"], 0.5);
+    // The range's other end and a value beyond it.
+    assert_eq!(s.execute("draw.pen", json!({"textureScale": 0.5})).unwrap()["textureScale"], 0.5);
+    assert_eq!(s.execute("draw.pen", json!({"textureScale": 10_000})).unwrap()["textureScale"], 512.0);
+}
+
+/// A stroke's points and colours are checked like every other parameter.
+#[test]
+fn a_malformed_stroke_point_or_colour_is_refused() {
+    let mut s = s();
+    // A point with a third coordinate is not an [x, y] pair: the extra number used to be dropped
+    // without a word.
+    let err = s.execute("draw.stroke", json!({"points": [[0, 0], [10, 10, 99]]})).unwrap_err().to_string();
+    assert!(err.contains("[x, y] pair"), "{err}");
+    // A colour that is not one is refused, like the other draw commands refuse it.
+    let err = s.execute("draw.stroke", json!({"points": [[0, 0], [10, 10]], "color": "not-a-color"})).unwrap_err().to_string();
+    assert!(err.contains("#RRGGBB"), "{err}");
+    // A valid colour still commits.
+    s.execute("draw.stroke", json!({"points": [[0, 0], [10, 10]], "color": "#C00000"})).unwrap();
 }
 
 /// A key restored from hand-edited JSON is compared in the canonical form the XLSX writer emits,
@@ -322,7 +435,9 @@ fn oversized_and_undecodable_images_are_refused() {
         }
         !crc
     }
-    // Header-only PNGs: the reader refuses them on the header, before any pixels are decoded.
+    // A PNG whose header declares the size and whose first IDAT chunk is empty: the reader takes
+    // the dimensions from the header, so the size limits are what refuses it. Without the IDAT
+    // chunk the reader would fail on the header itself, before any limit was reached.
     let header = |w: u32, h: u32| {
         let mut body = b"IHDR".to_vec();
         body.extend_from_slice(&w.to_be_bytes());
@@ -331,6 +446,10 @@ fn oversized_and_undecodable_images_are_refused() {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
         v.extend_from_slice(&body);
         v.extend_from_slice(&crc32(&body).to_be_bytes());
+        let idat = b"IDAT".to_vec();
+        v.extend_from_slice(&idat);
+        v.extend_from_slice(&0u32.to_be_bytes());
+        v.extend_from_slice(&crc32(&idat).to_be_bytes());
         v
     };
     let png = png(8, 8);
@@ -339,12 +458,16 @@ fn oversized_and_undecodable_images_are_refused() {
     let good = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&png)})).unwrap();
     assert_eq!(good["added"], true);
     let before = s.doc().unwrap().wb.ink_textures.len();
-    for (bytes, why) in
-        [(header(8193, 1), "over 8192 pixels a side"), (header(5000, 4000), "over 16 million pixels"), (truncated, "truncated pixels")]
-    {
-        assert!(s.execute("draw.textureImport", json!({"name": "x.png", "base64": b64(&bytes)})).is_err(), "{why} must be refused");
+    for (bytes, why) in [(header(8193, 1), "over 8192 pixels a side"), (header(5000, 4000), "over 16 million pixels")] {
+        // The size limits are what refuse these: a reader that never got that far would answer
+        // "invalid image dimensions" instead, and the test would pass without them.
+        let err = s.execute("draw.textureImport", json!({"name": "x.png", "base64": b64(&bytes)})).unwrap_err().to_string();
+        assert!(err.contains("limited to 8192 pixels a side and 16 million pixels"), "{why}: {err}");
         assert_eq!(s.doc().unwrap().wb.ink_textures.len(), before, "{why}: the store is unchanged");
     }
+    // An image whose pixels are truncated is refused as well.
+    assert!(s.execute("draw.textureImport", json!({"name": "x.png", "base64": b64(&truncated)})).is_err(), "truncated pixels must be refused");
+    assert_eq!(s.doc().unwrap().wb.ink_textures.len(), before, "the store is unchanged");
 }
 
 /// A full store refuses a new texture while still reusing the entry the same bytes already made.
@@ -438,10 +561,7 @@ fn stroke_limits_are_errors_not_truncation() {
     s.execute("draw.stroke", json!({"points": [[0.0, 10_000_040.0], [10.0, 10_000_050.0]]})).unwrap();
     // The absolute coordinate is inside the sheet, but the trace stored on the shape is relative to
     // its start: a span the InkML reader and writer cannot round-trip is refused separately.
-    let err = s
-        .execute("draw.stroke", json!({"points": [[0, 0], [crate::cmd::draw::MAX_STROKE_TRACE * 2.0, 1]]}))
-        .unwrap_err()
-        .to_string();
+    let err = s.execute("draw.stroke", json!({"points": [[0, 0], [crate::cmd::draw::MAX_STROKE_TRACE * 2.0, 1]]})).unwrap_err().to_string();
     assert!(err.contains("spans at most"), "{err}");
     // The span bound itself is accepted.
     s.execute("draw.stroke", json!({"points": [[0, 0], [crate::cmd::draw::MAX_STROKE_TRACE, 1]]})).unwrap();

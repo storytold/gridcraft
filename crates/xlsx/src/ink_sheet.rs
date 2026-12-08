@@ -106,9 +106,8 @@ pub fn unique_name(wb: &Workbook) -> String {
     // how `chart_sheet_usable` decides that a preserved chart sheet conflicts with a model sheet.
     let key = |name: &str| -> String { name.chars().take(31).map(|c| c.to_ascii_lowercase()).collect() };
     let taken = |name: &str| {
-        let key = key(name);
-        wb.sheet_index(name).is_some()
-            || wb.preserved.as_ref().is_some_and(|p| p.sheets.iter().any(|s| key(&s.name) == key))
+        let wanted = key(name);
+        wb.sheet_index(name).is_some() || wb.preserved.as_ref().is_some_and(|p| p.sheets.iter().any(|s| key(&s.name) == wanted))
     };
     if !taken(INK_SHEET_NAME) {
         return INK_SHEET_NAME.to_string();

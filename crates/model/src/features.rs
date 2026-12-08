@@ -1044,9 +1044,31 @@ fn ink_texture_scale<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::E
 
 /// Pressure samples read from JSON: at most [`MAX_INK_PRESSURE`] of them, each within the 15-bit
 /// range the file format holds.
+///
+/// The samples are read one at a time and the ones past the cap are dropped as they come: a file
+/// that claims millions of them costs no more than the cap holds, not the whole list.
 fn ink_pressure<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u16>, D::Error> {
-    let v = Vec::<u16>::deserialize(d)?;
-    Ok(v.into_iter().take(MAX_INK_PRESSURE).map(|p| p.min(MAX_INK_PRESSURE_VALUE)).collect())
+    struct Samples;
+
+    impl<'de> serde::de::Visitor<'de> for Samples {
+        type Value = Vec<u16>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of pressure samples")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out: Vec<u16> = Vec::new();
+            while let Some(p) = seq.next_element::<u16>()? {
+                if out.len() < MAX_INK_PRESSURE {
+                    out.push(p.min(MAX_INK_PRESSURE_VALUE));
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    d.deserialize_seq(Samples)
 }
 
 impl Default for InkStyle {
@@ -1878,6 +1900,17 @@ mod tests {
         // JSON has no NaN or infinity, so a number too large for f32 is refused by the reader
         // rather than stored as one; the finite guard is the second line of defence.
         assert!(serde_json::from_str::<InkStyle>(r#"{"width_cm":1e40}"#).is_err());
+    }
+
+    /// A stroke's pressure samples are read up to the cap, and the ones past it cost nothing:
+    /// a file that claims millions of them is not a file that gets millions of samples read.
+    #[test]
+    fn ink_pressure_is_capped_while_it_is_read() {
+        let samples: Vec<u16> = (0..MAX_INK_PRESSURE as u16 + 5).collect();
+        let style: InkStyle = serde_json::from_value(serde_json::json!({ "pressure": samples })).expect("reads");
+        assert_eq!(style.pressure.len(), MAX_INK_PRESSURE, "the samples past the cap are dropped");
+        assert_eq!(style.pressure[0], 0);
+        assert_eq!(style.pressure[MAX_INK_PRESSURE - 1], MAX_INK_PRESSURE as u16 - 1);
     }
 
     /// A valid creation id is kept as it is, and a minted one is unique.

@@ -9,6 +9,7 @@ use gridcraft_model::{CalcMode, CalcSettings, PhoneticString, ShowObjects, Style
 use sha2::Digest as _;
 
 use crate::package::ZipOut;
+use crate::read::MAX_SHEETS;
 use crate::xml::{esc, esc_attr};
 use crate::{FunctionInfo, IoError, XlsxKind};
 

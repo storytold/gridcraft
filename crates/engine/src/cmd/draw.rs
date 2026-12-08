@@ -79,14 +79,29 @@ fn is_no_effect(e: &str) -> bool {
     e.is_empty() || matches!(e.as_str(), "none" | "solid")
 }
 
-/// A repeat size from a parameter or the pen's state, kept finite and within
-/// [`MIN_TEXTURE_SCALE`]–[`MAX_TEXTURE_SCALE`]. JSON numbers are clamped in `f64` before narrowing:
-/// a finite `1e300` must reach the maximum, not overflow to `f32::INFINITY` and fall back to 8.
+/// A repeat size from the pen's state, kept finite and within
+/// [`MIN_TEXTURE_SCALE`]–[`MAX_TEXTURE_SCALE`]. A state that holds nothing (a session that never
+/// chose a pen) falls back to the default; an explicit parameter uses [`texture_scale_param`]
+/// instead, so a zero clamps to the minimum as the documented range says.
 pub fn texture_scale(v: f64) -> f32 {
     if v > 0.0 && (v >= f64::from(MAX_TEXTURE_SCALE) || v.is_infinite()) {
         return MAX_TEXTURE_SCALE;
     }
     if !v.is_finite() || v <= 0.0 {
+        return DEFAULT_TEXTURE_SCALE;
+    }
+    (v as f32).clamp(MIN_TEXTURE_SCALE, MAX_TEXTURE_SCALE)
+}
+
+/// A repeat size from an explicit parameter: the documented range, clamped. A zero or a negative
+/// value clamps to the minimum (not to the default, which is for a parameter that was not given).
+/// JSON numbers are clamped in `f64` before narrowing: a finite `1e300` must reach the maximum,
+/// not overflow to `f32::INFINITY` and fall back to 8.
+pub fn texture_scale_param(v: f64) -> f32 {
+    if v >= f64::from(MAX_TEXTURE_SCALE) {
+        return MAX_TEXTURE_SCALE;
+    }
+    if !v.is_finite() {
         return DEFAULT_TEXTURE_SCALE;
     }
     (v as f32).clamp(MIN_TEXTURE_SCALE, MAX_TEXTURE_SCALE)
@@ -340,8 +355,12 @@ fn parse_color(s: &str) -> Option<Color> {
 
 /// The colour a stroke commits: a textured pen's base colour (Excel stores the texture's own
 /// colour), otherwise the requested one or the pen blue.
-fn stroke_color(color: Option<&str>, effect: Option<InkEffect>, fallback: &str) -> Color {
-    let pick = effect.map(effect_base).or(color).unwrap_or(fallback);
+///
+/// An imported texture wins over a built-in effect in the renderer, so a stroke painted with an
+/// image keeps the colour it was given; only a stroke that really paints with the built-in
+/// effect takes the effect's base colour.
+fn stroke_color(color: Option<&str>, effect: Option<InkEffect>, fallback: &str, textured: bool) -> Color {
+    let pick = if textured { color } else { effect.map(effect_base).or(color) }.unwrap_or(fallback);
     parse_color(pick).unwrap_or(Color::rgb(0x1F, 0x5F, 0xC9))
 }
 
@@ -393,10 +412,18 @@ fn pen(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => None,
     };
-    let scale = number(p, "textureScale", "draw.pen")?.map(texture_scale);
+    let scale = number(p, "textureScale", "draw.pen")?.map(texture_scale_param);
 
     // Apply: a gallery pen first, then the parameters named, as before.
     s.draw_tool = if on { "pen".into() } else { String::new() };
+    // The pen in hand is the gallery pen it was taken from, unless the call configures a pen by
+    // hand: a pen of one's own is no gallery pen's business.
+    let configured_by_hand = ["brush", "kind", "color", "width", "effect", "texture", "textureScale"].iter().any(|k| p.get(*k).is_some());
+    if configured_by_hand {
+        s.draw_pen_id = None;
+    } else if let Some(pen) = &chosen {
+        s.draw_pen_id = Some(pen.id);
+    }
     if let Some(chosen) = chosen {
         s.draw_brush = chosen.tool;
         s.draw_color = chosen.color;
@@ -482,7 +509,7 @@ fn add_pen(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => None,
     };
-    let scale = number(p, "textureScale", "draw.addPen")?.map_or(DEFAULT_TEXTURE_SCALE, texture_scale);
+    let scale = number(p, "textureScale", "draw.addPen")?.map_or(DEFAULT_TEXTURE_SCALE, texture_scale_param);
     let id = s.draw_pens.iter().map(|q| q.id).max().map_or(1, |m| m.saturating_add(1));
     let pen = DrawPen {
         id,
@@ -502,6 +529,8 @@ fn add_pen(s: &mut Session, p: &Json) -> Result<Json> {
     s.draw_effect = pen.effect.clone().unwrap_or_default();
     s.draw_texture = pen.texture.clone().unwrap_or_default();
     s.draw_texture_scale = pen.texture_scale;
+    // The new pen is the one in hand, so it is the gallery pen in hand.
+    s.draw_pen_id = Some(id);
     Ok(json!({
         "id": id,
         "brush": pen.tool,
@@ -535,12 +564,14 @@ fn update_pen(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(w) = number(p, "width", "draw.updatePen")? {
         pen.width = (w as f32).clamp(0.05, 20.0);
     }
+    let mut effect_chosen = false;
     if let Some(e) = text(p, "effect", "draw.updatePen")? {
         let parsed = parse_effect(e);
         if parsed.is_none() && !is_no_effect(e) {
             return Err(bad("draw.updatePen", format!("unknown effect '{e}'")));
         }
         pen.effect = parsed.map(|q| effect_name(q).to_string());
+        effect_chosen = parsed.is_some();
         if parsed.is_some() && text(p, "color", "draw.updatePen")?.is_none() {
             pen.color = parsed.map(effect_base).unwrap_or("#1F5FC9").to_string();
         }
@@ -552,17 +583,17 @@ fn update_pen(s: &mut Session, p: &Json) -> Result<Json> {
         }
         pen.texture = (!id.is_empty()).then(|| id.to_string());
     }
-    if let Some(v) = number(p, "textureScale", "draw.updatePen")? {
-        pen.texture_scale = texture_scale(v);
+    // An imported texture wins over a built-in effect in the renderer, so choosing an effect
+    // replaces the texture, as draw.pen does — unless the caller names a texture itself.
+    if effect_chosen && text(p, "texture", "draw.updatePen")?.is_none() {
+        pen.texture = None;
     }
-    // The pen in hand follows its gallery entry when it is the entry being changed.
-    let in_hand = s.draw_tool == "pen"
-        && s.draw_brush == old.tool
-        && s.draw_color.eq_ignore_ascii_case(&old.color)
-        && (s.draw_width - old.width).abs() < 0.01
-        && s.draw_effect == old.effect.clone().unwrap_or_default()
-        && s.draw_texture == old.texture.clone().unwrap_or_default()
-        && texture_scale(f64::from(s.draw_texture_scale)) == texture_scale(f64::from(old.texture_scale));
+    if let Some(v) = number(p, "textureScale", "draw.updatePen")? {
+        pen.texture_scale = texture_scale_param(v);
+    }
+    // The pen in hand follows its gallery entry when it is the entry being changed: the pen in
+    // hand is that pen, not a pen that looks like it.
+    let in_hand = s.draw_pen_id == Some(pen.id);
     s.draw_pens[idx] = pen.clone();
     if in_hand {
         s.draw_brush = pen.tool.clone();
@@ -596,13 +627,7 @@ fn delete_pen(s: &mut Session, p: &Json) -> Result<Json> {
     s.draw_pens.retain(|q| q.id != id);
     let removed = s.draw_pens.len() != before;
     if let Some(pen) = doomed
-        && s.draw_tool == "pen"
-        && s.draw_brush == pen.tool
-        && s.draw_color.eq_ignore_ascii_case(&pen.color)
-        && (s.draw_width - pen.width).abs() < 0.01
-        && s.draw_effect == pen.effect.clone().unwrap_or_default()
-        && s.draw_texture == pen.texture.clone().unwrap_or_default()
-        && texture_scale(f64::from(s.draw_texture_scale)) == texture_scale(f64::from(pen.texture_scale))
+        && s.draw_pen_id == Some(pen.id)
     {
         // Deleting the pen in hand puts the default pen back in hand.
         s.draw_brush = "pen".into();
@@ -611,6 +636,7 @@ fn delete_pen(s: &mut Session, p: &Json) -> Result<Json> {
         s.draw_width = *widths_mm(InkTool::Pen).first().unwrap_or(&0.5);
         s.draw_texture.clear();
         s.draw_texture_scale = DEFAULT_TEXTURE_SCALE;
+        s.draw_pen_id = None;
     }
     Ok(json!({"removed": removed}))
 }
@@ -694,7 +720,6 @@ fn texture_import(s: &mut Session, p: &Json) -> Result<Json> {
     let texture = InkTexture::new(&name, mime, std::sync::Arc::new(data), width, height)
         .ok_or_else(|| bad("draw.textureImport", "the image cannot be stored"))?;
     let id = texture.id.clone();
-    let name = texture.name.clone();
     let d = s.doc()?;
     if d.wb.ink_textures.len() >= MAX_INK_TEXTURES && d.wb.ink_texture(&id).is_none() {
         return Err(bad("draw.textureImport", "the workbook already holds the most brush textures it can (1024)"));
@@ -703,7 +728,18 @@ fn texture_import(s: &mut Session, p: &Json) -> Result<Json> {
         let Some((index, added)) = cx.wb.add_ink_texture(texture) else {
             return Err(bad("draw.textureImport", "the workbook's brush textures already fill their 64 MiB budget"));
         };
-        Ok(json!({"id": id, "name": name, "mime": mime, "width": width, "height": height, "index": index, "added": added}))
+        // The entry the store holds describes the import: a reused entry keeps the name it was
+        // first given, not the name this call carried.
+        let entry = cx.wb.ink_textures.get(index).ok_or_else(|| bad("draw.textureImport", "the image cannot be stored"))?;
+        Ok(json!({
+            "id": &entry.id,
+            "name": &entry.name,
+            "mime": &entry.mime,
+            "width": entry.width,
+            "height": entry.height,
+            "index": index,
+            "added": added,
+        }))
     })
 }
 
@@ -741,9 +777,13 @@ fn texture_list(s: &mut Session, _p: &Json) -> Result<Json> {
             .iter()
             .map(|t| json!({"id": t.id, "name": t.name, "mime": t.mime, "width": t.width, "height": t.height, "bytes": t.data.len()}))
             .collect();
+    // The texture the pen paints with: an id the workbook no longer holds (undone, or another
+    // workbook) paints plainly, so it is not reported as the pen's texture.
+    let held = s.draw_texture.clone();
+    let texture = if d.wb.ink_texture(&held).is_some() { held } else { String::new() };
     Ok(json!({
         "textures": textures,
-        "texture": s.draw_texture,
+        "texture": texture,
         "textureScale": texture_scale(f64::from(s.draw_texture_scale)),
     }))
 }
@@ -778,14 +818,11 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
             }
             a.iter()
                 .map(|q| {
-                    let pair = q.as_array().filter(|pair| pair.len() >= 2).ok_or_else(|| bad("draw.stroke", "each point must be an [x, y] pair"))?;
+                    let pair = q.as_array().filter(|pair| pair.len() == 2).ok_or_else(|| bad("draw.stroke", "each point must be an [x, y] pair"))?;
                     let coord = |i: usize| -> Result<f64> {
-                        pair.get(i)
-                            .and_then(Json::as_f64)
-                            .filter(|v| v.is_finite() && v.abs() <= MAX_STROKE_COORD)
-                            .ok_or_else(|| {
-                                bad("draw.stroke", format!("each point's x and y must be finite numbers within ±{MAX_STROKE_COORD:.0} sheet points"))
-                            })
+                        pair.get(i).and_then(Json::as_f64).filter(|v| v.is_finite() && v.abs() <= MAX_STROKE_COORD).ok_or_else(|| {
+                            bad("draw.stroke", format!("each point's x and y must be finite numbers within ±{MAX_STROKE_COORD:.0} sheet points"))
+                        })
                     };
                     Ok([coord(0)?, coord(1)?])
                 })
@@ -810,6 +847,10 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
         Some(name) => parse_tool(name).ok_or_else(|| bad("draw.stroke", format!("unknown brush '{name}'")))?,
         None => parse_tool(&s.draw_brush).unwrap_or(InkTool::Pen),
     };
+    // An explicit plain stroke (`texture: ""`) is plain: it does not inherit the pen's built-in
+    // effect either.
+    let named = text(p, "texture", "draw.stroke")?;
+    let no_texture = named.is_some_and(|id| id.trim().is_empty());
     let effect = match text(p, "effect", "draw.stroke")? {
         Some(e) => {
             let parsed = parse_effect(e);
@@ -818,11 +859,21 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
             }
             parsed
         }
+        None if no_texture => None,
         None => parse_effect(&s.draw_effect),
     };
-    let color = text(p, "color", "draw.stroke")?;
+    let color = match text(p, "color", "draw.stroke")? {
+        Some(c) => {
+            // A colour the caller names is checked like every other parameter: a malformed one is
+            // an error, not a stroke in some other colour.
+            if parse_color(c).is_none() {
+                return Err(bad("draw.stroke", format!("'{c}' is not a #RRGGBB colour")));
+            }
+            Some(c)
+        }
+        None => None,
+    };
     let fallback = if s.draw_color.is_empty() { "#1F5FC9" } else { s.draw_color.as_str() };
-    let line = stroke_color(color, effect, fallback);
     let width_mm = match number(p, "width", "draw.stroke")? {
         Some(w) => (w as f32).clamp(0.05, 20.0),
         None => {
@@ -855,13 +906,11 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     // imported texture away and another workbook never held it — so a stale one paints plainly.
     // A present but empty `texture` is an explicit "none" (as in draw.pen/draw.updatePen), so it
     // must not fall back to the pen's texture.
-    let named = text(p, "texture", "draw.stroke")?;
-    let no_texture = named.is_some_and(|id| id.trim().is_empty());
     let explicit = named.map(str::trim).filter(|id| !id.is_empty()).map(str::to_string);
     let from_session = explicit.is_none() && !no_texture;
     let mut texture = explicit.or_else(|| (!no_texture && !s.draw_texture.is_empty()).then(|| s.draw_texture.clone()));
     let texture_scale = match number(p, "textureScale", "draw.stroke")? {
-        Some(v) => texture_scale(v),
+        Some(v) => texture_scale_param(v),
         None => texture_scale(f64::from(s.draw_texture_scale)),
     };
 
@@ -875,6 +924,9 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
         // The pen's texture is not in this workbook (undone, or another workbook): paint plainly.
         texture = None;
     }
+    // The colour the stroke commits: an imported texture wins over a built-in effect in the
+    // renderer, so a stroke painted with an image keeps the colour it was given.
+    let line = stroke_color(color, effect, fallback, texture.is_some());
     let si = d.wb.active_sheet();
     let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
     let cell = CellRef::new(sh.row_at(miny), sh.col_at(minx));

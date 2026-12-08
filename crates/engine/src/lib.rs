@@ -563,6 +563,10 @@ pub struct Session {
     pub draw_effect: String,
     /// Pens the person added with Draw ▸ Add Pen. A view setting, not saved in the file.
     pub draw_pens: Vec<crate::cmd::draw::DrawPen>,
+    /// The gallery pen in hand (its id in `draw_pens`), when the pen in hand is one of them.
+    /// `None` for a pen configured by hand, which is no gallery pen's business: two pens with the
+    /// same settings are still two pens.
+    pub draw_pen_id: Option<u32>,
     /// Draw tab pen: the imported texture it paints with (an id in `Workbook::ink_textures`,
     /// empty for none) and how many stroke widths one repeat spans.
     pub draw_texture: String,
