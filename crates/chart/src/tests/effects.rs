@@ -170,7 +170,13 @@ fn series_shadow_is_drawn_behind_bars() {
     let after = rendered(&with, kind);
     assert!(after.len() > before.len(), "shadow copies were added");
     let shadow = |p: &Prim| matches!(p, Prim::Rect { fill: Some([0, 0, 255, 102]), .. });
-    assert!(after.iter().any(shadow), "40% blue bar shadow");
+    let color = sample(kind).series[0].color;
+    let bar_i = after
+        .iter()
+        .position(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == [color[0], color[1], color[2], 255]))
+        .expect("the bar itself is painted");
+    let shadow_i = after.iter().position(shadow).expect("the shadow is painted");
+    assert!(shadow_i < bar_i, "the shadow copy precedes the bar it offsets");
 }
 
 #[test]
