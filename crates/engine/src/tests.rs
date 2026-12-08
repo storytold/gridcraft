@@ -4393,6 +4393,43 @@ fn chart_set_gridlines_none_clears_minor_gridlines() {
 }
 
 #[test]
+fn chart_gridline_commands_clear_minor_gridlines_when_disabled() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:B7"})).unwrap();
+    {
+        let c = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0];
+        c.minor_gridlines = true;
+        c.minor_category_gridlines = true;
+    }
+
+    s.execute("chart.addElement", json!({"element": "gridlines", "on": true})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(c.minor_gridlines);
+    assert!(c.minor_category_gridlines);
+
+    s.execute("chart.addElement", json!({"element": "gridlines", "on": false})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(!c.minor_gridlines);
+    assert!(!c.minor_category_gridlines);
+
+    {
+        let c = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0];
+        c.minor_gridlines = true;
+        c.minor_category_gridlines = true;
+    }
+    s.execute("chart.quickLayout", json!({"layout": 3})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(c.minor_gridlines);
+    assert!(c.minor_category_gridlines);
+
+    s.execute("chart.quickLayout", json!({"layout": 2})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(!c.minor_gridlines);
+    assert!(!c.minor_category_gridlines);
+}
+
+#[test]
 fn chart_set_doughnut_hole_and_angle() {
     let mut s = s();
     chart_data(&mut s);
