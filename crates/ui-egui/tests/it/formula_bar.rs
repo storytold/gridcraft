@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use egui::{Event, Key, Modifiers, Rect, vec2};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::formula_bar::{BarLayout, MAX_LINES, one_line};
