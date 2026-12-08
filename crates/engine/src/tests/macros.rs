@@ -1330,6 +1330,36 @@ fn debug(s: &mut Session, p: Json) -> Json {
     s.execute("macro.debug", p).unwrap()
 }
 
+#[test]
+fn debugger_warns_for_kept_circular_references_only() {
+    for rollback in [true, false] {
+        let mut s = s();
+        put(
+            &mut s,
+            json!({"name": "Loop", "output": {"onConflict": "overwrite"}, "steps": [
+                {"command": "cell.set", "params": {"cell": "A1", "input": "=B1"}},
+                {"command": "cell.set", "params": {"cell": "B1", "input": "=A1"}},
+                {"type": "stop", "message": "done", "rollback": rollback}
+            ]}),
+        );
+        debug(&mut s, json!({"action": "start", "name": "Loop"}));
+        let result = s.run("macro.debug", json!({"action": "continue"})).unwrap();
+        assert_eq!(result["state"], "stopped");
+        assert_eq!(result["kept"], !rollback);
+        let loops = s.execute("formulas.errorChecking", json!({})).unwrap()["circular"].clone();
+        let requests = s.take_ui_requests();
+        if rollback {
+            assert_eq!(loops, json!([]));
+            assert!(result.get("newCircularReferences").is_none());
+            assert!(requests.is_empty());
+        } else {
+            assert_eq!(loops, json!(["Sheet1!A1"]));
+            assert_eq!(result["newCircularReferences"], loops);
+            assert!(matches!(&requests[..], [crate::UiRequest::CircularReference(at)] if at == "Sheet1!A1"));
+        }
+    }
+}
+
 /// Four steps: two plain ones, a Repeat over the data rows (with a breakpoint on its body), and
 /// a final one.
 fn stepper(s: &mut Session) {

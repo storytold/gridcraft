@@ -29,7 +29,9 @@ pub mod view;
 pub mod whatif;
 pub mod wordart;
 
-use gridcraft_calc::Key;
+use std::collections::HashSet;
+
+use gridcraft_calc::{Calc, Key};
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::Workbook;
 use serde::Serialize;
@@ -392,6 +394,8 @@ pub struct Ctx<'a> {
     /// table grow it. Other commands that rewrite or move cells (sort, Format Painter, checkboxes)
     /// leave tables as they are.
     pub entry: bool,
+    /// Check a direct rewrite of cell inputs for newly formed circular references.
+    pub check_circular: bool,
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
@@ -415,6 +419,35 @@ fn wall_clock() -> std::time::Duration {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default()
 }
 
+#[derive(Default)]
+struct PreviousCircular {
+    paths: HashSet<Vec<Key>>,
+    untraced: HashSet<Key>,
+    representatives: HashSet<Key>,
+}
+
+impl PreviousCircular {
+    fn capture(calc: &Calc) -> Self {
+        let mut previous = Self::default();
+        for &key in &calc.circular {
+            previous.representatives.insert(key);
+            if let Some(path) = calc.circular_path(key) {
+                previous.paths.insert(path.to_vec());
+            } else {
+                previous.untraced.insert(key);
+            }
+        }
+        previous
+    }
+
+    fn contains(&self, calc: &Calc, key: Key) -> bool {
+        match calc.circular_path(key) {
+            Some(path) => self.paths.contains(path) || path.iter().any(|member| self.untraced.contains(member)),
+            None => self.representatives.contains(&key),
+        }
+    }
+}
+
 pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<(R, Vec<String>)> {
     // `GRIDCRAFT_PROFILE` timing, never on wasm where the clock traps. `elapsed` on the epoch
     // reads the wall clock without the (disallowed) `now`.
@@ -433,10 +466,13 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
+        check_circular: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, entry, .. } = ctx;
-    let previous_circular = (entry && !wb.calc.iterative).then(|| d.calc.circular.iter().copied().collect::<std::collections::HashSet<_>>());
+    let Ctx {
+        mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, entry, check_circular, ..
+    } = ctx;
+    let previous_circular = ((entry || check_circular) && !wb.calc.iterative).then(|| PreviousCircular::capture(&d.calc));
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -505,8 +541,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         d.calc
             .circular
             .iter()
-            .filter(|key| !before.contains(*key))
-            .filter_map(|(sheet, cell)| wb.sheet(*sheet).map(|sh| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), cell.a1())))
+            .copied()
+            .filter(|key| !before.contains(&d.calc, *key))
+            .filter_map(|(sheet, cell)| wb.sheet(sheet).map(|sh| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), cell.a1())))
             .collect()
     });
     d.wb = std::sync::Arc::new(wb);
