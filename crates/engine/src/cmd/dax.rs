@@ -750,8 +750,8 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
 }
 
 fn load(s: &mut Session, p: &Json) -> Result<Json> {
-    // Native hosts pass a path; browser hosts pass the JSON text or object they read from the
-    // file picker (wasm has no filesystem).
+    // Native hosts pass a path; browser hosts pass the JSON text or object from their file picker.
+    // `io::read_file` applies the confined-I/O rules, and rejects paths in the browser.
     let text = if let Some(json) = p.get("json").and_then(Json::as_str) {
         json.to_string()
     } else if let Some(model) = p.get("model") {
@@ -760,10 +760,6 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
         {
             let bytes = crate::io::read_file(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
             String::from_utf8(bytes).map_err(|error| EngineError::Other(format!("{path} is not UTF-8: {error}")))?
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            return Err(EngineError::Other(format!("dataModel.load cannot read the filesystem path {path} in the browser; pass `json` or `model`")));
         }
     } else {
         return Err(EngineError::Other("dataModel.load needs `path`, `json` or `model`".into()));
@@ -1991,5 +1987,40 @@ mod tests {
         assert!(s.execute("dataModel.updateMeasure", json!({"name":"Base","new_name":"Renamed"})).is_ok());
         assert!(s.execute("dataModel.deleteMeasure", json!({"name":"Renamed"})).is_ok());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn date_text_keeps_milliseconds_distinct() {
+        // The Data View builds filter options from this text, so two timestamps in one second
+        // must stay distinct and a whole second must keep its shorter spelling.
+        let noon = 45292.5;
+        assert_eq!(date_text(45292.0), "2024-01-01");
+        assert_eq!(date_text(noon), "2024-01-01 12:00:00");
+        assert_eq!(date_text(noon + 100.0 / 86_400_000.0), "2024-01-01 12:00:00.100");
+        assert_eq!(date_text(noon + 900.0 / 86_400_000.0), "2024-01-01 12:00:00.900");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn load_respects_confined_file_access() {
+        let base = std::env::temp_dir().join(format!("gridcraft-dax-confine-{}", std::process::id()));
+        let allowed = base.join("allowed");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&allowed).expect("allowed dir");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        let json = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#;
+        std::fs::write(allowed.join("model.json"), json).expect("allowed model");
+        std::fs::write(outside.join("model.json"), json).expect("outside model");
+        let roots = crate::file_access::AutomationRoots::new(Some(&allowed), None).expect("roots").expect("read root");
+        crate::file_access::confine(Some(&roots), || {
+            let mut s = Session::new();
+            let error = s
+                .execute("dataModel.load", json!({"path": outside.join("model.json").to_string_lossy()}))
+                .expect_err("a confined agent cannot read outside the read root");
+            assert!(error.to_string().contains("outside the read root"), "{error}");
+            let status = s.execute("dataModel.load", json!({"path": allowed.join("model.json").to_string_lossy()})).expect("authorized path");
+            assert_eq!(status["tables"][0]["name"], "Sales");
+        });
+        let _ = std::fs::remove_dir_all(base);
     }
 }

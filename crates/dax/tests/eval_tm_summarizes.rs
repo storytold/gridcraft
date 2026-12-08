@@ -236,6 +236,19 @@ fn summarize_related_columns_share_one_relationship_lookup() {
 }
 
 #[test]
+fn grouping_without_extension_expressions_needs_no_group_filters() {
+    // A plain grouping has no expressions to evaluate, so it must not prepare an extension
+    // filter context (which would rescan the lineage for every group). The rows still come from
+    // the filtered table argument.
+    let summarize = eval_table("SUMMARIZE(FILTER(Sales, Sales[Amount] > 6), Sales[Region])").expect("SUMMARIZE without extensions");
+    assert_columns(&summarize, &["Region"]);
+    assert_eq!(summarize.rows, vec![vec![text("East")], vec![text("North")], vec![text("West")], vec![Scalar::Blank]]);
+    let group_by = eval_table("GROUPBY(FILTER(Sales, Sales[Amount] > 6), Sales[Region])").expect("GROUPBY without extensions");
+    assert_columns(&group_by, &["Region"]);
+    assert_eq!(group_by.rows, summarize.rows);
+}
+
+#[test]
 fn summarize_rejects_malformed_argument_lists() {
     assert!(error("SUMMARIZE(Sales, Sales[Region], \"Amount\")").contains("needs an expression"));
     assert!(error("SUMMARIZE(Sales, \"Amount\", SUM(Sales[Amount]), Sales[Region])").contains("must come before"));

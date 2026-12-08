@@ -130,6 +130,29 @@ fn implicit_measures_with_the_same_caption_are_distinguished_by_table() {
 }
 
 #[test]
+fn implicit_captions_do_not_shadow_explicit_measures() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Sum of Amount","formula":"999","table":"Sales"}]
+        }"#}),
+    )
+    .expect("load model");
+    s.execute("dataModel.setShowImplicitMeasures", json!({"show": true})).expect("show implicit");
+    let names = implicit_names(&current(&mut s));
+    assert!(names.contains(&"Sum of Amount (Sales)".to_string()), "{names:?}");
+    // The explicit measure keeps its name and value; the implicit one gets a resolvable caption.
+    let explicit = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("explicit")["value"].as_f64();
+    assert_eq!(explicit, Some(999.0));
+    let implicit = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount (Sales)"})).expect("implicit");
+    assert_eq!(implicit["value"].as_f64(), Some(10.0));
+    assert_eq!(implicit["implicit"], json!(true));
+}
+
+#[test]
 fn show_hidden_and_hide_a_column() {
     let mut s = load();
     s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Region"})).expect("hide");

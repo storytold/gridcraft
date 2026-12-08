@@ -1016,14 +1016,43 @@ fn fresh_part_name(p: &Preserved, dir: &str, stem: &str, ext: &str, start: u32) 
     }
 }
 
-fn append_xml_before(xml: &mut String, close: &str, insert: &str) -> bool {
-    match xml.rfind(close) {
-        Some(pos) => {
-            xml.insert_str(pos, insert);
-            true
+/// Inserts a connection as a child of the connections root, respecting an XML prefix and a
+/// self-closing root. `None` means there is no such root, so the caller replaces the part.
+fn insert_model_connection(xml: &str, insert: &str) -> Option<String> {
+    let mut search = 0;
+    while let Some(relative) = xml[search..].find('<') {
+        let at = search + relative;
+        let rest = xml.get(at + 1..)?;
+        if rest.starts_with('?') || rest.starts_with('!') {
+            search = at + 1;
+            continue;
         }
-        None => false,
+        let tag_end = at + 1 + rest.find('>')?;
+        let tag = xml.get(at + 1..tag_end)?;
+        let name = tag.split(|c: char| c.is_whitespace() || c == '/').next()?;
+        if !name.rsplit(':').next().is_some_and(|local| local.eq_ignore_ascii_case("connections")) {
+            return None;
+        }
+        if tag.trim_end().ends_with('/') {
+            let mut out = String::with_capacity(xml.len() + insert.len() + 2 * name.len() + 2);
+            out.push_str(&xml[..tag_end - 1]);
+            out.push('>');
+            out.push_str(insert);
+            out.push_str("</");
+            out.push_str(name);
+            out.push('>');
+            out.push_str(&xml[tag_end + 1..]);
+            return Some(out);
+        }
+        let close = format!("</{name}>");
+        let close_at = xml.rfind(&close)?;
+        let mut out = String::with_capacity(xml.len() + insert.len());
+        out.push_str(&xml[..close_at]);
+        out.push_str(insert);
+        out.push_str(&xml[close_at..]);
+        return Some(out);
     }
+    None
 }
 
 fn model_connection_xml(id: u32) -> String {
@@ -1051,16 +1080,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
         if let Some(id) = model_connection_id(&text) {
             return id;
         }
-        let mut patched = text;
-        if append_xml_before(&mut patched, "</connections>", &model_connection_xml(wanted)) {
-            part.data = Arc::from(patched.into_bytes());
-            return wanted;
-        }
-        // A self-closing root (`<connections .../>`) has no closing tag to insert before. Expand
-        // it so the part really holds the connection whose id is returned.
-        if let Some(at) = patched.rfind("/>") {
-            let expanded = format!(">{}</connections>", model_connection_xml(wanted));
-            patched.replace_range(at..at + 2, &expanded);
+        if let Some(patched) = insert_model_connection(&text, &model_connection_xml(wanted)) {
             part.data = Arc::from(patched.into_bytes());
             return wanted;
         }
@@ -1695,12 +1715,9 @@ fn member_from_name(name: &str) -> Option<String> {
 }
 
 /// A single-value page filter's member, typed by its column when the cache holds no shared item
-/// to copy the type from. A blank member, booleans and numbers keep their type so the filter still
-/// matches the model values it was written from.
+/// to copy the type from. Booleans and numbers keep their type; the text `(blank)` is a literal
+/// member unless the cache supplies explicit blank metadata for it.
 fn typed_member(data_type: ModelPivotDataType, text: &str) -> ModelPivotScalar {
-    if text == "(blank)" {
-        return ModelPivotScalar::Blank;
-    }
     match data_type {
         ModelPivotDataType::Number | ModelPivotDataType::Date => text
             .trim()
@@ -1961,4 +1978,38 @@ fn read_table(
         }
     }
     Some((loc.start, spec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connections_are_inserted_into_a_namespaced_root() {
+        let connection = model_connection_xml(2);
+        let prefixed = r#"<?xml version="1.0"?><s:connections xmlns:s="urn:x"><s:connection id="1" name="Source"/></s:connections>"#;
+        let patched = insert_model_connection(prefixed, &connection).expect("prefixed root");
+        assert!(patched.contains(&connection));
+        assert!(patched.contains(r#"<s:connection id="1" name="Source"/>"#), "the existing connection is kept");
+        assert_eq!(patched.matches("<s:connections").count(), 1);
+        assert_eq!(patched.matches("</s:connections>").count(), 1);
+
+        let self_closing = r#"<s:connections xmlns:s="urn:x"/>"#;
+        let patched = insert_model_connection(self_closing, &connection).expect("self-closing root");
+        assert!(patched.contains(&connection));
+        assert!(patched.ends_with("</s:connections>"));
+
+        let plain = r#"<connections><connection id="1"/></connections>"#;
+        let patched = insert_model_connection(plain, &connection).expect("plain root");
+        assert!(patched.contains(&connection));
+        assert!(patched.ends_with("</connections>"));
+    }
+
+    #[test]
+    fn literal_blank_text_is_not_inferred_as_a_null_member() {
+        assert_eq!(typed_member(ModelPivotDataType::Text, "(blank)"), ModelPivotScalar::Text("(blank)".into()));
+        assert_eq!(typed_member(ModelPivotDataType::Unknown, "(blank)"), ModelPivotScalar::Text("(blank)".into()));
+        assert_eq!(typed_member(ModelPivotDataType::Number, "1.5"), ModelPivotScalar::Number(1.5));
+        assert_eq!(typed_member(ModelPivotDataType::Boolean, "TRUE"), ModelPivotScalar::Boolean(true));
+    }
 }

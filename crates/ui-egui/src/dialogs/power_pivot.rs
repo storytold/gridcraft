@@ -161,12 +161,10 @@ fn power_pivot_type_matches(data_type: &str, keys: &[&str]) -> bool {
     keys.iter().any(|key| lower.contains(key))
 }
 
-/// A table reference as DAX requires it: a bare identifier when the name is one, otherwise a
-/// single-quoted name with embedded quotes doubled (`'Order Details'`).
+/// A table reference as DAX needs it. The shared helper quotes reserved words (`In`, `TRUE`, …)
+/// as well as spaces and apostrophes, so generated formulas always bind.
 fn power_pivot_dax_table(name: &str) -> String {
-    let bare = name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if bare { name.to_string() } else { format!("'{}'", name.replace('\'', "''")) }
+    gridcraft_dax::table_ref(name)
 }
 
 /// Fills a library template from the first loaded table: its name, a numeric column, a text
@@ -333,20 +331,13 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
             "relBidirectional": false,
         }),
     );
-    // Excel's Data View shows the selected table's rows; status only carries counts, so fetch the
-    // first table as a table expression and select its first column.
+    // Excel's Data View shows the selected table's rows: the same view query a table tab runs,
+    // so hidden columns, filters and the sort are already applied on first paint.
     let Some(table) = status.get("tables").and_then(Json::as_array).and_then(|tables| tables.first()) else { return dialog };
-    if let Some(column) =
-        table.get("columns").and_then(Json::as_array).and_then(|columns| columns.first()).and_then(|column| column.get("name")).and_then(Json::as_str)
-    {
-        dialog.values.insert("column".into(), json!(column));
-    }
     if let Some(table_name) = table.get("name").and_then(Json::as_str) {
         dialog.values.insert("newMeasureTable".into(), json!(table_name));
-        if let Ok(data) = app.session.run("dataModel.evaluate", json!({"formula": table_name, "table": true})) {
-            dialog.values.insert("tableData".into(), data);
-        }
     }
+    power_pivot_select_table(app, &mut dialog, 0);
     dialog
 }
 
@@ -1256,6 +1247,22 @@ fn power_pivot_data_view(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     }
 }
 
+/// The page of rows to render. A Find hit past the first page shifts the window so its row is
+/// drawn (and can be scrolled to) instead of being silently invisible.
+fn power_pivot_row_window(visible: usize, target: Option<usize>, max: usize) -> std::ops::Range<usize> {
+    let start = match target {
+        Some(target) if target >= max => target + 1 - max,
+        _ => 0,
+    };
+    start..start.saturating_add(max).min(visible)
+}
+
+/// Whether the source box holds pasted model JSON rather than a native file path.
+fn power_pivot_source_is_json(source: &str) -> bool {
+    let trimmed = source.trim_start();
+    trimmed.starts_with('{') || trimmed.starts_with('[')
+}
+
 /// Excel's Data View grid: a row-number gutter, column headers with sort/filter menus, the
 /// green "Add Column" header, striped rows and both scroll directions. The rows come from
 /// `dataModel.view`, so hidden columns, filters and the sort are the engine's view state, and the
@@ -1294,6 +1301,14 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     let sort_column = sort.get("column").and_then(Json::as_str).unwrap_or("").to_string();
     let sort_descending = sort.get("descending").and_then(Json::as_bool).unwrap_or(false);
     let find_row = d.values.get("findRow").and_then(Json::as_i64).unwrap_or(-1);
+    let find_position = if find_row >= 0 && !row_numbers.is_empty() {
+        row_numbers.iter().position(|number| *number as i64 == find_row)
+    } else if find_row >= 0 {
+        Some(find_row as usize)
+    } else {
+        None
+    };
+    let window = power_pivot_row_window(texts.len(), find_position, MAX_ROWS);
     let find_column = d.values.get("findColumnIndex").and_then(Json::as_i64).unwrap_or(-1);
     let find_scroll = d.values.get("findScroll").and_then(Json::as_bool).unwrap_or(false);
     let mut select_column = None;
@@ -1378,7 +1393,8 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                     }
                 });
                 ui.end_row();
-                for (position, row) in texts.iter().take(MAX_ROWS).enumerate() {
+                for position in window.clone() {
+                    let row = &texts[position];
                     let number = row_numbers.get(position).copied().unwrap_or(position as u64);
                     let highlighted = find_row >= 0 && number as i64 == find_row;
                     let gutter = egui::RichText::new(format!("{}", number + 1)).small().color(t.text_dim);
@@ -1408,7 +1424,13 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
             ui.add_space(2.0);
             let visible = data.get("visible_rows").and_then(Json::as_u64).unwrap_or(texts.len() as u64) as usize;
             if visible > MAX_ROWS {
-                ui.label(egui::RichText::new(format!("Showing the first {MAX_ROWS} of {visible} rows.")).small().color(t.text_dim));
+                if window.start == 0 {
+                    ui.label(egui::RichText::new(format!("Showing the first {MAX_ROWS} of {visible} rows.")).small().color(t.text_dim));
+                } else {
+                    ui.label(
+                        egui::RichText::new(format!("Showing rows {}–{} of {visible} rows.", window.start + 1, window.end)).small().color(t.text_dim),
+                    );
+                }
             } else if visible < data.get("total_rows").and_then(Json::as_u64).unwrap_or(visible as u64) as usize {
                 ui.label(egui::RichText::new(format!("Showing {visible} filtered rows.")).small().color(t.text_dim));
             }
@@ -1630,7 +1652,7 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
     } else if path.is_empty() {
         d.values.insert("error".into(), json!("Choose a model JSON file, enter its path, or paste the model JSON."));
         return;
-    } else if path.starts_with('{') || path.starts_with('[') {
+    } else if power_pivot_source_is_json(&path) {
         json!({"json": path})
     } else {
         json!({"path": path})
@@ -2235,8 +2257,13 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     if changed {
         // An edited box is the model source now, so the picked file name no longer describes it.
         d.values.remove("modelName");
-        d.values.remove("path");
-        d.values.insert("modelJson".into(), json!(path));
+        if power_pivot_source_is_json(&path) {
+            d.values.remove("path");
+            d.values.insert("modelJson".into(), json!(path));
+        } else {
+            d.values.remove("modelJson");
+            d.values.insert("path".into(), json!(path));
+        }
     }
     ui.label(
         egui::RichText::new("The Data View loads this file with dataModel.load. Model edits stay in the session, not the workbook.")
@@ -2800,6 +2827,10 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
     egui::ComboBox::from_id_salt("pp_new_measure_table").width(220.0).selected_text(if table.is_empty() { "Select…" } else { &table }).show_ui(
         ui,
         |ui| {
+            if mode == "Update" {
+                // An update never sends `table`, so changing it here would silently do nothing.
+                ui.disable();
+            }
             for candidate in &tables {
                 ui.selectable_value(&mut table, candidate.clone(), candidate);
             }
@@ -2943,5 +2974,27 @@ mod tests {
             "measures": [{"name": "Total Sales"}]
         });
         assert_eq!(power_pivot_fill_template(&model, "SUM({table}[{numcol}])"), "SUM('Order Details'[Amount])");
+    }
+
+    #[test]
+    fn reserved_table_names_are_quoted_in_generated_dax() {
+        assert_eq!(power_pivot_dax_table("In"), "'In'");
+        assert_eq!(power_pivot_dax_table("TRUE"), "'TRUE'");
+        assert_eq!(power_pivot_dax_table("Order Details"), "'Order Details'");
+    }
+
+    #[test]
+    fn the_render_window_includes_a_find_hit_past_the_first_page() {
+        assert_eq!(power_pivot_row_window(201, None, 200), 0..200);
+        assert_eq!(power_pivot_row_window(201, Some(200), 200), 1..201);
+        assert_eq!(power_pivot_row_window(50, Some(60), 200), 0..50);
+    }
+
+    #[test]
+    fn the_source_box_distinguishes_json_from_a_path() {
+        assert!(power_pivot_source_is_json(r#" {"tables": []} "#));
+        assert!(power_pivot_source_is_json("[1, 2]"));
+        assert!(!power_pivot_source_is_json("/tmp/model.json"));
+        assert!(!power_pivot_source_is_json(r"C:\models\model.json"));
     }
 }

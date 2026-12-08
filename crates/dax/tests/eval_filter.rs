@@ -181,6 +181,24 @@ fn partition_by_pins_only_the_columns_with_an_outer_value() {
 }
 
 #[test]
+fn partition_pins_use_filter_key_folding() {
+    // TREATAS stores a lower-cased string key; the cells say `East`. Filter equality must fold
+    // both sides, or the pinned partition disappears and the INDEX result is BLANK.
+    let value = eval(
+        "CALCULATE(SUMX(INDEX(1, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region], Sales[ProductKey])), Sales[Amount]), TREATAS({\"east\"}, Sales[Region]))",
+    )
+    .expect("INDEX with a folded string pin");
+    assert_eq!(value, Scalar::Decimal(400.0));
+
+    // The same rule folds a decimal pin onto the integer partition cells.
+    let value = eval(
+        "CALCULATE(SUMX(INDEX(1, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region], Sales[ProductKey])), Sales[Amount]), TREATAS({1.0}, Sales[ProductKey]))",
+    )
+    .expect("INDEX with a numeric pin");
+    assert_eq!(value, Scalar::Decimal(300.0));
+}
+
+#[test]
 fn index_orders_blanks_according_to_the_blanks_argument() {
     let default = eval_table("INDEX(1, Notes, ORDERBY(Notes[Score]))").expect("INDEX");
     assert_eq!(column(&default, "Key"), vec![Scalar::Integer(1)], "DEFAULT sorts numeric blanks just below zero");
@@ -398,6 +416,10 @@ fn lookup_by_a_related_column_and_with_totals() {
     // A result column from a related table needs one search row too; two matches are ambiguous
     // even when both relate to the same product.
     let error = eval("LOOKUP(Products[Name], Sales[ProductKey], 1)").expect_err("two matching rows");
+    // The outer East filter leaves one matching search row, so the related result column is
+    // unambiguous; only LOOKUPWITHTOTALS discards that filter and sees both rows.
+    assert_eq!(eval_east("LOOKUP(Products[Name], Sales[ProductKey], 1, EXPLICIT)"), Ok(Scalar::String("Widget".into())));
+    assert!(eval_east("LOOKUPWITHTOTALS(Products[Name], Sales[ProductKey], 1)").is_err());
     assert!(error.contains("more than one row"), "{error}");
     // LOOKUPWITHTOTALS resets the non-search columns, so the outer East filter is ignored.
     assert_eq!(eval_east("LOOKUPWITHTOTALS([Total Amount], Sales[ProductKey], 1)"), Ok(Scalar::Decimal(300.0)));

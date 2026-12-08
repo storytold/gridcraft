@@ -426,9 +426,10 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
         // the keys with the same folding FilterContext::matches uses so case and numeric variants
         // do not create a phantom second partition.
         if let Some(split) = &split
-            && split.iter().zip(&partition).any(|(pinned, value)| {
-                pinned.as_ref().is_some_and(|pinned| crate::value::folded_key(pinned) != crate::value::folded_key(value))
-            })
+            && split
+                .iter()
+                .zip(&partition)
+                .any(|(pinned, value)| pinned.as_ref().is_some_and(|pinned| crate::value::folded_key(pinned) != crate::value::folded_key(value)))
         {
             continue;
         }
