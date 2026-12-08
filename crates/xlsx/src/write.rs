@@ -560,7 +560,8 @@ fn write_workbook_xml(
         w.push_str(" concurrentCalc=\"0\"");
     }
     if calc.threads > 0 {
-        let _ = write!(w, " concurrentManualCount=\"{}\"", calc.threads);
+        // The reader clamps to 1024. Write that same value so a reopen does not change it.
+        let _ = write!(w, " concurrentManualCount=\"{}\"", calc.threads.min(1024));
     }
     if needs_calc {
         w.push_str(" fullCalcOnLoad=\"1\"");

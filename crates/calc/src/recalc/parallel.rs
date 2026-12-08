@@ -1,7 +1,7 @@
 //! Parallel formula evaluation on native builds (WASM stays on the caller thread).
 
 use super::graph::{Graph, HashMap, HashSet, Key};
-use super::pass_host::{apply_displayed_precision, finish_formula, spill_cells_in_range};
+use super::pass_host::{apply_displayed_precision, finish_formula, fit_to_range, spill_cells_in_range};
 use crate::eval::{Evaluator, Host, MAX_CELLS, binary_values};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::{BinOp, Expr, SheetSel, UnOp};
@@ -13,6 +13,9 @@ use std::thread::ThreadId;
 /// does not panic too.
 #[cfg(test)]
 pub(super) static WORKER_PANIC_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+/// Set when a worker reaches the panic guard, including when the panic is caught.
+#[cfg(test)]
+pub(super) static WORKER_PANIC_HIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 fn worker_panic_bits(k: Key) -> u64 {
@@ -26,6 +29,7 @@ fn worker_panic_bits(k: Key) -> u64 {
 #[cfg(test)]
 pub(super) fn test_panic_at(k: Option<Key>) {
     let bits = k.map(worker_panic_bits).unwrap_or(u64::MAX);
+    WORKER_PANIC_HIT.store(false, std::sync::atomic::Ordering::Relaxed);
     WORKER_PANIC_AT.store(bits, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -255,6 +259,9 @@ impl Host for FrozenHost<'_> {
     }
 
     fn random(&mut self) -> f64 {
+        // A computed criterion calls this once per record. This draw does not advance, so the
+        // formula is finished on the caller, whose RNG does.
+        self.deferred = true;
         let mut x = 0x9E37_79B9_7F4A_7C15u64
             ^ ((self.at.0 as u64) << 32)
             ^ (self.at.1.row as u64).wrapping_mul(0x1000_0001)
@@ -287,8 +294,26 @@ struct WorkerOut {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn eval_flat_scalar(wb: &Workbook, sheet: usize, expr: &Expr, prior: &HashMap<Key, Value>, pending_parallel: &HashSet<Key>) -> Option<Value> {
-    eval_flat_scalar_at(wb, sheet, expr, 0, prior, pending_parallel)
+fn eval_flat_scalar(
+    wb: &Workbook,
+    sheet: usize,
+    expr: &Expr,
+    prior: &HashMap<Key, Value>,
+    pending_parallel: &HashSet<Key>,
+    budget: &mut u64,
+) -> Option<Value> {
+    eval_flat_scalar_at(wb, sheet, expr, 0, prior, pending_parallel, budget)
+}
+
+/// `false` when `n` does not fit in the caller's aggregate work budget.
+fn spend_flat(budget: &mut u64, n: u64) -> bool {
+    match budget.checked_sub(n) {
+        Some(left) => {
+            *budget = left;
+            true
+        }
+        None => false,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -300,19 +325,24 @@ fn eval_flat_scalar_at(
     depth: u32,
     prior: &HashMap<Key, Value>,
     pending_parallel: &HashSet<Key>,
+    budget: &mut u64,
 ) -> Option<Value> {
     if depth > 64 {
         return None;
     }
+    // One unit per expression, as `Evaluator::enter` charges, plus each aggregate range below.
+    if !spend_flat(budget, 1) {
+        return None;
+    }
     let next = depth + 1;
     match expr {
-        Expr::Paren(e) => eval_flat_scalar_at(wb, sheet, e, next, prior, pending_parallel),
+        Expr::Paren(e) => eval_flat_scalar_at(wb, sheet, e, next, prior, pending_parallel, budget),
         Expr::Number(n) => Some(Value::number(*n)),
         Expr::Bool(b) => Some(Value::Bool(*b)),
         Expr::Text(t) => Some(Value::Text(std::sync::Arc::clone(t))),
         Expr::Error(e) => Some(Value::Error(*e)),
         Expr::Unary(op, e) => {
-            let Value::Number(n) = eval_flat_scalar_at(wb, sheet, e, next, prior, pending_parallel)? else {
+            let Value::Number(n) = eval_flat_scalar_at(wb, sheet, e, next, prior, pending_parallel, budget)? else {
                 return None;
             };
             match op {
@@ -340,12 +370,12 @@ fn eval_flat_scalar_at(
             Some(wb.sheet(sheet)?.value(range.start))
         }
         Expr::Binary(op, a, b) if !matches!(op, BinOp::Range | BinOp::Union | BinOp::Intersect) => {
-            let x = eval_flat_scalar_at(wb, sheet, a, next, prior, pending_parallel)?;
-            let y = eval_flat_scalar_at(wb, sheet, b, next, prior, pending_parallel)?;
+            let x = eval_flat_scalar_at(wb, sheet, a, next, prior, pending_parallel, budget)?;
+            let y = eval_flat_scalar_at(wb, sheet, b, next, prior, pending_parallel, budget)?;
             Some(binary_values(*op, &x, &y, wb.date_system))
         }
         Expr::Call(name, args) if matches!(name.as_str(), "SUM" | "COUNT" | "AVERAGE") => {
-            eval_flat_agg(wb, sheet, name, args, next, prior, pending_parallel)
+            eval_flat_agg(wb, sheet, name, args, next, prior, pending_parallel, budget)
         }
         _ => None,
     }
@@ -426,6 +456,7 @@ fn eval_flat_agg(
     depth: u32,
     prior: &HashMap<Key, Value>,
     pending_parallel: &HashSet<Key>,
+    budget: &mut u64,
 ) -> Option<Value> {
     if depth > 64 {
         return None;
@@ -439,7 +470,7 @@ fn eval_flat_agg(
     let mut error: Option<CellError> = None;
     for a in args {
         match a {
-            Expr::Paren(e) => match eval_flat_scalar_at(wb, sheet, e, depth + 1, prior, pending_parallel)? {
+            Expr::Paren(e) => match eval_flat_scalar_at(wb, sheet, e, depth + 1, prior, pending_parallel, budget)? {
                 Value::Number(n) => {
                     acc_add(&mut sum, &mut last, n);
                     count = count.saturating_add(1);
@@ -464,7 +495,12 @@ fn eval_flat_agg(
                 _ => return None,
             },
             Expr::Ref(r) if matches!(r.sheet, SheetSel::Current) => {
-                if !fold_stored_ref(wb, sheet, r.range(), &mut sum, &mut last, &mut count, &mut error, prior, pending_parallel) {
+                // The reference node, then the cells the caller would charge for the walked block.
+                let range = r.range();
+                if !spend_flat(budget, 1) || !spend_flat(budget, crate::eval::aggregate_ref_charge(wb, sheet, range)) {
+                    return None;
+                }
+                if !fold_stored_ref(wb, sheet, range, &mut sum, &mut last, &mut count, &mut error, prior, pending_parallel) {
                     return None;
                 }
             }
@@ -495,6 +531,7 @@ fn eval_frozen(
 ) -> Result<(Value, Option<std::sync::Arc<Array>>), ()> {
     #[cfg(test)]
     if WORKER_PANIC_AT.load(std::sync::atomic::Ordering::Relaxed) == worker_panic_bits(k) {
+        WORKER_PANIC_HIT.store(true, std::sync::atomic::Ordering::Relaxed);
         panic!("worker panic test");
     }
     let Some(expr) = inp.graph.nodes.get(&k).and_then(|n| n.expr.as_ref()) else {
@@ -503,9 +540,10 @@ fn eval_frozen(
     };
     // A root + or - snaps. The flat path does not, so leave it for `value_root`. `(A1-B1)` is a
     // Paren at the root and still takes the flat path.
+    let mut work = crate::eval::EVAL_WORK;
     if legacy.is_none()
         && !matches!(expr.as_ref(), Expr::Binary(BinOp::Add | BinOp::Sub, ..))
-        && let Some(v) = eval_flat_scalar(inp.wb, k.0, expr, inp.prior, inp.pending_parallel)
+        && let Some(v) = eval_flat_scalar(inp.wb, k.0, expr, inp.prior, inp.pending_parallel, &mut work)
         && !v.is_empty()
         && !matches!(v, Value::Array(_))
     {
@@ -531,10 +569,15 @@ fn eval_frozen(
     if host.deferred {
         return Err(());
     }
-    // Round before `finish_formula` takes the anchor from the first element, so the anchor and
-    // the spill store the same rounded values.
+    // Fit a legacy array before rounding, so each cell of the entered range is rounded at its
+    // own format. A spill is already the shape its cells occupy. Rounding first would copy the
+    // anchor's rounded scalar into every cell of the legacy range.
+    let v = match legacy {
+        Some(range) => fit_to_range(v, range),
+        None => v,
+    };
     let v = apply_displayed_precision(precision, inp.wb, k, v);
-    Ok(finish_formula(inp.wb, inp.in_pass, k, expr, v, legacy, true))
+    Ok(finish_formula(inp.wb, inp.in_pass, k, expr, v, None, true))
 }
 
 #[allow(clippy::too_many_arguments)]

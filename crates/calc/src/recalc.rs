@@ -2101,11 +2101,113 @@ pub(crate) mod tests {
         let mut parallel = Workbook::new();
         build(&mut parallel);
         parallel.calc.multi_threaded = true;
-        parallel.calc.threads = 0;
+        // An explicit count, so a one-CPU runner still puts the chunk on a worker.
+        parallel.calc.threads = 2;
         super::parallel::test_panic_at(Some((0, CellRef::new(ROW + 10, 0))));
         Calc::new().recalc_all(&mut parallel);
 
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(super::parallel::WORKER_PANIC_HIT.load(std::sync::atomic::Ordering::Relaxed), "the worker never reached the panic");
         assert_eq!(snapshot(&serial), snapshot(&parallel));
         assert_eq!(parallel.sheet(0).unwrap().value(CellRef::new(ROW, 0)), Value::Number(2.0));
+    }
+
+    /// A legacy array is fitted to its range before each cell is rounded to the format it shows.
+    #[test]
+    fn parallel_legacy_precision_matches_the_caller() {
+        fn build(wb: &mut Workbook) {
+            let id = wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("0.00"), ..Default::default() });
+            let sh = wb.sheet_mut(0).unwrap();
+            for row in 0..520 {
+                sh.cells.set(CellRef::new(row, 0), Cell::formula(Formula::new("=1")));
+            }
+            let mut formula = Formula::new("=1/3");
+            formula.array = Some(RangeRef::new(CellRef::parse("D1").unwrap(), CellRef::parse("E1").unwrap()));
+            let anchor = CellRef::parse("D1").unwrap();
+            sh.cells.set(anchor, Cell::formula(formula));
+            sh.set_style(anchor, id);
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.precision_as_displayed = true;
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.precision_as_displayed = true;
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 2;
+        Calc::new().recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::parse("D1").unwrap()), Value::Number(0.33));
+        assert_eq!(sh.value(CellRef::parse("E1").unwrap()), Value::Number(1.0 / 3.0));
+    }
+
+    /// `RAND` inside a computed criterion is drawn once per record, on the caller.
+    #[test]
+    fn parallel_rand_criterion_matches_the_caller() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("A1").unwrap(), Cell::value(Value::text("v")));
+            for (row, n) in [10.0, 20.0, 30.0, 40.0].into_iter().enumerate() {
+                sh.cells.set(CellRef::new(1 + row as u32, 0), Cell::value(Value::Number(n)));
+            }
+            sh.cells.set(CellRef::parse("C1").unwrap(), Cell::value(Value::text("Formula")));
+            sh.cells.set(CellRef::parse("C2").unwrap(), Cell::formula(Formula::new("=RAND()<0.5")));
+            sh.cells.set(CellRef::parse("E1").unwrap(), Cell::formula(Formula::new("=DSUM(A1:A5,\"v\",C1:C2)")));
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(10, col), Cell::formula(Formula::new("=C2*0+1")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 2;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let caller = std::thread::current().id();
+            let dsum = (0, CellRef::parse("E1").unwrap());
+            assert_eq!(calc.last_formula_thread.get(&dsum), Some(&caller));
+            assert_ne!(calc.last_formula_thread.get(&(0, CellRef::new(10, 0))), Some(&caller));
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// A flat `SUM` over a used range past the work limit is `#CALC!`, as on the caller.
+    #[test]
+    fn parallel_flat_sum_respects_the_work_limit() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("XFD20000").unwrap(), Cell::value(Value::Number(1.0)));
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(20000, col), Cell::formula(Formula::new("=SUM(A1:XFD20000)")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 2;
+        Calc::new().recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        assert_eq!(parallel.sheet(0).unwrap().value(CellRef::new(20000, 0)), Value::Error(gridcraft_core::CellError::Calc));
     }
 }

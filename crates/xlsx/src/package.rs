@@ -156,13 +156,16 @@ impl<'a> Package<'a> {
                 }));
             }
             let mut buffered = std::io::BufReader::with_capacity(64 * 1024, &mut file);
-            let head = buffered.fill_buf().map_err(|e| IoError::Zip(format!("{part}: {e}")))?;
-            let utf16 = is_utf16_xml(head);
+            // One `fill_buf` can return fewer than four bytes. Gather that many (or the whole
+            // part, when it is shorter) before choosing a parser, then put them back.
+            let head = take_prefix(&mut buffered, 4).map_err(|e| IoError::Zip(format!("{part}: {e}")))?;
+            let utf16 = is_utf16_xml(&head);
             if utf16 && (declared > MAX_PART || limit.min(MAX_PART) == 0) {
                 return Err(IoError::TooLarge(format!("{part} expands past {MAX_PART} bytes")));
             }
             let cap = if utf16 { limit.min(MAX_PART) } else { limit };
-            let mut limited = LimitRead { inner: buffered, left: cap, read: 0 };
+            let mut restored = std::io::Cursor::new(head).chain(buffered);
+            let mut limited = LimitRead { inner: &mut restored, left: cap, read: 0 };
             let result = if utf16 {
                 let mut buf = Vec::new();
                 // Count the bytes even when inflate fails: `?` would return before `streamed`
@@ -202,6 +205,21 @@ impl<'a> Package<'a> {
 /// The first part whose declared unpacked size is over [`MAX_PART`], with that size.
 pub fn oversized_part(bytes: &[u8]) -> Option<(String, u64)> {
     craft_opc::declared_oversized(bytes, &LIMITS)
+}
+
+/// Reads up to `max` bytes, across short `fill_buf` results. `Ok` with a shorter buffer at EOF.
+fn take_prefix<R: BufRead>(reader: &mut R, max: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while out.len() < max {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        let n = (max - out.len()).min(buf.len());
+        out.extend_from_slice(&buf[..n]);
+        reader.consume(n);
+    }
+    Ok(out)
 }
 
 fn is_utf16_xml(head: &[u8]) -> bool {
@@ -302,6 +320,7 @@ impl ZipOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, Read};
 
     #[test]
     fn resolving() {
@@ -325,5 +344,43 @@ mod tests {
         let mut buf = Vec::new();
         exact.read_to_end(&mut buf).unwrap();
         assert_eq!(buf, vec![1, 2, 3]);
+    }
+
+    /// `fill_buf` that yields one byte at a time.
+    struct OneByte<'a> {
+        data: &'a [u8],
+        at: usize,
+    }
+    impl Read for OneByte<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.fill_buf()?.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+            self.consume(n);
+            Ok(n)
+        }
+    }
+    impl BufRead for OneByte<'_> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Ok(self.data.get(self.at..self.at + 1).unwrap_or(&[]))
+        }
+        fn consume(&mut self, amt: usize) {
+            self.at += amt;
+        }
+    }
+
+    #[test]
+    fn utf16_detection_reads_four_bytes_before_choosing() {
+        let raw = [0xFF, 0xFE, b'<', 0x00, b'a', 0x00];
+        let mut slow = OneByte { data: &raw, at: 0 };
+        let head = take_prefix(&mut slow, 4).unwrap();
+        assert_eq!(head, [0xFF, 0xFE, b'<', 0x00]);
+        assert!(is_utf16_xml(&head));
+        let mut restored = std::io::Cursor::new(head).chain(slow);
+        let mut all = Vec::new();
+        restored.read_to_end(&mut all).unwrap();
+        assert_eq!(all, raw);
+        // A short part still classifies from what it holds.
+        assert!(!is_utf16_xml(b"<"));
+        assert!(is_utf16_xml(&[0xFF, 0xFE]));
     }
 }

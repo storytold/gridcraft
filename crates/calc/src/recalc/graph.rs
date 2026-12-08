@@ -443,7 +443,9 @@ impl Graph {
     }
 
     /// [`Self::levels`] with an explicit edge budget. A budget of `0` still levels a graph that
-    /// has no edges; the first stored edge gives the set up.
+    /// has no edges; the first stored edge gives the set up. Test-only: the library target has
+    /// no other caller, and clippy denies the unused method.
+    #[cfg(test)]
     pub(super) fn levels_with_budget(&self, dirty: &[Key], budget: usize) -> Plan {
         self.plan_levels(dirty, Some(budget))
     }

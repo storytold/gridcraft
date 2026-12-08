@@ -704,7 +704,7 @@ impl PassHost<'_> {
 /// A legacy (Ctrl+Shift+Enter) array formula's result fitted to the range it was entered in, as
 /// Excel does: a single row or column repeats across the range, a single value fills it, cells
 /// past the result show `#N/A`, and a result larger than the range is cut off.
-fn fit_to_range(v: Value, range: RangeRef) -> Value {
+pub(super) fn fit_to_range(v: Value, range: RangeRef) -> Value {
     if range.count() > crate::eval::MAX_CELLS {
         return Value::Error(CellError::Num);
     }
