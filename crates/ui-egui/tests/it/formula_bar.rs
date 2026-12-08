@@ -1,6 +1,10 @@
 //! The auto-growing formula bar, the 5-line in-cell editor and the code editor widget.
 
+use std::io::Cursor;
+use std::sync::Arc;
+
 use egui::{Event, Key, Modifiers, Rect, vec2};
+use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::formula_bar::{BarLayout, MAX_LINES, one_line};
@@ -263,7 +267,76 @@ fn dragging_a_legacy_array_formula_can_cut_text_without_its_display_brace() {
 }
 
 #[test]
-fn dragging_a_locked_formula_copies_its_selection_without_opening_an_editor() {
+fn dragging_visible_python_code_selects_it_in_the_real_editor() {
+    let code = "12 + 345";
+    let mut session = blank();
+    session.execute("python.set", json!({"cell": "A1", "code": code})).unwrap();
+    session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = harness(session);
+    let grid = h.ctx.memory(|m| m.focused()).expect("the grid starts with keyboard focus");
+
+    let start = formula_display_position(&h, code, 2);
+    let end = formula_display_position(&h, code, code.len());
+    drag_formula_display(&mut h, start, end, false);
+    let editor = h.state().editor.as_ref().expect("the drag opens the Python editor");
+    assert!(editor.python && editor.from_formula_bar);
+    assert_eq!(editor.text, code);
+    assert_eq!((editor.anchor, editor.caret), (2, code.len()));
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(egui::Id::unique("gridcraft.formula_bar")));
+    assert_eq!(h.get_by_label("Formula Bar").accesskit_node().text_selection().unwrap().text(), " + 345");
+    h.check_accessibility();
+
+    h.input_mut().events.extend(key(Key::Delete, Modifiers::NONE));
+    h.step();
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "12");
+    h.input_mut().events.extend(key(Key::Escape, Modifiers::NONE));
+    h.run_steps(2);
+    assert!(h.state().editor.is_none());
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(grid));
+    h.input_mut().events.extend(key(Key::ArrowRight, Modifiers::NONE));
+    h.run_steps(2);
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.selection.active, CellRef::new(0, 1));
+    assert_eq!(doc.wb.active().unwrap().cell(CellRef::new(0, 0)).unwrap().py.as_ref().unwrap().code, code);
+}
+
+#[test]
+fn dragging_picture_alt_text_leaves_the_display_unselected_and_keeps_grid_focus() {
+    let at = CellRef::new(0, 0);
+    let alt = "example picture";
+    let shown = "Picture: example picture";
+    let mut bytes = Cursor::new(Vec::new());
+    image::RgbaImage::new(1, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let picture = Arc::new(gridcraft_engine::model::CellPicture { data: bytes.into_inner(), mime: "image/png".into(), alt: alt.into() });
+    let mut session = blank();
+    Arc::make_mut(&mut session.active_mut().unwrap().wb).sheet_mut(0).unwrap().set_picture(at, picture.clone());
+    session.execute("cell.set", json!({"cell": "B1", "input": "neighbor"})).unwrap();
+    session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = harness(session);
+    let grid = h.ctx.memory(|m| m.focused()).expect("the grid starts with keyboard focus");
+
+    let start = formula_display_position(&h, shown, "Picture: ".len());
+    let end = formula_display_position(&h, shown, shown.len());
+    drag_formula_display(&mut h, start, end, false);
+    assert!(h.state().editor.is_none() && h.state().message.is_none());
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(grid));
+    assert!(!h.ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection());
+    assert!(!h.get_by_role_and_label(egui::Role::Label, shown).accesskit_node().has_text_selection());
+    h.check_accessibility();
+
+    h.input_mut().events.extend(key(Key::ArrowRight, Modifiers::NONE));
+    h.run_steps(2);
+    let neighbor = CellRef::new(0, 1);
+    assert_eq!(h.state().session.active().unwrap().selection.active, neighbor);
+    h.input_mut().events.extend(key(Key::Delete, Modifiers::NONE));
+    h.run_steps(2);
+    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+    assert_eq!(sheet.cell_pictures.get(&at), Some(&picture));
+    assert_eq!(sheet.value(neighbor), Value::Empty);
+}
+
+#[test]
+fn dragging_a_locked_formula_copies_its_selection_and_keeps_grid_focus() {
     let locked = r#"=LEN("locked text")"#;
     let unlocked = r#"=LEN("editable text")"#;
     let hidden = r#"=LEN("hidden formula")"#;
@@ -276,12 +349,16 @@ fn dragging_a_locked_formula_copies_its_selection_without_opening_an_editor() {
     session.execute("review.protectSheet", json!({})).unwrap();
     session.execute("selection.set", json!({"cell": "A1"})).unwrap();
     let mut h = harness(session);
+    let grid = h.ctx.memory(|m| m.focused()).expect("the grid starts with keyboard focus");
 
     let anchor = locked.find("locked").unwrap();
     let start = formula_display_position(&h, locked, anchor);
     let end = formula_display_position(&h, locked, anchor + "locked".len());
     drag_formula_display(&mut h, start, end, false);
     assert!(h.state().editor.is_none() && h.state().message.is_none(), "locked text stays selectable without an edit warning");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(grid));
+    let label = h.get_by_role_and_label(egui::Role::Label, locked).accesskit_node();
+    assert_eq!(label.text_selection().unwrap().text(), "locked");
     h.check_accessibility();
     h.input_mut().events.push(Event::Copy);
     h.step();
@@ -298,11 +375,15 @@ fn dragging_a_locked_formula_copies_its_selection_without_opening_an_editor() {
     assert_eq!(copied, ["locked"]);
     assert!(h.state().session.clipboard.is_none(), "the grid stays out of label Copy");
 
-    h.input_mut().events.extend(key(Key::Escape, Modifiers::NONE));
+    h.input_mut().events.extend(key(Key::ArrowRight, Modifiers::NONE));
     h.run_steps(2);
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.selection.active, CellRef::new(0, 1));
+    assert_eq!(doc.wb.active().unwrap().input_text(CellRef::new(0, 0)), locked);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(grid));
     h.input_mut().events.push(Event::Copy);
     h.step();
-    assert!(h.state().session.clipboard.is_some(), "Escape hands ordinary Copy back to the grid");
+    assert!(h.state().session.clipboard.is_some(), "the grid still handles Copy after navigation");
 
     h.state_mut().run("selection.set", json!({"cell": "C1"})).unwrap();
     h.run_steps(2);

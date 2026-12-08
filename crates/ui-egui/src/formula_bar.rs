@@ -1,6 +1,7 @@
 //! The formula bar (Name Box, ✕ ✓ fx, the PY badge, formula field) and the shared cell editor
 //! widget. In Python mode the field is the code editor.
 
+use egui::text_selection::TextCursorState;
 use egui::{FontId, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, pos2, vec2};
 use serde_json::json;
 
@@ -139,9 +140,11 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 let inner = field.shrink2(vec2(6.0, 3.0));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                 let id = egui::Id::unique("gridcraft.formula_bar");
+                let selection_id = id.with(("locked_selection", ui.ctx().viewport_id()));
                 // A spill child shows its anchor's formula muted and read-only.
                 let read_only = active_spill_anchor(app).is_some();
                 let info = if app.editor.is_some() {
+                    child.data_mut(|d| d.remove::<(egui::Id, TextCursorState)>(selection_id));
                     editor_widget(app, &mut child, id, font.clone(), true, inner.width(), inner.height())
                 } else {
                     // Show the active cell's content (a Python cell's code in the code editor's
@@ -163,22 +166,25 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                     let lines = galley.rows.len();
                     // Each cell's view starts at its top: the offset is kept per cell, not per bar.
                     let shown = app.session.active().map(|d| (d.uid, d.wb.active_sheet(), d.selection.active.row, d.selection.active.col));
-                    egui::ScrollArea::vertical().id_salt(id.with(("view", shown))).max_height(inner.height()).auto_shrink([false, true]).show(
-                        &mut child,
-                        |ui| {
-                            // egui's selectable labels stop adding drag sense after any touch.
-                            // A current finger gesture still belongs to the surrounding scroll area.
-                            let touch = ui.input(|i| i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })));
-                            let draggable = !read_only && !python && !touch;
+                    let view = id.with(("view", shown));
+                    egui::ScrollArea::vertical().id_salt(view).max_height(inner.height()).auto_shrink([false, true]).show(&mut child, |ui| {
+                        // A finger gesture belongs to the surrounding scroll area.
+                        let touch = ui.input(|i| i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })));
+                        let draggable = !read_only && !touch;
+                        let locked = draggable && !galley.text().is_empty() && active_locked(app);
+                        let response = if locked {
+                            show_locked_formula(ui, selection_id, view, galley.clone(), app.message.is_none() && app.dialog.is_none())
+                        } else {
+                            ui.data_mut(|d| d.remove::<(egui::Id, TextCursorState)>(selection_id));
                             let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
-                            let response = ui.add(egui::Label::new(galley.clone()).sense(sense));
-                            if !read_only && response.clicked() {
-                                app.begin_edit(None, true);
-                            } else if draggable {
-                                edit_dragged_formula_text(app, ui.layout(), &response, &galley);
-                            }
-                        },
-                    );
+                            ui.add(egui::Label::new(galley.clone()).sense(sense).selectable(false))
+                        };
+                        if !read_only && response.clicked() {
+                            app.begin_edit(None, true);
+                        } else if draggable && !locked {
+                            edit_dragged_formula_text(app, ui.layout(), &response, &galley);
+                        }
+                    });
                     if !read_only && ui.interact(field, id.with("click"), Sense::click()).clicked() {
                         app.begin_edit(None, true);
                     }
@@ -344,6 +350,73 @@ fn displayed_selection(shown: &str, legacy_array: bool, anchor: usize, caret: us
     (anchor != caret).then_some((text, anchor, caret))
 }
 
+fn active_locked(app: &SheetApp) -> bool {
+    let Some(doc) = app.session.active() else { return false };
+    let Some(sheet) = doc.wb.active() else { return false };
+    let at = sheet.merge_at(doc.selection.active).map_or(doc.selection.active, |m| m.start);
+    app.session.locked_cell_message(doc.wb.active_sheet(), at).is_some()
+}
+
+/// Select and copy protected text while the sheet keeps keyboard focus.
+fn show_locked_formula(
+    ui: &mut egui::Ui,
+    selection_id: egui::Id,
+    view: egui::Id,
+    galley: std::sync::Arc<egui::Galley>,
+    interactive: bool,
+) -> egui::Response {
+    let button = egui::PointerButton::Primary;
+    let (pos, mut galley, response) = egui::Label::new(galley).selectable(false).sense(Sense::CLICK | Sense::DRAG).layout_in_ui(ui);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text()));
+    let mut cursor = ui
+        .data(|d| d.get_temp::<(egui::Id, TextCursorState)>(selection_id))
+        .filter(|(selected_view, _)| *selected_view == view)
+        .map_or_else(TextCursorState::default, |(_, cursor)| cursor);
+    let clear = ui.input(|i| {
+        let press_elsewhere = i.pointer.any_pressed() && !(response.hovered() && i.pointer.button_pressed(button));
+        press_elsewhere
+            || i.events.iter().any(|event| match event {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    *key != Key::C || modifiers.alt || !(modifiers.ctrl || modifiers.command || modifiers.mac_cmd)
+                }
+                egui::Event::Cut | egui::Event::Paste(_) => true,
+                _ => false,
+            })
+    });
+    if clear || !interactive {
+        cursor = TextCursorState::default();
+    }
+    let dragging = response.dragged_by(button) || response.drag_stopped_by(button);
+    if interactive
+        && let Some(pointer) = response.interact_pointer_pos()
+        && (response.is_pointer_button_down_on() || response.clicked_by(button) || dragging)
+    {
+        cursor.pointer_interaction(ui, &response, galley.cursor_from_pos(pointer - pos), &galley, dragging);
+    }
+    if response.hovered() || dragging {
+        ui.set_cursor_icon(egui::CursorIcon::Text);
+    }
+    ui.data_mut(|data| data.insert_temp(selection_id, (view, cursor)));
+    let range = cursor.range(&galley).filter(|r| !r.is_empty());
+    if let Some(range) = range {
+        // The formula bar is drawn before the grid. Only a nonempty selection takes Copy.
+        let copied = ui.input_mut(|i| {
+            let count = i.events.len();
+            i.events.retain(|e| !matches!(e, egui::Event::Copy));
+            i.events.len() != count
+        });
+        if copied {
+            ui.ctx().copy_text(range.slice_str(galley.text()).to_owned());
+        }
+        egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), &range, None);
+    }
+    let from_galley = egui::emath::TSTransform::from_translation(pos.to_vec2());
+    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    egui::text_selection::accesskit_text::update_accesskit_for_text_widget(ui.ctx(), response.id, range, to_global * from_galley, &galley);
+    ui.painter().galley(pos, galley, ui.style().interact(&response).text_color());
+    response
+}
+
 /// Hand a selection made on the formula display to the editor before keyboard editing.
 fn edit_dragged_formula_text(app: &mut SheetApp, layout: &egui::Layout, response: &egui::Response, galley: &egui::Galley) {
     let button = egui::PointerButton::Primary;
@@ -365,11 +438,6 @@ fn edit_dragged_formula_text(app: &mut SheetApp, layout: &egui::Layout, response
         let at = sheet.merge_at(d.selection.active).map_or(d.selection.active, |m| m.start);
         let legacy_array = sheet.cell(at).and_then(|c| c.formula.as_ref()).is_some_and(|f| f.array.is_some());
         let Some((text, anchor, caret)) = displayed_selection(galley.text(), legacy_array, anchor, cursor(end)) else { return };
-        if app.session.locked_cell_message(d.wb.active_sheet(), at).is_some() {
-            // The label keeps its text selection and owns Copy while it has keyboard focus.
-            response.request_focus();
-            return;
-        }
         app.begin_edit(None, true);
         if let Some(editor) = app.editor.as_mut().filter(|ed| ed.text == text) {
             editor.caret = caret;
@@ -924,6 +992,7 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
     // editor takes it back when it closes.
     let blocked = app.message.is_some() || app.dialog.is_some();
     let mut caret = None;
+    let mut anchor = None;
     if blocked {
         ed.request_focus = true;
     } else {
@@ -934,6 +1003,10 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         }
         if std::mem::take(&mut ed.sync_caret) {
             caret = Some(ed.caret);
+            if let Some(from) = ed.select_from.take() {
+                ed.anchor = from;
+                anchor = Some(from);
+            }
         }
     }
     let name = app.ui.language.tr("Formula Bar").to_string();
@@ -945,6 +1018,7 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         stop: &stop,
         keep_escape: true,
         caret,
+        anchor,
         name: &name,
         ..FieldOptions::new(Lang::Python)
     };
