@@ -203,3 +203,37 @@ fn native_gradient_overrides_the_extension_gradient() {
     assert_eq!(chart.format.chart_area.gradient, stored.chart_area.gradient.as_ref().and_then(|gradient| gradient.sanitized()));
     assert_eq!(chart.format.series[&0].gradient, stored.series[&0].gradient.as_ref().and_then(|gradient| gradient.sanitized()));
 }
+
+/// A hostile or corrupt `a:gs@pos` must clamp before the rounding offset is added.
+#[test]
+fn an_out_of_range_gradient_stop_position_clamps_without_overflow() {
+    let xml = native_chart(
+        &format!(
+            r#"<c:spPr><a:gradFill><a:gsLst><a:gs pos="4294967295"><a:srgbClr val="FF0000"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></c:spPr>"#
+        ),
+        "",
+        None,
+    );
+    let stops = &read(&xml).format.chart_area.gradient.expect("gradient").stops;
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].pos, 1000);
+}
+
+/// `a:alpha` and the colour's own alpha multiply; neither alone is lost.
+#[test]
+fn a_gradient_stop_exports_the_combined_opacity() {
+    let mut ch = chart();
+    let mut first = stop(0, [0xFF, 0x00, 0x00], Some(50));
+    first.color[3] = 128;
+    ch.format.chart_area.gradient = Some(ChartGradient { stops: vec![first], angle: Some(0.0), path: None });
+    let xml = write(&ch);
+    assert!(xml.contains(r#"<a:alpha val="25000"/>"#), "50% of 128/255 is ~25%: {xml}");
+}
+
+/// `sourceLinked="false"` is an explicit unlinked number format, just like `="0"`.
+#[test]
+fn an_explicitly_unlinked_axis_number_format_is_read() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="b"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:numFmt formatCode="0.00" sourceLinked="false"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+    let ch = read(xml);
+    assert_eq!(ch.format.x_axis.number_format.as_deref(), Some("0.00"));
+}

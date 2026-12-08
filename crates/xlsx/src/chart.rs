@@ -1294,8 +1294,8 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
         }
     }
     if let Some(num_fmt) = a.child("numFmt") {
-        options.number_format =
-            num_fmt.attr("sourceLinked").filter(|linked| *linked == "0").and_then(|_| num_fmt.attr("formatCode")).map(str::to_string);
+        // Excel also writes `sourceLinked="false"`; only an omitted/true link is inherited.
+        options.number_format = (!num_fmt.flag("sourceLinked", true)).then(|| num_fmt.attr("formatCode")).flatten().map(str::to_string);
     }
 }
 
@@ -1475,7 +1475,8 @@ fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
     let alpha = color.child_val("alpha").and_then(|value| value.parse::<f32>().ok()).map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
     // `a:gs@pos` is in 1000ths of a percent; the model keeps permille.
-    let pos = ((pos + 50) / 100).min(1000) as u16;
+    // Clamp before the rounding offset: a hostile `4294967295` position overflows `pos + 50`.
+    let pos = ((pos.min(100_000) + 50) / 100).min(1000) as u16;
     Some(ChartGradientStop { pos, color: [rgb[0], rgb[1], rgb[2], 255], alpha })
 }
 
@@ -2083,7 +2084,9 @@ fn gradient_xml(gradient: &ChartGradient) -> String {
     let Some(gradient) = gradient.sanitized() else { return String::new() };
     let mut s = String::from("<a:gradFill><a:gsLst>");
     for stop in &gradient.stops {
-        let alpha = stop.alpha.map(|alpha| alpha.min(100)).or_else(|| (stop.color[3] != 255).then_some((u16::from(stop.color[3]) * 100 / 255) as u8));
+        // `a:alpha` is a multiplier on the colour's own alpha; both can be set at once.
+        let opacity = f32::from(stop.alpha.unwrap_or(100).min(100)) * f32::from(stop.color[3]) / 255.0;
+        let alpha = (opacity < 100.0).then_some(opacity.round() as u8);
         let _ = write!(
             s,
             "<a:gs pos=\"{}\"><a:srgbClr val=\"{:02X}{:02X}{:02X}\"",
