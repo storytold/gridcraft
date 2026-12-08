@@ -1,5 +1,6 @@
 use craft_ui::shell::embed::CloseDecision;
 use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
+use gridcraft_engine::io::FileKind;
 
 use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
 
@@ -78,11 +79,20 @@ impl SheetApp {
                 if !self.commit_edit(0, 0, false, false) {
                     return false;
                 }
-                let request = SaveRequest::Command { id: "file.save".into(), params: json!({}) };
+                let id = if self.close_save_needs_workbook_format() { "file.saveAs" } else { "file.save" };
+                let request = SaveRequest::Command { id: id.into(), params: json!({}) };
                 self.save_then(request, AfterSave { close: true, quit: quitting }, ctx);
             }
         }
         true
+    }
+
+    /// CSV, TSV and HTML saves write copies. Saving before closing requires a workbook format.
+    pub(super) fn close_save_needs_workbook_format(&self) -> bool {
+        matches!(
+            self.session.active().and_then(|d| d.path.as_deref()).and_then(FileKind::from_path),
+            Some(FileKind::Csv | FileKind::Tsv | FileKind::Html)
+        )
     }
 
     fn close_if_saved(&mut self, quitting: bool, ctx: &egui::Context) {
