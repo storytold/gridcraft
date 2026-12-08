@@ -13,6 +13,13 @@ impl SheetApp {
             self.clipboard_text_at_copy = self.system_clipboard_text();
             self.cut_text = if id == "edit.cut" { self.clipboard_text_at_copy.clone() } else { None };
         }
+        // A Save that wrote the workbook's file is GridCraft's own version of it, also when the
+        // format keeps the workbook's unsaved changes (a CSV).
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(id, "file.save" | "file.saveAs") && r.is_ok() {
+            let saved = self.session.active().map(|d| d.uid);
+            saved.into_iter().for_each(|uid| self.doc_watch.wrote(uid));
+        }
         r
     }
 

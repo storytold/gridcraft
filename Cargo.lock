@@ -3169,6 +3169,7 @@ dependencies = [
  "craft-control",
  "craft-host",
  "craft-keymap",
+ "craft-platform",
  "craft-print",
  "craft-theme",
  "craft-ui",

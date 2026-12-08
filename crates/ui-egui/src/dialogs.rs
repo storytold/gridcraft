@@ -1167,6 +1167,13 @@ impl Dialog {
             "controlQuestion" => return crate::control_ui::open_question(&params),
             "saveCopy" => Dialog::custom("saveCopy", "Save a Copy", json!({"format": p("format")})),
             "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
+            // A workbook with unsaved changes whose file another program changed: OK (Reload)
+            // reads the file again and discards them, Cancel keeps them.
+            "fileChanged" => {
+                let mut dialog = Dialog::custom("fileChanged", "File Changed", json!({"title": p("title"), "force": true}));
+                dialog.command = Some("file.reload");
+                dialog
+            }
             "start" => Dialog::custom("start", "GridCraft", json!({})),
             "comments" => {
                 app.grid.pane = None;

@@ -643,6 +643,10 @@ fn mark_agent_changes(
     roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
 ) {
     for d in app.session.documents() {
+        // A workbook the agent opened is read again only inside its folders (`doc_watch`).
+        if !before.iter().any(|(uid, _)| *uid == d.uid) {
+            app.doc_watch.agent_opened(d.uid, roots.clone());
+        }
         let unchanged = before.iter().any(|(uid, wb)| *uid == d.uid && std::sync::Arc::ptr_eq(wb, &d.wb));
         if !unchanged && d.is_dirty() {
             app.agent_changed.insert(d.uid, roots.clone());

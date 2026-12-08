@@ -122,6 +122,14 @@ impl SheetApp {
         if !(self.ui.autosave && dirty_xlsx) {
             self.end_autosave_hold();
         }
+        // Another program wrote the workbook's file and the question about it is open or about
+        // to be: saving now would write over the version it offers.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.dialog.as_ref().is_some_and(|d| d.name == crate::doc_watch::DIALOG)
+            || self.session.active().is_some_and(|d| self.doc_watch.is_waiting(d.uid))
+        {
+            return;
+        }
         let now = crate::monotonic_ms();
         let autosave_due =
             self.ui.autosave && self.editor.is_none() && self.text_box_editor.is_none() && now - self.grid.last_autosave > 2000.0 && dirty_xlsx;
