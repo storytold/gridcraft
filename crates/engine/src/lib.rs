@@ -279,6 +279,15 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     if !older.macros.shares(&newer.macros) {
         bytes = bytes.saturating_add(older.macros.estimated_bytes());
     }
+    // The image bytes a snapshot keeps and the newer workbook no longer shares: a removed brush
+    // texture stays in the undo history, and its pixels are the biggest part of it. A texture the
+    // newer workbook still holds is shared, and is charged to neither.
+    for texture in &older.ink_textures {
+        let shared = newer.ink_textures.iter().any(|next| Arc::ptr_eq(&texture.data, &next.data));
+        if !shared {
+            bytes = bytes.saturating_add(texture.data.len());
+        }
+    }
     bytes
 }
 

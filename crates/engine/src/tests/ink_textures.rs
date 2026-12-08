@@ -210,6 +210,33 @@ fn the_pen_in_hand_is_the_gallery_pen_it_came_from() {
     assert_eq!(in_hand["width"], 3.0, "the pen in hand follows its own gallery entry");
 }
 
+/// A removed brush texture stays in the undo history, and its image bytes are charged to it.
+#[test]
+fn a_removed_texture_is_charged_to_the_undo_budget() {
+    // A varying image, so its encoded size is thousands of bytes and not a few.
+    let mut image = image::RgbaImage::new(64, 64);
+    for (x, y, p) in image.enumerate_pixels_mut() {
+        *p = image::Rgba([(x % 251) as u8, (y % 253) as u8, ((x * y) % 247) as u8, 255]);
+    }
+    let mut encoded = Cursor::new(Vec::new());
+    image.write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+    let bytes = encoded.into_inner();
+    let mut s = s();
+    let id = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&bytes)})).unwrap()["id"].as_str().unwrap().to_string();
+    // A texture both snapshots hold is shared, and is charged to neither of them.
+    let older = (*s.doc().unwrap().wb).clone();
+    s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
+    let newer = (*s.doc().unwrap().wb).clone();
+    let shared = crate::history_retained_bytes(&older, &newer);
+    assert!(shared < bytes.len(), "a shared texture is charged to neither snapshot: {shared}");
+    // A removed texture stays in the older snapshot: its pixels are charged to it.
+    let older = (*s.doc().unwrap().wb).clone();
+    s.execute("draw.textureRemove", json!({"id": id})).unwrap();
+    let newer = (*s.doc().unwrap().wb).clone();
+    let removed = crate::history_retained_bytes(&older, &newer);
+    assert!(removed >= bytes.len(), "the removed image is charged to the snapshot that keeps it: {removed}");
+}
+
 /// A stroke painted with an imported texture keeps the colour it was given.
 #[test]
 fn a_textured_stroke_keeps_the_colour_it_was_given() {
