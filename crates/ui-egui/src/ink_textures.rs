@@ -933,7 +933,8 @@ mod tests {
         // other way, which is the crossing the turn used to cause.
         for tri in m.indices.chunks(3) {
             let p: Vec<egui::Pos2> = tri.iter().map(|i| m.vertices[*i as usize].pos).collect();
-            let area = (p[1] - p[0]).perp_dot(p[2] - p[0]);
+            let (a, b) = (p[1] - p[0], p[2] - p[0]);
+            let area = a.x * b.y - a.y * b.x;
             assert!(area >= 0.0, "the triangle {p:?} is wound the other way: {area}");
         }
     }
