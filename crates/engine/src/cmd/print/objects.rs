@@ -437,7 +437,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             // page's content budget on depth copies of this line.
             let per_copy = l.text.len().saturating_mul(4).saturating_add(160).max(1);
             let affordable = pg.content_room().saturating_sub(per_copy.saturating_mul(12)) / per_copy;
-            let steps = (ext.steps as usize).min(affordable);
+            let steps = ext.steps.min(affordable);
             // The extruder's depth offset is view-space: it travels with the shape's own
             // rotation but not with the camera, as the canvas's glyph sides extrude too.
             let [fx, fy] = turn(camera_pos([lx, yy]));
