@@ -24,6 +24,7 @@ mod pt;
 mod pt_functions;
 mod ro;
 mod ru;
+mod ru_functions;
 mod sr;
 mod tr;
 mod uk;
@@ -189,6 +190,7 @@ impl Language {
     pub fn formula_locale(self) -> gridcraft_engine::formula::FormulaLocale {
         match self {
             Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
+            Self::Ru => gridcraft_engine::formula::FormulaLocale::Ru,
             Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
             _ => gridcraft_engine::formula::FormulaLocale::En,
         }
@@ -269,6 +271,7 @@ impl Language {
         match self {
             Self::Es => Some((es_functions::DESCRIPTIONS, es_functions::ARGUMENTS)),
             Self::PtBr => Some((pt_functions::DESCRIPTIONS, pt_functions::ARGUMENTS)),
+            Self::Ru => Some((ru_functions::DESCRIPTIONS, ru_functions::ARGUMENTS)),
             _ => None,
         }
     }
