@@ -270,7 +270,8 @@ fn full_crop(source: [f32; 4]) -> Option<[f32; 4]> {
     }
     let c = source.map(|v| v.clamp(0.0, 1.0));
     let (l, t, r, b) = (c[0].min(c[2]), c[1].min(c[3]), c[0].max(c[2]), c[1].max(c[3]));
-    (r - l > 0.001 && b - t > 0.001 && [l, t, r, b] != [0.0, 0.0, 1.0, 1.0]).then_some([l, t, r, b])
+    // `picture_prims` admits any positive extent; matching that bound keeps fractional crops.
+    (r - l > 0.0 && b - t > 0.0 && [l, t, r, b] != [0.0, 0.0, 1.0, 1.0]).then_some([l, t, r, b])
 }
 
 /// A clip id derived from the picture's box and crop: the same geometry on another chart yields
@@ -326,6 +327,13 @@ fn num(v: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fractional_picture_crop_is_kept() {
+        assert_eq!(full_crop([0.0, 0.0, 0.0001, 0.5]), Some([0.0, 0.0, 0.0001, 0.5]));
+        assert_eq!(full_crop([0.2, 0.2, 0.2, 0.8]), None, "a zero-width crop is still empty");
+        assert_eq!(full_crop([0.0, 0.0, 1.0, 1.0]), None, "the whole picture needs no crop");
+    }
 
     #[test]
     fn an_svg_past_its_byte_budget_is_left_out() {

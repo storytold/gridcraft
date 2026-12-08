@@ -192,9 +192,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some(fallback)))
             };
             format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
-            format.horizontal_gridline = role_axis(true)
-                .and_then(|axis| axis.child("majorGridlines"))
-                .map(|grid| {
+            let gridline_stroke = |val: bool| {
+                role_axis(val).and_then(|axis| axis.child("majorGridlines")).map(|grid| {
                     let sp = grid.child("spPr");
                     let mut surface = crate::chart::read_surface(sp);
                     if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
@@ -206,10 +205,11 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     if surface.border_width == Some(0.75) {
                         surface.border_width = None;
                     }
-                    surface
+                    gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width }
                 })
-                .map(|surface| gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width })
-                .unwrap_or_else(|| format.horizontal_gridline.clone());
+            };
+            format.vertical_gridline = gridline_stroke(false).unwrap_or_else(|| format.vertical_gridline.clone());
+            format.horizontal_gridline = gridline_stroke(true).unwrap_or_else(|| format.horizontal_gridline.clone());
             // Use the same XML-to-model mapping as the data reader: a hidden non-Pareto series is
             // skipped there, so its fill must not land on the visible series at that model index.
             // Hidden Pareto columns are appended to the model, so keep their fills too.

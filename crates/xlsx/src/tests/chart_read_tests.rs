@@ -336,3 +336,32 @@ fn a_deleted_automatic_title_stays_deleted() {
     let auto = read(&chart_xml(false, &pie, ""));
     assert_eq!(read(&crate::chart::write_chart(&wb, 0, &auto, "")).title, None);
 }
+
+/// A ChartEx category-axis gridline states its stroke natively; reading only its visibility would
+/// lose the colour and width on every reopen.
+#[test]
+fn chartex_category_gridline_stroke_is_read() {
+    let xml = r#"<cx:chartSpace xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex">
+<cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:f>_xlchart.v1.0</cx:f></cx:strDim><cx:numDim type="val"><cx:f>_xlchart.v1.2</cx:f></cx:numDim></cx:data></cx:chartData>
+<cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="waterfall" uniqueId="{1}"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion>
+<cx:axis id="0"><cx:catScaling/><cx:majorGridlines><cx:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:ln></cx:spPr></cx:majorGridlines></cx:axis>
+<cx:axis id="1"><cx:valScaling/></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#;
+    let ch = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    assert!(ch.format.vertical_gridlines);
+    assert_eq!(ch.format.vertical_gridline.color, Some([0x11, 0x22, 0x33, 255]));
+}
+
+/// Points whose index cannot be stored in `u16` are ignored, not clamped onto point 65,535.
+#[test]
+fn an_unrepresentable_point_index_is_skipped() {
+    let ser = r#"<c:ser><c:idx val="0"/><c:order val="0"/>
+<c:dPt><c:idx val="65536"/><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:dPt>
+<c:dPt><c:idx val="65535"/><c:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></c:spPr></c:dPt></c:ser>"#;
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{ser}<c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let ch = read(&xml);
+    let points = &ch.format.series[&0].points;
+    assert_eq!(points.len(), 1, "the out-of-range point is not clamped onto the valid one");
+    assert_eq!(points[&u16::MAX].fill_color, Some([0, 255, 0, 255]));
+}

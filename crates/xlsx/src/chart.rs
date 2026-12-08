@@ -1564,7 +1564,7 @@ fn read_point_formats(ser: &El, count: Option<u32>) -> std::collections::BTreeMa
         if count.is_some_and(|count| index >= count) {
             continue;
         }
-        let index = index.min(u32::from(u16::MAX)) as u16;
+        let Ok(index) = u16::try_from(index) else { continue };
         if points.contains_key(&index) || points.len() >= MAX_POINT_FORMATS {
             continue;
         }
