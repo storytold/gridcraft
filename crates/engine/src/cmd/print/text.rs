@@ -253,9 +253,9 @@ fn with_fill_space(mut text: String, fill: Option<(char, usize)>) -> String {
     text
 }
 
-/// A quarter-turn puts the numeric text along the row rather than across the column.
-fn upright_number_extent(rotation: i16, numeric: bool, show_formulas: bool, row_extent: f32) -> Option<f32> {
-    (rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
+/// Use the row span when a wrapped number is laid out on one upright line.
+fn upright_number_extent(alignment: &crate::model::Alignment, numeric: bool, show_formulas: bool, row_extent: f32) -> Option<f32> {
+    (alignment.wrap && alignment.rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
 }
 
 pub(super) struct TextPlacement<'a> {
@@ -295,7 +295,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap && crate::display::cell_can_wrap(wb, sh, c, &v);
     let rot = st.align.rotation;
-    let upright_number = upright_number_extent(rot, is_num, sh.show_formulas, upright_avail);
+    let upright_number = upright_number_extent(&st.align, is_num, sh.show_formulas, upright_avail);
     let fit_width = upright_number.unwrap_or(avail);
     let mut text = if sh.show_formulas {
         crate::display::cell_text(wb, sh, c)
@@ -317,7 +317,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-    if st.align.shrink && !wrap && tw > fit_width && tw > 0.0 {
+    if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
         size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }

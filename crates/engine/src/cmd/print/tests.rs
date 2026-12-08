@@ -221,6 +221,26 @@ fn rotated_wrapped_dates_fit_the_row_height_in_pdf() {
 }
 
 #[test]
+fn unwrapped_upright_dates_keep_their_pdf_shrink_to_fit() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[46363]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "mm/dd/yyyy"})).unwrap();
+    s.execute("home.fontSize", json!({"range": "A1", "size": 24})).unwrap();
+    s.execute("home.shrinkToFit", json!({"range": "A1", "on": true})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 267})).unwrap();
+    for angle in ["up", "down"] {
+        s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 20})).unwrap();
+        let (narrow, _) = pdf_of(&mut s, json!({}));
+        let size = text_at(&narrow, "12/07/2026").expect("Shrink to Fit prints the full date").1;
+        assert!(size < 24.0, "{angle}: the narrow column shrinks the date even with a tall row");
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 300})).unwrap();
+        let (wide, _) = pdf_of(&mut s, json!({}));
+        assert_eq!(text_at(&wide, "12/07/2026").map(|(_, size)| size), Some(24.0), "{angle}: the wide column fits the date");
+    }
+}
+
+#[test]
 fn wrapping_keeps_combining_marks_with_their_letters() {
     let word = "a\u{301}a\u{301}a\u{301}a\u{301}";
     let lines = wrap_lines(word, Font::Helvetica, 10.0, 7.0, TextDirection::Auto);
