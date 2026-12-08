@@ -270,8 +270,13 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other(format!("The table is too large to insert ({cells} cells; {MAX_IMPORT_CELLS} at most).")));
     }
     let header = p.get("header").and_then(Json::as_bool).unwrap_or(false);
-    let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
     let sheet = crate::cmd::target_sheet(s, p)?;
+    // Select the inserted range on the sheet that receives it, not on whichever sheet was
+    // active when the preview opened.
+    if sheet != s.doc()?.wb.active_sheet() {
+        s.execute("sheet.activate", json!({"sheet": sheet}))?;
+    }
+    let at = crate::cmd::cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.active);
     let end = at.offset(rows.len() as i64 - 1, width as i64 - 1).ok_or_else(|| bad(CMD, "the table does not fit on the sheet from that cell"))?;
     let mut inserted = 0u64;
     // A protected sheet may allow content edits but not formatting: keep the values, drop only
@@ -538,5 +543,28 @@ mod tests {
     fn s_path(path: &std::path::Path) -> Result<Json> {
         let mut s = session(Ok(TABLE.into()));
         s.execute("data.fromPicture", json!({"path": path.to_string_lossy()}))
+    }
+
+    #[test]
+    fn insertion_selects_the_named_destination_sheet() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("home.insertSheet", json!({"name": "Target"})).expect("sheet");
+        let original = s.active().expect("doc").wb.sheets[0].name.clone();
+        s.execute("sheet.activate", json!({"sheet": original})).expect("active");
+        s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "B2", "sheet": "Target"})).expect("insert");
+        let d = s.active().expect("doc");
+        let index = d.wb.sheet_index("Target").expect("index");
+        assert_eq!(d.wb.active_sheet(), index, "the destination sheet is active");
+        assert_eq!(d.selection.active.a1(), "B2", "the inserted range is selected there");
+        assert_eq!(d.wb.sheet(index).expect("sheet").value(CellRef::parse("B2").expect("cell")).display(), "x");
+    }
+
+    #[test]
+    fn a_sheet_qualified_destination_is_checked_against_the_named_sheet() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("home.insertSheet", json!({"name": "Target"})).expect("sheet");
+        let original = s.active().expect("doc").wb.sheets[0].name.clone();
+        s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": format!("{original}!B2"), "sheet": "Target"})).expect_err("wrong sheet");
+        s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "Target!B2", "sheet": "Target"})).expect("matching sheet");
     }
 }

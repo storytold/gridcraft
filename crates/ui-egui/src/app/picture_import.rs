@@ -37,7 +37,7 @@ impl SheetApp {
             let inbox = crate::Inbox::default();
             start(inbox.clone());
             self.pending_picture = Some(inbox);
-            return Err("Choose a picture file to continue.".into());
+            return Ok(());
         } else {
             return Err("This build cannot open a picture file.".into());
         };
@@ -49,6 +49,16 @@ impl SheetApp {
         let Some(inbox) = self.pending_picture.as_ref() else { return };
         let arrived: Vec<(String, Vec<u8>)> = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         if arrived.is_empty() {
+            return;
+        }
+        // A macro editor keeps its window until it closes itself: a picture arriving later must
+        // not replace it and discard the unsaved draft.
+        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
+            self.pending_picture = None;
+            self.message = Some((
+                "Macro".into(),
+                "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".into(),
+            ));
             return;
         }
         self.pending_picture = None;

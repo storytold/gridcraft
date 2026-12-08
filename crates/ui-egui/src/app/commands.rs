@@ -253,7 +253,7 @@ impl SheetApp {
                     self.dialog = previous;
                 }
                 match picked {
-                    Ok(()) if self.dialog.is_some() => Ok(Json::Null),
+                    Ok(()) if self.dialog.is_some() || self.pending_picture.is_some() => Ok(Json::Null),
                     Ok(()) => Err("From Picture: no picture was chosen".into()),
                     Err(error) => Err(format!("From Picture: {error}")),
                 }

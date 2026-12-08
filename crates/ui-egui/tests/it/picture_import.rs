@@ -103,9 +103,30 @@ fn the_web_picker_finishes_the_import_on_a_later_frame() {
         ..Default::default()
     };
     let mut h = services_harness(services, 4);
-    let error = h.state_mut().run("data.fromPicture", json!({"source": "file"})).expect_err("picker in flight");
-    assert!(error.contains("Choose a picture file"), "{error}");
+    h.state_mut().run("data.fromPicture", json!({"source": "file"})).expect("a picker in flight is not a failure");
     h.run_steps(4);
     let message = h.state().message.as_ref().map(|(_, text)| text.as_str()).unwrap_or_default();
     assert!(message.contains("vision model"), "the async picker reached recognition: {message}");
+}
+
+#[test]
+fn a_late_picture_cannot_replace_the_macro_editor() {
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("png");
+    let services = Services {
+        pick_picture_async: Some(Box::new(move |inbox| {
+            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(("table.png".into(), bytes.clone()));
+        })),
+        ..Default::default()
+    };
+    let mut h = services_harness(services, 4);
+    h.state_mut().run("data.fromPicture", json!({"source": "file"})).expect("picker started");
+    h.state_mut().open_dialog("macroEditor", json!({"macro": "Unsaved"}));
+    h.state_mut().macros.editor.as_mut().expect("editor").draft.name = "Unsaved".into();
+    h.run_steps(4);
+    let dialog = h.state().dialog.as_ref().expect("the editor is kept");
+    assert_eq!(dialog.name.as_str(), "macroEditor");
+    assert_eq!(h.state().macros.editor.as_ref().map(|editor| editor.draft.name.as_str()), Some("Unsaved"), "the unsaved draft is kept");
 }
