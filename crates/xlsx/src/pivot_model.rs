@@ -1526,7 +1526,7 @@ pub fn attach_model_pivot(
     let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
     let connection_id = ensure_connections(&mut staged, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;
-    let (cache_part, table_part) = match &reused {
+    let (cache_part, _table_part) = match &reused {
         Some((table_part, cache_part, _)) => (cache_part.clone(), table_part.clone()),
         None => (
             fresh_part_name(&staged, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,

@@ -2004,7 +2004,7 @@ mod tests {
         std::fs::write(allowed.join("model.json"), json).expect("allowed model");
         std::fs::write(outside.join("model.json"), json).expect("outside model");
         let roots = crate::file_access::AutomationRoots::new(Some(&allowed), None).expect("roots").expect("read root");
-        crate::file_access::confine(roots.as_ref(), || {
+        crate::file_access::confine(Some(&roots), || {
             let mut s = Session::new();
             let error = s
                 .execute("dataModel.load", json!({"path": outside.join("model.json").to_string_lossy()}))
