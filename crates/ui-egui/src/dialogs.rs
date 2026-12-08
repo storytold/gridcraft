@@ -7,7 +7,7 @@
 use egui::{Color32, Key, Sense, Stroke, StrokeKind, vec2};
 
 use crate::icons::{self, Icon};
-use gridcraft_engine::core::{CellRef, RangeRef};
+use gridcraft_engine::core::{CellRef, RangeRef, Value};
 use serde_json::{Map, Value as Json, json};
 
 use crate::SheetApp;
@@ -76,7 +76,8 @@ pub struct Dialog {
     /// used once): like Excel, Column Width opens ready to type, its value selected.
     focus_first_field: bool,
     picture_inbox: Option<crate::Inbox>,
-    picture_target: Option<(u64, usize)>,
+    /// The workbook and sheet that a dialog with a fixed target was opened on.
+    view_target: Option<(u64, usize)>,
     /// The dialog this one was opened from (Name Manager › New…): it comes back when this closes.
     back: Option<Box<Dialog>>,
     /// Open Hyperlink: the address the prompt shows, which OK opens. Private, unlike `values`, so
@@ -116,6 +117,22 @@ struct RefPick {
 impl Dialog {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    fn has_name_selection_edge(&self) -> bool {
+        ["top", "left", "bottom", "right"].into_iter().any(|key| self.values.get(key).and_then(Json::as_bool) == Some(true))
+    }
+
+    pub(crate) fn validate_name_selection(&self, app: &SheetApp) -> Result<(), String> {
+        if self.name == "createFromSelection" {
+            if self.view_target != app.view_key() {
+                return Err("Return to the original worksheet to create names, or cancel and choose another range.".into());
+            }
+            if !self.has_name_selection_edge() {
+                return Err("Select an edge to create names.".into());
+            }
+        }
+        Ok(())
     }
 
     /// Sets a form value. In Zoom, a Magnification choice is also the percentage `view.zoom`
@@ -249,7 +266,7 @@ impl Dialog {
             show_password: false,
             focus_first_field: true,
             picture_inbox: None,
-            picture_target: None,
+            view_target: None,
             back: None,
             link: None,
             save: None,
@@ -276,7 +293,7 @@ impl Dialog {
             show_password: false,
             focus_first_field: false,
             picture_inbox: None,
-            picture_target: None,
+            view_target: None,
             back: None,
             link: None,
             save: None,
@@ -1046,6 +1063,33 @@ impl Dialog {
             ),
             "sort" => sort_dialog::open(app, &params)?,
             "nameManager" => Dialog::custom("nameManager", "Name Manager", json!({})),
+            "createFromSelection" => {
+                let doc = app.session.active()?;
+                let range = doc.selection.ranges.first().copied()?;
+                let sheet = doc.wb.active()?;
+                let value = |row, col| sheet.value(CellRef::new(row, col));
+                // Prefer left labels when the first two rows start with text and the
+                // first row's right-hand cell is data. Ambiguous layouts default to Top.
+                let left = range.width() == 2
+                    && range.height() > 1
+                    && matches!(value(range.start.row, range.start.col), Value::Text(t) if !t.trim().is_empty())
+                    && matches!(value(range.start.row + 1, range.start.col), Value::Text(t) if !t.trim().is_empty())
+                    && !matches!(value(range.start.row, range.end.col), Value::Empty | Value::Text(_));
+                let mut dialog = Dialog::form(
+                    "createFromSelection",
+                    "Create from Selection",
+                    "formulas.createFromSelection",
+                    vec![
+                        Check { key: "top", label: "Top row" },
+                        Check { key: "left", label: "Left column" },
+                        Check { key: "bottom", label: "Bottom row" },
+                        Check { key: "right", label: "Right column" },
+                    ],
+                    json!({"range": range.a1(), "top": !left, "left": left, "bottom": false, "right": false}),
+                );
+                dialog.view_target = app.view_key();
+                dialog
+            }
             "pasteName" => {
                 // F3 opens it only when the workbook has names to paste, as in Excel.
                 let names = pasteable_names(app);
@@ -1158,7 +1202,7 @@ impl Dialog {
                     vec![],
                     json!({"path": "", "placement": placement, "at": active}),
                 );
-                dialog.picture_target = app.view_key();
+                dialog.view_target = app.view_key();
                 dialog
             }
             "pickList" => Dialog::custom("pickList", "Pick From List", json!({})),
@@ -1263,6 +1307,46 @@ mod tests {
         let mut app = SheetApp::new(session, Default::default());
         let dialog = Dialog::open(&mut app, "removeDuplicates", json!({})).unwrap();
         assert_eq!(dialog.values.get("range"), Some(&json!("B2:C4")));
+    }
+
+    #[test]
+    fn create_names_dialog_prefills_the_label_edge_and_commits_one_undoable_batch() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range": "A1:B2", "values": [["Revenue", 42], ["Expense", 17]]})).unwrap();
+        session.execute("range.setValues", json!({"range": "D1:E2", "values": [["Apples", "Pears"], [5, 6]]})).unwrap();
+        session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        let mut dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+        assert_eq!(dialog.values["range"], "A1:B2");
+        assert_eq!(dialog.values["left"], true);
+        assert_eq!(dialog.values["top"], false);
+        assert!(app.session.active().unwrap().wb.names.is_empty());
+        dialog.set_value("left", json!(false));
+        assert!(dialog.validate_name_selection(&app).is_err());
+        dialog.set_value("left", json!(true));
+        dialog.validate_name_selection(&app).unwrap();
+        app.run(dialog.command.unwrap(), build_params(&dialog)).unwrap();
+        let expected = [("Revenue", "Sheet1!$B$1:$B$1"), ("Expense", "Sheet1!$B$2:$B$2")];
+        let check_names = |session: &gridcraft_engine::Session| {
+            let names = &session.active().unwrap().wb.names;
+            assert_eq!(names.len(), expected.len());
+            for (name, target) in expected {
+                assert!(names.iter().any(|n| n.name == name && n.formula == target));
+            }
+        };
+        check_names(&app.session);
+        let saved = app.run("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let mut reopened = gridcraft_engine::Session::new();
+        reopened.execute("file.open", json!({"name": "names.xlsx", "base64": saved["base64"]})).unwrap();
+        check_names(&reopened);
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(app.session.active().unwrap().wb.names.is_empty());
+
+        app.run("selection.set", json!({"range": "D1:E2"})).unwrap();
+        let dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+        assert_eq!(dialog.values["top"], true);
+        assert_eq!(dialog.values["left"], false);
     }
 
     #[test]
