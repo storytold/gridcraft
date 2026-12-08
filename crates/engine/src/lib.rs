@@ -879,9 +879,7 @@ impl Session {
                 // that was already open, handed over by a `grouped` call that ended, or made with
                 // no group open survives it — and the workbook above is restored whole, so the
                 // model has to agree with it again (eliets2, #3412).
-                if let Some(snapshot) = self.dax_snapshots.last().and_then(Option::as_ref).cloned() {
-                    self.restore_dax(snapshot);
-                }
+                self.restore_dax_after_panic();
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
@@ -1033,14 +1031,7 @@ impl Session {
             // group becomes a step, and `group_rollback` puts it back as it was.
             d.revision += 1;
         }
-        // Carry a nested command's snapshot to its caller: a panic there has to restore the state
-        // the outer command found, even when only the nested one edited it.
-        let snapshot = self.dax_snapshots.pop().flatten();
-        if let Some(parent) = self.dax_snapshots.last_mut()
-            && parent.is_none()
-        {
-            *parent = snapshot;
-        }
+        self.finish_dax_snapshot();
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.
         if self.depth == 0 {
@@ -1051,6 +1042,24 @@ impl Session {
         }
         result
     }
+    /// Closes this command's snapshot frame, carrying a nested edit back to its caller
+    /// (CodeRabbit, #3412).
+    fn finish_dax_snapshot(&mut self) {
+        let snapshot = self.dax_snapshots.pop().flatten();
+        if let Some(parent) = self.dax_snapshots.last_mut()
+            && parent.is_none()
+        {
+            *parent = snapshot;
+        }
+    }
+
+    /// Puts the data-model state back after a panic in a command that edited it.
+    fn restore_dax_after_panic(&mut self) {
+        if let Some(snapshot) = self.dax_snapshots.last().and_then(Option::as_ref).cloned() {
+            self.restore_dax(snapshot);
+        }
+    }
+
     /// Takes the running command's panic snapshot on its first DAX edit. A command that only
     /// changes the workbook (a selection, for one) never copies the data model (CodeRabbit, #3412).
     fn begin_dax_edit(&mut self) {
