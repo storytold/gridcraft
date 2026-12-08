@@ -924,11 +924,9 @@ fn check_performance_dialog_labels_come_from_the_translation_catalog() {
 /// the user's language instead of leaking the engine's wording.
 #[test]
 fn check_performance_translates_the_reason_a_cell_is_optimized_for() {
-    for (language, translated) in [
-        ("en", "Blank cell with stored formatting."),
-        ("pt", "Célula em branco com formatação armazenada."),
-        ("ja", "書式が保存された空セル。"),
-    ] {
+    for (language, translated) in
+        [("en", "Blank cell with stored formatting."), ("pt", "Célula em branco com formatação armazenada."), ("ja", "書式が保存された空セル。")]
+    {
         let mut s = blank();
         s.execute("home.bold", json!({"range": "B2"})).unwrap();
         let mut h = harness(s);
