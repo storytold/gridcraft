@@ -296,8 +296,14 @@ fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     let si = wb.active_sheet();
     if let Some(sh) = wb.sheet_mut(si) {
         sh.zoom = z;
-        if sh.view_zooms.is_independent() || sh.view_zooms.get(sh.view).is_some() {
-            sh.view_zooms.remember(sh.view, z);
+        let remembered = &mut sh.view_zooms;
+        if remembered.is_independent() {
+            remembered.remember(sh.view, z);
+        } else {
+            // Shared zoom follows the active view, including when the file remembered another view.
+            for saved in [&mut remembered.normal, &mut remembered.page_layout, &mut remembered.page_break_preview].into_iter().flatten() {
+                *saved = z;
+            }
         }
     }
     if !dirty {
@@ -649,6 +655,63 @@ mod tests {
         fresh.execute("view.normal", json!({})).unwrap();
         assert_eq!(zoom(&fresh), 90);
         assert!(!fresh.doc().unwrap().is_dirty());
+    }
+
+    #[test]
+    fn shared_view_zoom_updates_the_saved_normal_zoom_without_adding_other_attributes() {
+        use gridcraft_model::{SheetViewMode, SheetViewZooms};
+        use std::io::{Cursor, Read};
+
+        for (initial_zoom, normal) in [(130, Some(130)), (100, None)] {
+            let mut wb = Workbook::new();
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.zoom = initial_zoom;
+            sh.view_zooms.normal = normal;
+            let seed = crate::io::save_bytes(&wb, "shared.xlsx").unwrap();
+            let mut s = Session::new();
+            s.execute("file.open", json!({"name": "shared.xlsx", "base64": crate::io::base64_encode(&seed)})).unwrap();
+
+            let view_state = |s: &Session| {
+                let sh = s.doc().unwrap().wb.active().unwrap();
+                (sh.view, sh.zoom, sh.view_zooms)
+            };
+            let before = SheetViewZooms { normal, ..Default::default() };
+            assert_eq!(view_state(&s), (SheetViewMode::Normal, initial_zoom, before));
+            s.execute("view.pageLayout", json!({})).unwrap();
+            assert_eq!(view_state(&s), (SheetViewMode::PageLayout, initial_zoom, before));
+            s.execute("view.zoom", json!({"percent": 90})).unwrap();
+            let edited = view_state(&s);
+            let doc = s.doc().unwrap();
+            assert!(!doc.is_dirty());
+            assert!(doc.undo.is_empty() && doc.redo.is_empty());
+
+            let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+            let mut reopened = Session::new();
+            reopened.execute("file.open", json!({"name": "saved.xlsx", "base64": saved["base64"]})).unwrap();
+            let (mode, zoom, remembered) = view_state(&reopened);
+            assert_eq!((mode, zoom), (SheetViewMode::PageLayout, 90));
+            reopened.execute("view.normal", json!({})).unwrap();
+            let (mode, zoom, _) = view_state(&reopened);
+            assert_eq!((mode, zoom), (SheetViewMode::Normal, 90));
+            assert!(!reopened.doc().unwrap().is_dirty());
+
+            let expected = SheetViewZooms { normal: normal.map(|_| 90), ..Default::default() };
+            assert_eq!(edited, (SheetViewMode::PageLayout, 90, expected));
+            assert_eq!(remembered.normal, expected.normal);
+            let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+            let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut xml).unwrap();
+            assert!(xml.contains(r#" view="pageLayout""#), "{xml}");
+            assert!(xml.contains(r#" zoomScale="90""#), "{xml}");
+            if normal.is_some() {
+                assert!(xml.contains(r#" zoomScaleNormal="90""#), "{xml}");
+            } else {
+                assert!(!xml.contains(" zoomScaleNormal="), "{xml}");
+            }
+            assert!(!xml.contains(" zoomScalePageLayoutView="), "{xml}");
+            assert!(!xml.contains(" zoomScaleSheetLayoutView="), "{xml}");
+        }
     }
 
     #[test]
