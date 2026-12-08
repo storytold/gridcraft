@@ -39,7 +39,7 @@ pub(super) fn same_kind(a: &Value, b: &Value) -> bool {
 
 /// Translate Calc's dot-qualified A1 text to the formula parser's syntax. Separators
 /// inside quoted sheet names are literal. Plain cell references need no translation.
-pub(super) fn calc_a1_to_excel(text: &str) -> Option<Cow<'_, str>> {
+pub(super) fn calc_a1_to_excel<'a>(text: &'a str, calling_sheet: &str) -> Option<Cow<'a, str>> {
     let mut quoted = false;
     let mut colon = None;
     let mut dots = [None, None];
@@ -67,10 +67,13 @@ pub(super) fn calc_a1_to_excel(text: &str) -> Option<Cow<'_, str>> {
     let (sheet, addr) = match (colon, right) {
         (Some(i), Some(right)) => {
             let (right_sheet, right_addr) = calc_a1_endpoint(right, dots[1].map(|dot| dot - i - 1))?;
-            let sheet = match (left_sheet, right_sheet) {
-                (Some(a), Some(b)) if !a.eq_ignore_ascii_case(&b) => format!("{a}:{b}"),
-                (Some(sheet), _) => sheet,
-                _ => return None,
+            let sheet = if let Some(right_sheet) = right_sheet {
+                // The first endpoint defaults to the calling sheet. An unqualified
+                // second endpoint instead inherits the first endpoint's sheet.
+                let left_sheet = left_sheet.as_deref().unwrap_or(calling_sheet);
+                if left_sheet.eq_ignore_ascii_case(&right_sheet) { right_sheet } else { format!("{left_sheet}:{right_sheet}") }
+            } else {
+                left_sheet?
             };
             (sheet, format!("{left_addr}:{right_addr}"))
         }

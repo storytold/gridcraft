@@ -78,14 +78,17 @@ impl<'h> Evaluator<'h> {
                 Ok(None) => self.indirect_reference(&text, false),
                 Err(e) => err(e),
             },
-            ReferenceTextSyntax::CalcA1 { excel_fallback } => match calc_a1_to_excel(&text) {
-                Some(Cow::Borrowed(a1_text)) => self.indirect_reference(a1_text, true),
-                Some(Cow::Owned(a1_text)) => match self.indirect_reference(&text, false) {
-                    result @ Ev::R(_) => result,
-                    _ => self.indirect_reference(&a1_text, true),
-                },
-                None => self.indirect_reference(&text, excel_fallback),
-            },
+            ReferenceTextSyntax::CalcA1 { excel_fallback } => {
+                let Some(sheet) = self.host.workbook().sheet(self.sheet) else { return err(CellError::Ref) };
+                match calc_a1_to_excel(&text, &sheet.name) {
+                    Some(Cow::Borrowed(a1_text)) => self.indirect_reference(a1_text, true),
+                    Some(Cow::Owned(a1_text)) => match self.indirect_reference(&text, false) {
+                        result @ Ev::R(_) => result,
+                        _ => self.indirect_reference(&a1_text, true),
+                    },
+                    None => self.indirect_reference(&text, excel_fallback),
+                }
+            }
         }
     }
 

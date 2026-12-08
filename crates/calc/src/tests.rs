@@ -1003,6 +1003,7 @@ fn indirect_calc_qualifiers_resolve_quotes_and_ranges_in_the_selected_dialect() 
     use gridcraft_model::IndirectReferenceSyntax::{CalcA1, CalcA1ExcelA1, ExcelA1, Unspecified};
 
     let mut t = T::new();
+    t.set("A1", "41");
     let mut sheet = gridcraft_model::Sheet::new("O'Brien.Q1");
     sheet.set_value(c("A1"), Value::Number(71.0));
     sheet.set_value(c("A2"), Value::Number(3.0));
@@ -1015,11 +1016,16 @@ fn indirect_calc_qualifiers_resolve_quotes_and_ranges_in_the_selected_dialect() 
         (Unspecified, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
     ] {
         t.wb.calc.indirect_reference_syntax = Some(setting);
+        let calc_range = |sum| if setting == ExcelA1 { bad_ref.clone() } else { Value::Number(sum) };
         for (formula, expected) in [
             (r#"=INDIRECT("'O''Brien.Q1'.A1")"#, dot),
             (r#"=INDIRECT("'O''Brien.Q1'!A1")"#, bang),
             (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'.A2"))"#, range),
             (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'!A2"))"#, bad_ref.clone()),
+            (r#"=SUM(INDIRECT("A1:Sheet1.A2"))"#, calc_range(41.0)),
+            (r#"=SUM(INDIRECT("A1:$'O''Brien.Q1'.$A$2"))"#, calc_range(115.0)),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:A2"))"#, calc_range(74.0)),
+            (r#"=SUM(INDIRECT("A1:Missing.A2"))"#, bad_ref.clone()),
         ] {
             t.set("B1", formula);
             assert_eq!(t.get("B1"), expected, "{setting:?} {formula}");
