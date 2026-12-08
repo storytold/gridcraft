@@ -4247,6 +4247,36 @@ fn dynamic_circular_warning_compares_loop_paths() {
 }
 
 #[test]
+fn formula_entry_reports_a_different_loop_sharing_a_cell_after_undo() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "C2", "input": "=C2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "=C2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D4", "input": "7"})).unwrap();
+    let undo = s.execute("edit.undo", json!({})).unwrap();
+    assert!(undo.get("newCircularReferences").is_none());
+    assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C2"]));
+
+    let changed = s.execute("cell.set", json!({"cell": "C2", "input": "=B2"})).unwrap();
+    assert_eq!(changed["value"], "#CIRC!");
+    assert_eq!(changed["newCircularReferences"], json!(["Sheet1!B2"]));
+}
+
+#[test]
+fn formula_entry_does_not_report_an_unchanged_loop_after_undo() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "B2", "input": "=INDIRECT(\"C2\")"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C2", "input": "=B2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D4", "input": "7"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!B2"]));
+
+    let dependent = s.execute("cell.set", json!({"cell": "A1", "input": "=C2"})).unwrap();
+    assert_eq!(dependent["value"], "#CIRC!");
+    assert!(dependent.get("newCircularReferences").is_none());
+    assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C2"]));
+}
+
+#[test]
 fn formula_replacement_reports_a_new_circular_reference() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "=2+1"})).unwrap();

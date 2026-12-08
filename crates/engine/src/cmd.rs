@@ -440,9 +440,37 @@ impl PreviousCircular {
         previous
     }
 
+    fn recover_paths(&mut self, workbook: &Workbook, calculated: &Calc) {
+        if self.untraced.is_empty() {
+            return;
+        }
+        let mut candidates: Vec<_> = calculated
+            .circular
+            .iter()
+            .filter_map(|&key| calculated.circular_path(key))
+            .filter(|&path| !self.paths.contains(path) && path.iter().any(|member| self.untraced.contains(member)))
+            .flatten()
+            .copied()
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+
+        // Undo restores cached values without tracing the loop. Replay only the candidate
+        // formulas on the previous workbook, using its cached values for other inputs.
+        let mut snapshot = workbook.clone();
+        snapshot.calc.mode = gridcraft_model::CalcMode::Manual;
+        let mut prior_calc = Calc::new();
+        prior_calc.fixed_now = calculated.fixed_now;
+        prior_calc.cells_changed(&mut snapshot, &candidates);
+        self.paths.extend(prior_calc.circular.iter().filter_map(|&key| prior_calc.circular_path(key)).map(<[_]>::to_vec));
+    }
+
     fn contains(&self, calc: &Calc, key: Key) -> bool {
         match calc.circular_path(key) {
-            Some(path) => self.paths.contains(path) || path.iter().any(|member| self.untraced.contains(member)),
+            Some(path) => self.paths.contains(path),
             None => self.representatives.contains(&key),
         }
     }
@@ -537,7 +565,8 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
     }
-    let circular = previous_circular.map_or_else(Vec::new, |before| {
+    let circular = previous_circular.map_or_else(Vec::new, |mut before| {
+        before.recover_paths(&d.wb, &d.calc);
         d.calc
             .circular
             .iter()
