@@ -124,6 +124,28 @@ source; a Python literal growing, and a lost reference blocking its cell; a rewr
 fit; a sheet with kept controls; a structural undo that keeps the receiver's file id and kept
 parts; and a stale image refused.
 
+## Increment 6 in this branch: the engine half on the model rule
+
+The command path now calls the same rule as a replicated set. `home.insertRows`/`insertColumns`,
+`home.deleteRows`/`deleteColumns`, Insert/Delete Cells and a cut-move use `Sheet::shift_features`,
+`Table::shift_columns`, `range_after` and `Workbook::rewrite_refs`; the engine's copies
+(`shift_sheet_features`, `shift_anchor`, `map_range`, `shift_table_columns` and the body of
+`rewrite_all_formulas`) are gone. An app command and an `Op::InsertLines`/`Op::DeleteLines` now
+move one document.
+
+The port lives on `fork:engine/adapter-increment6` (fork PR `copoka/gridcraft#9`), not on `#5230`.
+Upstream `main` rewrote `crates/engine/src/cmd/sheet.rs` and `edit/paste_special.rs` in place, so a
+branch that edits them conflicts at merge time; carrying it on `#5230` would break the
+`merge-tree`-clean invariant the workflow-scoped push already forced (`STATUS.md` §41). The branch
+is the source and the semantic patch
+`20261208/gridcraft-5230-increment5-on-main.patch` is the main-side starting point.
+
+Four conformance cases build one document with a formula, a merge, a table, a chart and a Python
+`xl(…)` literal, run the command and the matching change set on two copies, and compare the
+workbooks. The one known difference is line-format inheritance: the engine gives a new line the
+format of the line above (Excel's "Format Same As Above"), the adapter does not, so the cases leave
+unformatted lines around the edit. Carrying that rule into the model is part of the follow-up.
+
 ## Contract surfaces this adapter must meet
 
 1. **Session.** Ordered submission with opaque scope locks; `crdt.*` passthrough. `ChangeSet` is

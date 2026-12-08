@@ -173,3 +173,25 @@ SonarCloud also green. `agents` still refuses the key. `#5230` head is the docs 
 GitHub reports it MERGEABLE. The semantic patch from the
 earlier attempt stays at `.craft/artifacts/20261208/gridcraft-5230-increment5-on-main.patch` as the
 starting point for that follow-up.
+
+## 42. Increment 6: the engine half on the model rule, off the PR (2026-12-08)
+
+The Insert/Delete command path now calls the rule `crates/collab-adapter` already uses:
+`home.insertRows`/`insertColumns`, `home.deleteRows`/`deleteColumns`, Insert/Delete Cells and a
+cut-move call `Sheet::shift_features`, `Table::shift_columns`, `range_after` and
+`Workbook::rewrite_refs`; the engine's copies of the same code are gone. Four conformance cases
+build one workbook (a formula, a merge, a table, a chart, a Python `xl(…)` literal), run the command
+and the matching `Op::InsertLines`/`Op::DeleteLines` on two copies, and compare the result.
+
+The port is on `fork:engine/adapter-increment6` (fork PR `copoka/gridcraft#9`), not on `#5230`:
+upstream `main` rewrote the two engine files in place, so a branch editing them conflicts at merge
+time, and the workflow-scoped push that would carry a merge is still refused. `#5230` therefore
+stays docs-only, `merge-tree` clean against `origin/main` (`rc 0`) and MERGEABLE with 0 unresolved.
+The engine branch is the source; the main-side patch
+`.craft/artifacts/20261208/gridcraft-5230-increment5-on-main.patch` is the starting point.
+
+Queue: (a) fork CI on `#9` is the gate for the engine half; (b) line-format inheritance is the one
+known difference between the two paths and moves into the model with (c); (c) the maintainer-side
+merge applies the engine half on upstream's rewritten command files, then `#5230` can carry both.
+
+`agents` still refuses the key, so the fork CI remains the gate.
