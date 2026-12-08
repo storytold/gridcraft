@@ -38,6 +38,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("view.gridlines", "Gridlines", ["View", "Show"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "gridlines")),
         cmd!("view.headings", "Headings", ["View", "Show"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "headings")),
         cmd!("view.showZeros", "Show Zeros", [], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "zeros")),
+        cmd!(
+            noundo "view.showPageBreaks",
+            "Show Page Breaks",
+            [],
+            None,
+            "{sheet?, on?} → {on}: dashed page boundaries in Normal view (a display option, not saved with the file)",
+            has_doc,
+            show_page_breaks
+        ),
         cmd!("view.showOutlineSymbols", "Show Outline Symbols", [], Some("Ctrl+8"), "{on?}", has_doc, |s, p| sheet_flag(s, p, "outlineSymbols")),
         cmd!("view.showObjects", "Show Objects", [], Some("Ctrl+6"), "{on?}", has_doc, show_objects),
         cmd!(
@@ -77,14 +86,14 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             status_bar
         ),
-        cmd!(noundo "view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?}", has_doc, zoom_selection),
+        cmd!(noundo "view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?, fitZoomMultiplier?: a factor in (0,1] applied after fitting}", has_doc, zoom_selection),
         cmd!("pageLayout.orientation", "Orientation", ["Page Layout", "Page Setup"], None, "{orientation: portrait|landscape}", has_doc, orientation),
         cmd!(
             "pageLayout.size",
             "Size",
             ["Page Layout", "Page Setup"],
             None,
-            "{paper: Letter|Legal|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3|Statement|Envelope #10|Envelope DL (B4/B5/B6 are the JIS sizes)}",
+            "{paper: Letter|Legal|A0|A1|A2|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3|Statement|Envelope #10|Envelope DL (B4/B5/B6 are the JIS sizes)}",
             has_doc,
             paper
         ),
@@ -225,6 +234,26 @@ fn workbook_view_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json> {
     })
 }
 
+/// Excel's Show page breaks: a display option of the sheet, so it neither records an undo step
+/// nor marks a clean workbook as changed (like `set_view`).
+fn show_page_breaks(s: &mut Session, p: &Json) -> Result<Json> {
+    let si = target_sheet(s, p)?;
+    let d = s.doc_mut()?;
+    let dirty = d.is_dirty();
+    let current = d.wb.sheet(si).is_some_and(|sh| sh.show_page_breaks);
+    let on = bool_param(p, "on").unwrap_or(!current);
+    if on != current {
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        if let Some(sh) = wb.sheet_mut(si) {
+            sh.show_page_breaks = on;
+        }
+        if !dirty {
+            d.saved = d.wb.clone();
+        }
+    }
+    Ok(json!({"on": on}))
+}
+
 /// Ctrl+6: hides every object, or shows them again. Placeholders (from a file) count as shown.
 fn show_objects(s: &mut Session, p: &Json) -> Result<Json> {
     use gridcraft_model::ShowObjects;
@@ -311,7 +340,10 @@ fn zoom_selection(s: &mut Session, p: &Json) -> Result<Json> {
     let vw = f64_param(p, "viewWidth").unwrap_or(1200.0);
     let vh = f64_param(p, "viewHeight").unwrap_or(700.0);
     let z = ((vw / w).min(vh / h) * 100.0).clamp(10.0, 400.0).floor();
-    zoom(s, &json!({"percent": z}))
+    // Apply display compensation after the fit clamp: a result capped at 400% used to
+    // draw at 320% of a 1:1 grid. This input remains explicit when a command is replayed.
+    let display = f64_param(p, "fitZoomMultiplier").filter(|v| *v > 0.0 && *v <= 1.0).unwrap_or(1.0);
+    zoom(s, &json!({"percent": z * display}))
 }
 
 fn orientation(s: &mut Session, p: &Json) -> Result<Json> {
@@ -574,6 +606,16 @@ mod tests {
         s.execute("view.zoom", json!({"percent": 150})).unwrap();
         assert_eq!(s.execute("view.zoom100", json!({})).unwrap()["zoom"], 100);
         assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 100);
+    }
+
+    #[test]
+    fn zoom_to_selection_applies_display_compensation_after_capping_fit() {
+        let mut s = Session::new();
+        s.new_workbook();
+        for (params, expected) in [(json!({}), 400), (json!({"fitZoomMultiplier": 0.8}), 320), (json!({"fitZoomMultiplier": 1e308}), 400)] {
+            assert_eq!(s.execute("view.zoomToSelection", params).unwrap()["zoom"], expected);
+        }
+        assert_eq!(s.execute("view.zoom", json!({"percent": 400})).unwrap()["zoom"], 400);
     }
 
     #[test]

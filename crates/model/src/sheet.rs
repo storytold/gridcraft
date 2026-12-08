@@ -96,6 +96,10 @@ pub struct Sheet {
     #[serde(skip)]
     pub file_id: u32,
     pub cells: CellStore,
+    /// Imported CSV width when empty trailing fields extend beyond the used range.
+    /// This constrains CSV saves without making empty fields into cells.
+    #[serde(skip)]
+    pub csv_min_columns: u32,
     /// Static pictures are sparse rich content. Ordinary cells carry no picture pointer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "picture_map")]
     pub cell_pictures: BTreeMap<CellRef, Arc<CellPicture>>,
@@ -109,6 +113,9 @@ pub struct Sheet {
     pub rows: BTreeMap<u32, LineInfo>,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
     pub default_col_width: f32,
+    /// The XLSX default column width when saving the pixel value would change or omit it.
+    #[serde(skip)]
+    pub xlsx_default_col_width: Option<f64>,
     pub default_row_height: f32,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
@@ -131,6 +138,10 @@ pub struct Sheet {
     #[serde(default = "yes")]
     pub summary_right: bool,
     pub right_to_left: bool,
+    /// Excel's Show page breaks (Options › Advanced, "Display options for this worksheet"): dashed
+    /// page boundaries in Normal view. Page Break Preview turns it on; not saved with the file.
+    #[serde(skip)]
+    pub show_page_breaks: bool,
     pub zoom: u16,
     pub cond_formats: Vec<CondFormat>,
     pub validations: Vec<Validation>,
@@ -192,12 +203,14 @@ impl Sheet {
             uid: SheetUid::fresh(),
             file_id: 0,
             cells: CellStore::new(),
+            csv_min_columns: 0,
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
             cols: BTreeMap::new(),
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
+            xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
             merges: vec![],
             freeze: None,
@@ -211,6 +224,7 @@ impl Sheet {
             show_formulas: false,
             show_zeros: true,
             right_to_left: false,
+            show_page_breaks: false,
             zoom: 100,
             cond_formats: vec![],
             validations: vec![],
