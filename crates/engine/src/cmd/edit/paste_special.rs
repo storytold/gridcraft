@@ -1,4 +1,4 @@
-use super::clipboard::{What, remove_stale_automatic_link};
+use super::clipboard::{What, update_pasted_hyperlink};
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
@@ -372,18 +372,16 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                         }
                     }
+                    let hyperlink = if what == What::All { src_sheet.hyperlinks.get(&sc).cloned() } else { None };
+                    if hyperlink.is_some() || writes_content {
+                        let inherits_style = !matches!(what, What::All | What::AllExceptBorders);
+                        update_pasted_hyperlink(cx, dest_sheet, dest, hyperlink, Some(&mut new), inherits_style)?;
+                    }
                     let sh = cx.sheet_mut(dest_sheet)?;
                     if matches!(what, What::All | What::Comments)
                         && let Some(comment) = src_sheet.comments.get(&sc).cloned()
                     {
                         sh.comments.insert(dest, comment);
-                    }
-                    if what == What::All
-                        && let Some(hyperlink) = src_sheet.hyperlinks.get(&sc).cloned()
-                    {
-                        sh.hyperlinks.insert(dest, hyperlink);
-                    } else if writes_content {
-                        remove_stale_automatic_link(sh, dest, Some(&new));
                     }
                     if what != What::Comments {
                         sh.set_cell(dest, new);

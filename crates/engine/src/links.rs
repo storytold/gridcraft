@@ -98,10 +98,28 @@ pub(crate) fn is_pasted_web_address(text: &str) -> bool {
         && url::Url::parse(text).is_ok_and(|address| address.has_host())
 }
 
+const HYPERLINK_COLOR: Color = Color::Theme(10, 0);
+const HYPERLINK_UNDERLINE: Underline = Underline::Single;
+
 pub(crate) fn hyperlink_style(wb: &mut Workbook, base: StyleId) -> StyleId {
     wb.styles.derive(base, |style| {
-        style.font.color = Color::Theme(10, 0);
-        style.font.underline = Underline::Single;
+        style.font.color = HYPERLINK_COLOR;
+        style.font.underline = HYPERLINK_UNDERLINE;
+    })
+}
+
+pub(crate) fn remove_hyperlink_style(wb: &mut Workbook, base: StyleId, inherited: StyleId) -> StyleId {
+    let (color, underline) = {
+        let font = &wb.styles.get(inherited).font;
+        (font.color, font.underline)
+    };
+    wb.styles.derive(base, |style| {
+        if style.font.color == HYPERLINK_COLOR {
+            style.font.color = color;
+        }
+        if style.font.underline == HYPERLINK_UNDERLINE {
+            style.font.underline = underline;
+        }
     })
 }
 

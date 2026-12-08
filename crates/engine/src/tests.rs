@@ -141,12 +141,18 @@ fn replacing_a_pasted_address_drops_its_link_but_keeps_descriptive_links() {
     let at = CellRef::parse("A1").unwrap();
     let link = |s: &Session, at| crate::links::cell_link(&s.doc().unwrap().wb, 0, at);
     s.execute("edit.paste", json!({"at": "A1", "text": address})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
     s.execute("edit.paste", json!({"at": "A1", "text": format!("{address}\tOther")})).unwrap();
     assert_eq!(link(&s, at).unwrap().target, address);
 
     s.execute("edit.paste", json!({"at": "A1", "text": "Label"})).unwrap();
     assert_eq!(v(&s, "A1"), Value::text("Label"));
     assert!(link(&s, at).is_none());
+    let wb = &s.doc().unwrap().wb;
+    let font = &wb.styles.get(wb.active().unwrap().style_id(at)).font;
+    assert_eq!(font.color, gridcraft_model::Color::Auto);
+    assert_eq!(font.underline, gridcraft_model::Underline::None);
+    assert!(font.bold);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(v(&s, "A1"), Value::text(address));
     assert_eq!(link(&s, at).unwrap().target, address);
@@ -173,7 +179,7 @@ fn internal_paste_clears_stale_automatic_hyperlinks_and_keeps_other_links() {
     let address = "https://example.com/report";
     let at = |cell| CellRef::parse(cell).unwrap();
     let link = |s: &Session, cell| crate::links::cell_link(&s.doc().unwrap().wb, 0, at(cell));
-    for cell in ["A1", "A2", "A3", "A5"] {
+    for cell in ["A1", "A2", "A3", "A5", "A6"] {
         s.execute("edit.paste", json!({"at": cell, "text": address})).unwrap();
         assert!(link(&s, cell).unwrap().auto_pasted);
     }
@@ -199,6 +205,13 @@ fn internal_paste_clears_stale_automatic_hyperlinks_and_keeps_other_links() {
     s.execute("edit.pasteSpecial", json!({"what": "values", "at": "A4"})).unwrap();
     assert_eq!(v(&s, "A4"), Value::text("Label"));
     assert_eq!(link(&s, "A4"), Some(explicit.clone()));
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "A6"})).unwrap();
+    assert_eq!(v(&s, "A6"), Value::text("Label"));
+    assert!(link(&s, "A6").is_none());
+    let wb = &s.doc().unwrap().wb;
+    let font = &wb.styles.get(wb.active().unwrap().style_id(at("A6"))).font;
+    assert_eq!(font.color, gridcraft_model::Color::Auto);
+    assert_eq!(font.underline, gridcraft_model::Underline::None);
     s.execute("edit.pasteSpecial", json!({"what": "formats", "at": "A5"})).unwrap();
     assert_eq!(v(&s, "A5"), Value::text(address));
     assert_eq!(link(&s, "A5"), Some(format_only));
@@ -218,6 +231,31 @@ fn internal_paste_clears_stale_automatic_hyperlinks_and_keeps_other_links() {
     assert!(crate::links::cell_link(&reopened, 0, at("A1")).is_none());
     assert_eq!(crate::links::cell_link(&reopened, 0, at("A2")), Some(source));
     assert_eq!(crate::links::cell_link(&reopened, 0, at("A4")), Some(explicit));
+}
+
+#[test]
+fn sheet_protection_applies_to_link_updates_during_ordinary_paste() {
+    let mut s = s();
+    let address = "https://example.com/report";
+    let locked = CellRef::parse("A1").unwrap();
+    let editable = CellRef::parse("B1").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": address})).unwrap();
+    s.execute("home.formatCells", json!({"range": "B1", "style": {"protection": {"locked": false}}})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1", "text": address})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+
+    let result = s.execute("edit.paste", json!({"at": "A1", "text": address}));
+    assert!(result.unwrap_err().to_string().contains(crate::cmd::PROTECTED));
+    assert_eq!(s.doc().unwrap().wb, before);
+    s.execute("edit.paste", json!({"at": "B1", "text": address})).unwrap();
+    assert_eq!(crate::links::cell_link(&s.doc().unwrap().wb, 0, editable).unwrap().target, address);
+
+    let copied = s.execute("edit.copy", json!({"range": "C1"})).unwrap();
+    let result = s.execute("edit.paste", json!({"at": "A1", "text": copied["text"]}));
+    assert!(result.unwrap_err().to_string().contains(crate::cmd::PROTECTED));
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, locked).is_none());
+    assert_eq!(v(&s, "A1"), Value::text(address));
 }
 
 #[test]
