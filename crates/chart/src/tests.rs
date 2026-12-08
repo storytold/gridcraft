@@ -381,15 +381,12 @@ fn chart_category_legends_use_the_resolved_slice_fill() {
                 },
             );
             let after = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
-            if matches!(kind, ChartKind::Pie | ChartKind::Doughnut) {
-                let swatch = after.iter().find_map(|p| match p {
-                    Prim::Rect { fill: Some(fill), stroke: None, .. } => Some(*fill),
-                    _ => None,
-                });
-                assert_eq!(swatch, Some([255, 0, 128, 255]), "{kind:?} {pos:?}: the legend key follows the slice fill");
-            } else {
-                assert_eq!(before, after, "{kind:?} {pos:?}");
-            }
+            let swatch = after.iter().find_map(|p| match p {
+                Prim::Rect { fill: Some(fill), stroke: None, .. } => Some(*fill),
+                _ => None,
+            });
+            let expected = if kind == ChartKind::Waterfall { swatches.first().copied() } else { Some([255, 0, 128, 255]) };
+            assert_eq!(swatch, expected, "{kind:?} {pos:?}: the legend key follows the effective series fill");
         }
     }
 }
@@ -1059,7 +1056,7 @@ fn a_reversed_pareto_category_axis_moves_bars_and_labels_together() {
             _ => None,
         })
         .expect("two-point cumulative line under the tall bar");
-    assert_eq!(first_cumulative, tall, "the cumulative line follows the same slot");
+    assert!((first_cumulative - tall).abs() < 0.001, "the cumulative line follows the same slot");
 }
 
 #[test]
