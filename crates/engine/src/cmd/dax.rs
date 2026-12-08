@@ -419,18 +419,14 @@ impl ModelType {
     fn accepts(self, value: &Scalar) -> bool {
         let integral_in_range = |number: f64| number.is_finite() && number.fract() == 0.0 && number >= -(2f64.powi(63)) && number < 2f64.powi(63);
         let scaled_in_range = |number: f64| {
-            let scaled = number * 10_000.0;
-            // Currency is stored as a scaled i64: a value with more than four decimals cannot be
-            // held. Compare with a bounded tolerance: 0.0003 scales to 2.9999999999999996 in
-            // binary floating point, while 1.23456 is genuinely off the four-decimal grid
-            // (CodeRabbit, #3422).
-            // Currency is stored as a scaled i64: check that the rounded scale names the same
-            // value, not merely that the scaling error is small (CodeRabbit, #3422 follow-up).
-            let rounded = scaled.round();
-            rounded.is_finite()
-                && (rounded / 10_000.0) == number
-                && rounded >= -(2f64.powi(63))
-                && rounded < 2f64.powi(63)
+            // Currency is stored as a scaled i64. Formatting to four decimals and parsing back
+            // checks the representable value without binary scaling error deciding the answer
+            // (CodeRabbit, #3422 follow-ups).
+            let rounded = format!("{number:.4}").parse::<f64>().ok();
+            rounded.is_some_and(|value| value == number)
+                && (number * 10_000.0).is_finite()
+                && number >= -(2f64.powi(63)) / 10_000.0
+                && number < 2f64.powi(63) / 10_000.0
         };
         match self {
             ModelType::String => true,
@@ -2026,6 +2022,18 @@ mod tests {
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
         assert!(s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"})).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn currency_type_accepts_four_decimals_at_large_magnitudes() {
+        let (path, dir) = write_model(
+            "currency-large",
+            r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[450359962737.0488],[-450359962737.0488]]}],"relationships":[],"measures":[]}"#,
+        );
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"}))
+            .expect("four decimals are representable at this magnitude");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -831,7 +831,7 @@ fn axis_item_cache(
     };
     for (position, row) in labels.iter().enumerate() {
         let first = row.first().and_then(Option::as_deref).unwrap_or("");
-        let grand = first.eq_ignore_ascii_case("Grand Total");
+        let grand = first.to_ascii_lowercase().starts_with("grand total");
         let indexes: Vec<u32> = (0..field_indices.len())
             .map(|field| {
                 let list = members
@@ -849,8 +849,10 @@ fn axis_item_cache(
         } else {
             // A known member of this field named "Total Energy" is data, not a subtotal; only a
             // label no shared item names and that ends in "Total" is a generated subtotal row.
-            let named = row.iter().enumerate().any(|(field, label)| {
-                label.as_deref().is_some_and(|label| known.get(field).is_some_and(|members| members.iter().any(|member| member == label)))
+            // A leaf of any axis field can carry a member name that ends in "Total"; only labels
+            // no axis member names are generated subtotals.
+            let named = row.iter().any(|label| {
+                label.as_deref().is_some_and(|label| known.iter().flatten().any(|member| member == label))
             });
             let subtotal = subtotals
                 && !named
@@ -1358,27 +1360,41 @@ enum ExistingPivot {
     Stale { table_part: String },
 }
 
-/// The definition part under `xl/pivotTables/` whose `name` is `name`, if the workbook keeps one.
-fn pivot_part_named<'a>(p: &'a Preserved, name: &str) -> Option<&'a PreservedPart> {
-    p.parts.iter().find(|part| {
-        let lower = part.name.to_ascii_lowercase();
-        if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
-            return false;
+/// Every PivotTable definition the workbook or one of its sheets keeps. A save puts definitions
+/// on their owning sheets, so a workbook-only lookup misses reopened pivots.
+fn pivot_parts(wb: &Workbook) -> Vec<&PreservedPart> {
+    let mut out: Vec<&PreservedPart> = Vec::new();
+    if let Some(p) = wb.preserved.as_deref() {
+        out.extend(p.parts.iter().filter(|part| is_pivot_part(part)));
+    }
+    for sheet in &wb.sheets {
+        if let Some(p) = sheet.preserved.as_deref() {
+            out.extend(p.parts.iter().filter(|part| is_pivot_part(part)));
         }
-        crate::xml::parse(&part.data)
-            .is_ok_and(|root| root.name == "pivotTableDefinition" && root.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)))
-    })
+    }
+    out
 }
+
+fn is_pivot_part(part: &PreservedPart) -> bool {
+    let lower = part.name.to_ascii_lowercase();
+    lower.starts_with("xl/pivottables/") && lower.ends_with(".xml")
+}
+
 
 /// The PivotTable definition part named `name` and the cache it uses, recovered from the part's
 /// own `pivotCacheDefinition` relationship.
-fn existing_pivot(p: &Preserved, name: &str) -> Option<ExistingPivot> {
-    let part = pivot_part_named(p, name)?;
+fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
+    // A reopened workbook keeps PivotTable definitions on the sheets that own them, so the lookup
+    // must see workbook-owned and sheet-owned parts alike (CodeRabbit, #3422).
+    let part = pivot_parts(wb).into_iter().find(|part| {
+        crate::xml::parse(&part.data)
+            .is_ok_and(|root| root.name == "pivotTableDefinition" && root.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    })?;
     let usable = (|| {
         let root = crate::xml::parse(&part.data).ok()?;
         let cache_id = root.attr_u32("cacheId").filter(|id| *id > 0)?;
         let rel = part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE))?;
-        let cache = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&rel.target))?;
+        let cache = wb.preserved.as_deref()?.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&rel.target))?;
         Some((cache.name.clone(), cache_id))
     })();
     match usable {
@@ -1523,7 +1539,7 @@ pub fn attach_model_pivot(
     // Prepare every fallible change before touching the workbook: a connections patch or a
     // cache-id collision must not leave overwritten report cells or a removed stale pivot
     // (CodeRabbit, #3422).
-    let existing = wb.preserved.as_deref().and_then(|p| existing_pivot(p, &spec.name));
+    let existing = existing_pivot(wb, &spec.name);
     let reused = match &existing {
         Some(ExistingPivot::Usable { table_part, cache_part, cache_id }) => Some((table_part.clone(), cache_part.clone(), *cache_id)),
         _ => None,
@@ -1691,7 +1707,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
 /// the kept parts, so a spec built here lists the tables the caches name.
 pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>, ReadReport), IoError> {
     let mut report = ReadReport::default();
-    let Some(preserved) = wb.preserved.as_deref() else { return Ok((Vec::new(), report)) };
+    let preserved = wb.preserved.as_deref();
     // The sheet that owns each PivotTable part, from the sheets' own kept relationships.
     let mut owners: HashMap<String, String> = HashMap::new();
     for sheet in &wb.sheets {
@@ -1702,7 +1718,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
         }
     }
     let mut out = Vec::new();
-    for part in &preserved.parts {
+    for part in pivot_parts(wb) {
         let lower = part.name.to_ascii_lowercase();
         if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
             continue;
@@ -1725,7 +1741,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             report.warn(format!("PivotTable {} has no cache; skipped", part.name));
             continue;
         };
-        let Some(cache_bytes) = preserved.parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(&cache_part)) else {
+        let Some(cache_bytes) = preserved.and_then(|p| p.parts.iter().find(|kept| kept.name.eq_ignore_ascii_case(&cache_part))) else {
             report.warn(format!("missing part {cache_part}"));
             continue;
         };
