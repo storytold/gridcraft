@@ -239,6 +239,10 @@ fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option
             if super::file::same_file(source, path) {
                 return Err(bad(command, "PDF output cannot replace the source workbook."));
             }
+            #[cfg(windows)]
+            if same_file::is_same_file(source, path).unwrap_or(false) {
+                return Err(bad(command, "PDF output cannot replace the source workbook."));
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;

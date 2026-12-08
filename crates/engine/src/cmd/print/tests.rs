@@ -1665,12 +1665,11 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn pdf_output_preserves_source_workbook_and_its_aliases() {
-    let dir = std::env::temp_dir().join(format!("gridcraft-pdf-source-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("source.xlsx");
-    let link = dir.join("alias.pdf");
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    let link = dir.path().join("alias.pdf");
     let mut session = s();
     session.execute("file.save", json!({"path": source})).unwrap();
     let original = std::fs::read(&source).unwrap();
@@ -1683,7 +1682,6 @@ fn pdf_output_preserves_source_workbook_and_its_aliases() {
             assert_eq!(std::fs::read(path).unwrap(), original);
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

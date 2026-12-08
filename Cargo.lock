@@ -3067,6 +3067,7 @@ dependencies = [
  "gridcraft-xlsx",
  "image",
  "log",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",
