@@ -275,25 +275,28 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "insertPicture" => {
                     // A private inbox dies with this dialog; late browser results
                     // cannot affect a later picture choice or another workbook.
-                    let arrived = d.picture_inbox.as_ref().and_then(|inbox| {
-                        inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop()
-                    });
-                    if let Some((name, bytes)) = arrived {
-                        d.picture_inbox = None;
-                        // Empty bytes are a pick the browser refused to read for its size.
-                        if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
-                            // The rejected pick replaces the earlier one, so OK cannot import it:
-                            // clear the path too, or a path staged before the pick would still be
-                            // inserted while the dialog reports that no image was chosen.
-                            d.values.remove("base64");
-                            d.values.remove("alt");
-                            d.values.remove("path");
-                            app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MB.".into()));
-                        } else {
-                            d.values.remove("path");
-                            d.values.insert("alt".into(), json!(name));
-                            d.values.insert("base64".into(), json!(gridcraft_engine::io::base64_encode(&bytes)));
+                    match take_picked(&mut d) {
+                        Some(crate::Picked::Cancelled) => {
+                            // The picker was dismissed: nothing was chosen, so what the dialog
+                            // had staged stays, and OK can confirm it again.
                         }
+                        Some(crate::Picked::File(name, bytes)) => {
+                            // Empty bytes are a pick the browser refused to read for its size.
+                            if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+                                // The rejected pick replaces the earlier one, so OK cannot import it:
+                                // clear the path too, or a path staged before the pick would still be
+                                // inserted while the dialog reports that no image was chosen.
+                                d.values.remove("base64");
+                                d.values.remove("alt");
+                                d.values.remove("path");
+                                app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MB.".into()));
+                            } else {
+                                d.values.remove("path");
+                                d.values.insert("alt".into(), json!(name));
+                                d.values.insert("base64".into(), json!(gridcraft_engine::io::base64_encode(&bytes)));
+                            }
+                        }
+                        None => {}
                     }
                     if app.services.pick_picture_async.is_some() {
                         let name = d.values.get("alt").and_then(Json::as_str).unwrap_or("No picture selected");
@@ -308,7 +311,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                     if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.button("Browse…").clicked() {
                         if let Some(start) = &app.services.pick_picture_async {
-                            let inbox = crate::Inbox::default();
+                            let inbox = crate::PictureInbox::default();
                             start(inbox.clone());
                             d.picture_inbox = Some(inbox);
                         } else if let Some(pick) = &app.services.pick_picture
@@ -328,7 +331,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     if d.values.get("placement").and_then(Json::as_str) == Some("cell") {
                         ui.label(egui::RichText::new("Fits inside the selected cell and moves with its content.").small());
                     }
-                    ok_cancel(ui, &mut confirm, &mut open);
+                    // While a pick is pending the dialog waits for the file: OK must not confirm
+                    // the picture staged before it.
+                    ok_cancel_enabled(ui, &mut confirm, &mut open, d.picture_inbox.is_none());
                 }
                 "importTexture" => import_texture(app, &mut d, ui, &mut confirm, &mut open),
                 "pickList" => {
@@ -554,23 +559,28 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
 /// The Import Brush Texture dialog: the same native and browser pickers as a picture; the engine
 /// command takes either a path or the picked bytes, so the web build never needs a path.
 fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) {
-    let arrived = d.picture_inbox.as_ref().and_then(|inbox| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop());
-    if let Some((name, bytes)) = arrived {
-        d.picture_inbox = None;
-        // Empty bytes are a pick the browser refused to read for its size.
-        if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
-            // The rejected pick replaces the earlier one, so OK cannot import it — including a
-            // path typed before the pick, which would otherwise be imported while the dialog
-            // said no image was chosen.
-            d.values.remove("base64");
-            d.values.remove("name");
-            d.values.remove("path");
-            app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MiB and 8192 pixels a side.".into()));
-        } else {
-            d.values.remove("path");
-            d.values.insert("name".into(), json!(name));
-            d.values.insert("base64".into(), json!(gridcraft_engine::io::base64_encode(&bytes)));
+    match take_picked(d) {
+        Some(crate::Picked::Cancelled) => {
+            // The picker was dismissed: nothing was chosen, so the image the dialog had staged
+            // stays, and OK can confirm it again.
         }
+        Some(crate::Picked::File(name, bytes)) => {
+            // Empty bytes are a pick the browser refused to read for its size.
+            if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+                // The rejected pick replaces the earlier one, so OK cannot import it — including a
+                // path typed before the pick, which would otherwise be imported while the dialog
+                // said no image was chosen.
+                d.values.remove("base64");
+                d.values.remove("name");
+                d.values.remove("path");
+                app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MiB and 8192 pixels a side.".into()));
+            } else {
+                d.values.remove("path");
+                d.values.insert("name".into(), json!(name));
+                d.values.insert("base64".into(), json!(gridcraft_engine::io::base64_encode(&bytes)));
+            }
+        }
+        None => {}
     }
     // The limits are part of the dialog, not only of the error after a rejected pick.
     let limits = "PNG or JPEG, up to 16 MiB, 8192 pixels a side and 16 million pixels.";
@@ -591,7 +601,7 @@ fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm
     }
     if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.button("Browse…").clicked() {
         if let Some(start) = &app.services.pick_picture_async {
-            let inbox = crate::Inbox::default();
+            let inbox = crate::PictureInbox::default();
             start(inbox.clone());
             d.picture_inbox = Some(inbox);
         } else if let Some(pick) = &app.services.pick_picture
@@ -603,7 +613,20 @@ fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm
             d.values.insert("path".into(), json!(path));
         }
     }
-    ok_cancel(ui, confirm, open);
+    // While a pick is pending the dialog waits for the file: OK must not import the image
+    // staged before it, and the replacement would be lost without a word.
+    ok_cancel_enabled(ui, confirm, open, d.picture_inbox.is_none());
+}
+
+/// What the dialog's picture picker delivered, if anything: the file the person chose, or the
+/// pick's cancellation. A pick that answered ends the dialog's wait, so OK is enabled again;
+/// a pick still in flight leaves the dialog waiting for it.
+fn take_picked(d: &mut Dialog) -> Option<crate::Picked> {
+    let picked = d.picture_inbox.as_ref().and_then(|inbox| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop());
+    if picked.is_some() {
+        d.picture_inbox = None;
+    }
+    picked
 }
 
 /// OK in Open Hyperlink; returns whether the prompt closes. A pass that carries control-channel

@@ -19,7 +19,7 @@ pub struct Services {
     pub pick_picture: Option<Box<dyn Fn() -> Option<String>>>,
     /// Browser picture picker. Each dialog owns its inbox, so canceled picks cannot
     /// insert into a subsequent dialog or open the image as a workbook.
-    pub pick_picture_async: Option<Box<dyn Fn(Inbox)>>,
+    pub pick_picture_async: Option<Box<dyn Fn(PictureInbox)>>,
     pub open_url: Option<OpenUrl>,
     /// Publish HTML and its plain-text alternative together. `Ok` means the host owns the
     /// write (including any asynchronous fallback); an immediate error uses egui's text path.
@@ -48,6 +48,21 @@ pub struct Services {
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// What an asynchronous picture picker delivers: the file the person chose, or the pick's
+/// cancellation. A dismissed picker must say so: a dialog that only ever hears about files
+/// would wait for one that will never arrive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Picked {
+    /// The chosen file: its name and its bytes.
+    File(String, Vec<u8>),
+    /// The picker was dismissed without a choice, so no file was chosen.
+    Cancelled,
+}
+
+/// Shared queue of picture picks, one per dialog: a picker that is dismissed reports the
+/// cancellation, so the dialog waiting for a file can end its wait and keep what it had.
+pub type PictureInbox = std::sync::Arc<std::sync::Mutex<Vec<Picked>>>;
 
 /// Which parts of the app's own window chrome are drawn. Everything is on by default; a host
 /// that embeds the sheet in its own window (and owns files itself) can turn off the title bar

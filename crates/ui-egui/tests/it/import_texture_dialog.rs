@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use egui::vec2;
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{Picked, PictureInbox, Services, SheetApp};
 use serde_json::json;
 
 /// A small real PNG, the image a picker returns.
@@ -34,8 +34,8 @@ fn harness(services: Services) -> egui_kittest::Harness<'static, SheetApp> {
 }
 
 /// The requests a test's picker received, so it can answer the one the dialog made.
-fn picker() -> (Services, Arc<Mutex<Vec<Inbox>>>) {
-    let requests: Arc<Mutex<Vec<Inbox>>> = Arc::default();
+fn picker() -> (Services, Arc<Mutex<Vec<PictureInbox>>>) {
+    let requests: Arc<Mutex<Vec<PictureInbox>>> = Arc::default();
     let send = requests.clone();
     (Services { pick_picture_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))), ..Default::default() }, requests)
 }
@@ -48,7 +48,7 @@ fn an_accepted_pick_imports_the_texture() {
     h.run_steps(4);
     h.get_by_label("Browse…").click();
     h.run_steps(4);
-    requests.lock().unwrap().pop().expect("the dialog asked for a pick").lock().unwrap().push(("stripes.png".into(), png(8, 4)));
+    requests.lock().unwrap().pop().expect("the dialog asked for a pick").lock().unwrap().push(Picked::File("stripes.png".into(), png(8, 4)));
     h.run_steps(4);
     h.get_by_label("   OK   ").click();
     h.run_steps(6);
@@ -70,7 +70,7 @@ fn a_rejected_pick_clears_a_typed_path_too() {
     h.run_steps(2);
     h.get_by_label("Browse…").click();
     h.run_steps(4);
-    requests.lock().unwrap().pop().expect("a pick was asked for").lock().unwrap().push(("huge.png".into(), Vec::new()));
+    requests.lock().unwrap().pop().expect("a pick was asked for").lock().unwrap().push(Picked::File("huge.png".into(), Vec::new()));
     h.run_steps(4);
     let values = &h.state().dialog.as_ref().expect("the dialog is open").values;
     assert!(!values.contains_key("path"), "the refused pick clears the earlier path: {values:?}");
@@ -91,10 +91,47 @@ fn an_oversized_pick_is_refused_and_the_dialog_states_the_limits() {
     assert!(h.query_by_label(limits).is_some(), "the dialog states the image limits");
     h.get_by_label("Browse…").click();
     h.run_steps(4);
-    requests.lock().unwrap().pop().expect("a pick was asked for").lock().unwrap().push(("big.png".into(), vec![0u8; 16 * 1024 * 1024 + 1]));
+    requests
+        .lock()
+        .unwrap()
+        .pop()
+        .expect("a pick was asked for")
+        .lock()
+        .unwrap()
+        .push(Picked::File("big.png".into(), vec![0u8; 16 * 1024 * 1024 + 1]));
     h.run_steps(4);
     assert!(!h.state().dialog.as_ref().expect("the dialog is open").values.contains_key("base64"));
     h.get_by_label("   OK   ").click();
     h.run_steps(6);
     assert!(h.state().session.active().unwrap().wb.ink_textures.is_empty(), "an oversized image is not imported");
+}
+
+/// While a pick is pending the dialog waits for it: OK must not import the image staged before
+/// it, and a dismissed pick ends the wait, so that image can still be confirmed.
+#[test]
+fn a_pending_pick_blocks_ok_until_the_pick_answers() {
+    let (services, requests) = picker();
+    let mut h = harness(services);
+    h.state_mut().open_dialog("importTexture", json!({}));
+    h.run_steps(4);
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    requests.lock().unwrap().pop().expect("the dialog asked for a pick").lock().unwrap().push(Picked::File("stripes.png".into(), png(8, 4)));
+    h.run_steps(4);
+    // A replacement pick is on its way: the image staged above must not be imported while the
+    // dialog waits for its replacement.
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(6);
+    assert!(h.state().dialog.is_some(), "the dialog waits for the pending pick");
+    assert!(h.state().session.active().unwrap().wb.ink_textures.is_empty(), "the staged image is not imported while a pick is pending");
+    // The picker is dismissed: the wait ends and the staged image can be confirmed after all.
+    requests.lock().unwrap().pop().expect("the dialog asked for a pick").lock().unwrap().push(Picked::Cancelled);
+    h.run_steps(4);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(6);
+    let wb = &h.state().session.active().unwrap().wb;
+    assert_eq!(wb.ink_textures.len(), 1, "the staged image is imported once the wait ended");
+    assert_eq!(wb.ink_textures[0].name, "stripes.png");
 }

@@ -781,36 +781,67 @@ fn sample_indices(len: usize, max: usize) -> Vec<usize> {
 /// the body in its own bands, so it replaces the base rather than compositing a second translucent
 /// layer over it; an imported texture wins over the effect entirely.
 fn paint_ink(p: &Painter, pts: &[Pos2], sp: &gridcraft_engine::model::Shape, ink: &gridcraft_engine::model::InkStyle, line: Color32, z: f32) {
-    use gridcraft_engine::model::InkTool;
-    let width = gridcraft_engine::cmd::draw::ink_width(sp) * z;
     // A Highlighter paints at its height and a Pencil at 0.8 of its width; the same measure the
     // live preview and a textured stroke use.
-    let across = gridcraft_engine::cmd::draw::ink_across(sp) * z;
+    paint_brush(
+        p,
+        pts,
+        ink.tool,
+        ink.effect,
+        &ink.pressure,
+        line,
+        gridcraft_engine::cmd::draw::ink_width(sp) * z,
+        gridcraft_engine::cmd::draw::ink_across(sp) * z,
+        ink.anchor,
+        z,
+    );
+}
+
+/// The brush a stroke paints with: the taper, the brush's own opacity and a built-in effect's
+/// bands. The committed stroke and the live preview share it, so the preview shows the brush
+/// the stroke will commit with and not a flat line.
+///
+/// `color` is the brush's own colour, opaque: the brush's opacity is applied here, as the
+/// committed ink applies it. `width` is the width along the stroke, `across` the width across
+/// it (a Pencil and a Highlighter are broader than they are wide).
+pub(crate) fn paint_brush(
+    p: &Painter,
+    pts: &[Pos2],
+    tool: gridcraft_engine::model::InkTool,
+    effect: Option<gridcraft_engine::model::InkEffect>,
+    pressure: &[u16],
+    color: Color32,
+    width: f32,
+    across: f32,
+    anchor: [f32; 2],
+    z: f32,
+) {
+    use gridcraft_engine::model::InkTool;
     let translucent = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
-    if ink.effect.is_none() {
-        match ink.tool {
+    if effect.is_none() {
+        match tool {
             InkTool::Highlighter => {
-                p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(2.0), translucent(line, 115))));
+                p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(2.0), translucent(color, 115))));
             }
             InkTool::Pencil => {
                 // Flat and a touch translucent, like graphite. One path, not one shape per segment:
                 // a long stroke would otherwise cost thousands of draw calls a frame.
-                p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(1.0), translucent(line, 215))));
+                p.add(PathShape::line(pts.to_vec(), PathStroke::new(across.max(1.0), translucent(color, 215))));
             }
-            InkTool::FountainPen | InkTool::BrushPen => paint_tapered(p, pts, width, &ink.pressure, line),
+            InkTool::FountainPen | InkTool::BrushPen => paint_tapered(p, pts, width, pressure, color),
             InkTool::Pen => {
-                p.add(PathShape::line(pts.to_vec(), PathStroke::new(width.max(1.0), line)));
+                p.add(PathShape::line(pts.to_vec(), PathStroke::new(width.max(1.0), color)));
             }
         }
     }
-    if let Some(effect) = ink.effect {
+    if let Some(effect) = effect {
         // The bands follow the base's shape: a full-width overlay would hide a taper and spill
         // past a Pencil body.
-        match ink.tool {
-            InkTool::FountainPen | InkTool::BrushPen => paint_tapered_texture(p, pts, width, &ink.pressure, effect, ink.anchor, z),
-            InkTool::Highlighter => paint_ink_texture(p, pts, across, effect, ink.anchor, z, 115),
-            InkTool::Pencil => paint_ink_texture(p, pts, across, effect, ink.anchor, z, 215),
-            InkTool::Pen => paint_ink_texture(p, pts, width, effect, ink.anchor, z, 255),
+        match tool {
+            InkTool::FountainPen | InkTool::BrushPen => paint_tapered_texture(p, pts, width, pressure, effect, anchor, z),
+            InkTool::Highlighter => paint_ink_texture(p, pts, across, effect, anchor, z, 115),
+            InkTool::Pencil => paint_ink_texture(p, pts, across, effect, anchor, z, 215),
+            InkTool::Pen => paint_ink_texture(p, pts, width, effect, anchor, z, 255),
         }
     }
 }
@@ -1044,27 +1075,15 @@ pub(crate) mod tests {
     fn a_long_textured_stroke_paints_a_bounded_mesh() {
         let pts: Vec<Pos2> = (0..5000).map(|i| pos2(i as f32, 0.0)).collect();
         let pressure = vec![16_384u16; pts.len()];
-        let mesh = textured_mesh(
-            &pts,
-            4.0,
-            gridcraft_engine::model::InkTool::BrushPen,
-            &pressure,
-            Color32::WHITE,
-            egui::TextureId::Managed(1),
-            1.0,
-            4.0,
-        );
+        let mesh =
+            textured_mesh(&pts, 4.0, gridcraft_engine::model::InkTool::BrushPen, &pressure, Color32::WHITE, egui::TextureId::Managed(1), 1.0, 4.0);
         assert!(
             mesh.vertices.len() <= 4 * MAX_PAINT_POINTS,
             "the mesh is bounded per frame: {} vertices for {} recorded points",
             mesh.vertices.len(),
             pts.len()
         );
-        let (x0, x1) = mesh
-            .vertices
-            .iter()
-            .map(|v| v.pos.x)
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        let (x0, x1) = mesh.vertices.iter().map(|v| v.pos.x).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
         assert!((x0 - 0.0).abs() < 1e-3 && (x1 - 4999.0).abs() < 1e-3, "the decimated ribbon still runs the whole stroke: {x0}..{x1}");
     }
 

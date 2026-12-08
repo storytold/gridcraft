@@ -1,7 +1,7 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{Inbox, Picked, Services, SheetApp};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::JsValue;
 
@@ -303,12 +303,15 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
         pick_picture_async: Some(Box::new(move |inbox| {
             let ctx = picture_ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let Some((name, bytes)) = pick_picture(MAX_PICTURE_BYTES).await else {
-                    return;
+                // A dismissed picker chooses nothing, and the dialog waiting for the file has to
+                // hear that: otherwise it waits for a file that will never arrive.
+                let picked = match pick_picture(MAX_PICTURE_BYTES).await {
+                    // Empty bytes report a pick the picker refused for its size: the dialogs show
+                    // their own "no larger than 16 MB" message and nothing is decoded.
+                    Some((name, bytes)) => Picked::File(name, bytes),
+                    None => Picked::Cancelled,
                 };
-                // Empty bytes report a pick the picker refused for its size: the dialogs show
-                // their own "no larger than 16 MB" message and nothing is decoded.
-                inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((name, bytes));
+                inbox.lock().unwrap_or_else(|e| e.into_inner()).push(picked);
                 ctx.request_repaint();
             });
         })),

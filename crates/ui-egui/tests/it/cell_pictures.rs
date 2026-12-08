@@ -7,7 +7,7 @@ use egui::{Rect, Shape, TextureId, vec2};
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
-use gridcraft_ui_egui::{Inbox, Services, SheetApp, grid::Geo};
+use gridcraft_ui_egui::{Picked, PictureInbox, Services, SheetApp, grid::Geo};
 use serde_json::json;
 
 fn png() -> Vec<u8> {
@@ -85,7 +85,7 @@ fn picture_file_pickers_preserve_placement_and_isolate_canceled_results() {
     assert!(sheet.images.is_empty());
     std::fs::remove_file(path).unwrap();
 
-    let requests: Arc<Mutex<Vec<Inbox>>> = Arc::default();
+    let requests: Arc<Mutex<Vec<PictureInbox>>> = Arc::default();
     let send = requests.clone();
     let mut web = harness(Services { pick_picture_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))), ..Default::default() });
     web.state_mut().open_dialog("insertPicture", json!({"placement": "cell"}));
@@ -95,12 +95,12 @@ fn picture_file_pickers_preserve_placement_and_isolate_canceled_results() {
     let canceled = requests.lock().unwrap().pop().unwrap();
     web.state_mut().dialog = None;
     web.state_mut().open_dialog("insertPicture", json!({"placement": "overCells"}));
-    canceled.lock().unwrap().push(("late.png".into(), bytes.clone()));
+    canceled.lock().unwrap().push(Picked::File("late.png".into(), bytes.clone()));
     web.run_steps(6);
     assert!(!web.state().dialog.as_ref().unwrap().values.contains_key("base64"));
     web.get_by_label("Browse…").click();
     web.run_steps(6);
-    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("stripes.png".into(), bytes));
+    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(Picked::File("stripes.png".into(), bytes));
     web.run_steps(6);
     confirm(&mut web);
     let sheet = web.state().session.active().unwrap().wb.active().unwrap();
@@ -115,7 +115,7 @@ fn a_rejected_browser_pick_drops_the_earlier_accepted_picture() {
     // The second pick arrives as empty bytes (the browser refused it for its size): the dialog
     // must clear the `base64` payload the first pick stored, or OK would insert that earlier
     // image without the user noticing.
-    let requests: Arc<Mutex<Vec<Inbox>>> = Arc::default();
+    let requests: Arc<Mutex<Vec<PictureInbox>>> = Arc::default();
     let send = requests.clone();
     let mut h = harness(Services { pick_picture_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))), ..Default::default() });
     h.state_mut().open_dialog("insertPicture", json!({"placement": "cell"}));
@@ -123,13 +123,13 @@ fn a_rejected_browser_pick_drops_the_earlier_accepted_picture() {
     h.get_by_label("Browse…").click();
     h.run_steps(6);
     let bytes = png();
-    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("first.png".into(), bytes));
+    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(Picked::File("first.png".into(), bytes));
     h.run_steps(6);
     assert!(h.state().dialog.as_ref().unwrap().values.contains_key("base64"), "the accepted pick is staged");
     h.state_mut().dialog.as_mut().unwrap().values.insert("path".into(), json!("staged.png"));
     h.get_by_label("Browse…").click();
     h.run_steps(6);
-    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("too-big.png".into(), Vec::new()));
+    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(Picked::File("too-big.png".into(), Vec::new()));
     h.run_steps(6);
     let d = h.state().dialog.as_ref().expect("the dialog stays open for another try");
     assert!(!d.values.contains_key("base64"), "the rejected pick clears the staged bytes");

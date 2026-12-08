@@ -340,19 +340,10 @@ fn hex_color(hex: &str) -> egui::Color32 {
         .unwrap_or(egui::Color32::GRAY)
 }
 
-/// The base colour of a texture, for a preset built in code.
+/// The base colour of a texture, for a preset built in code: the engine's own mapping, so a
+/// change to a preset's base colour cannot give the gallery and automation different colours.
 fn pen_icon_base(effect: Option<&str>) -> &'static str {
-    match effect {
-        Some("galaxy") => "#5B3EA8",
-        Some("rainbow") => "#E83A6B",
-        Some("lava") => "#D94F1E",
-        Some("ocean") => "#1B7FB5",
-        Some("roseGold") => "#C98A7A",
-        Some("gold") => "#C99A2E",
-        Some("silver") => "#9AA3AD",
-        Some("bronze") => "#9A673A",
-        _ => "#1F5FC9",
-    }
+    effect.and_then(gridcraft_engine::cmd::draw::parse_effect).map(gridcraft_engine::cmd::draw::effect_base).unwrap_or("#1F5FC9")
 }
 
 /// The sixteen solid colours Excel offers for a pen.
@@ -482,6 +473,12 @@ fn pen_dropdown(app: &mut SheetApp, ui: &mut Ui, pen: &gridcraft_engine::cmd::dr
     if ui.button(tr.tr("More Colors…")).clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(more_id, open));
+        if open {
+            // The picker opens at the colour the pen has now, not at the one an earlier visit
+            // left behind: a colour chosen from the palette in between would be lost.
+            let [r, g, b] = [hex_color(color).r(), hex_color(color).g(), hex_color(color).b()];
+            ui.data_mut(|d| d.insert_temp(more_id.with("hsva"), egui::ecolor::Hsva::from_srgb([r, g, b])));
+        }
     }
     if open {
         let hv_id = more_id.with("hsva");
@@ -505,18 +502,10 @@ fn pen_dropdown(app: &mut SheetApp, ui: &mut Ui, pen: &gridcraft_engine::cmd::dr
     }
 }
 
-/// Whether the pen in hand is this gallery pen: the comparison the engine's `draw.updatePen`
-/// and `draw.deletePen` make, texture and repeat size included, so two pens that differ only in
-/// their imported pattern or its size never both look selected.
+/// Whether the pen in hand is this gallery pen: the pen in hand is the gallery pen it was taken
+/// from, so two pens with the same settings never both look selected.
 fn pen_in_hand(s: &gridcraft_engine::Session, pen: &gridcraft_engine::cmd::draw::DrawPen) -> bool {
-    s.draw_tool == "pen"
-        && s.draw_brush == pen.tool
-        && s.draw_color.eq_ignore_ascii_case(&pen.color)
-        && s.draw_effect == pen.effect.as_deref().unwrap_or_default()
-        && (s.draw_width - pen.width).abs() < 0.01
-        && s.draw_texture == pen.texture.as_deref().unwrap_or_default()
-        && gridcraft_engine::cmd::draw::texture_scale(f64::from(s.draw_texture_scale))
-            == gridcraft_engine::cmd::draw::texture_scale(f64::from(pen.texture_scale))
+    s.draw_tool == "pen" && s.draw_pen_id == Some(pen.id)
 }
 
 /// The `draw.updatePen` parameters for a pen-dropdown choice. `texture` is sent only when the

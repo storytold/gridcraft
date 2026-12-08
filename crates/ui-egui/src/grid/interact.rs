@@ -273,22 +273,30 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
                     .collect();
                 // The line under the pointer is the ink the stroke will commit (#1786).
                 let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
-                let (color, width) = pen_ink(&app.session.draw_color, app.session.draw_width, &app.session.draw_brush, &theme);
+                let (color, across, along) = pen_brush(&app.session.draw_color, app.session.draw_width, &app.session.draw_brush, &theme);
+                use gridcraft_engine::model::InkTool;
+                let tool = gridcraft_engine::cmd::draw::parse_tool(&app.session.draw_brush).unwrap_or(InkTool::Pen);
+                // The effect the pen holds: the committed stroke inherits it, so the preview
+                // paints the same bands.
+                let effect = gridcraft_engine::cmd::draw::parse_effect(&app.session.draw_effect);
+                // The texture's phase follows the stroke's place on the sheet, as it does for a
+                // committed stroke.
+                let (minx, miny) = app.grid.ink.iter().fold((f32::INFINITY, f32::INFINITY), |(x, y), q| (x.min(q[0]), y.min(q[1])));
+                let anchor = [-minx, -miny];
                 // A Fountain or Brush Pen commits with a pressure taper even when the pointer
                 // records no pressure; preview the same swell so the mesh keeps its shape on
                 // release. Other brushes keep their constant-width preview.
-                use gridcraft_engine::model::InkTool;
-                let tapered =
-                    matches!(gridcraft_engine::cmd::draw::parse_tool(&app.session.draw_brush), Some(InkTool::FountainPen | InkTool::BrushPen));
+                let tapered = matches!(tool, InkTool::FountainPen | InkTool::BrushPen);
                 match pen_texture(app, input.workbook).and_then(|(texture, scale)| {
                     let handle = crate::ink_textures::texture(&ctx, texture)?;
                     let aspect = texture.height.max(1) as f32 / texture.width.max(1) as f32;
-                    let w = width * geo.z;
+                    let w = across * geo.z;
+                    let tint = pen_tint(tool, color);
                     let mesh = if tapered {
                         let widths = crate::chartview::ink_pressure_widths(pts.len(), w, &[]);
-                        crate::ink_textures::tapered_stroke_mesh(&pts, w, &widths, color, handle.id(), aspect, w * scale)
+                        crate::ink_textures::tapered_stroke_mesh(&pts, w, &widths, tint, handle.id(), aspect, w * scale)
                     } else {
-                        crate::ink_textures::stroke_mesh(&pts, w, color, handle.id(), aspect, w * scale)
+                        crate::ink_textures::stroke_mesh(&pts, w, tint, handle.id(), aspect, w * scale)
                     };
                     Some(mesh)
                 }) {
@@ -296,7 +304,20 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
                         input.ui.painter().add(egui::Shape::mesh(mesh));
                     }
                     None => {
-                        input.ui.painter().add(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(width * geo.z, color)));
+                        // The painter the committed stroke uses: a taper, a pencil's translucency
+                        // and a built-in effect's bands, not a flat line.
+                        crate::chartview::paint_brush(
+                            input.ui.painter(),
+                            &pts,
+                            tool,
+                            effect,
+                            &[],
+                            color,
+                            along * geo.z,
+                            across * geo.z,
+                            anchor,
+                            geo.z,
+                        );
                     }
                 }
             }
@@ -328,10 +349,9 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
     false
 }
 
-/// The colour and width (sheet points) of the ink a pen stroke commits, as `draw.stroke` stores
-/// it: the pen's colour and the width it paints across the stroke, in millimetres converted to
-/// points, translucent for a highlighter and muted for a pencil.
-pub(crate) fn pen_ink(color: &str, width_mm: f32, brush: &str, theme: &gridcraft_engine::model::Theme) -> (Color32, f32) {
+/// The brush a stroke commits with: its own colour (opaque), the width it paints across the
+/// stroke and the width along it, in sheet points.
+pub(crate) fn pen_brush(color: &str, width_mm: f32, brush: &str, theme: &gridcraft_engine::model::Theme) -> (Color32, f32, f32) {
     use gridcraft_engine::model::InkTool;
     let tool = gridcraft_engine::cmd::draw::parse_tool(brush).unwrap_or(InkTool::Pen);
     let pen_blue = gridcraft_engine::model::Color::rgb(0x1F, 0x5F, 0xC9);
@@ -340,14 +360,21 @@ pub(crate) fn pen_ink(color: &str, width_mm: f32, brush: &str, theme: &gridcraft
     let (w_cm, h_cm) = gridcraft_engine::cmd::draw::ink_size_cm(tool, mm);
     // A Highlighter previews at its height and a Pencil at 0.8 of its width, as the committed ink
     // is painted; `across_cm` is the one measure all three use.
-    let width = gridcraft_engine::cmd::draw::cm_to_px(gridcraft_engine::cmd::draw::across_cm(tool, w_cm, h_cm)).max(1.0);
+    let across = gridcraft_engine::cmd::draw::cm_to_px(gridcraft_engine::cmd::draw::across_cm(tool, w_cm, h_cm)).max(1.0);
+    let along = gridcraft_engine::cmd::draw::cm_to_px(w_cm).max(1.0);
     let base = line.resolve(theme).map(crate::theme::color32).unwrap_or(Color32::from_rgb(0x1F, 0x5F, 0xC9));
-    let color = match tool {
+    (base, across, along)
+}
+
+/// The colour a textured stroke is tinted with: a Highlighter's is translucent and a Pencil's
+/// muted, as the committed textured ink is painted.
+pub(crate) fn pen_tint(tool: gridcraft_engine::model::InkTool, base: Color32) -> Color32 {
+    use gridcraft_engine::model::InkTool;
+    match tool {
         InkTool::Highlighter => Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 115),
         InkTool::Pencil => base.gamma_multiply(0.85),
         _ => base,
-    };
-    (color, width)
+    }
 }
 
 /// The imported texture the pen paints with and its repeat scale, when the workbook still holds
@@ -1589,24 +1616,26 @@ mod tests {
     fn the_pen_preview_is_the_ink_the_stroke_commits() {
         // #1786: the preview was always blue at 2 pt, whatever the pen. It now follows the brush,
         // its colour and its thickness in millimetres (converted to sheet points).
+        use gridcraft_engine::model::InkTool;
         let theme = gridcraft_engine::model::Theme::default();
         let px = gridcraft_engine::cmd::draw::cm_to_px;
-        let (c, w) = pen_ink("#C00000", 3.0, "pen", &theme);
-        assert_eq!(c, Color32::from_rgb(0xC0, 0, 0));
-        assert!((w - px(0.3)).abs() < 0.01, "{w}");
-        let (c, w) = pen_ink("", 0.0, "", &theme);
-        assert_eq!(c, Color32::from_rgb(0x1F, 0x5F, 0xC9), "no pen chosen yet: pen blue");
-        assert!((w - px(0.05)).abs() < 0.01, "{w}");
-        let (c, w) = pen_ink("not a colour", 0.2, "pen", &theme);
-        assert_eq!(c, Color32::from_rgb(0x1F, 0x5F, 0xC9));
-        assert!((w - 1.0).abs() < 0.01, "a hairline is at least a pixel: {w}");
+        let (base, across, along) = pen_brush("#C00000", 3.0, "pen", &theme);
+        assert_eq!(pen_tint(InkTool::Pen, base), Color32::from_rgb(0xC0, 0, 0));
+        assert!((across - px(0.3)).abs() < 0.01, "{across}");
+        assert!((along - px(0.3)).abs() < 0.01, "{along}");
+        let (base, across, _) = pen_brush("", 0.0, "", &theme);
+        assert_eq!(base, Color32::from_rgb(0x1F, 0x5F, 0xC9), "no pen chosen yet: pen blue");
+        assert!((across - px(0.05)).abs() < 0.01, "{across}");
+        let (base, across, _) = pen_brush("not a colour", 0.2, "pen", &theme);
+        assert_eq!(base, Color32::from_rgb(0x1F, 0x5F, 0xC9));
+        assert!((across - 1.0).abs() < 0.01, "a hairline is at least a pixel: {across}");
         // A highlighter is a wide translucent band, as the committed ink is painted: the stroke is
         // `height_cm` across (twice its width) and the preview measures the same way.
-        let (c, w) = pen_ink("#FFFF00", 12.0, "highlighter", &theme);
-        assert_eq!(c, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0, 115), "translucent yellow");
-        assert!((w - px(2.4)).abs() < 0.01, "across the stroke, not along it: {w}");
+        let (base, across, _) = pen_brush("#FFFF00", 12.0, "highlighter", &theme);
+        assert_eq!(pen_tint(InkTool::Highlighter, base), Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0, 115), "translucent yellow");
+        assert!((across - px(2.4)).abs() < 0.01, "across the stroke, not along it: {across}");
         // A pencil commits at 0.8x its width, so the preview is narrower than the pen's.
-        let (_, w) = pen_ink("#333333", 2.0, "pencil", &theme);
-        assert!((w - px(0.16)).abs() < 0.01, "{w}");
+        let (_, across, _) = pen_brush("#333333", 2.0, "pencil", &theme);
+        assert!((across - px(0.16)).abs() < 0.01, "{across}");
     }
 }

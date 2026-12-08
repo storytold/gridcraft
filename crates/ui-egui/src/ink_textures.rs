@@ -404,10 +404,18 @@ fn ribbon_mesh(
             if len.is_finite() && len > 1e-6 { v / len } else { egui::Vec2::X }
         };
         let (a, b) = (unit(prev), unit(next));
-        let mut tangent = a + b;
-        let len = tangent.length();
-        tangent = if len.is_finite() && len > 1e-6 { tangent / len } else { b };
-        normals.push(egui::vec2(-tangent.y, tangent.x));
+        let sum = a + b;
+        let len = sum.length();
+        // A stroke that doubles back cancels its two directions: the ribbon has no side there, so
+        // it pinches to the path. Falling back to one of the two directions would turn the ribbon
+        // over, and the quad at the turn would cross itself.
+        let normal = if len.is_finite() && len > 1e-6 {
+            let tangent = sum / len;
+            egui::vec2(-tangent.y, tangent.x)
+        } else {
+            egui::Vec2::ZERO
+        };
+        normals.push(normal);
     }
     let mut along = 0.0;
     for i in 0..pts.len() - 1 {
@@ -457,48 +465,60 @@ pub(crate) fn gallery(ui: &mut egui::Ui, textures: &[InkTexture], selected: Opti
     let mut action = None;
     let tokens = Tokens::get(ui.ctx());
     ui.label(egui::RichText::new(tr.tr("Imported Textures")).small());
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-        for tile in textures {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
-            let painter = ui.painter();
-            painter.rect_filled(rect, 3.0, tokens.grid_bg);
-            // Culling before the cache: a clipped tile's preview would otherwise be decoded and
-            // uploaded even though nothing of it reaches the screen.
-            if ui.is_rect_visible(rect)
-                && let Some(handle) = thumbnail(ui.ctx(), tile)
-            {
-                painter.image(handle.id(), rect.shrink(2.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            let is_selected = selected == Some(tile.id.as_str());
-            if is_selected {
-                painter.rect_stroke(rect, 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Inside);
-            } else if resp.hovered() {
-                painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, tokens.accent), egui::StrokeKind::Inside);
-            }
-            if resp.has_focus() {
-                painter.rect_stroke(rect.expand(1.0), 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Outside);
-            }
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), is_selected, tile.name.clone()));
-            let resp = resp.on_hover_text(&tile.name);
-            // Enter or Space on a focused tile selects it, so the gallery is keyboard-operable.
-            let keyboard = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-            if resp.clicked() || keyboard {
-                action = Some(GalleryAction::Select(tile.id.clone()));
-            }
-            let id = tile.id.clone();
-            resp.context_menu(|ui| {
-                if ui.button(tr.tr("Remove Texture")).clicked() {
-                    action = Some(GalleryAction::Remove(id.clone()));
-                    ui.close();
+    // The gallery scrolls: with a store of up to 1024 textures the rows do not fit the window,
+    // and the Import control that follows them would be out of reach.
+    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+            for tile in textures {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                let painter = ui.painter();
+                painter.rect_filled(rect, 3.0, tokens.grid_bg);
+                // Culling before the cache: a clipped tile's preview would otherwise be decoded and
+                // uploaded even though nothing of it reaches the screen.
+                if ui.is_rect_visible(rect)
+                    && let Some(handle) = thumbnail(ui.ctx(), tile)
+                {
+                    painter.image(
+                        handle.id(),
+                        rect.shrink(2.0),
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
                 }
-            });
-        }
-        let import = ui.add(egui::Button::new("+").min_size(egui::vec2(26.0, 26.0)));
-        import.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Import a texture…"));
-        if import.on_hover_text(tr.tr("Import a texture…")).clicked() {
-            action = Some(GalleryAction::Import);
-        }
+                let is_selected = selected == Some(tile.id.as_str());
+                if is_selected {
+                    painter.rect_stroke(rect, 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Inside);
+                } else if resp.hovered() {
+                    painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, tokens.accent), egui::StrokeKind::Inside);
+                }
+                if resp.has_focus() {
+                    painter.rect_stroke(rect.expand(1.0), 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Outside);
+                }
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), is_selected, tile.name.clone()));
+                let resp = resp.on_hover_text(&tile.name);
+                // Enter or Space on a focused tile selects it, so the gallery is keyboard-operable.
+                let keyboard = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+                if resp.clicked() || keyboard {
+                    action = Some(GalleryAction::Select(tile.id.clone()));
+                }
+                let id = tile.id.clone();
+                resp.context_menu(|ui| {
+                    if ui.button(tr.tr("Remove Texture")).clicked() {
+                        action = Some(GalleryAction::Remove(id.clone()));
+                        ui.close();
+                    }
+                });
+            }
+            let import = ui.add(egui::Button::new("+").min_size(egui::vec2(26.0, 26.0)));
+            // The accessible name is the same translated string the tooltip shows: a screen reader
+            // hears the language the interface is in, not the English source.
+            let import_label = tr.tr("Import a texture…");
+            import.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), import_label));
+            if import.on_hover_text(import_label).clicked() {
+                action = Some(GalleryAction::Import);
+            }
+        });
     });
     action
 }
@@ -899,6 +919,23 @@ mod tests {
         let nan = stroke_mesh(&pts, 4.0, Color32::WHITE, TextureId::Managed(1), f32::NAN, 5.0);
         assert_eq!(nan.vertices.len(), square.vertices.len());
         assert!(nan.vertices.iter().zip(&square.vertices).all(|(a, b)| a.uv == b.uv));
+    }
+
+    /// A stroke that doubles back keeps its ribbon's sides: the turn does not swap the two edges
+    /// of the ribbon, which would make the triangles cross.
+    #[test]
+    fn a_reversal_keeps_the_ribbon_on_one_side() {
+        // Right, then straight back: the two directions cancel at the turn.
+        let pts = [egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(20.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 0.0)];
+        let m = stroke_mesh(&pts, 4.0, Color32::WHITE, TextureId::Managed(1), 1.0, 5.0);
+        // Every triangle is wound the same way: the ribbon pinches to the path at the turn (a
+        // triangle of no area), while a ribbon that turned over would show a triangle wound the
+        // other way, which is the crossing the turn used to cause.
+        for tri in m.indices.chunks(3) {
+            let p: Vec<egui::Pos2> = tri.iter().map(|i| m.vertices[*i as usize].pos).collect();
+            let area = (p[1] - p[0]).perp_dot(p[2] - p[0]);
+            assert!(area >= 0.0, "the triangle {p:?} is wound the other way: {area}");
+        }
     }
 
     /// A diagonal stroke is a band the stroke's width wide, not a collapsed line.
