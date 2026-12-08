@@ -53,7 +53,9 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
-    /// Whether the workbook's model database (`xl/model/item.data`) was dropped by the budget.
+    /// Whether the workbook's model database was dropped by the keep budget, whatever the part's
+    /// name (`xl/model/item.data`, or another name a producer used): a cache sourced from a model
+    /// the package held and the reader refused is unusable, whatever the part is called.
     model_dropped: bool,
     /// The model database when the reader could not keep it — above
     /// [`crate::passthrough::MAX_KEPT_PART`], or out of keep budget or part slots — which makes
@@ -210,7 +212,17 @@ impl KeptReader {
     }
 
     /// Package-root and workbook-level content.
-    pub fn workbook(&mut self, cx: &mut Ctx<'_>, wb_part: &str, wb_xml: &xml::El, file_to_model: &[Option<usize>]) -> Option<Arc<Preserved>> {
+    ///
+    /// `data_model` is the data model's declaration cut from the workbook text already read
+    /// ([`crate::extlist::data_model_ext`]); keeping it must not read the part again.
+    pub fn workbook(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        wb_part: &str,
+        data_model: Option<&str>,
+        wb_xml: &xml::El,
+        file_to_model: &[Option<usize>],
+    ) -> Option<Arc<Preserved>> {
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -320,7 +332,7 @@ impl KeptReader {
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
         // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
-        crate::extlist::keep_workbook(cx, wb_part, wb_xml.child("extLst"), &mut p);
+        crate::extlist::keep_workbook(cx, data_model, wb_xml.child("extLst"), &mut p);
         (!p.is_empty()).then(|| Arc::new(p))
     }
 
@@ -365,8 +377,11 @@ impl KeptReader {
                 // A workbook written without the model part still carries its PivotTable: GridCraft
                 // writes that shape when the caller has no model bytes, and dropping it on the next
                 // save would lose the user's pivot. Only a model the package held and the keep budget
-                // refused makes the cache unusable.
-                KeptSource::DataModel if !model && cx.pkg.has(crate::pivot_model::MODEL_DATA_PART) => {
+                // refused makes the cache unusable — the recorded drop, whatever the part's name, not
+                // a lookup of `xl/model/item.data`: a package whose model is `xl/model/custom.data`
+                // would otherwise keep the cache and expose a pivot whose model is gone. A package
+                // that never held a model records no drop, so its cache stays.
+                KeptSource::DataModel if !model && self.model_dropped => {
                     no_model += 1;
                     continue;
                 }

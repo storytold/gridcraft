@@ -1095,15 +1095,16 @@ fn ensure_rel(p: &mut Preserved, kind: &str, target: &str) -> String {
     id
 }
 
-/// A part name in `dir` that no kept part uses: the suffix search tries `start..=u32::MAX` once
-/// and then fails with the duplicate-id error instead of looping forever. Callers always pass
-/// the pivot's small `cache_id`, and `add_pivot_cache` later refuses an id another cache claims,
-/// so reaching the error means the part namespace is genuinely exhausted.
-fn fresh_part_name(p: &Preserved, dir: &str, stem: &str, ext: &str, start: u32) -> Result<String, IoError> {
+/// A part name in `dir` that no kept part uses — at the workbook's level or held by a worksheet
+/// (the reader keeps a reopened definition with its sheet): the suffix search tries
+/// `start..=u32::MAX` once and then fails with the duplicate-id error instead of looping forever.
+/// Callers always pass the pivot's small `cache_id`, and `add_pivot_cache` later refuses an id
+/// another cache claims, so reaching the error means the part namespace is genuinely exhausted.
+fn fresh_part_name(p: &Preserved, also: &[&Preserved], dir: &str, stem: &str, ext: &str, start: u32) -> Result<String, IoError> {
     let mut n = start.max(1);
     loop {
         let name = format!("{dir}/{stem}{n}{ext}");
-        if !p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(&name)) {
+        if !p.parts.iter().chain(also.iter().copied().flat_map(|q| q.parts.iter())).any(|q| q.name.eq_ignore_ascii_case(&name)) {
             return Ok(name);
         }
         if n == u32::MAX {
@@ -1118,7 +1119,7 @@ fn fresh_part_name(p: &Preserved, dir: &str, stem: &str, ext: &str, start: u32) 
 /// going through a whole workbook attach.
 #[cfg(test)]
 pub(crate) fn fresh_part_name_for_test(p: &Preserved, dir: &str, stem: &str, ext: &str, start: u32) -> Result<String, IoError> {
-    fresh_part_name(p, dir, stem, ext, start)
+    fresh_part_name(p, &[], dir, stem, ext, start)
 }
 
 fn append_xml_before(xml: &mut String, close: &str, insert: &str) -> bool {
@@ -1355,14 +1356,30 @@ fn pivot_part_named<'a>(defs: &'a Preserved, name: &str) -> Option<&'a Preserved
 
 /// The PivotTable definition part named `name` and the cache it uses, recovered from the part's
 /// own `pivotCacheDefinition` relationship; the definition is searched in `defs`, the cache part
-/// in `caches`.
+/// in `caches`. A definition the reader kept without its own relationship (the workbook names its
+/// cache by `cacheId` alone) resolves through the workbook's `<pivotCache>` entry with that id.
 fn existing_pivot(defs: &Preserved, caches: &Preserved, name: &str) -> Option<ExistingPivot> {
     let part = pivot_part_named(defs, name)?;
     let usable = (|| {
         let root = crate::xml::parse(&part.data).ok()?;
         let cache_id = root.attr_u32("cacheId").filter(|id| *id > 0)?;
-        let rel = part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE))?;
-        let cache = caches.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&rel.target))?;
+        let direct = part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)).map(|r| r.target.clone());
+        let target = match direct {
+            Some(target) => target,
+            None => {
+                // The `<pivotCache>` entry of the workbook: `cacheId` → `r:id` → the relationship
+                // that names the cache part.
+                let rid = caches
+                    .elements
+                    .iter()
+                    .filter(|e| e.slot == SLOT_PIVOT_CACHE)
+                    .filter_map(|e| crate::xml::parse(e.xml.as_bytes()).ok())
+                    .find(|entry| entry.attr_u32("cacheId") == Some(cache_id))
+                    .and_then(|entry| entry.attr("id").map(str::to_string))?;
+                caches.rels.iter().find(|r| r.id == rid && !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE))?.target.clone()
+            }
+        };
+        let cache = caches.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&target))?;
         Some((cache.name.clone(), cache_id))
     })();
     match usable {
@@ -1374,11 +1391,12 @@ fn existing_pivot(defs: &Preserved, caches: &Preserved, name: &str) -> Option<Ex
 /// Drops a PivotTable definition part that cannot be updated in place, together with its cache and
 /// every workbook relationship or `<pivotCaches>` entry that named either of them, so the recreated
 /// pivot leaves neither a duplicate name nor a dangling relationship behind. A cache another pivot
-/// still uses keeps its part and its workbook binding.
+/// still uses keeps its part and its workbook binding — whether that pivot's definition sits at
+/// the workbook's level or, as the reader keeps a reopened one, on its sheet.
 ///
 /// Only the workbook's kept content is touched here so the apply can stage it on a copy; the sheet
 /// relationships to `table_part` are removed by [`remove_sheet_rels_to`] once the apply succeeds.
-fn drop_stale_pivot(p: &mut Preserved, table_part: &str) {
+fn drop_stale_pivot(p: &mut Preserved, table_part: &str, wb: &Workbook) {
     let cache_part = p
         .parts
         .iter()
@@ -1393,7 +1411,12 @@ fn drop_stale_pivot(p: &mut Preserved, table_part: &str) {
         let shared = p
             .parts
             .iter()
-            .any(|q| !q.name.eq_ignore_ascii_case(table_part) && q.rels.iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(cache)));
+            .any(|q| !q.name.eq_ignore_ascii_case(table_part) && q.rels.iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(cache)))
+            || wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).any(|defs| {
+                defs.parts
+                    .iter()
+                    .any(|q| !q.name.eq_ignore_ascii_case(table_part) && q.rels.iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(cache)))
+            });
         if !shared {
             let ty = rel_uri(REL_PIVOT_CACHE);
             let mut ids: Vec<String> = vec![];
@@ -1539,7 +1562,7 @@ pub fn attach_model_pivot(
     }
     let stale = match &existing {
         Some(ExistingPivot::Stale { table_part }) => {
-            drop_stale_pivot(&mut staged, table_part);
+            drop_stale_pivot(&mut staged, table_part, wb);
             Some(table_part.clone())
         }
         _ => None,
@@ -1549,12 +1572,20 @@ pub fn attach_model_pivot(
         _ => None,
     };
     let updating = reused.is_some();
+    // Every worksheet's kept parts reserve their names as well: the reader keeps a reopened
+    // definition (or cache) with its sheet, and an allocator that saw only the workbook's own
+    // content would hand the same name out twice — the sheet's relationship then points at the
+    // new part and one of the two definitions is lost on save.
+    let sheet_parts: Vec<&Preserved> = wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).collect();
     let p = &mut staged;
     // Another kept PivotTable can share this pivot's cache part. Its bytes carry the cache the
     // other pivot reads, so an update that rewrote them would change that pivot too: the shared
-    // cache keeps its part, and this pivot gets a new one (and a fresh `<pivotCaches>` id).
+    // cache keeps its part, and this pivot gets a new one (and a fresh `<pivotCaches>` id). The
+    // reader keeps a reopened definition with its sheet, so those count as users of the cache as
+    // well as the workbook's own definitions.
     let shared_cache = reused.as_ref().is_some_and(|(table_part, cache_part, _)| {
-        p.parts.iter().any(|part| {
+        let on_sheets = sheet_parts.iter().copied().flat_map(|defs| defs.parts.iter());
+        p.parts.iter().chain(on_sheets).any(|part| {
             !part.name.eq_ignore_ascii_case(table_part)
                 && part
                     .rels
@@ -1576,10 +1607,12 @@ pub fn attach_model_pivot(
     let cache_xml = build_cache_xml(built, connection_id)?;
     let (cache_part, table_part) = match &reused {
         Some((table_part, cache_part, _)) if !shared_cache => (cache_part.clone(), table_part.clone()),
-        Some((table_part, _, _)) => (fresh_part_name(p, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?, table_part.clone()),
+        Some((table_part, _, _)) => {
+            (fresh_part_name(p, &sheet_parts, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?, table_part.clone())
+        }
         None => (
-            fresh_part_name(p, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
-            fresh_part_name(p, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
+            fresh_part_name(p, &sheet_parts, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
+            fresh_part_name(p, &sheet_parts, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
         ),
     };
     match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&cache_part)) {
@@ -2144,9 +2177,13 @@ fn read_table(
             // the selection attributes) decide, which is what the `item`/`name` handling below reads.
             let caption = page.attr("cap").unwrap_or("");
             let qualified = page.attr("name").unwrap_or("");
+            // The keyed member name is the selection itself: its caption can be empty (the
+            // empty-string member is written `.&[]` with an empty `cap`), and reading that back
+            // as `(All)` would drop the user's filter. Only a genuine `(All)` member — no keyed
+            // name, with a caption or qualified name that says so — selects nothing.
             let keyed_member = qualified.contains(".&[");
             let all_member = !keyed_member && (caption == "(All)" || qualified.is_empty() || qualified.ends_with(".[All]"));
-            let named = if all_member { "" } else { caption };
+            let selected = !all_member && (keyed_member || !caption.is_empty());
             // A multi-value filter lists its members in the field's `<items>`; a single value is
             // named by `<pageField item=..>` or, when the cache holds no shared items (Excel leaves
             // them empty for an OLAP filter), by the member inside its `name` attribute.
@@ -2164,7 +2201,7 @@ fn read_table(
                     .unwrap_or_default()
             } else if let Some(item) = page.attr_u32("item").map(|i| i as usize) {
                 field_def_items.get(item).cloned().into_iter().collect()
-            } else if !named.is_empty() {
+            } else if selected {
                 let member = member_from_name(page.attr("name").unwrap_or(""));
                 match member {
                     // Reuse the cache's typed shared item when one carries this label, so a blank
@@ -2178,7 +2215,7 @@ fn read_table(
             } else {
                 Vec::new()
             };
-            if allowed.is_empty() && !named.is_empty() {
+            if allowed.is_empty() && selected {
                 report.warn(format!(
                     "model PivotTable \"{}\": the filter on {}[{}] could not be read from the cache's shared items",
                     spec.name, field.table, field.column
@@ -2188,7 +2225,7 @@ fn read_table(
                 field,
                 include_blank: allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)),
                 // A page field with no item and no named member is Excel's `(All)`.
-                all: allowed.is_empty() && named.is_empty(),
+                all: allowed.is_empty() && !selected,
                 allowed: allowed.into_iter().filter(|v| !matches!(v, ModelPivotScalar::Blank)).collect(),
             });
         }

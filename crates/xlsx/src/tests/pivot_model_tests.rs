@@ -839,7 +839,16 @@ fn a_compact_layout_reads_every_column_member_from_the_single_label_column() {
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
     assert!(table.contains("firstDataCol=\"1\""), "{table}");
     assert!(table.contains("<colItems count=\"3\">"), "both members and the total: {table}");
-    assert!(table.contains("<i><x v=\"1\"/></i>"), "the second member is indexed: {table}");
+    // The column items themselves, not any `<i>` in the table: `rowItems` carries the same
+    // `<x v="1"/>`, so a whole-table match would pass even if `colItems` selected nothing.
+    let col_items = table.split("<colItems").nth(1).expect("colItems").split("</colItems>").next().unwrap_or_default();
+    let entries: Vec<&str> = col_items.split("<i").skip(1).map(|e| e.split("</i>").next().unwrap_or_default()).collect();
+    let non_total: Vec<&str> = entries.iter().filter(|e| !e.contains("t=\"grand\"")).copied().collect();
+    assert_eq!(non_total.len(), 2, "the two members: {col_items}");
+    let member = |entry: &str| entry.split("v=\"").nth(1).and_then(|v| v.split('"').next()).unwrap_or("0").to_string();
+    // In report order: the header's first member (index 0), then the second (index 1).
+    assert_eq!(member(non_total[0]), "0", "{col_items}");
+    assert_eq!(member(non_total[1]), "1", "{col_items}");
 }
 
 #[test]
@@ -1377,6 +1386,253 @@ fn dropping_a_stale_pivot_keeps_a_cache_another_pivot_binds() {
         "the shared <pivotCache> entry stays: {:?}",
         p.elements.iter().map(|e| &e.xml).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_reopened_pivot_that_names_its_cache_only_by_id_is_updated_in_place() {
+    // The reader keeps a definition without its own cache relationship when the workbook's
+    // `<pivotCache>` entry resolves its `cacheId`. Re-applying must resolve it too: calling it
+    // stale would drop nothing usable, then fail on the cache id the leftover entry still owns.
+    let cache_ty = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" originalMarker="yes"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ModelPivot" cacheId="1"><location ref="A3:B4"/></pivotTableDefinition>"#;
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(table.as_bytes()),
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+                data: Arc::from(cache.as_bytes()),
+                ..Default::default()
+            },
+        ],
+        rels: vec![gridcraft_model::PreservedRel {
+            id: "rId20".into(),
+            rel_type: cache_ty.into(),
+            target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+            external: false,
+        }],
+        elements: vec![PreservedXml {
+            slot: "pivotCache".into(),
+            xml: r#"<pivotCache xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" cacheId="1" r:id="rId20" />"#.into(),
+        }],
+        ..Default::default()
+    }));
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect("the id-only pivot resolves its cache and is updated");
+    let saved = write_xlsx(&wb).unwrap();
+    let parts = entries(&saved);
+    assert_eq!(pivot_parts(&parts, "xl/pivotTables", "pivotTable"), vec!["xl/pivotTables/pivotTable1.xml"]);
+    assert_eq!(pivot_parts(&parts, "xl/pivotCache", "pivotCacheDefinition"), vec!["xl/pivotCache/pivotCacheDefinition1.xml"]);
+    assert_eq!(text(&parts, "xl/workbook.xml").matches("<pivotCache ").count(), 1, "the one binding it already had");
+    assert_package_is_consistent(&saved);
+}
+
+#[test]
+fn dropping_a_stale_pivot_keeps_a_cache_a_sheet_pivot_binds() {
+    // The stale definition sits at the workbook's level; the healthy pivot that shares its cache
+    // is one the reader kept with its sheet. The cleanup must see it, or the sheet's pivot is
+    // written without the cache it reads.
+    let cache_ty = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let stale = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ModelPivot" cacheId="0"><location ref="A3:B4"/></pivotTableDefinition>"#;
+    let other = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Other" cacheId="1"><location ref="A1:B2"/></pivotTableDefinition>"#;
+    let cache_rel = |id: &str| gridcraft_model::PreservedRel {
+        id: id.into(),
+        rel_type: cache_ty.into(),
+        target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+        external: false,
+    };
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(stale.as_bytes()),
+                rels: vec![cache_rel("rId1")],
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+                data: Arc::from(cache.as_bytes()),
+                ..Default::default()
+            },
+        ],
+        rels: vec![cache_rel("rId20")],
+        elements: vec![PreservedXml {
+            slot: "pivotCache".into(),
+            xml: r#"<pivotCache xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" cacheId="1" r:id="rId20" />"#.into(),
+        }],
+        ..Default::default()
+    }));
+    // The other pivot's definition, kept with its sheet, bound to the same cache.
+    if let Some(sheet) = wb.sheet_mut(1) {
+        sheet.preserved = Some(Arc::new(Preserved {
+            parts: vec![PreservedPart {
+                name: "xl/pivotTables/pivotTable9.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(other.as_bytes()),
+                rels: vec![cache_rel("rId1")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+    }
+    let mut updated = spec();
+    updated.cache_id = 2;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &updated, &report(), None).unwrap();
+    let p = wb.preserved.as_deref().unwrap();
+    assert!(!p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")), "the stale definition goes");
+    assert!(
+        p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")),
+        "the cache the sheet's pivot binds stays"
+    );
+    assert!(
+        p.rels.iter().any(|r| r.id == "rId20" && r.target.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")),
+        "the shared cache's relationship stays"
+    );
+    assert!(
+        p.elements.iter().any(|e| e.slot == "pivotCache" && e.xml.contains("cacheId=\"1\"")),
+        "the shared <pivotCache> entry stays: {:?}",
+        p.elements.iter().map(|e| &e.xml).collect::<Vec<_>>()
+    );
+    let sheet = wb.sheet(1).expect("the pivot sheet");
+    let defs = sheet.preserved.as_deref().expect("the sheet's kept parts");
+    assert!(defs.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable9.xml")), "the sheet's pivot stays");
+}
+
+#[test]
+fn updating_a_pivot_shares_no_cache_with_a_pivot_kept_on_a_sheet() {
+    // Two pivots share one cache: the edited one at the workbook's level, the other kept with its
+    // sheet by the reader. Rewriting the shared bytes in place would leave the sheet's pivot
+    // reading field indexes that now point at the edited cache.
+    let cache_ty = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" originalMarker="yes"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ModelPivot" cacheId="1"><location ref="A3:B4"/></pivotTableDefinition>"#;
+    let other = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Other" cacheId="1"><location ref="A1:B2"/></pivotTableDefinition>"#;
+    let cache_rel = |id: &str| gridcraft_model::PreservedRel {
+        id: id.into(),
+        rel_type: cache_ty.into(),
+        target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+        external: false,
+    };
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(table.as_bytes()),
+                rels: vec![cache_rel("rId1")],
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+                data: Arc::from(cache.as_bytes()),
+                ..Default::default()
+            },
+        ],
+        rels: vec![cache_rel("rId20")],
+        elements: vec![PreservedXml {
+            slot: "pivotCache".into(),
+            xml: r#"<pivotCache xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" cacheId="1" r:id="rId20" />"#.into(),
+        }],
+        ..Default::default()
+    }));
+    if let Some(sheet) = wb.sheet_mut(1) {
+        sheet.preserved = Some(Arc::new(Preserved {
+            parts: vec![PreservedPart {
+                name: "xl/pivotTables/pivotTable9.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(other.as_bytes()),
+                rels: vec![cache_rel("rId1")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+    }
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let p = wb.preserved.as_deref().unwrap();
+    let original =
+        p.parts.iter().find(|q| q.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")).expect("the shared cache part stays");
+    assert!(
+        String::from_utf8_lossy(&original.data).contains("originalMarker"),
+        "the cache the sheet's pivot reads is not rewritten: {:?}",
+        String::from_utf8_lossy(&original.data)
+    );
+    let caches = pivot_parts(&entries(&write_xlsx(&wb).unwrap()), "xl/pivotCache", "pivotCacheDefinition");
+    assert_eq!(caches, vec!["xl/pivotCache/pivotCacheDefinition1.xml", "xl/pivotCache/pivotCacheDefinition2.xml"], "{caches:?}");
+    let saved = text(&entries(&write_xlsx(&wb).unwrap()), "xl/workbook.xml");
+    assert_eq!(saved.matches("<pivotCache ").count(), 2, "one entry per cache: {saved}");
+}
+
+#[test]
+fn a_new_pivot_does_not_take_a_part_name_a_sheet_holds() {
+    // The reader keeps a reopened pivot's definition and cache with its sheet. An allocator that
+    // saw only the workbook's own parts would hand those names out again: the sheet's
+    // relationship then points at the new part and one of the two definitions is lost on save.
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Other" cacheId="9"><location ref="A1:B2"/></pivotTableDefinition>"#;
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let mut wb = workbook();
+    if let Some(sheet) = wb.sheet_mut(1) {
+        sheet.preserved = Some(Arc::new(Preserved {
+            parts: vec![
+                PreservedPart {
+                    name: "xl/pivotTables/pivotTable1.xml".into(),
+                    content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                    data: Arc::from(table.as_bytes()),
+                    ..Default::default()
+                },
+                PreservedPart {
+                    name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                    content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+                    data: Arc::from(cache.as_bytes()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }));
+    }
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let p = wb.preserved.as_deref().unwrap();
+    assert!(
+        p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable2.xml")),
+        "the new definition takes the next free name: {:?}",
+        p.parts.iter().map(|q| &q.name).collect::<Vec<_>>()
+    );
+    assert!(!p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")), "the sheet's name is not taken");
+    assert!(
+        p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition2.xml")),
+        "the new cache takes the next free name: {:?}",
+        p.parts.iter().map(|q| &q.name).collect::<Vec<_>>()
+    );
+    assert!(!p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")), "the sheet's cache name is not taken");
+    let sheet = wb.sheet(1).expect("the pivot sheet");
+    let defs = sheet.preserved.as_deref().expect("the sheet's kept parts");
+    assert!(defs.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")), "the sheet keeps its own parts");
+}
+
+#[test]
+fn an_empty_string_member_is_read_back_as_a_selection() {
+    // The keyed member name is the selection; its caption is the member's text, which for the
+    // empty string is `cap=""`. Reading the empty caption back as `(All)` drops the filter.
+    let mut spec = spec();
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text(String::new())];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains(r#"name="[Customers].[Segment].&amp;[]" cap="""#), "{table}");
+    let (pivots, rep) = read_model_pivots(&bytes).unwrap();
+    let filter = &pivots[0].spec.filters[0];
+    assert!(!filter.all, "the empty string is a selection, not (All): {:?}", rep.warnings);
+    assert_eq!(filter.allowed, vec![ModelPivotScalar::Text(String::new())]);
 }
 
 #[test]

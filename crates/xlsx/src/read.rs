@@ -249,13 +249,14 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     Ok(())
 }
 
-/// Read the workbook XML selected by the package's root relationships.
-fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<El, IoError> {
-    let xml = match pkg.read_xml(part)? {
-        Some(xml) => xml,
+/// Read the workbook XML selected by the package's root relationships, with the bytes it was
+/// parsed from: the data model's declaration is cut from them instead of rereading the part.
+fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Vec<u8>), IoError> {
+    let (xml, bytes) = match pkg.read_xml_bytes(part)? {
+        Some(x) => x,
         None => {
             if pkg.has("xl/workbook.xml") && part != "xl/workbook.xml" {
-                pkg.read_xml("xl/workbook.xml")?.ok_or_else(|| IoError::Format("no workbook part".into()))?
+                pkg.read_xml_bytes("xl/workbook.xml")?.ok_or_else(|| IoError::Format("no workbook part".into()))?
             } else if pkg.has("content.xml") {
                 return Err(IoError::Format("this is an OpenDocument file, not XLSX".into()));
             } else {
@@ -266,7 +267,7 @@ fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<El, IoError> {
     if xml.name != "workbook" {
         return Err(IoError::Format(format!("unexpected root element <{}> in workbook part", xml.name)));
     }
-    Ok(xml)
+    Ok((xml, bytes))
 }
 
 /// Read workbook-level settings before processing the individual sheets.
@@ -352,7 +353,12 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
-    let wb_xml = workbook_xml(&mut cx.pkg, &wb_part)?;
+    let (wb_xml, wb_bytes) = workbook_xml(&mut cx.pkg, &wb_part)?;
+    // The data model's declaration is cut from the text just read: rereading the part here would
+    // be charged to the package's byte budget again, and a spent budget would drop the
+    // declaration of a model the save still keeps.
+    let data_model = crate::extlist::data_model_ext(&wb_bytes);
+    drop(wb_bytes);
     let wb_rels = cx.pkg.rels(&wb_part)?;
     let mut kept = crate::passthrough::KeptReader::new(&mut cx);
     cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {
@@ -562,7 +568,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+    wb.preserved = kept.workbook(&mut cx, &wb_part, data_model.as_deref(), &wb_xml, &file_to_model);
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
     if let Some(w) = cx.python.warning() {

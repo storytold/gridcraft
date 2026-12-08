@@ -108,8 +108,17 @@ impl<'a> Package<'a> {
     }
 
     pub fn read_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
+        Ok(self.read_xml_bytes(part)?.map(|(xml, _)| xml))
+    }
+
+    /// Reads and parses a part, returning the bytes it was parsed from (the caller that must not
+    /// read the part again keeps them, e.g. for the data model's declaration).
+    pub fn read_xml_bytes(&mut self, part: &str) -> Result<Option<(El, Vec<u8>)>, IoError> {
         match self.read(part)? {
-            Some(b) => xml::parse(&b).map(Some).map_err(|e| prefix(part, e)),
+            Some(b) => {
+                let xml = xml::parse(&b).map_err(|e| prefix(part, e))?;
+                Ok(Some((xml, b)))
+            }
             None => Ok(None),
         }
     }

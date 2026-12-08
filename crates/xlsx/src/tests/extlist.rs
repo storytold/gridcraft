@@ -139,6 +139,38 @@ fn a_self_closing_extension_before_the_data_model_is_not_part_of_it() {
 }
 
 #[test]
+fn a_commented_out_data_model_extension_is_not_the_one_kept() {
+    // A comment can hold an `<ext>` with a dataModel child as text. The parsed tree never sees
+    // it, so the kept declaration must come from the real element, not from raw markup search.
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}" xmlns:x15="{NS_X15}"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><extLst><!-- <ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}"><x15:dataModel><x15:modelTables><x15:modelTable id="X" name="from-comment" connection="C"/></x15:modelTables></x15:dataModel></ext> --><ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext></extLst></workbook>"#
+    );
+    let (wb, report) = read_xlsx(&book_package(&workbook)).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("FCE2AD5D")), "{:?}", report.warnings);
+    let book = part(&write_xlsx(&wb).unwrap(), "xl/workbook.xml");
+    let list = ext_lst(&book);
+    assert_eq!(list.matches("<x15:dataModel").count(), 1, "{list}");
+    assert!(list.contains(r#"name="T""#), "the real declaration is kept: {list}");
+    assert!(!list.contains("from-comment"), "the comment's text is not markup: {list}");
+    crate::xml::parse(book.as_bytes()).expect("the kept extension stays well-formed");
+}
+
+#[test]
+fn the_reserved_xml_prefix_is_not_declared_on_the_kept_declaration() {
+    // `xml:space` uses the `xml` prefix, which the XML recommendation binds to its reserved URI.
+    // Rebinding it to the x15 fallback would make the saved workbook not namespace-well-formed.
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><extLst><ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}" xmlns:x15="{NS_X15}"><x15:dataModel xml:space="preserve"><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext></extLst></workbook>"#
+    );
+    let (wb, report) = read_xlsx(&book_package(&workbook)).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("FCE2AD5D")), "{:?}", report.warnings);
+    let book = part(&write_xlsx(&wb).unwrap(), "xl/workbook.xml");
+    assert!(!book.contains("xmlns:xml"), "the reserved prefix is never rebound: {book}");
+    assert!(book.contains(r#"xml:space="preserve""#), "the attribute is kept: {book}");
+    crate::xml::parse(book.as_bytes()).expect("the kept extension stays well-formed");
+}
+
+#[test]
 fn a_sheet_with_only_kept_extensions_gets_an_ext_list() {
     let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData/><extLst>{PLV}</extLst></worksheet>"#);
     let rels = format!(

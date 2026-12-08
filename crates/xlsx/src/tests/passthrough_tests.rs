@@ -1269,10 +1269,19 @@ struct ConnPkg {
     model_connection: u32,
     /// The PivotTables have relationships to their caches (otherwise they name them by `cacheId`).
     table_rels: bool,
+    /// The Data Model part is `xl/model/custom.data` instead of `xl/model/item.data`.
+    custom_model: bool,
 }
 
-const CONN_PKG: ConnPkg =
-    ConnPkg { model_part: true, big_model: false, connections: true, connections_blocked: false, model_connection: 1, table_rels: true };
+const CONN_PKG: ConnPkg = ConnPkg {
+    model_part: true,
+    big_model: false,
+    connections: true,
+    connections_blocked: false,
+    model_connection: 1,
+    table_rels: true,
+    custom_model: false,
+};
 
 /// Sheet "Report" with a PivotTable on the Data Model (cache 3) and sheet "More" with one on the
 /// plain connection (cache 4, with records), plus the hidden name a worksheet connection uses.
@@ -1313,7 +1322,8 @@ fn conn_pivot_package(o: ConnPkg) -> Vec<u8> {
         wb_rels.push(("rId5", "connections", "connections.xml"));
     }
     if o.model_part {
-        wb_rels.push(("rId6", "powerPivotData", "model/item.data"));
+        let target = if o.custom_model { "model/custom.data" } else { "model/item.data" };
+        wb_rels.push(("rId6", "powerPivotData", target));
     }
     let wb_rels = rels(&wb_rels);
     let t1_rels = rels(&[("rId1", "pivotCacheDefinition", "../pivotCache/pivotCacheDefinition1.xml")]);
@@ -1351,7 +1361,8 @@ fn conn_pivot_package(o: ConnPkg) -> Vec<u8> {
         parts.push(("xl/_rels/connections.xml.rels", conn_rels.as_bytes()));
     }
     if o.model_part {
-        parts.push(("xl/model/item.data", if o.big_model { &BIG_MODEL[..] } else { MODEL_DATA }));
+        let name = if o.custom_model { "xl/model/custom.data" } else { "xl/model/item.data" };
+        parts.push((name, if o.big_model { &BIG_MODEL[..] } else { MODEL_DATA }));
     }
     make_zip(&parts)
 }
@@ -1459,6 +1470,29 @@ fn data_model_pivot_tables_without_their_model_keep_their_report_cells() {
     );
     let err = write_xlsx(&wb).expect_err("a model the budget dropped must refuse the save");
     assert!(matches!(&err, crate::IoError::DroppedPart { part, .. } if part == "xl/model/item.data"), "{err:?}");
+}
+
+#[test]
+fn a_dropped_model_under_another_name_takes_its_cache_with_it() {
+    // The keep budget refuses `xl/model/custom.data`. The cache guard looked for
+    // `xl/model/item.data` only, so the model cache stayed and the reader exposed a pivot whose
+    // model is gone: the recorded drop must decide, whatever the part is called.
+    let src = conn_pivot_package(ConnPkg { custom_model: true, big_model: true, ..CONN_PKG });
+    let all = kept_bytes(&read_xlsx(&src).unwrap().0);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(all - BIG_MODEL.len()));
+    let read = read_xlsx(&src);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let (wb, rep) = read.unwrap();
+    assert!(
+        rep.warnings.iter().any(|w| w.contains("1 PivotTable cache(s) on the workbook's Data Model were dropped") && w.contains("plain cells")),
+        "{:?}",
+        rep.warnings
+    );
+    let (kept, kept_rep) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert!(!kept.iter().any(|p| p.spec.name == "OnModel"), "the pivot of a dropped model is not exposed: {:?}", kept_rep.warnings);
+    assert!(kept.iter().any(|p| p.spec.name == "OnConnection"), "{:?}", kept_rep.warnings);
+    let err = write_xlsx(&wb).expect_err("a model the budget dropped must refuse the save");
+    assert!(matches!(&err, crate::IoError::DroppedPart { part, .. } if part == "xl/model/custom.data"), "{err:?}");
 }
 
 #[test]

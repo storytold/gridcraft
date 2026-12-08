@@ -144,7 +144,12 @@ fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
 
 /// Keeps the workbook's calcFeatures and allowlisted extensions from `ext_lst` (the workbook's
 /// `<extLst>`), in source order, as elements of slot `"ext"` of `p`; warns about the others.
-pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, wb_part: &str, ext_lst: Option<&El>, p: &mut Preserved) {
+///
+/// `data_model` is the data model's declaration, cut from the workbook text already read
+/// ([`data_model_ext`]): keeping it must not reread the part against the package's byte budget,
+/// or a package whose earlier reads used the budget up would silently lose the declaration while
+/// the model part itself stays.
+pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, data_model: Option<&str>, ext_lst: Option<&El>, p: &mut Preserved) {
     let Some(list) = ext_lst else { return };
     let mut kept: Vec<String> = vec![];
     let mut lost = vec![];
@@ -157,10 +162,10 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, wb_part: &str, ext_lst: Option<&El
         // rebuilt from an allowlist but are read back by `pivot_model`: it is carried through
         // verbatim, in its source position, so a reopen-and-save keeps the model's declaration.
         if ext.child("dataModel").is_some() {
-            match data_model_ext(cx, wb_part) {
+            match data_model {
                 Some(x) => {
                     kept.push(u.to_string());
-                    p.elements.push(PreservedXml { slot: "ext".into(), xml: x });
+                    p.elements.push(PreservedXml { slot: "ext".into(), xml: x.to_string() });
                 }
                 None => dropped(&mut lost, u),
             }
@@ -178,76 +183,78 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, wb_part: &str, ext_lst: Option<&El
     warn_dropped(cx, "the workbook", &lost);
 }
 
-/// The `<ext>` element of `wb_part` that holds the data model's declaration, verbatim, with the
-/// prefix the model element uses bound on it when the source declared it further up.
+/// The `<ext>` element of the workbook text that holds the data model's declaration, verbatim,
+/// with the prefix the model element uses bound on it when the source declared it further up.
 ///
-/// The declaration may use any prefix bound to the x15 namespace, so the element is found by the
-/// name of its child, not by the `x15:` spelling.
-fn data_model_ext(cx: &mut Ctx<'_>, wb_part: &str) -> Option<String> {
-    let bytes = cx.pkg.read(wb_part).ok()??;
-    let text = String::from_utf8_lossy(&bytes);
-    let mut from = 0;
-    while let Some(at) = text[from..].find("<ext") {
-        let start = from + at;
-        let after = text.get(start + "<ext".len()..)?;
-        if !(after.starts_with(char::is_whitespace) || after.starts_with('>')) {
-            from = start + "<ext".len();
-            continue;
-        }
-        // A self-closing extension holds no content: skip it before looking for a close tag,
-        // which would otherwise belong to a later extension and make the fragment span both.
-        let tag_end = tag_close(&text, start)?;
-        if text.get(start..tag_end)?.trim_end().ends_with('/') {
-            from = tag_end + 1;
-            continue;
-        }
-        let rest = text.get(start..)?;
-        let end = rest.find("</ext>").map(|close| close + "</ext>".len())?;
-        let body = rest.get(..end)?;
-        if data_model_prefix(body).is_some() {
-            let mut xml = body.to_string();
-            // A descendant can use a prefix the workbook element declares instead of the `ext`
-            // element; the saved workbook root binds only the main and `r` namespaces, so every
-            // such prefix is bound on the kept fragment itself.
-            let root_bindings = root_bindings(&text);
-            for prefix in used_prefixes(&xml) {
-                if declares_prefix(&xml, &prefix) {
-                    continue;
+/// The element is selected from XML events over the text, never by searching raw markup: a
+/// commented-out `<ext>` (or one inside CDATA) is text, not an element, and copying it would
+/// write a different declaration than the parsed tree [`keep_workbook`] selected. The copy spans
+/// exactly that element, `workbook` → `extLst` → an `ext` with a direct `…:dataModel` child. The
+/// declaration may use any prefix bound to the x15 namespace, so the element is found by the name
+/// of its child, not by the `x15:` spelling.
+///
+/// The bytes are the workbook part's text as already read: extracting the declaration must not
+/// read the package again, or a spent byte budget would drop the declaration of a model the save
+/// still keeps.
+pub(crate) fn data_model_ext(bytes: &[u8]) -> Option<String> {
+    let utf8 = crate::xml::to_utf8(bytes);
+    let text = String::from_utf8_lossy(&utf8);
+    let mut events = craft_xml::Options::default().events(text.as_bytes());
+    // The open elements' names as written. A candidate is the `<ext>` whose copy is pending:
+    // (start offset, its depth, whether it holds a direct `…:dataModel` child).
+    let mut open: Vec<String> = Vec::new();
+    let mut candidate: Option<(usize, usize, bool)> = None;
+    while let Some(event) = events.next().ok()? {
+        match event {
+            craft_xml::Event::Start { name, .. } => {
+                let local = local_name(&name);
+                if candidate.is_none() && open.len() == 2 && local_name(&open[0]) == "workbook" && local_name(&open[1]) == "extLst" && name == "ext" {
+                    candidate = Some((events.span().start, open.len(), false));
+                } else if let Some((_, depth, has)) = &mut candidate
+                    && open.len() == *depth + 1
+                    && local == "dataModel"
+                {
+                    *has = true;
                 }
-                let uri = root_bindings.get(&prefix).cloned().unwrap_or_else(|| NS_X15.to_string());
-                xml.insert_str("<ext".len(), &format!(" xmlns:{prefix}=\"{uri}\""));
+                open.push(name);
             }
-            return Some(xml);
+            craft_xml::Event::End { name } => {
+                if let Some((start, depth, has)) = candidate
+                    && open.len() == depth + 1
+                    && name == "ext"
+                {
+                    candidate = None;
+                    if has {
+                        return bound_fragment(&text, start, events.span().end);
+                    }
+                }
+                open.pop();
+            }
+            _ => {}
         }
-        from = start + end;
     }
     None
 }
 
-/// The prefix of the `<prefix:dataModel>` element in `body`, or `""` when it has none.
-fn data_model_prefix(body: &str) -> Option<&str> {
-    let mut from = 0;
-    while let Some(at) = body[from..].find("dataModel") {
-        let start = from + at;
-        let after = body.get(start + "dataModel".len()..)?;
-        // The element's name ends here: `<dataModelVersion>` is another element entirely.
-        let name_ended = after.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/');
-        let before = body.get(..start)?;
-        if name_ended && before.ends_with('<') {
-            return Some("");
+/// The element from `start` to `end` of `text`, with every prefix it uses bound on it: the saved
+/// workbook root binds only the main and `r` namespaces, so a prefix it declares further up is
+/// redeclared on the kept fragment itself.
+fn bound_fragment(text: &str, start: usize, end: usize) -> Option<String> {
+    let mut xml = text.get(start..end)?.to_string();
+    let root_bindings = root_bindings(text);
+    for prefix in used_prefixes(&xml) {
+        if declares_prefix(&xml, &prefix) {
+            continue;
         }
-        if name_ended
-            && let Some(head) = before.strip_suffix(':')
-            && let Some(prefix_start) = head.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
-        {
-            let prefix = head.get(prefix_start + 1..)?;
-            if !prefix.is_empty() && head.get(..=prefix_start).is_some_and(|open| open.ends_with('<')) {
-                return Some(prefix);
-            }
-        }
-        from = start + "dataModel".len();
+        let uri = root_bindings.get(&prefix).cloned().unwrap_or_else(|| NS_X15.to_string());
+        xml.insert_str("<ext".len(), &format!(" xmlns:{prefix}=\"{uri}\""));
     }
-    None
+    Some(xml)
+}
+
+/// The name without its namespace prefix (`x15:ext` → `ext`).
+fn local_name(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
 }
 
 /// The `xmlns:<prefix>` declarations of the workbook element, by prefix.
@@ -272,10 +279,13 @@ fn root_bindings(text: &str) -> BTreeMap<String, String> {
     bindings
 }
 
-/// Every namespace prefix the fragment uses in element or attribute names.
+/// Every namespace prefix the fragment uses in element or attribute names that needs a binding.
 ///
 /// Only names are read: a colon in an attribute value (`name="FY 2024: Sales"`) or in an element's
-/// text is not a prefix, and a `<` inside one cannot start a tag.
+/// text is not a prefix, and a `<` inside one cannot start a tag. The `xml` prefix is left out:
+/// the XML recommendation binds it to its reserved URI, so a fragment using `xml:space` needs no
+/// declaration, and adding one with the x15 fallback URI would make the saved workbook not
+/// namespace-well-formed.
 fn used_prefixes(fragment: &str) -> BTreeSet<String> {
     let mut prefixes = BTreeSet::new();
     let bytes = fragment.as_bytes();
@@ -307,6 +317,7 @@ fn used_prefixes(fragment: &str) -> BTreeSet<String> {
         }
         if let Some((prefix, _)) = fragment.get(name_start..i).unwrap_or_default().split_once(':')
             && !prefix.is_empty()
+            && prefix != "xml"
         {
             prefixes.insert(prefix.to_string());
         }
@@ -339,6 +350,7 @@ fn used_prefixes(fragment: &str) -> BTreeSet<String> {
             if let Some((prefix, _)) = fragment.get(attr_start..i).unwrap_or_default().split_once(':')
                 && !prefix.is_empty()
                 && prefix != "xmlns"
+                && prefix != "xml"
             {
                 prefixes.insert(prefix.to_string());
             }
@@ -370,24 +382,6 @@ fn used_prefixes(fragment: &str) -> BTreeSet<String> {
 /// always ends on a character boundary).
 fn is_xml_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':') || byte >= 0x80
-}
-
-/// The index of the `>` closing the tag that starts at `start`, ignoring one inside a quoted
-/// attribute value.
-fn tag_close(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut i = start;
-    while i < bytes.len() {
-        match (bytes[i], quote) {
-            (b'"' | b'\'', None) => quote = Some(bytes[i]),
-            (byte, Some(q)) if byte == q => quote = None,
-            (b'>', None) => return Some(i),
-            _ => {}
-        }
-        i += 1;
-    }
-    None
 }
 
 /// Whether the opening tag of `xml` declares `xmlns:<prefix>`: the attribute name is matched
@@ -481,10 +475,48 @@ mod tests {
     #[test]
     fn a_data_model_name_must_end_where_the_element_ends() {
         // `<dataModelVersion/>` is another element: only the exact name counts.
-        assert_eq!(data_model_prefix(r#"<ext uri="x"><dataModelVersion/></ext>"#), None);
-        assert_eq!(data_model_prefix(r#"<ext uri="x"><x:dataModelVersion/></ext>"#), None);
-        assert_eq!(data_model_prefix(r#"<ext uri="x"><x:dataModel/></ext>"#), Some("x"));
-        assert_eq!(data_model_prefix(r#"<ext uri="x"><x:dataModel ></x:dataModel></ext>"#), Some("x"));
+        let declaration = |body: &str| {
+            let text = format!("<workbook><extLst>{body}</extLst></workbook>");
+            data_model_ext(text.as_bytes())
+        };
+        assert_eq!(declaration(r#"<ext uri="x"><dataModelVersion/></ext>"#), None);
+        assert_eq!(declaration(r#"<ext uri="x"><x:dataModelVersion/></ext>"#), None);
+        assert!(declaration(r#"<ext uri="x"><x:dataModel/></ext>"#).is_some());
+        assert!(declaration(r#"<ext uri="x"><x:dataModel ></x:dataModel></ext>"#).is_some());
+        // A dataModel nested deeper than a direct child is not the tree's `ext.child`.
+        assert_eq!(declaration(r#"<ext uri="x"><y><x:dataModel/></y></ext>"#), None);
+    }
+
+    #[test]
+    fn a_commented_out_extension_is_not_the_declaration() {
+        // The comment holds an `<ext>` with a dataModel child as text; the parsed tree never sees
+        // it, so copying raw markup would keep the comment's content instead of the real one.
+        let text = r#"<workbook><extLst><!-- <ext uri="evil"><x15:dataModel><x15:modelTables><x15:modelTable name="from-comment"/></x15:modelTables></x15:dataModel></ext> --><ext uri="x"><x15:dataModel><x15:modelTables><x15:modelTable name="real"/></x15:modelTables></x15:dataModel></ext></extLst></workbook>"#;
+        let kept = data_model_ext(text.as_bytes()).expect("the real extension");
+        assert!(kept.starts_with("<ext ") && kept.contains(r#"uri="x""#), "{kept}");
+        assert!(kept.contains(r#"name="real""#), "{kept}");
+        assert!(!kept.contains("from-comment"), "{kept}");
+    }
+
+    #[test]
+    fn a_self_closing_sibling_is_not_part_of_the_fragment() {
+        let text = r#"<workbook><extLst><ext uri="empty"/><ext uri="x"><x15:dataModel><x15:modelTables/></x15:dataModel></ext></extLst></workbook>"#;
+        let kept = data_model_ext(text.as_bytes()).expect("the declaration");
+        assert!(kept.starts_with("<ext ") && kept.contains(r#"uri="x""#), "{kept}");
+        assert!(!kept.contains("empty"), "{kept}");
+    }
+
+    #[test]
+    fn the_xml_prefix_needs_no_declaration() {
+        // `xml:space` uses the reserved prefix: the XML recommendation binds it, so no
+        // declaration is needed, and one with the x15 fallback URI would make the saved workbook
+        // not namespace-well-formed.
+        let text = r#"<workbook xmlns:m="urn:m"><extLst><ext uri="x"><m:dataModel xml:space="preserve"><m:modelTables/></m:dataModel></ext></extLst></workbook>"#;
+        let kept = data_model_ext(text.as_bytes()).expect("the declaration");
+        assert!(kept.contains(r#"xml:space="preserve""#), "{kept}");
+        assert!(!kept.contains("xmlns:xml"), "{kept}");
+        assert!(kept.contains(r#"xmlns:m="urn:m""#), "an ordinary inherited prefix is still bound: {kept}");
+        assert_eq!(used_prefixes(r#"<ext xml:space="preserve" m:x="1"/>"#), BTreeSet::from(["m".to_string()]));
     }
 
     #[test]
@@ -514,25 +546,31 @@ mod tests {
     #[test]
     fn whitespace_after_the_element_name_is_still_the_element() {
         // XML allows any whitespace between the name and its attributes.
-        let text = "<ext\n uri=\"x\"><x15:dataModel/></ext>";
-        let start = text.find("<ext").expect("opener");
-        let after = text.get(start + "<ext".len()..).unwrap_or_default();
-        assert!(after.starts_with(char::is_whitespace) || after.starts_with('>'));
+        let text = "<workbook><extLst><ext\n uri=\"x\"><x:dataModel/></ext></extLst></workbook>";
+        assert!(data_model_ext(text.as_bytes()).is_some());
     }
 
     #[test]
     fn the_data_model_extension_is_found_by_element_name_and_keeps_its_binding() {
         // Any prefix bound to the x15 namespace names the declaration; the `xmlns:` check must see
         // through whitespace around `=` so the binding is not declared twice.
-        let body = r#"<ext uri="{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}" xmlns:m="{NS_X15}"><m:dataModel><m:modelTables/></m:dataModel></ext>"#;
-        assert_eq!(data_model_prefix(body), Some("m"));
-        assert!(declares_prefix(body, "m"));
-        assert!(!declares_prefix(body, "mx"));
-        assert_eq!(data_model_prefix(r#"<ext uri="x"><dataModel/></ext>"#), Some(""));
-        // `xmlns:x15 = "…"` declares the same attribute; the literal `xmlns:x15=` check missed it.
+        let text = format!(
+            r#"<workbook xmlns:x15="{NS_X15}"><extLst><ext uri="x" xmlns:m="{NS_X15}"><m:dataModel><m:modelTables/></m:dataModel></ext></extLst></workbook>"#
+        );
+        let kept = data_model_ext(text.as_bytes()).expect("the declaration");
+        assert!(kept.starts_with(r#"<ext uri="x""#), "{kept}");
+        assert!(declares_prefix(&kept, "m"));
+        assert!(!declares_prefix(&kept, "mx"));
+        assert_eq!(kept.matches("xmlns:m=").count(), 1, "the declared binding is not repeated: {kept}");
+        // The declaration with no prefix at all, and one whose `xmlns:x15 = …` is spaced.
+        assert!(data_model_ext(r#"<workbook><extLst><ext uri="x"><dataModel/></ext></extLst></workbook>"#.as_bytes()).is_some());
         let spaced = r#"<ext uri="x" xmlns:x15 = "{NS_X15}"><x15:dataModel/></ext>"#;
         assert!(declares_prefix(spaced, "x15"));
         assert!(!declares_prefix(r#"<ext uri="x" data-xmlns:x15="y"><x15:dataModel/></ext>"#, "x15"));
+        // A prefix the fragment does not declare is bound from the workbook root, once.
+        let text = r#"<workbook xmlns:m="urn:m"><extLst><ext uri="x"><m:dataModel/></ext></extLst></workbook>"#;
+        let kept = data_model_ext(text.as_bytes()).expect("the declaration");
+        assert_eq!(kept.matches(r#"xmlns:m="urn:m""#).count(), 1, "{kept}");
     }
 
     #[test]
