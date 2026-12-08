@@ -34,14 +34,32 @@ fn mark_manual_hides(wb: &mut Workbook) {
             .filter_map(|t| t.filter_range().map(|r| (r, t.filter.clone())))
             .collect();
         // The rows the filters exclude were hidden by a filter; the rest were hidden by hand.
+        // Each filter is evaluated for the hidden rows only, one row at a time: a sparse file can
+        // declare tables over the whole sheet, and reading it must not cost their full areas.
         let mut by_filter: HashSet<u32> = HashSet::new();
-        if let Some(a) = &af
-            && !a.criteria.is_empty()
         {
-            by_filter.extend(crate::cmd::data::criteria_hide_rows(wb, sh, a.range, &a.criteria));
-        }
-        for (r, c) in &tables {
-            by_filter.extend(crate::cmd::data::criteria_hide_rows(wb, sh, *r, c));
+            let mut excludes = |range: RangeRef, criteria: &[(u32, gridcraft_model::FilterCriterion)]| {
+                for row in &hidden {
+                    // `criteria_hide_rows` evaluates the rows below the range's first row, so the
+                    // row's own header is the row above it: the first row of a sheet is a header
+                    // no filter hides, and is the user's to hide by hand.
+                    if *row == 0 {
+                        continue;
+                    }
+                    let at = RangeRef::new(CellRef::new(row - 1, range.start.col), CellRef::new(*row, range.end.col));
+                    if crate::cmd::data::criteria_hide_rows(wb, sh, at, criteria).contains(row) {
+                        by_filter.insert(*row);
+                    }
+                }
+            };
+            if let Some(a) = &af
+                && !a.criteria.is_empty()
+            {
+                excludes(a.range, &a.criteria);
+            }
+            for (r, c) in &tables {
+                excludes(*r, c);
+            }
         }
         let manual: Vec<u32> = hidden.into_iter().filter(|r| !by_filter.contains(r)).collect();
         if let Some(sh) = wb.sheet_mut(si) {
@@ -384,6 +402,9 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
                     _ => format!("We can't open '{name}': {e}"),
                 })
             })?;
+        // The legacy criteria migration must run first: it reveals the rows its unmigrated
+        // criteria used to hide, and those rows are not the user's to keep hidden.
+        crate::cmd::data::migrate_loaded_autofilters(&mut wb);
         mark_manual_hides(&mut wb);
         return Ok((wb, report.warnings));
     }
