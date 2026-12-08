@@ -473,9 +473,11 @@ fn oversized_and_undecodable_images_are_refused() {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
         v.extend_from_slice(&body);
         v.extend_from_slice(&crc32(&body).to_be_bytes());
+        // The reader takes the dimensions once it sees the start of an IDAT chunk. The chunk's
+        // data does not have to be a valid zlib stream for that: an empty one is enough.
         let idat = b"IDAT".to_vec();
-        v.extend_from_slice(&idat);
         v.extend_from_slice(&0u32.to_be_bytes());
+        v.extend_from_slice(&idat);
         v.extend_from_slice(&crc32(&idat).to_be_bytes());
         v
     };
