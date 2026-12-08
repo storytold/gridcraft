@@ -1651,6 +1651,24 @@ fn category_minor_gridlines_follow_category_axis_orientation() {
             })
             .count()
     };
+    let minor_vertical_positions = |prims: &[Prim]| {
+        let mut positions: Vec<f32> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Line { pts, width, .. } if *width < 0.75
+                    && pts.len() == 2
+                    && pts[0][0] == pts[1][0]
+                    && pts[1][1] - pts[0][1] > 200.0 =>
+                {
+                    Some(pts[0][0])
+                }
+                _ => None,
+            })
+            .collect();
+        positions.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        positions.dedup_by(|a, b| (*a - *b).abs() < 0.1);
+        positions
+    };
 
     for (kind, vertical) in [
         (ChartKind::ColumnClustered, true),
@@ -1665,6 +1683,12 @@ fn category_minor_gridlines_follow_category_axis_orientation() {
         let on = render(&c, &data, 500.0, 350.0, &ApproxMeasure);
 
         assert!(line_count(&on, vertical) > line_count(&off, vertical), "{kind:?}");
+        if kind == ChartKind::ColumnClustered {
+            let positions = minor_vertical_positions(&on);
+            assert_eq!(positions.len(), 5);
+            let gaps: Vec<f32> = positions.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert!(gaps.iter().all(|gap| (*gap - gaps[0]).abs() < 0.1));
+        }
     }
 }
 

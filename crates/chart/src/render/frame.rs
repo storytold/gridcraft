@@ -293,14 +293,14 @@ fn category_gridlines(ctx: &mut Ctx, plot: Bx, count: usize, horizontal: bool, e
     }
     if horizontal {
         let slot = plot.h / count as f32;
-        for i in 0..count {
-            let y = plot.bottom() - (i as f32 + 0.5) * slot;
+        for i in 1..count {
+            let y = plot.bottom() - i as f32 * slot;
             ctx.hline(plot.x, plot.right(), y, MINOR_GRID, 0.5);
         }
     } else {
         let slot = plot.w / count as f32;
-        for i in 0..count {
-            let x = plot.x + (i as f32 + 0.5) * slot;
+        for i in 1..count {
+            let x = plot.x + i as f32 * slot;
             ctx.vline(x, plot.y, plot.bottom(), MINOR_GRID, 0.5);
         }
     }
