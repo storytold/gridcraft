@@ -375,15 +375,15 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         let deg = (rot as f32).clamp(-90.0, 90.0);
         let angle = -deg.to_radians();
         let last = lines.len().saturating_sub(1) as f32;
+        let glyph_ascent = extents.map_or(size * 0.8, |e| e.0);
+        // A downward upright number starts at the top pad. Glyph ascent extends sideways.
+        let downward_inset = upright_number.map_or(glyph_ascent, |_| 0.0);
         for (i, t) in lines.iter().enumerate() {
             let i = i as f32;
             let (ox, oy) = if deg > 0.0 {
-                (x + pad + extents.map_or(size * 0.8, |e| e.0) * deg.to_radians().sin() + i * line_h, y + h - pad)
-            } else if upright_number.is_some() {
-                // At -90° glyph ascent extends sideways. Start at the top pad of the fitted span.
-                (x + pad, y + pad)
+                (x + pad + glyph_ascent * deg.to_radians().sin() + i * line_h, y + h - pad)
             } else {
-                (x + pad + (last - i) * line_h, y + pad + extents.map_or(size * 0.8, |e| e.0))
+                (x + pad + (last - i) * line_h, y + pad + downward_inset)
             };
             let tw = gridcraft_pdf::text_width_with_direction(font, size, &t.text, t.direction);
             let (sn, cs) = angle.sin_cos();
