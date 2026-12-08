@@ -7,7 +7,7 @@
 use egui::{Color32, Key, Sense, Stroke, StrokeKind, vec2};
 
 use crate::icons::{self, Icon};
-use gridcraft_engine::core::{CellRef, RangeRef, Value};
+use gridcraft_engine::core::{CellRef, RangeRef};
 use serde_json::{Map, Value as Json, json};
 
 use crate::SheetApp;
@@ -1063,33 +1063,7 @@ impl Dialog {
             ),
             "sort" => sort_dialog::open(app, &params)?,
             "nameManager" => Dialog::custom("nameManager", "Name Manager", json!({})),
-            "createFromSelection" => {
-                let doc = app.session.active()?;
-                let range = doc.selection.ranges.first().copied()?;
-                let sheet = doc.wb.active()?;
-                let value = |row, col| sheet.value(CellRef::new(row, col));
-                // Prefer left labels when the first two rows start with text and the
-                // first row's right-hand cell is data. Ambiguous layouts default to Top.
-                let left = range.width() == 2
-                    && range.height() > 1
-                    && matches!(value(range.start.row, range.start.col), Value::Text(t) if !t.trim().is_empty())
-                    && matches!(value(range.start.row + 1, range.start.col), Value::Text(t) if !t.trim().is_empty())
-                    && !matches!(value(range.start.row, range.end.col), Value::Empty | Value::Text(_));
-                let mut dialog = Dialog::form(
-                    "createFromSelection",
-                    "Create from Selection",
-                    "formulas.createFromSelection",
-                    vec![
-                        Check { key: "top", label: "Top row" },
-                        Check { key: "left", label: "Left column" },
-                        Check { key: "bottom", label: "Bottom row" },
-                        Check { key: "right", label: "Right column" },
-                    ],
-                    json!({"range": range.a1(), "top": !left, "left": left, "bottom": false, "right": false}),
-                );
-                dialog.view_target = app.view_key();
-                dialog
-            }
+            "createFromSelection" => names::open_create_from_selection(app)?,
             "pasteName" => {
                 // F3 opens it only when the workbook has names to paste, as in Excel.
                 let names = pasteable_names(app);
