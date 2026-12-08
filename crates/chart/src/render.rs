@@ -310,12 +310,6 @@ impl Ctx<'_> {
         self.out.extend(effects::text_effects(&text));
         self.out.push(text);
     }
-    /// Draws a data label: the fill behind it from the label options, then its text in the merged
-    /// label style. Without options this is exactly the previous value-only text primitive.
-    #[allow(clippy::too_many_arguments)]
-    fn data_label(&mut self, x: f32, y: f32, s: &str, size: f32, color: Rgba, align: HAlign, valign: VAlign) {
-        self.data_label_over(x, y, s, size, color, align, valign, None);
-    }
 
     /// Draws a resolved point label: first the legend-key swatch when enabled (moving the text
     /// aside to make room), then the label with its per-point backdrop and text style.
