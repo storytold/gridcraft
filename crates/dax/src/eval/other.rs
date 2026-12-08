@@ -547,7 +547,21 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     let relation_table: usize;
     if let Some(relation) = spec.relation {
         table = eval_table(ev, relation, ctx)?;
-        relation_table = table.lineage.ok_or_else(|| EvalError::new(format!("{name} needs a relation table with model lineage")))?;
+        relation_table = match table.lineage {
+            Some(lineage) => lineage,
+            // A summarized relation (`SUMMARIZECOLUMNS`) keeps the identity of its columns even
+            // when it has no table-level lineage, so resolve the table from those origins.
+            None => {
+                let sources: BTreeSet<usize> =
+                    (0..table.columns.len()).filter_map(|index| table.column_origin(index).map(|(source, _)| source)).collect();
+                let mut sources = sources.into_iter();
+                let source = sources.next().ok_or_else(|| EvalError::new(format!("{name} needs a relation table with model lineage")))?;
+                if sources.next().is_some() {
+                    return Err(EvalError::new(format!("{name} needs a relation from one model table")));
+                }
+                source
+            }
+        };
     } else if let Some(keyword) = spec.relation_keyword.as_deref() {
         relation_table =
             ev.model().table_index(keyword).ok_or_else(|| EvalError::new(format!("{name} expected a relation table, found `{keyword}`")))?;

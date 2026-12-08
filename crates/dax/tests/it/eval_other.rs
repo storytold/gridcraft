@@ -545,9 +545,34 @@ mod inner {
         let covered = eval_table("SAMPLECARTESIANPOINTSBYCOVER(9, Sales, Sales[X], Sales[Y], Sales[Radius])").expect("radius sample");
         assert_eq!(covered.rows.len(), 1);
 
-        // MaxMinRatio clamps the smallest drawn radius to 5/2, which still covers the grid.
-        let ratio = eval_table("SAMPLECARTESIANPOINTSBYCOVER(9, Sales, Sales[X], Sales[Y], Sales[Radius], 2)").expect("ratio sample");
-        assert_eq!(ratio.rows.len(), 1);
+        // With two points far enough apart, both survive without a ratio. MaxMinRatio raises the
+        // smaller radius and makes its coverage reach the first point, so the ratio changes the
+        // sample rather than leaving the same answer.
+        let scattered = ModelTable {
+            name: "Scatter".into(),
+            columns: vec![
+                ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Radius".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(0), Scalar::Integer(0), Scalar::Integer(6)],
+                vec![Scalar::Integer(10), Scalar::Integer(0), Scalar::Integer(2)],
+            ],
+        };
+        let mut ratio_model = model();
+        ratio_model.tables.push(scattered);
+        ratio_model.parse_formulas().expect("model parses");
+        let ratio_evaluator = Evaluator::new(&ratio_model).expect("evaluator");
+        let sample = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&ratio_model).bind_expression(&expr).expect("binds");
+            ratio_evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        let plain = sample("SAMPLECARTESIANPOINTSBYCOVER(100, Scatter, Scatter[X], Scatter[Y], Scatter[Radius])");
+        assert_eq!(plain.rows.len(), 2, "the two points are apart before the ratio is applied");
+        let ratio = sample("SAMPLECARTESIANPOINTSBYCOVER(100, Scatter, Scatter[X], Scatter[Y], Scatter[Radius], 2)");
+        assert_eq!(ratio.rows.len(), 1, "the raised smaller radius now overlaps the first point");
 
         assert!(eval_table("SAMPLECARTESIANPOINTSBYCOVER(0, Sales, Sales[X], Sales[Y])").is_err());
     }

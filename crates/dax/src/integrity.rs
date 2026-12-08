@@ -538,7 +538,9 @@ fn key_occurrences(table: &ModelTable, column: usize) -> BTreeMap<ScalarKey, Occ
     let mut keys: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
     for (row, cells) in table.rows.iter().enumerate() {
         let value = cells.get(column).unwrap_or(&blank);
-        let key = crate::value::relationship_key_of_value(value);
+        // The same identity the evaluator joins with: text folds under the model collation and
+        // the numeric variants share a key, so the report sees the rows the join sees.
+        let key = crate::value::relationship_key(value);
         keys.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() }).push(row);
     }
     keys
@@ -559,26 +561,26 @@ fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index
         from_rows: storage.table(relationship.from_table).map_or(0, TableStorage::row_count),
         to_rows: storage.table(relationship.to_table).map_or(0, TableStorage::row_count),
         // A numeric key is compared under the relationship rule, so `Integer (2)` and
-        // `Decimal (2.0)` are one key rather than an orphan plus a duplicate.
-        from_keys: relationship
-            .from_rows
-            .iter()
-            .map(|(key, rows)| {
-                let key = crate::value::relationship_key_of(key);
-                let occurrence = Occurrence { key: key.clone(), total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() };
-                (key, occurrence)
-            })
-            .collect(),
-        to_keys: relationship
-            .to_rows
-            .iter()
-            .map(|(key, rows)| {
-                let key = crate::value::relationship_key_of(key);
-                let occurrence = Occurrence { key: key.clone(), total: rows.len(), rows: rows.iter().copied().take(MAX_REPORTED_ROWS).collect() };
-                (key, occurrence)
-            })
-            .collect(),
+        // `Decimal (2.0)` are one key rather than an orphan plus a duplicate. Text folds under
+        // the same collation the evaluator uses, so `"East"` and `"east"` join too.
+        from_keys: storage_occurrences(&relationship.from_rows),
+        to_keys: storage_occurrences(&relationship.to_rows),
     }
+}
+
+/// Buckets the storage index's rows under the evaluator's relationship identity. Two raw keys
+/// that fold to the same identity are merged into one occurrence: a `collect()` over the folded
+/// keys would silently overwrite the earlier bucket and hide its rows.
+fn storage_occurrences(rows: &BTreeMap<ScalarKey, Vec<usize>>) -> BTreeMap<ScalarKey, Occurrence> {
+    let mut merged: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
+    for (key, row_ids) in rows {
+        let key = crate::value::folded_key(key);
+        let occurrence = merged.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() });
+        for row in row_ids {
+            occurrence.push(*row);
+        }
+    }
+    merged
 }
 
 fn table_name(storage: &ModelStorage, table: usize) -> String {

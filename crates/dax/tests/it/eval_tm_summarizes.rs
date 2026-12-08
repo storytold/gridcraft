@@ -952,6 +952,23 @@ mod inner {
             rows,
             vec![vec![Scalar::Blank, money(7.0)], vec![text("East"), money(45.0)], vec![text("North"), money(50.0)], vec![text("West"), money(20.0)],]
         );
+
+        // An outer filter on a disconnected table must still reach the extension: add one that
+        // reads that table and compare it with the same call under a filter that selects no row.
+        let mut model = model();
+        model.tables.push(super::inner::table("Flag", vec![column("Value", "Int64")], vec![vec![int(1)]]));
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        let source = "GROUPBY(Sales, Sales[Region], \"Flag\", MAX(Flag[Value]))";
+        let plain = run(source);
+        assert!(plain.rows.iter().all(|row| row[1] == int(1)), "the disconnected table is visible");
+        let filtered = run(&format!("CALCULATETABLE({source}, Flag[Value] = 2)"));
+        assert!(filtered.rows.iter().all(|row| row[1] == Scalar::Blank), "the outer filter reaches the extension");
     }
 
     #[test]

@@ -1494,14 +1494,12 @@ impl RelationshipIndex {
         if crate::value::is_nan_key(key) {
             return &[];
         }
-        if let Some(rows) = self.from_rows.get(key) {
-            return rows;
-        }
-        // Another variant or spelling still joins: `Integer (2)` finds a `Decimal (2.0)` row and
-        // `"east"` finds `"East"`.
+        // The normalized index is authoritative: an exact bucket holds only the rows spelled
+        // that way, while the normalized bucket also holds the rows a case-folded probe joins.
         match self.from_rows_normalized.get(&crate::value::folded_key(key)) {
             Some(rows) => rows.as_slice(),
-            None => &[],
+            // A value the normalized rule cannot fold still has its exact bucket.
+            None => self.from_rows.get(key).map(Vec::as_slice).unwrap_or(&[]),
         }
     }
 
@@ -1510,12 +1508,9 @@ impl RelationshipIndex {
         if crate::value::is_nan_key(key) {
             return &[];
         }
-        if let Some(rows) = self.to_rows.get(key) {
-            return rows;
-        }
         match self.to_rows_normalized.get(&crate::value::folded_key(key)) {
             Some(rows) => rows.as_slice(),
-            None => &[],
+            None => self.to_rows.get(key).map(Vec::as_slice).unwrap_or(&[]),
         }
     }
 

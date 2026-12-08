@@ -130,13 +130,13 @@ mod inner {
     }
 
     /// A hierarchy table: id / parent, with the root's parent blank. Rows are appended by each test.
-    fn hierarchy(rows: Vec<Vec<Scalar>>) -> DataModel {
+    fn hierarchy_typed(rows: Vec<Vec<Scalar>>, data_type: &str) -> DataModel {
         let mut model = DataModel {
             tables: vec![ModelTable {
                 name: "Account".into(),
                 columns: vec![
-                    ModelColumn { name: "AccountKey".into(), data_type: Some("Int64".into()) },
-                    ModelColumn { name: "ParentAccountKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "AccountKey".into(), data_type: Some(data_type.into()) },
+                    ModelColumn { name: "ParentAccountKey".into(), data_type: Some(data_type.into()) },
                 ],
                 rows,
             }],
@@ -149,7 +149,12 @@ mod inner {
 
     /// Evaluates `src` with `Account[AccountKey] = key`, which gives the row context `PATH` needs.
     fn path_of(rows: Vec<Vec<Scalar>>, key: Scalar) -> Result<Scalar, String> {
-        let model = hierarchy(rows);
+        path_of_typed(rows, key, "Int64")
+    }
+
+    /// The same lookup with an explicit column type, for inputs whose only defect is their value.
+    fn path_of_typed(rows: Vec<Vec<Scalar>>, key: Scalar, data_type: &str) -> Result<Scalar, String> {
+        let model = hierarchy_typed(rows, data_type);
         let evaluator = Evaluator::new(&model).map_err(|error| error.to_string())?;
         let expr = parse_expression("PATH(Account[AccountKey], Account[ParentAccountKey])").map_err(|error| error.to_string())?;
         let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
@@ -185,7 +190,11 @@ mod inner {
 
         // An ID containing the separator cannot be represented in a path.
         let separated = vec![vec![Scalar::String("a|b".into()), Scalar::Blank]];
-        assert!(path_of(separated, Scalar::String("a|b".into())).expect_err("a separator in an ID is an error").contains("separator"));
+        // A string hierarchy makes the separator the only invalid input, independent of the order
+        // in which type validation and the separator check happen.
+        assert!(
+            path_of_typed(separated, Scalar::String("a|b".into()), "String").expect_err("a separator in an ID is an error").contains("separator")
+        );
 
         // One ID with two different parents is ambiguous.
         let duplicate = vec![

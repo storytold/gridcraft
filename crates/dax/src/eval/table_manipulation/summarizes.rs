@@ -1418,6 +1418,33 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         if candidate_count > MAX_GROUP_ROWS {
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
+        // A multi-table layout has one projection per table: the tuples its group columns
+        // actually hold. The group domain is the cross of those projections, so a candidate that
+        // crosses values no table holds together is not a group. A constant extension must not
+        // be allowed to keep such a combination.
+        let mut per_table: Vec<(Vec<usize>, BTreeSet<Vec<ScalarKey>>)> = Vec::new();
+        if auto_exist.is_none() && single_table.is_none() {
+            let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for (index, column) in parsed.columns.iter().enumerate() {
+                if !rolled.contains(&index) {
+                    by_table.entry(column.table).or_default().push(index);
+                }
+            }
+            for (table, indices) in by_table {
+                let tuples: BTreeSet<Vec<ScalarKey>> = ev
+                    .table(table, &level_filters)
+                    .rows
+                    .iter()
+                    .filter_map(|row| {
+                        indices
+                            .iter()
+                            .map(|index| row.get(parsed.columns[*index].column).map(|value| folded_key(&ScalarKey::from(value))))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .collect();
+                per_table.push((indices, tuples));
+            }
+        }
         let mut products: Vec<Vec<Option<Scalar>>> = Vec::new();
         if let Some((varying, projections)) = &auto_exist {
             // Each projection is one existing tuple, so it is the candidate row. The projection
@@ -1463,6 +1490,19 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
         }
         for combination in products {
+            // Check the projection of every table before the expressions: a combination that
+            // crosses per-table values the data never held together is not a group.
+            if per_table.iter().any(|(indices, tuples)| {
+                let tuple: Vec<ScalarKey> = indices
+                    .iter()
+                    .map(|index| {
+                        combination.get(*index).and_then(Option::as_ref).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+                    })
+                    .collect();
+                !tuples.contains(&tuple)
+            }) {
+                continue;
+            }
             // The existence check runs before the expressions so an expression over a group the
             // data does not hold cannot abort the query (the group is rejected, its expression
             // never runs). Same-table candidates already exist — they are the table's distinct
@@ -1600,11 +1640,22 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             other => filter_exprs.push(other),
         }
     }
-    if show_all.is_empty() {
+    if show_all.is_empty() && !trailing_columns.is_empty() {
         // "If not specified, all columns are returned": the group-by columns named after the table
-        // are the summary's grouping columns, so they drive the restore. Without them there is no
-        // way to tell a group column from a measure column, and the table is returned unchanged.
+        // are the summary's grouping columns, so they drive the restore.
         show_all.extend(trailing_columns.into_iter().filter(|column| table.column_index(&column.name).is_some()));
+    }
+    if show_all.is_empty() {
+        // With only a table argument, the summary itself says which columns group it: the ones
+        // that carry a model origin. An extension such as `Amount` has none and is not a grouping
+        // column, so it does not take part in restoring the missing members.
+        for (position, origin) in table.origins.iter().enumerate() {
+            let Some((origin_table, origin_column)) = origin else { continue };
+            let name = table.columns.get(position).map(|column| column.name.clone()).unwrap_or_default();
+            // The origin names the exact model column; use it rather than a name lookup
+            // that could land on another table's column of the same name.
+            show_all.push(ColumnRef { table: *origin_table, column: *origin_column, name, derived: None });
+        }
     }
     if show_all.is_empty() {
         return Ok(table);

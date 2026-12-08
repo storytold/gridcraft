@@ -6,9 +6,9 @@
 //!   `DISTINCTCOUNT` and of an 8-group and a 400-group pivot with a grand total, printed with
 //!   `--nocapture` as a diagnostic only (a runner pause must not fail the test);
 //! * the storage counters of the same calls, which prove the numbers were computed from columns
-//!   and bound the work: a pivot cell may only touch rows of its own group plus one pass over the
-//!   source row ids, so `rows_from_storage` has to stay a few multiples of the row count (an
-//!   accidental per-cell full scan of a 100k-row model across 400 groups would blow the bound).
+//!   and bound the rows served to the aggregates: `rows_from_storage` counts rows that survived
+//!   filtering, not the rows a filter examined, so it bounds the aggregate inputs and not the
+//!   total filtering work.
 //!
 //! Peak memory is not sampled (it is not portable across the test hosts); the bound that matters
 //! is structural: the model keeps one scalar per cell, storage adds one typed value plus one null
@@ -39,7 +39,9 @@ fn region(row: usize) -> &'static str {
 }
 
 fn product_key(row: usize) -> i64 {
-    (row % 50) as i64 + 1
+    // An independent cycle from the region's: `row % 8` and `row % 50` share parity, so each
+    // region would hold only 25 products and the dense pivot would have 200 leaf groups.
+    ((row / REGIONS.len()) % 50) as i64 + 1
 }
 
 fn model() -> DataModel {
@@ -150,9 +152,9 @@ fn hundred_thousand_rows_evaluate_within_the_budget() {
     assert_eq!(stats.pivot_group_rows, ROWS as u64, "grouping read every source row once");
     assert_eq!(evaluator.storage_stats().row_scan_fallbacks, 0);
 
-    // Vary the group count: 400 groups instead of 8. A cell may read only its own group plus the
-    // grouping pass and the grand total, so the total work stays within a few passes of the rows.
-    // A per-cell full scan would multiply the rows by the group count (400 * ROWS) and fail here.
+    // Vary the group count: 400 groups instead of 8. The bound below is on the rows served to
+    // the aggregates, not on the rows examined by a filter: a filter can rescan the source and
+    // still produce the same aggregate inputs.
     let dense = PivotTable::new("Sales by region and product", "Total Amount")
         .with_row_fields(vec!["Sales[Region]".into(), "Sales[ProductKey]".into()])
         .with_grand_totals(true)
@@ -164,7 +166,7 @@ fn hundred_thousand_rows_evaluate_within_the_budget() {
     // pass itself and stays one row per source row.
     assert_eq!(dense_stats.pivot_group_rows, ROWS as u64, "the dense render still groups every source row once");
     for stats in [&stats, &dense_stats] {
-        assert!(stats.rows_from_storage < 5 * ROWS as u64, "rows served from columns must stay group-local: {stats:?}");
+        assert!(stats.rows_from_storage < 5 * ROWS as u64, "aggregate inputs must stay group-local: {stats:?}");
     }
 }
 

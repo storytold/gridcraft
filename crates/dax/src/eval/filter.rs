@@ -1071,7 +1071,20 @@ fn current_entry(
             };
             needle.push(value);
         }
-        return Ok(entries.iter().position(|entry| entry.row.iter().zip(&needle).all(|(value, needle)| identity_key(value) == identity_key(needle))));
+        // The whole relation row identifies the current row when there is no MATCHBY. Identical
+        // rows still match more than one entry, and taking the first would give both the same
+        // successor: report the ambiguity instead.
+        let matches: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.row.iter().zip(&needle).all(|(value, needle)| identity_key(value) == identity_key(needle)))
+            .map(|(index, _)| index)
+            .collect();
+        return match matches.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some(*only)),
+            _ => Err(EvalError::new("window function could not identify the current row; add a MATCHBY clause")),
+        };
     }
     // `MATCHBY` names columns of the relation. `PARTITIONBY` is matched through the partition keys
     // `sorted_entries` computed, so a partition column of a related table needs no physical column

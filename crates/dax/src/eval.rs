@@ -1334,9 +1334,9 @@ impl<'a> Evaluator<'a> {
                         rows.push(row.clone());
                     }
                 }
-                // Keep the source lineage: CALCULATE table filters and downstream iterators need
-                // to know which model table these rows came from.
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                // Keep the source lineage and its column origins: CALCULATE table filters and
+                // downstream iterators need to map each output column back to its model column.
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins))
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);

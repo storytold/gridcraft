@@ -952,10 +952,12 @@ mod inner {
         };
         model.parse_formulas().expect("model parses");
         let evaluator = evaluator(&model);
-        let expr = parse_expression("ADDCOLUMNS(Tag, \"Rows\", COUNTROWS(OFFSET(0, ORDERBY(Tag[Name]))))").expect("parses");
+        let expr = parse_expression("ADDCOLUMNS(Tag, \"Next\", SUMX(OFFSET(1, ORDERBY(Tag[Name])), 1))").expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let table = evaluator.evaluate_table(&bound).expect("evaluates");
-        assert_eq!(table.column(table.column_index("Rows").expect("Rows column")), vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)]);
+        // Both East spellings have the same successor; the last row has none. A frame that
+        // wrongly anchored on West would make the lower-case row answer blank.
+        assert_eq!(table.column(table.column_index("Next").expect("Next column")), vec![Scalar::Decimal(1.0), Scalar::Decimal(1.0), Scalar::Blank]);
     }
 
     #[test]
@@ -1655,9 +1657,12 @@ mod inner {
         );
 
         let mut products_only = FilterContext::default();
-        products_only.set(products, key, [ScalarKey::from(&Scalar::Integer(2))]);
+        let products_key = model.column_index(products, "ProductKey").expect("ProductKey");
+        products_only.set(products, products_key, [ScalarKey::from(&Scalar::Integer(1))]);
+        // The pinned product is not the one being looked up, so the answer proves the result
+        // table's own filters were cleared.
         assert_eq!(
-            run(products_only, "LOOKUPVALUE(Products[Name], Products[ProductKey], 2)").expect("result-table filters are cleared"),
+            run(products_only, "LOOKUPVALUE(Products[Name], Products[ProductKey], 2, \"Hidden\")").expect("result-table filters are cleared"),
             Scalar::String("Gadget".into())
         );
     }

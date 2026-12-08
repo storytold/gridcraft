@@ -100,8 +100,12 @@ mod inner {
         let result = table("GENERATEALL ( Sales, FILTER ( ROW ( \"X\", 1 ), Sales[Amount] > 100 ) )");
         assert_eq!(names(&result), vec!["Region", "Amount", "ProductKey", "X"]);
         assert_eq!(result.rows.len(), 4);
-        assert_eq!(result.rows[0].len(), 4);
-        assert_eq!(result.rows[0][3], Scalar::Blank);
+        let source = table("Sales");
+        for (index, row) in result.rows.iter().enumerate() {
+            let mut expected = source.rows[index].clone();
+            expected.push(Scalar::Blank);
+            assert_eq!(row, &expected, "every retained row is padded");
+        }
     }
 
     #[test]

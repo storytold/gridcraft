@@ -846,6 +846,11 @@ fn treatas_as_a_table_keeps_target_values_and_lineage() {
     // lookup runs on the target column index, so Amount (column 1) matches even though the
     // argument sits at position 0 of the target list.
     assert_eq!(eval("COUNTROWS(TREATAS({\"East\"}, Sales[Region]))"), Scalar::Integer(1));
+    // A consumer of the table-valued result resolves its lineage as a CALCULATE table filter:
+    // without that lineage the call has no source table.
+    // The model has two East rows: a consumer of the table-valued result resolves its lineage as
+    // a CALCULATE table filter instead of failing with "no source table".
+    assert_eq!(eval("CALCULATE(COUNTROWS(Sales), FILTER(TREATAS({\"East\"}, Sales[Region]), TRUE()))"), Scalar::Integer(2));
     assert_eq!(eval("COUNTROWS(TREATAS({10.0, 20.0, 40.0}, Sales[Amount]))"), Scalar::Integer(2));
     // Two targets on one table, both non-leading columns: only the (Amount, Quantity) pairs the
     // table actually holds survive, so the cross-pair (10, 3) drops out even though each half of
