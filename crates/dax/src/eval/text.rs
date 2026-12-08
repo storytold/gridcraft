@@ -15,6 +15,7 @@
 #![allow(unused_imports)]
 
 use std::cmp::Ordering;
+use std::borrow::Cow;
 
 use super::support::{date_parts, date_serial, date_weekday, eval_all, eval_table, frame_for};
 use super::*;
@@ -901,7 +902,10 @@ fn scientific_parts(magnitude: f64, fraction_len: usize) -> ((String, String), i
         return (decimal_parts(0.0), 0);
     }
     let mut exponent = magnitude.log10().floor() as i32;
-    let mut mantissa = magnitude / 10f64.powi(exponent);
+    // `10^-324` underflows to zero, so divide in two steps through the lowest normal exponent:
+    // `(m / 1e-308) * 1e16` keeps the mantissa of a subnormal such as 4.94E-324.
+    let shift = (-308 - exponent).max(0);
+    let mut mantissa = (magnitude / 10f64.powi(exponent + shift)) * 10f64.powi(shift);
     if !mantissa.is_finite() || mantissa == 0.0 {
         return (decimal_parts(magnitude), 0);
     }
@@ -1267,16 +1271,16 @@ fn currency_number_text(scaled: i64) -> String {
     format!("{sign}{whole}.{}", fraction.trim_end_matches('0'))
 }
 
-fn csv_value(value: &Scalar) -> String {
+fn csv_value(value: &Scalar) -> Cow<'_, str> {
     match value {
-        Scalar::Blank => String::new(),
-        Scalar::String(text) => text.clone(),
-        Scalar::Boolean(true) => "true".to_string(),
-        Scalar::Boolean(false) => "false".to_string(),
-        Scalar::Integer(number) => number.to_string(),
-        Scalar::Currency(scaled) => currency_number_text(*scaled),
-        Scalar::Decimal(number) => number_text(*number),
-        Scalar::DateTime(serial) => iso_datetime(*serial),
+        Scalar::Blank => Cow::Borrowed(""),
+        Scalar::String(text) => Cow::Borrowed(text),
+        Scalar::Boolean(true) => Cow::Borrowed("true"),
+        Scalar::Boolean(false) => Cow::Borrowed("false"),
+        Scalar::Integer(number) => Cow::Owned(number.to_string()),
+        Scalar::Currency(scaled) => Cow::Owned(currency_number_text(*scaled)),
+        Scalar::Decimal(number) => Cow::Owned(number_text(*number)),
+        Scalar::DateTime(serial) => Cow::Owned(iso_datetime(*serial)),
     }
 }
 
@@ -1375,6 +1379,11 @@ fn prefix_is_suffix(pattern: &[u8], table: &[usize], text: &[u8]) -> bool {
 /// afterwards: every separator and field is appended through [`push_checked`], and the field's
 /// escaped size is reserved from the same budget.
 fn push_csv_field(out: &mut String, text: &str, quoting: &CsvQuoting<'_>, adjacent: bool) -> Result<(), EvalError> {
+    // Check the raw field before the overlap scan or the quoting copy: both walk the whole field,
+    // and a single oversized cell must fail without building an oversized intermediate.
+    if text.len() > MAX_TEXT_LEN {
+        return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
+    }
     let needs_quotes = quoting.needs_quotes(text, adjacent);
     // The escaped form is the text plus the enclosing quotes plus one extra byte per embedded
     // quote; reserving twice the text would reject a field that fits.
@@ -1383,7 +1392,11 @@ fn push_csv_field(out: &mut String, text: &str, quoting: &CsvQuoting<'_>, adjace
     if out.len().saturating_add(reserved) > MAX_TEXT_LEN {
         return Err(EvalError::new("TOCSV result exceeds the maximum supported length"));
     }
-    push_checked(out, &csv_field(text, needs_quotes))
+    if needs_quotes {
+        push_checked(out, &csv_field(text, true))
+    } else {
+        push_checked(out, text)
+    }
 }
 
 fn csv_field(text: &str, needs_quotes: bool) -> String {
@@ -1412,6 +1425,10 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     };
     if delimiter.is_empty() {
         return Err(EvalError::new("TOCSV Delimiter must not be empty"));
+    }
+    // A quote in the delimiter cannot be distinguished from the field's doubled quote escapes.
+    if delimiter.contains('"') {
+        return Err(EvalError::new("TOCSV Delimiter must not contain a double quote"));
     }
     let include_headers = match args.get(3) {
         Some(expr) => ev.eval(expr, ctx)?.to_bool().ok_or_else(|| EvalError::new("TOCSV IncludeHeaders must be Boolean"))?,

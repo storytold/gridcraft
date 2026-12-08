@@ -430,3 +430,20 @@ fn xirr_brackets_after_a_stalled_candidate_fails_validation() {
         r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], -0.999999999999999, 42)"#;
     assert_close(number(source), 1.0, "stalled XIRR candidate");
 }
+
+#[test]
+fn financial_numeric_edge_cases_keep_their_documented_results() {
+    // A high-rate long schedule must discount rather than overflow before dividing.
+    assert_close(number("PV(1, 1100, -100)"), 100.0, "high-rate PV");
+    // A ratio far from one takes ln(ratio); the offset form would round to exactly -1 here.
+    assert_close(number("NPER(-0.1, 0, 1, -1e-20)"), 437.0869065356566, "far-from-one NPER");
+    // Forward-growth prefixes cancel at rate=1; the balance identity keeps the amortisation.
+    assert_close(number("CUMIPMT(1, 60, 1000, 1, 60, 0)"), -59000.0, "large-growth CUMIPMT");
+    assert_close(number("CUMPRINC(1, 60, 1000, 1, 60, 0)"), -1000.0, "large-growth CUMPRINC");
+    // Large opposite-signed flows must cancel before the result is returned.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e308, 44927.0 }, { -1e308, 44927.0 }, { 200, 45292.0 } }), [Amount], [Date], 0)"#;
+    assert_close(number(source), 200.0, "large-cancellation XNPV");
+    // A denominator the caller never supplied (1/0) must be rejected before the i64 cast.
+    assert_error("DOLLARDE(1.5, 1/0)");
+    assert_error("DOLLARFR(1.5, 1/0)");
+}

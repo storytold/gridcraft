@@ -1953,9 +1953,9 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
 ///
 /// DAX documents the data values as constants: they "cannot refer to columns, tables,
 /// relationships, or anything else". A cell naming model data reads the model or the row
-/// context, so the table would depend on where it is evaluated, and a cell that calls a
-/// function computes a value instead of naming one. The accepted forms are a literal, a
-/// blank, a date or a time built from constant arguments, or a signed numeric literal.
+/// context, so the table would depend on where it is evaluated. The accepted forms are a
+/// literal, a blank, a date or a time built from constant arguments, a signed numeric literal,
+/// or the documented `DATE(...) + TIME(...)` combination of two such date/time constants.
 fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
     match expr {
         BoundExpr::Literal(_) => true,
@@ -1963,6 +1963,11 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
         BoundExpr::Keyword(_) => true,
         BoundExpr::Call { spec, args } => {
             matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant)
+        }
+        // Microsoft documents `DATE(...) + TIME(...)` as a DATATABLE data value. Both operands
+        // must still be constant date/time calls: ordinary arithmetic stays a computed cell.
+        BoundExpr::Binary { op: BinaryOp::Add, left, right } => {
+            datetime_constant_call(left) && datetime_constant_call(right)
         }
         // A sign on a numeric literal is still a literal, not a computed expression.
         BoundExpr::Unary { op: UnaryOp::Plus | UnaryOp::Neg, expr } => {
@@ -1978,6 +1983,10 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
         | BoundExpr::TableConstructor(_)
         | BoundExpr::Tuple(_) => false,
     }
+}
+
+fn datetime_constant_call(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, args } if matches!(spec.name, "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant))
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`
@@ -2273,6 +2282,10 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "ISINTEGER" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Integer(_)))),
         "ISCURRENCY" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Currency(_)))),
         "DATE" => Ok(Scalar::DateTime(date_serial(number(0)? as i64, number(1)? as i64, number(2)? as i64, 0, 0, 0))),
+        "TIME" => {
+            let seconds = (number(0)? * 3600.0 + number(1)? * 60.0 + number(2)?).rem_euclid(86_400.0);
+            Ok(Scalar::DateTime(seconds / 86_400.0))
+        }
         "YEAR" => Ok(Scalar::Integer(date_parts(number(0)?).0)),
         "MONTH" => Ok(Scalar::Integer(date_parts(number(0)?).1)),
         "DAY" => Ok(Scalar::Integer(date_parts(number(0)?).2)),

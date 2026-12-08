@@ -164,12 +164,13 @@ fn present_value(name: &str, rate: f64, nper: f64, pmt: f64, fv: f64, advance: b
     if rate == 0.0 {
         return Ok(-(fv + pmt * nper));
     }
-    let factor = growth(rate, nper);
-    if factor == 0.0 {
-        return Err(division_by_zero(name));
-    }
+    // Discount with the inverse growth factor instead of forming `(1+rate)^nper` and dividing:
+    // a long high-rate schedule underflows the discount to zero safely, while the forward factor
+    // overflows and poisons the quotient. `expm1` keeps the annuity factor accurate near zero.
+    let discount = growth(rate, -nper);
+    let annuity = -growth_minus_one(rate, -nper) / rate;
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
-    Ok(-(fv + pmt * advance_factor * growth_minus_one(rate, nper) / rate) / factor)
+    Ok(-(fv * discount + pmt * advance_factor * annuity))
 }
 
 fn nper(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -200,9 +201,10 @@ fn nper(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     }
     // The two annuity terms are nearly equal at tiny rates and `denominator` has already been
     // rounded, so take the difference from the unrounded identity `numerator - denominator =
-    // -rate*(pv+fv)` instead of subtracting the two rounded terms.
+    // -rate*(pv+fv)`. Away from one, `ratio.ln()` avoids the cancellation entirely.
     let offset = -rate * (pv + fv) / denominator;
-    decimal(name, offset.ln_1p() / rate.ln_1p())
+    let log_ratio = if (ratio - 1.0).abs() < 1e-6 { offset.ln_1p() } else { ratio.ln() };
+    decimal(name, log_ratio / rate.ln_1p())
 }
 
 fn ipmt(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -290,25 +292,39 @@ fn cumulative_interest(name: &str, rate: f64, nper: f64, pv: f64, start: f64, en
     let end = end.floor();
     let pmt = payment(name, rate, nper, pv, 0.0, advance)?;
     // Closed form for the sum of IPMT over a period range; avoids a loop whose length is
-    // proportional to `nper`.
+    // proportional to `nper`. For large rates the forward-growth form cancels two enormous
+    // annuities, so use the inverse-growth balance identity instead.
     let (prefix_end, prefix_start) = if advance {
         (advance_interest_prefix(rate, end, pv, pmt), if start > 1.0 { advance_interest_prefix(rate, start - 1.0, pv, pmt) } else { 0.0 })
     } else {
-        (arrear_interest_prefix(rate, end, pv, pmt), if start > 1.0 { arrear_interest_prefix(rate, start - 1.0, pv, pmt) } else { 0.0 })
+        (arrear_interest_prefix(rate, nper, end, pv, pmt), if start > 1.0 { arrear_interest_prefix(rate, nper, start - 1.0, pv, pmt) } else { 0.0 })
     };
     Ok(prefix_end - prefix_start)
 }
 
 /// Sum of `IPMT` for periods `1..=end` when payments are in arrears.
-fn arrear_interest_prefix(rate: f64, end: f64, pv: f64, pmt: f64) -> f64 {
+fn arrear_interest_prefix(rate: f64, nper: f64, end: f64, pv: f64, pmt: f64) -> f64 {
     if end <= 0.0 {
         return 0.0;
     }
-    let series = growth_minus_one(rate, end) / rate;
-    // `series` is close to `end` at tiny rates, so the combined form subtracts two large values.
-    // Splitting it into `-pv*rate*series - pmt*(series - end)` keeps both terms small.
-    let tail = (growth_minus_one(rate, end) - end * rate) / rate;
-    -pv * rate * series - pmt * tail
+    if rate < 0.01 {
+        let series = growth_minus_one(rate, end) / rate;
+        // `series` is close to `end` at tiny rates, so the combined form subtracts two large
+        // values. Splitting it into `-pv*rate*series - pmt*(series - end)` keeps both small.
+        let tail = (growth_minus_one(rate, end) - end * rate) / rate;
+        return -pv * rate * series - pmt * tail;
+    }
+    // With `q = 1/(1+rate)`, the balance after `k` payments is
+    // `pv*(1 - q^(nper-k))/(1 - q^nper)`. Summing `rate * balance(k-1)` over `1..=end` gives
+    // the geometric term below without ever forming a large forward growth factor.
+    let log_q = -rate.ln_1p();
+    let denom = -(nper * log_q).exp_m1();
+    if denom <= 0.0 || !denom.is_finite() {
+        return 0.0;
+    }
+    let first = ((nper - end + 1.0) * log_q).exp();
+    let geometric = first * (-(end * log_q).exp_m1()) / (-log_q.exp_m1());
+    -rate * pv * (end - geometric) / denom
 }
 
 /// Sum of `IPMT` for periods `1..=end` when payments are in advance.
@@ -927,17 +943,24 @@ fn fractional_digits(fraction: i64) -> f64 {
     10f64.powi((fraction as f64).log10().ceil() as i32)
 }
 
-fn dollarde(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
-    let a = args(name, values);
-    let value = a.number(0)?;
-    let fraction = a.number(1)?;
+fn fraction_denominator(name: &str, fraction: f64) -> Result<i64, EvalError> {
     if fraction < 0.0 {
         return Err(invalid(name, "fraction must not be negative"));
+    }
+    if !fraction.is_finite() {
+        return Err(invalid(name, "fraction must be finite"));
     }
     let fraction = fraction.trunc() as i64;
     if fraction < 1 {
         return Err(division_by_zero(name));
     }
+    Ok(fraction)
+}
+
+fn dollarde(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
+    let a = args(name, values);
+    let value = a.number(0)?;
+    let fraction = fraction_denominator(name, a.number(1)?)?;
     let integer = value.trunc();
     let part = value - integer;
     decimal(name, integer + part * fractional_digits(fraction) / fraction as f64)
@@ -946,14 +969,7 @@ fn dollarde(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
 fn dollarfr(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let a = args(name, values);
     let value = a.number(0)?;
-    let fraction = a.number(1)?;
-    if fraction < 0.0 {
-        return Err(invalid(name, "fraction must not be negative"));
-    }
-    let fraction = fraction.trunc() as i64;
-    if fraction < 1 {
-        return Err(division_by_zero(name));
-    }
+    let fraction = fraction_denominator(name, a.number(1)?)?;
     let integer = value.trunc();
     let part = value - integer;
     decimal(name, integer + part * fraction as f64 / fractional_digits(fraction))
@@ -1069,15 +1085,26 @@ fn collect_cash_flows(
         .collect())
 }
 
-/// A payment discounted to the first date. The log domain keeps the quotient when the discount
-/// denominator itself overflows `f64` (a payment centuries out at a high rate still contributes a
-/// small nonzero term), and underflows to zero when the denominator is huge but finite.
+/// A payment discounted to the first date. Direct division keeps the exact magnitude whenever
+/// the discount factor is representable; the log domain is only needed when that factor
+/// overflows, and underflows to zero when it is too large but finite.
 fn discounted_term(value: f64, offset: f64, rate: f64) -> Option<f64> {
     if value == 0.0 {
         return Some(0.0);
     }
+    let factor = (offset * rate.ln_1p()).exp();
+    if factor > 0.0 && factor.is_finite() {
+        return Some(value / factor);
+    }
     let magnitude = (value.abs().ln() - offset * rate.ln_1p()).exp();
     if magnitude.is_finite() { Some(magnitude.copysign(value)) } else { None }
+}
+
+/// A power-of-two scale that keeps large opposite-signed cash flows from overflowing before they
+/// cancel. Scaling every term by the same factor leaves the sign checks and the result unchanged.
+fn cash_flow_scale(flows: &[CashFlow]) -> f64 {
+    let largest = flows.iter().map(|flow| flow.value.abs()).fold(0.0_f64, f64::max);
+    if largest > 0.0 && largest.is_finite() { 2f64.powf(largest.log2().floor()) } else { 1.0 }
 }
 
 fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1094,15 +1121,16 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     if !flows.iter().any(|flow| flow.value > 0.0) || !flows.iter().any(|flow| flow.value < 0.0) {
         return Err(invalid(name, "cash flows need both positive and negative values"));
     }
+    let scale = cash_flow_scale(&flows);
     let mut total = Sum { total: 0.0, compensation: 0.0 };
     for flow in &flows {
         if flow.value == 0.0 {
             continue;
         }
-        let term = discounted_term(flow.value, flow.offset, rate).ok_or_else(|| invalid(name, "rate produces an invalid discount factor"))?;
+        let term = discounted_term(flow.value / scale, flow.offset, rate).ok_or_else(|| invalid(name, "rate produces an invalid discount factor"))?;
         total.add(term);
     }
-    decimal(name, total.value())
+    decimal(name, total.value() * scale)
 }
 
 fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1129,34 +1157,28 @@ fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
 }
 
 fn xirr_value(flows: &[CashFlow], rate: f64) -> (f64, f64) {
+    let scale = cash_flow_scale(flows);
     let mut value = 0.0;
     let mut derivative = 0.0;
     for flow in flows {
-        let exponent = flow.offset;
-        let factor = (exponent * rate.ln_1p()).exp();
-        if factor == 0.0 || !factor.is_finite() {
-            return (f64::NAN, f64::NAN);
-        }
-        value += flow.value / factor;
-        derivative -= exponent * flow.value / (factor * (1.0 + rate));
+        let term = discounted_term(flow.value / scale, flow.offset, rate).unwrap_or(0.0);
+        value += term;
+        derivative -= flow.offset * term / (1.0 + rate);
     }
-    (value, derivative)
+    (value * scale, derivative * scale)
 }
 
 /// Whether `rate` is a root at the scale of the discounted terms that make up the residual.
 fn xirr_is_solution(flows: &[CashFlow], rate: f64) -> bool {
+    let scale = cash_flow_scale(flows);
     let mut residual = 0.0;
-    let mut scale = 0.0;
+    let mut magnitude = 0.0;
     for flow in flows {
-        let factor = (flow.offset * rate.ln_1p()).exp();
-        if !factor.is_finite() || factor == 0.0 {
-            return false;
-        }
-        let term = flow.value / factor;
+        let term = discounted_term(flow.value / scale, flow.offset, rate).unwrap_or(0.0);
         residual += term;
-        scale += term.abs();
+        magnitude += term.abs();
     }
-    residual.is_finite() && scale > 0.0 && residual.abs() <= 1e-9 * scale
+    residual.is_finite() && magnitude > 0.0 && residual.abs() <= 1e-9 * magnitude
 }
 
 fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
