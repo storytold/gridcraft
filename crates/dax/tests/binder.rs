@@ -603,3 +603,35 @@ fn collapseall_binds_an_expression_in_its_two_argument_form() {
     let error = Binder::new(&model).bind_expression(&expr).expect_err("an undefined expression is not an axis");
     assert!(error.message.contains("unknown name `ROWZ`"), "{error:?}");
 }
+
+#[test]
+fn nameof_and_text_match_modes_bind_documented_words() {
+    let model = sample_model();
+    for (formula, position, word) in [
+        ("NAMEOF ( Sales[Amount], SELF )", 1, "SELF"),
+        ("NAMEOF ( Sales[Amount], PARENT, UNESCAPED )", 1, "PARENT"),
+        ("NAMEOF ( Sales[Amount], PARENT, UNESCAPED )", 2, "UNESCAPED"),
+        ("NAMEOF ( Sales[Amount], FULL, MINIMALLYESCAPED )", 2, "MINIMALLYESCAPED"),
+        ("TEXTCONTAINS ( Sales[Region], \"East\", FUZZYMATCHING )", 2, "FUZZYMATCHING"),
+        ("TEXTSIMILARITY ( Sales[Region], \"East\", PHRASEMATCHING )", 2, "PHRASEMATCHING"),
+    ] {
+        match bind(&model, formula) {
+            BoundExpr::Call { args, .. } => assert!(
+                matches!(&args[position], BoundExpr::Keyword(found) if found.eq_ignore_ascii_case(word)),
+                "{formula}: expected `{word}` keyword, got {:?}",
+                args[position]
+            ),
+            other => panic!("{formula}: expected a call, got {other:?}"),
+        }
+    }
+    // Quoted arguments stay text values, and a word from the other slot remains an unknown name.
+    match bind(&model, "NAMEOF ( Sales[Amount], \"SELF\" )") {
+        BoundExpr::Call { args, .. } => assert!(matches!(&args[1], BoundExpr::Literal(_)), "quoted argument stays a literal"),
+        other => panic!("expected a call, got {other:?}"),
+    }
+    for formula in ["NAMEOF ( Sales[Amount], SELF, SELF )", "TEXTCONTAINS ( Sales[Region], \"East\", Nme )"] {
+        let expr = parse_expression(formula).expect("parses");
+        let error = Binder::new(&model).bind_expression(&expr).expect_err("an undefined word is not a keyword");
+        assert!(error.message.contains("unknown name"), "{formula}: {error:?}");
+    }
+}

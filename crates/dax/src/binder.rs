@@ -337,6 +337,16 @@ impl<'a> Binder<'a> {
                 // PATHITEM's optional Type is documented as `TEXT`/`INTEGER` but catalogued as
                 // `Any` so that the numeric `0`/`1` spellings still bind.
                 "PATHITEM" | "PATHITEMREVERSE" if index == 2 => clause_keyword(arg, &["TEXT", "INTEGER"]),
+                // NAMEOF's optional Component and Escaped slots are documented enumerations
+                // catalogued as Text. Keep each slot's own words so the evaluator can use them
+                // while an undefined bare word still reports an unknown name.
+                "NAMEOF" if index == 1 => clause_keyword(arg, &["TABLE", "COLUMN", "MEASURE", "CALENDAR", "FULL", "SELF", "PARENT"]),
+                "NAMEOF" if index == 2 => clause_keyword(arg, &["ESCAPED", "UNESCAPED", "MINIMALLYESCAPED"]),
+                // TEXTCONTAINS/TEXTSIMILARITY catalog MatchMode as Text; the evaluator accepts
+                // these three bare words. The text argument at index 1 stays a value.
+                "TEXTCONTAINS" | "TEXTSIMILARITY" if index == 2 => {
+                    clause_keyword(arg, &["TEXTMATCHING", "FUZZYMATCHING", "PHRASEMATCHING"])
+                }
                 // Every other Text position (LEFT's text, FORMAT's pattern, INFO restriction
                 // names) takes a value, not an enumeration: a bare word there resolves as a
                 // name, so an undefined word reports "unknown name" instead of silently
