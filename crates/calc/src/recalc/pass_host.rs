@@ -169,6 +169,19 @@ impl<'a> PassHost<'a> {
             self.spill_index.insert(*k, a.rows, a.cols);
         }
     }
+
+    pub(super) fn spill_index(&self) -> &SpillIndex {
+        &self.spill_index
+    }
+
+    /// The rectangle a spill computed in this pass covers, if it has any cells.
+    pub(super) fn spill_rect(&self, k: Key) -> Option<RangeRef> {
+        self.spill_index.area(k.0, k.1).and_then(|(rect, empty)| (!empty).then_some(rect))
+    }
+
+    pub(super) fn spill_meeting(&self, sheet: usize, range: RangeRef, out: &mut Vec<CellRef>) {
+        self.spill_index.meeting(sheet, range, out);
+    }
 }
 
 /// Most spill areas a range read meets before they are checked for overlapping one another by

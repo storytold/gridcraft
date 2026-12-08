@@ -89,25 +89,33 @@ fn run_level(graph: &Graph, host: &mut PassHost<'_>, level: &[Key], threads: usi
     }
     let (host_side, parallel): (Vec<Key>, Vec<Key>) = level.iter().copied().partition(|k| held_back_on_host(graph, *k));
     if !parallel.is_empty() {
-        let pending: HashSet<Key> = parallel.iter().copied().collect();
-        if let Some(out) =
-            parallel::eval_level(host.wb(), graph, &parallel, &host.results, &host.spills, host.now_value(), threads, &pending, host.in_pass())
-        {
-            host.direct.extend(out.values);
-            // Index before later formulas on this thread (deferred, host-side, the next level)
-            // read spilled cells. Workers of this level do not read each other.
+        // Host-side formulas of this level are not calculated yet. A worker that reads one
+        // (a shifted criterion, a Python cell) must defer, same as for a sibling worker formula.
+        let pending: HashSet<Key> = level.iter().copied().filter(|k| !host.results.contains_key(k)).collect();
+        if let Some(mut out) = parallel::eval_level(
+            host.wb(),
+            graph,
+            &parallel,
+            &host.results,
+            &host.spills,
+            host.spill_index(),
+            host.now_value(),
+            threads,
+            &pending,
+            host.in_pass(),
+        ) {
+            host.direct.append(&mut out.values);
+            // Index before later formulas on this thread read spilled cells. Workers of this
+            // level do not see each other's spills; readers of those tails are recalculated below.
             host.index_spills(&out.spills);
+            let produced: Vec<Key> = out.spills.keys().copied().collect();
             host.spills.extend(out.spills);
             host.thread_log.extend(out.threads);
-            if !out.deferred.is_empty() {
-                flush_direct(host);
-                for k in out.deferred {
-                    host.calculate(k);
-                }
-            }
+            let mut fresh = fresh_spills(host, &produced, 1);
+            settle_level_spills(host, graph, &parallel, &out.deferred, &mut fresh);
         } else {
-            for k in parallel {
-                host.calculate(k);
+            for k in &parallel {
+                host.calculate(*k);
             }
         }
     }
@@ -115,9 +123,146 @@ fn run_level(graph: &Graph, host: &mut PassHost<'_>, level: &[Key], threads: usi
     // Otherwise they stay in order for the direct write.
     if !host_side.is_empty() {
         flush_direct(host);
-        for k in host_side {
-            host.calculate(k);
+        for k in &host_side {
+            host.calculate(*k);
         }
+        // A caller-thread formula can spill into a cell a worker already read.
+        let mut fresh = fresh_spills(host, &host_side, 1);
+        settle_level_spills(host, graph, &parallel, &[], &mut fresh);
+    }
+}
+
+/// A spill laid out in this level. `epoch` grows each time the anchor is calculated again, so a
+/// reader calculated against an older array is not left in place.
+struct FreshSpill {
+    epoch: u32,
+    rect: RangeRef,
+}
+
+fn fresh_spills(host: &PassHost<'_>, anchors: &[Key], epoch: u32) -> HashMap<Key, FreshSpill> {
+    let mut fresh = HashMap::default();
+    for &k in anchors {
+        if let Some(rect) = host.spill_rect(k) {
+            fresh.insert(k, FreshSpill { epoch, rect });
+        }
+    }
+    fresh
+}
+
+fn tail_hit(area: RangeRef, anchor: CellRef, spill: RangeRef) -> bool {
+    matches!(area.intersection(&spill), Some(hit) if !(hit.is_single() && hit.start == anchor))
+}
+
+/// Anchors in `fresh` (and tombstones of spills that have since gone) whose tail `k` reads.
+fn fresh_tails(
+    host: &PassHost<'_>,
+    graph: &Graph,
+    k: Key,
+    fresh: &HashMap<Key, FreshSpill>,
+    tombstones: &[(Key, RangeRef, u32)],
+    hits: &mut Vec<CellRef>,
+) -> Vec<(Key, u32)> {
+    let Some(node) = graph.nodes.get(&k) else { return Vec::new() };
+    if node.areas.is_empty() || (fresh.is_empty() && tombstones.is_empty()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for area in &node.areas {
+        host.spill_meeting(area.sheet, area.range, hits);
+        for anchor in hits.iter() {
+            let key = (area.sheet, *anchor);
+            if key == k {
+                continue;
+            }
+            let Some(spill) = fresh.get(&key) else { continue };
+            if tail_hit(area.range, key.1, spill.rect) {
+                out.push((key, spill.epoch));
+            }
+        }
+        for (anchor, rect, epoch) in tombstones {
+            if anchor.0 == area.sheet && *anchor != k && tail_hit(area.range, anchor.1, *rect) {
+                out.push((*anchor, *epoch));
+            }
+        }
+    }
+    out
+}
+
+/// Workers share the spills from earlier levels only. A formula that reads a tail produced in
+/// this level is calculated here, after that anchor, so one recalculation matches a single thread
+/// even when the chain is longer than the write-back rounds.
+fn settle_level_spills(host: &mut PassHost<'_>, graph: &Graph, parallel: &[Key], deferred: &[Key], fresh: &mut HashMap<Key, FreshSpill>) {
+    if fresh.is_empty() && deferred.is_empty() {
+        return;
+    }
+    let mut seen_at: HashMap<Key, u32> = HashMap::default();
+    let mut still_deferred: HashSet<Key> = deferred.iter().copied().collect();
+    let mut tombstones: Vec<(Key, RangeRef, u32)> = Vec::new();
+    let mut drop_direct: HashSet<Key> = HashSet::default();
+    let mut hits = Vec::new();
+    let mut epoch = 1u32;
+    let limit = parallel.len().saturating_add(deferred.len()).saturating_add(2);
+    for _ in 0..limit {
+        let mut waiting = Vec::new();
+        let mut marked: HashSet<Key> = HashSet::default();
+        if !fresh.is_empty() || !tombstones.is_empty() {
+            for &k in parallel {
+                let need = fresh_tails(host, graph, k, fresh, &tombstones, &mut hits).into_iter().map(|(_, e)| e).max().unwrap_or(0);
+                if need > seen_at.get(&k).copied().unwrap_or(0) && marked.insert(k) {
+                    waiting.push(k);
+                }
+            }
+        }
+        for &k in &still_deferred {
+            if marked.insert(k) {
+                waiting.push(k);
+            }
+        }
+        if waiting.is_empty() {
+            break;
+        }
+        let waiting_set: HashSet<Key> = waiting.iter().copied().collect();
+        let mut ready = Vec::new();
+        for &k in &waiting {
+            let blocked = fresh_tails(host, graph, k, fresh, &tombstones, &mut hits).iter().any(|(p, _)| waiting_set.contains(p));
+            if !blocked {
+                ready.push(k);
+            }
+        }
+        if ready.is_empty() {
+            ready.push(waiting[0]);
+        }
+        epoch = epoch.saturating_add(1);
+        for k in ready {
+            drop_direct.insert(k);
+            let old = host.spill_rect(k);
+            host.results.remove(&k);
+            host.calculate(k);
+            seen_at.insert(k, epoch);
+            still_deferred.remove(&k);
+            match host.spill_rect(k) {
+                Some(rect) => {
+                    if let Some(prev) = old
+                        && prev != rect
+                        && fresh.contains_key(&k)
+                    {
+                        tombstones.push((k, prev, epoch));
+                    }
+                    fresh.insert(k, FreshSpill { epoch, rect });
+                }
+                None => {
+                    if let Some(rect) = old
+                        && fresh.contains_key(&k)
+                    {
+                        tombstones.push((k, rect, epoch));
+                    }
+                    fresh.remove(&k);
+                }
+            }
+        }
+    }
+    if !drop_direct.is_empty() {
+        host.direct.retain(|(k, _)| !drop_direct.contains(k));
     }
 }
 
@@ -2209,5 +2354,127 @@ pub(crate) mod tests {
 
         assert_eq!(snapshot(&serial), snapshot(&parallel));
         assert_eq!(parallel.sheet(0).unwrap().value(CellRef::new(20000, 0)), Value::Error(gridcraft_core::CellError::Calc));
+    }
+
+    /// Each hop reads only the previous spill's tail, and the chain is longer than the eight
+    /// write-back rounds. One parallel recalculation must match a single thread.
+    #[test]
+    fn parallel_spill_tail_chain_matches_the_caller() {
+        const ROWS: u32 = 520;
+        // A, C, E, … Q: nine anchors, eight tails between them.
+        const HOPS: u32 = 9;
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            for row in 0..ROWS {
+                for hop in 0..HOPS {
+                    let col = hop * 2;
+                    let formula = if hop == 0 {
+                        "=SEQUENCE(1,2,1,1)".to_string()
+                    } else {
+                        let tail = CellRef::new(row, col - 1).a1();
+                        format!("=SEQUENCE(1,2,{tail}+1)")
+                    };
+                    sh.cells.set(CellRef::new(row, col), Cell::formula(Formula::new(&formula)));
+                }
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 2;
+        Calc::new().recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        // Hop k anchors at 1+2k. Q is hop 8, so Q1 is 17 (a stale chain stops at 15).
+        assert_eq!(sh.value(CellRef::parse("Q1").unwrap()), Value::Number(17.0));
+        assert_eq!(sh.value(CellRef::parse("R1").unwrap()), Value::Number(18.0));
+        assert_eq!(sh.value(CellRef::new(ROWS - 1, 16)), Value::Number(17.0));
+    }
+
+    /// A flat `SUM` over a dirty Python cell reads the kept result, not the value still stored.
+    #[test]
+    fn parallel_flat_sum_reads_the_python_result() {
+        fn build(wb: &mut Workbook) {
+            use gridcraft_model::python::{PyCode, PyOutput};
+            let sh = wb.sheet_mut(0).unwrap();
+            let mut py = Cell::value(Value::Number(1.0));
+            py.py = Some(std::sync::Arc::new(PyCode {
+                output: Some(PyOutput { value: Value::Number(9.0), type_name: "int".into(), preview: String::new(), convertible: true }),
+                ..PyCode::new("9")
+            }));
+            sh.cells.set(CellRef::parse("A1").unwrap(), py);
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(2, col), Cell::formula(Formula::new("=SUM(A1:A1)")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 2;
+        Calc::new().recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(9.0));
+        assert_eq!(sh.value(CellRef::new(2, 0)), Value::Number(9.0));
+        assert_ne!(sh.value(CellRef::new(2, 0)), Value::Number(1.0));
+    }
+
+    /// A computed criterion shifts onto a caller-thread formula in the same level. The worker
+    /// defers; the caller calculates that formula on demand instead of reading the stored value.
+    #[test]
+    fn parallel_dsum_defers_an_unresolved_caller_formula() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("A1").unwrap(), Cell::value(Value::text("v")));
+            sh.cells.set(CellRef::parse("A2").unwrap(), Cell::value(Value::Number(10.0)));
+            sh.cells.set(CellRef::parse("A3").unwrap(), Cell::value(Value::Number(20.0)));
+            sh.cells.set(CellRef::parse("C1").unwrap(), Cell::value(Value::text("Formula")));
+            sh.cells.set(CellRef::parse("C2").unwrap(), Cell::formula(Formula::new("=H2>0")));
+            sh.cells.set(CellRef::parse("H2").unwrap(), Cell::value(Value::Number(0.0)));
+            sh.cells.set(CellRef::parse("Z1").unwrap(), Cell::value(Value::Number(1.0)));
+            // Dynamic, so it stays on the caller, and it depends on C2, so it shares DSUM's level.
+            sh.cells.set(CellRef::parse("H3").unwrap(), Cell::formula(Formula::new("=INDIRECT(\"Z1\")+(C2*0)")));
+            sh.cells.set(CellRef::parse("E1").unwrap(), Cell::formula(Formula::new("=DSUM(A1:A3,\"v\",C1:C2)")));
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(10, col), Cell::formula(Formula::new("=C2*0+1")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 2;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::parse("H3").unwrap()), Value::Number(1.0));
+        assert_eq!(sh.value(CellRef::parse("E1").unwrap()), Value::Number(20.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let caller = std::thread::current().id();
+            assert_eq!(calc.last_formula_thread.get(&(0, CellRef::parse("E1").unwrap())), Some(&caller));
+            assert_eq!(calc.last_formula_thread.get(&(0, CellRef::parse("H3").unwrap())), Some(&caller));
+            assert_ne!(calc.last_formula_thread.get(&(0, CellRef::new(10, 0))), Some(&caller));
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
     }
 }

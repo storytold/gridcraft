@@ -3,6 +3,7 @@
 use super::graph::{Graph, HashMap, HashSet, Key};
 use super::pass_host::{apply_displayed_precision, finish_formula, fit_to_range, spill_cells_in_range};
 use crate::eval::{Evaluator, Host, MAX_CELLS, binary_values};
+use crate::spill_index::SpillIndex;
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::{BinOp, Expr, SheetSel, UnOp};
 use gridcraft_model::Workbook;
@@ -41,73 +42,42 @@ pub(super) struct EvalLevelOut {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct SpillCover {
-    anchor: Key,
-    start_row: u32,
-    end_row: u32,
-    start_col: u32,
-    array: std::sync::Arc<Array>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct SpillIndex {
-    by_col: HashMap<(usize, u32), Vec<SpillCover>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl SpillIndex {
-    fn build(spills: &HashMap<Key, std::sync::Arc<Array>>) -> Self {
-        let mut by_col: HashMap<(usize, u32), Vec<SpillCover>> = HashMap::default();
-        for (anchor, arr) in spills {
-            let end_row = anchor.1.row.saturating_add((arr.rows as u32).saturating_sub(1));
-            for cc in 0..arr.cols {
-                let col = anchor.1.col.saturating_add(cc as u32);
-                by_col.entry((anchor.0, col)).or_default().push(SpillCover {
-                    anchor: *anchor,
-                    start_row: anchor.1.row,
-                    end_row,
-                    start_col: anchor.1.col,
-                    array: std::sync::Arc::clone(arr),
-                });
-            }
-        }
-        for v in by_col.values_mut() {
-            v.sort_by_key(|c| (c.start_row, c.start_col, c.anchor.1.row, c.anchor.1.col));
-        }
-        SpillIndex { by_col }
-    }
-
-    fn spill_value(&self, sheet: usize, c: CellRef) -> Option<Value> {
-        let list = self.by_col.get(&(sheet, c.col))?;
-        let hi = list.partition_point(|cover| cover.start_row <= c.row);
-        let mut best: Option<&SpillCover> = None;
-        for cover in &list[..hi] {
-            if c.row <= cover.end_row && c.col >= cover.start_col && c != cover.anchor.1 {
-                best = match best {
-                    None => Some(cover),
-                    Some(b) if (cover.anchor.1.row, cover.anchor.1.col) > (b.anchor.1.row, b.anchor.1.col) => Some(cover),
-                    other => other,
-                };
-            }
-        }
-        let cover = best?;
-        let dr = (c.row - cover.anchor.1.row) as usize;
-        let dc = (c.col - cover.anchor.1.col) as usize;
-        cover.array.get(dr, dc).cloned()
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 struct FrozenHost<'a> {
     wb: &'a Workbook,
     prior: &'a HashMap<Key, Value>,
     spills: &'a HashMap<Key, std::sync::Arc<Array>>,
+    /// The pass's spill index. A point read asks one block, then picks the winning anchor.
     spill_index: &'a SpillIndex,
     now: f64,
     at: Key,
     used: HashMap<usize, Option<RangeRef>>,
+    /// Formulas of this level that are not in `prior` yet, including those the caller thread
+    /// still has to run. A worker that reads one defers instead of taking the stored value.
     pending_parallel: &'a HashSet<Key>,
     deferred: bool,
+}
+
+/// Value a spill covers at `c`, if any. The anchor cell itself is the formula's own result.
+/// Overlapping areas: the anchor later in reading order wins. Candidate lookup stays in the
+/// spatial index; this only compares the anchors that cover `c`.
+#[cfg(not(target_arch = "wasm32"))]
+fn spill_value(index: &SpillIndex, spills: &HashMap<Key, std::sync::Arc<Array>>, sheet: usize, c: CellRef) -> Option<Value> {
+    let mut best: Option<CellRef> = None;
+    index.candidates_at(sheet, c, &mut |anchor| {
+        if anchor != c {
+            best = match best {
+                None => Some(anchor),
+                Some(b) if (anchor.row, anchor.col) > (b.row, b.col) => Some(anchor),
+                other => other,
+            };
+        }
+        true
+    });
+    let anchor = best?;
+    let arr = spills.get(&(sheet, anchor))?;
+    let dr = (c.row - anchor.row) as usize;
+    let dc = (c.col - anchor.col) as usize;
+    arr.get(dr, dc).cloned()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -138,7 +108,7 @@ impl Host for FrozenHost<'_> {
         if let Some(v) = self.prior.get(&k) {
             return v.clone();
         }
-        if let Some(v) = self.spill_index.spill_value(sheet, c) {
+        if let Some(v) = spill_value(self.spill_index, self.spills, sheet, c) {
             return v;
         }
         self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_default()
@@ -154,7 +124,9 @@ impl Host for FrozenHost<'_> {
         let Some(sh) = self.wb.sheet(sheet) else { return out };
         for (c, cell) in sh.cells.iter_range(range) {
             let i = (c.row - range.start.row) as usize * w + (c.col - range.start.col) as usize;
-            let value = if cell.formula.is_some() { self.cell_value(sheet, c) } else { cell.value.clone() };
+            // A Python cell has no formula. Its kept result is in `prior` once the caller has
+            // laid it out, and still pending when this level has not.
+            let value = if cell.formula.is_some() || cell.py.is_some() { self.cell_value(sheet, c) } else { cell.value.clone() };
             if let Some(slot) = out.get_mut(i) {
                 *slot = value;
             }
@@ -196,7 +168,7 @@ impl Host for FrozenHost<'_> {
             let mut n = 0usize;
             let mut plain = true;
             for (_, cell) in sh.cells.row(range.start.row, range.start.col, range.end.col) {
-                if cell.formula.is_some() || n >= vals.len() {
+                if cell.formula.is_some() || cell.py.is_some() || n >= vals.len() {
                     plain = false;
                     break;
                 }
@@ -223,7 +195,7 @@ impl Host for FrozenHost<'_> {
                 }
                 i += 1;
             }
-            let go = if cell.formula.is_some() {
+            let go = if cell.formula.is_some() || cell.py.is_some() {
                 if i < extras.len() && extras[i].0 == c {
                     i += 1;
                 }
@@ -409,7 +381,9 @@ fn fold_stored_ref(
         return false;
     }
     let mut accept = |cell: &gridcraft_model::Cell, c: CellRef| -> bool {
-        if cell.formula.is_some() && (prior.contains_key(&(sheet, c)) || pending_parallel.contains(&(sheet, c))) {
+        // A formula or a Python cell already calculated (or still to be) is not the stored
+        // value. Python cells have no formula; their kept result lives in the pass.
+        if (cell.formula.is_some() || cell.py.is_some()) && (prior.contains_key(&(sheet, c)) || pending_parallel.contains(&(sheet, c))) {
             return false;
         }
         match &cell.value {
@@ -587,6 +561,7 @@ pub(super) fn eval_level(
     keys: &[Key],
     prior: &HashMap<Key, Value>,
     spills: &HashMap<Key, std::sync::Arc<Array>>,
+    spill_index: &SpillIndex,
     now: f64,
     threads: usize,
     pending: &HashSet<Key>,
@@ -594,12 +569,12 @@ pub(super) fn eval_level(
 ) -> Option<EvalLevelOut> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (wb, graph, keys, prior, spills, now, threads, pending, in_pass);
+        let _ = (wb, graph, keys, prior, spills, spill_index, now, threads, pending, in_pass);
         None
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        eval_level_native(wb, graph, keys, prior, spills, now, threads, pending, in_pass)
+        eval_level_native(wb, graph, keys, prior, spills, spill_index, now, threads, pending, in_pass)
     }
 }
 
@@ -611,6 +586,7 @@ fn eval_level_native(
     keys: &[Key],
     prior: &HashMap<Key, Value>,
     spills: &HashMap<Key, std::sync::Arc<Array>>,
+    spill_index: &SpillIndex,
     now: f64,
     threads: usize,
     pending: &HashSet<Key>,
@@ -619,8 +595,7 @@ fn eval_level_native(
     if keys.is_empty() {
         return Some(EvalLevelOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() });
     }
-    let spill_index = SpillIndex::build(spills);
-    let spill_ref = &spill_index;
+    let spill_ref = spill_index;
     let pieces = threads.clamp(1, keys.len());
     let width = keys.len().div_ceil(pieces);
     let slices: Vec<&[Key]> = keys.chunks(width).collect();
