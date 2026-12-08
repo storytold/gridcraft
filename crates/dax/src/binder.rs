@@ -344,9 +344,7 @@ impl<'a> Binder<'a> {
                 "NAMEOF" if index == 2 => clause_keyword(arg, &["ESCAPED", "UNESCAPED", "MINIMALLYESCAPED"]),
                 // TEXTCONTAINS/TEXTSIMILARITY catalog MatchMode as Text; the evaluator accepts
                 // these three bare words. The text argument at index 1 stays a value.
-                "TEXTCONTAINS" | "TEXTSIMILARITY" if index == 2 => {
-                    clause_keyword(arg, &["TEXTMATCHING", "FUZZYMATCHING", "PHRASEMATCHING"])
-                }
+                "TEXTCONTAINS" | "TEXTSIMILARITY" if index == 2 => clause_keyword(arg, &["TEXTMATCHING", "FUZZYMATCHING", "PHRASEMATCHING"]),
                 // Every other Text position (LEFT's text, FORMAT's pattern, INFO restriction
                 // names) takes a value, not an enumeration: a bare word there resolves as a
                 // name, so an undefined word reports "unknown name" instead of silently
