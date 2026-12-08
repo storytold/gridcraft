@@ -48,11 +48,15 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     });
     let s = big_button(ui, Icon::Paper, "Size", "Paper Size", true);
     control_keytip(app, ui, &s, "pageLayout.size");
-    egui::Popup::menu(&s).max_height_from_constrain(true).show(|ui| {
+    egui::Popup::menu(&s).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).max_height_from_constrain(true).show(|ui| {
         let lang = app.ui.language;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().vertical_scroll_bar_label(lang.tr("Paper Size")).show(ui, |ui| {
             for (paper, _, _) in gridcraft_engine::model::paper::PAPERS {
-                if ui.button(lang.tr(paper)).clicked() {
+                let row = ui.button(lang.tr(paper));
+                if row.gained_focus() && !ui.clip_rect().contains_rect(row.rect) {
+                    row.scroll_to_me(None);
+                }
+                if row.clicked() {
                     ui.close();
                     act(app, "pageLayout.size", json!({"paper": paper}));
                 }

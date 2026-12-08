@@ -129,6 +129,68 @@ fn ribbon_size_menu_sets_model_paper_names() {
     }
 }
 
+fn short_size_menu() -> Harness {
+    let mut h = app_at(1440.0, "Page Layout");
+    h.set_size(vec2(1440.0, 350.0));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Size").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn size_menu_scrolls_keyboard_focus_into_view_before_selecting() {
+    let mut h = short_size_menu();
+    let track = h.get_by_role_and_label(Role::ScrollBar, "Paper Size").rect();
+    assert!(h.get_by_role_and_label(Role::Button, "Envelope DL").rect().top() >= track.bottom());
+
+    for _ in gridcraft_engine::model::paper::PAPERS {
+        if h.get_by_role_and_label(Role::Button, "Envelope DL").is_focused() {
+            break;
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+    }
+    let target = h.get_by_role_and_label(Role::Button, "Envelope DL");
+    assert!(target.is_focused());
+    let row = target.rect();
+    let track = h.get_by_role_and_label(Role::ScrollBar, "Paper Size").rect();
+    assert!(row.top() >= track.top() - 0.5 && row.bottom() <= track.bottom() + 0.5, "focused row {row:?} is inside {track:?}");
+    assert_eq!(h.state().session.active().unwrap().wb.sheets[0].print.paper, "Letter");
+
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().wb.sheets[0].print.paper, "Envelope DL");
+    assert!(h.query_by_role_and_label(Role::Button, "Envelope DL").is_none());
+}
+
+#[test]
+fn size_menu_scrollbar_track_keeps_the_popup_open() {
+    let mut h = short_size_menu();
+    let track = h.get_by_role_and_label(Role::ScrollBar, "Paper Size").rect();
+    let last = "Japanese Envelope Kaku #3";
+    let before = h.get_by_role_and_label(Role::Button, last).rect();
+    assert!(before.top() >= track.bottom());
+
+    let at = egui::pos2(track.center().x, track.bottom() - 4.0);
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.run_steps(4);
+
+    let target = h.get_by_role_and_label(Role::Button, last);
+    assert!(target.rect().top() < before.top(), "the track click scrolls without closing the menu");
+    assert_eq!(h.state().session.active().unwrap().wb.sheets[0].print.paper, "Letter");
+    target.click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().wb.sheets[0].print.paper, last);
+    assert!(h.query_by_role_and_label(Role::Button, last).is_none());
+}
+
 #[derive(Default)]
 struct Clicks {
     main: u32,
