@@ -963,6 +963,10 @@ fn xlsx_keeps_locale_builtin_style_ids_until_a_number_format_edit() {
             <c r="B1" s="2"><v>46361</v></c><c r="C1" s="3"><v>46362</v></c>
             <c r="D1" s="4"><v>46363</v></c><c r="E1" s="5"><v>46364</v></c>
             <c r="F1" s="6"><v>3.5</v></c>
+        </row><row r="2">
+            <c r="A2" s="1"><v>1</v></c><c r="B2" s="1"><v>1</v></c>
+            <c r="C2" s="1"><v>1</v></c><c r="D2" s="1"><v>1</v></c>
+            <c r="E2" s="1"><v>1</v></c>
         </row></sheetData>
     </worksheet>"#;
     let seed = gridcraft_xlsx::write_xlsx(&Workbook::new()).unwrap();
@@ -1007,9 +1011,9 @@ fn xlsx_keeps_locale_builtin_style_ids_until_a_number_format_edit() {
     };
     let _ = assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
 
-    // Unrelated style and formula edits retain the imported number format.
+    // Edits that do not infer a number format retain the imported ID.
     session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": {"font": {"bold": true}}})).unwrap();
-    session.execute("cell.set", serde_json::json!({"cell": "B1", "input": "=TODAY()"})).unwrap();
+    session.execute("cell.set", serde_json::json!({"cell": "B1", "input": "=1+2"})).unwrap();
     let _ = assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
 
     // An unchanged number format carried in a whole style keeps its ID even when the
@@ -1039,11 +1043,34 @@ fn xlsx_keeps_locale_builtin_style_ids_until_a_number_format_edit() {
     // Direct code edits can still choose General, and explicit null clears the metadata.
     session.execute("home.numberFormat", serde_json::json!({"range": "B1", "code": "0.00"})).unwrap();
     session.execute("home.formatCells", serde_json::json!({"range": "C1", "style": {"numFmt": "General"}})).unwrap();
-    session.execute("home.formatCells", serde_json::json!({"range": "D1", "style": {"num_fmt": "General", "xlsx_builtin_num_fmt": null}})).unwrap();
-    assert!(
-        session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": {"num_fmt": "0.00", "xlsx_builtin_num_fmt": "58"}})).is_err()
-    );
+    session.execute("home.formatCells", serde_json::json!({"range": "D1", "style": {"xlsx_builtin_num_fmt": null}})).unwrap();
+    for style in [
+        serde_json::json!({"num_fmt": "0.00", "xlsx_builtin_num_fmt": "58"}),
+        serde_json::json!({"num_fmt": "General", "xlsx_builtin_num_fmt": 14}),
+        serde_json::json!({"xlsx_builtin_num_fmt": 58}),
+        serde_json::json!({"num_fmt": "0.00", "xlsx_builtin_num_fmt": 58}),
+    ] {
+        assert!(session.execute("home.formatCells", serde_json::json!({"range": "A1:E1", "style": style})).is_err(), "{style}");
+    }
     let _ = assert_saved_formats(&mut session, [2, 2, 0, 0, 14, 164]);
+
+    // A format inferred on entry replaces the imported ID. An ordinary number still keeps it.
+    for (cell, input) in [("A2", "7/10/2026"), ("B2", "15%"), ("C2", "=DATE(2026,7,10)"), ("E2", "42")] {
+        session.execute("cell.set", serde_json::json!({"cell": cell, "input": input})).unwrap();
+    }
+    let html = r#"<table><tr><td x:num="10000">Rp10,000.00</td></tr></table>"#;
+    session.execute("edit.paste", serde_json::json!({"at": "D2", "text": "Rp10,000.00", "html": html})).unwrap();
+    let saved = session.execute("file.saveBytes", serde_json::json!({"format": "xlsx"})).unwrap();
+    reopened.execute("file.open", serde_json::json!({"name": "format-ids.xlsx", "base64": saved["base64"]})).unwrap();
+    for (cell, code) in [("A2", "m/d/yyyy"), ("B2", "0%"), ("C2", "m/d/yyyy"), ("D2", "\"Rp\"#,##0.00")] {
+        let result = reopened.execute("cell.get", serde_json::json!({"cell": cell})).unwrap();
+        assert_eq!(result["style"]["num_fmt"], code, "{cell}");
+        assert!(result["style"].get("xlsx_builtin_num_fmt").is_none(), "{cell}");
+    }
+    let html_paste = reopened.execute("cell.get", serde_json::json!({"cell": "D2"})).unwrap();
+    assert_eq!(html_paste["value"], 10000.0);
+    let ordinary = reopened.execute("cell.get", serde_json::json!({"cell": "E2"})).unwrap();
+    assert_eq!(ordinary["style"]["xlsx_builtin_num_fmt"], 58);
 }
 
 #[test]
