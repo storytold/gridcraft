@@ -1023,7 +1023,17 @@ fn insert_model_connection(xml: &str, insert: &str) -> Option<String> {
     while let Some(relative) = xml[search..].find('<') {
         let at = search + relative;
         let rest = xml.get(at + 1..)?;
-        if rest.starts_with('?') || rest.starts_with('!') {
+        if rest.starts_with('?') {
+            let after = xml.get(at + 2..)?;
+            search = at + 2 + after.find("?>")? + 2;
+            continue;
+        }
+        if rest.starts_with("!--") {
+            let after = xml.get(at + 4..)?;
+            search = at + 4 + after.find("-->")? + 3;
+            continue;
+        }
+        if rest.starts_with('!') {
             search = at + 1;
             continue;
         }
@@ -1057,7 +1067,7 @@ fn insert_model_connection(xml: &str, insert: &str) -> Option<String> {
 
 fn model_connection_xml(id: u32) -> String {
     format!(
-        "<connection id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
+        "<connection xmlns=\"{NS_MAIN}\" id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
     )
 }
 
@@ -1983,19 +1993,43 @@ fn read_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quick_xml::events::Event;
+    use quick_xml::name::ResolveResult;
+
+    /// Local names of elements actually resolved in the SpreadsheetML namespace.
+    fn spreadsheet_elements(xml: &str) -> Vec<String> {
+        let mut reader = quick_xml::NsReader::from_reader(xml.as_bytes());
+        let mut buf = Vec::new();
+        let mut names = Vec::new();
+        loop {
+            buf.clear();
+            let (namespace, event) = reader.read_resolved_event_into(&mut buf).expect("parse xml");
+            match event {
+                Event::Start(element) | Event::Empty(element) if matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == NS_MAIN) => {
+                    names.push(element.local_name().as_ref().to_string());
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        names
+    }
 
     #[test]
     fn connections_are_inserted_into_a_namespaced_root() {
         let connection = model_connection_xml(2);
-        let prefixed = r#"<?xml version="1.0"?><s:connections xmlns:s="urn:x"><s:connection id="1" name="Source"/></s:connections>"#;
-        let patched = insert_model_connection(prefixed, &connection).expect("prefixed root");
+        let prefixed = format!(r#"<?xml version="1.0"?><s:connections xmlns:s="{NS_MAIN}"><s:connection id="1" name="Source"/></s:connections>"#);
+        let patched = insert_model_connection(&prefixed, &connection).expect("prefixed root");
         assert!(patched.contains(&connection));
         assert!(patched.contains(r#"<s:connection id="1" name="Source"/>"#), "the existing connection is kept");
         assert_eq!(patched.matches("<s:connections").count(), 1);
         assert_eq!(patched.matches("</s:connections>").count(), 1);
+        let names = spreadsheet_elements(&patched);
+        assert!(names.contains(&"connection".to_string()), "{names:?}");
+        assert!(names.contains(&"dbPr".to_string()), "descendants inherit the namespace: {names:?}");
 
-        let self_closing = r#"<s:connections xmlns:s="urn:x"/>"#;
-        let patched = insert_model_connection(self_closing, &connection).expect("self-closing root");
+        let self_closing = format!(r#"<s:connections xmlns:s="{NS_MAIN}"/>"#);
+        let patched = insert_model_connection(&self_closing, &connection).expect("self-closing root");
         assert!(patched.contains(&connection));
         assert!(patched.ends_with("</s:connections>"));
 
@@ -2003,6 +2037,19 @@ mod tests {
         let patched = insert_model_connection(plain, &connection).expect("plain root");
         assert!(patched.contains(&connection));
         assert!(patched.ends_with("</connections>"));
+    }
+
+    #[test]
+    fn a_comment_before_the_root_does_not_hide_the_connections() {
+        let connection = model_connection_xml(2);
+        let commented = format!(
+            r#"<?xml version="1.0"?><!-- source <note> --><s:connections xmlns:s="{NS_MAIN}"><s:connection id="1" name="Source"/></s:connections>"#
+        );
+        let patched = insert_model_connection(&commented, &connection).expect("root after a comment");
+        assert!(patched.contains(&connection));
+        assert!(patched.contains(r#"<s:connection id="1" name="Source"/>"#), "the existing connection survives");
+        let names = spreadsheet_elements(&patched);
+        assert!(names.contains(&"connection".to_string()), "{names:?}");
     }
 
     #[test]

@@ -286,6 +286,14 @@ fn power_pivot_functions_panel(ctx: &egui::Context, d: &mut Dialog) {
     }
 }
 
+/// The session's Data View toggles, as reported by `dataModel.status`; `open` must not silently
+/// reset them when it selects the first table.
+fn power_pivot_status_view_toggles(status: &Json) -> (bool, bool) {
+    let view = status.get("view");
+    let shown = |key: &str| view.and_then(|view| view.get(key)).and_then(Json::as_bool).unwrap_or(false);
+    (shown("show_hidden"), shown("show_implicit_measures"))
+}
+
 /// Opens the Power Pivot window: its defaults come from the session's model (`dataModel.status`),
 /// and the Data View starts on the first table's rows and first column.
 pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
@@ -331,6 +339,9 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
             "relBidirectional": false,
         }),
     );
+    let (show_hidden, show_implicit) = power_pivot_status_view_toggles(&status);
+    dialog.values.insert("showHidden".into(), json!(show_hidden));
+    dialog.values.insert("showImplicit".into(), json!(show_implicit));
     // Excel's Data View shows the selected table's rows: the same view query a table tab runs,
     // so hidden columns, filters and the sort are already applied on first paint.
     let Some(table) = status.get("tables").and_then(Json::as_array).and_then(|tables| tables.first()) else { return dialog };
@@ -2996,5 +3007,12 @@ mod tests {
         assert!(power_pivot_source_is_json("[1, 2]"));
         assert!(!power_pivot_source_is_json("/tmp/model.json"));
         assert!(!power_pivot_source_is_json(r"C:\models\model.json"));
+    }
+
+    #[test]
+    fn opening_restores_the_session_view_toggles() {
+        let status = serde_json::json!({"view": {"show_hidden": true, "show_implicit_measures": true}});
+        assert_eq!(power_pivot_status_view_toggles(&status), (true, true));
+        assert_eq!(power_pivot_status_view_toggles(&serde_json::json!({})), (false, false));
     }
 }

@@ -199,6 +199,17 @@ fn partition_pins_use_filter_key_folding() {
 }
 
 #[test]
+fn partition_identity_uses_folded_keys() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    model.tables[sales].rows[1][2] = Scalar::String("east".into());
+    let expr = parse_expression("INDEX(1, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator(&model).evaluate_table(&bound).expect("INDEX");
+    assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(4)], "East and east are one partition");
+}
+
+#[test]
 fn index_orders_blanks_according_to_the_blanks_argument() {
     let default = eval_table("INDEX(1, Notes, ORDERBY(Notes[Score]))").expect("INDEX");
     assert_eq!(column(&default, "Key"), vec![Scalar::Integer(1)], "DEFAULT sorts numeric blanks just below zero");
@@ -423,6 +434,12 @@ fn lookup_by_a_related_column_and_with_totals() {
     assert!(error.contains("more than one row"), "{error}");
     // LOOKUPWITHTOTALS resets the non-search columns, so the outer East filter is ignored.
     assert_eq!(eval_east("LOOKUPWITHTOTALS([Total Amount], Sales[ProductKey], 1)"), Ok(Scalar::Decimal(300.0)));
+}
+
+#[test]
+fn lookup_replaces_the_outer_filter_on_search_columns() {
+    // CALCULATE pins OrderKey to 1, but LOOKUP's own coordinate 2 replaces it.
+    assert_eq!(eval("CALCULATE(LOOKUP(Sales[Amount], Sales[OrderKey], 2), Sales[OrderKey] = 1)"), Ok(Scalar::Integer(200)));
 }
 
 // ---------------------------------------------------------------------------------------------

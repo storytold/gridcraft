@@ -411,7 +411,7 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
             let mut partition = Vec::with_capacity(clause.partitions.len());
             for (table, column) in &clause.partitions {
                 let value = ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?;
-                partition.push(ScalarKey::from(&value));
+                partition.push(crate::value::folded_key(&ScalarKey::from(&value)));
             }
             let mut order = Vec::with_capacity(clause.order.len());
             for key in &clause.order {
@@ -422,14 +422,11 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
         ctx.rows.pop();
         let (partition, order) = computed?;
         // An outer single value on a PARTITIONBY column pins that column; the documented engine
-        // returns the union of partitions only for the columns without an outer value. Compare
-        // the keys with the same folding FilterContext::matches uses so case and numeric variants
-        // do not create a phantom second partition.
+        // returns the union of partitions only for the columns without an outer value. Both the
+        // stored keys and the pins are folded, so text case and numeric variants share one logical
+        // partition.
         if let Some(split) = &split
-            && split
-                .iter()
-                .zip(&partition)
-                .any(|(pinned, value)| pinned.as_ref().is_some_and(|pinned| crate::value::folded_key(pinned) != crate::value::folded_key(value)))
+            && split.iter().zip(&partition).any(|(pinned, value)| pinned.as_ref().is_some_and(|pinned| pinned != value))
         {
             continue;
         }
@@ -449,7 +446,7 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<Option<S
     let mut values = Vec::with_capacity(clause.partitions.len());
     for (table, column) in &clause.partitions {
         match ctx.filters.filters.get(&(*table, *column)) {
-            Some(keys) if keys.len() == 1 => values.push(Some(keys.iter().next()?.clone())),
+            Some(keys) if keys.len() == 1 => values.push(Some(crate::value::folded_key(keys.iter().next()?))),
             _ => values.push(None),
         }
     }
@@ -681,7 +678,12 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         // evaluator cannot infer additional columns, so EXPLICIT is the bounded behaviour.
     }
 
-    let effective = if totals { FilterContext::default() } else { ctx.filters.clone() };
+    let mut effective = if totals { FilterContext::default() } else { ctx.filters.clone() };
+    // Search coordinates replace the outer filters on the search columns: clear those filters
+    // before reading the source, while keeping filters on every other column.
+    for (table, column, _) in &pairs {
+        effective.filters.remove(&(*table, *column));
+    }
     let source = ev.table(search_table, &effective);
     let matches: Vec<usize> = source
         .rows
