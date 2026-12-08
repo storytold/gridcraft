@@ -85,7 +85,7 @@ const REL_MODEL: &str = "powerPivotData";
 /// `kept_entries` merge in `PivotWriter::workbook_xml`; when that lands, `add_pivot_cache` is the
 /// only function to change — it is the single writer and reader of this slot.
 const SLOT_PIVOT_CACHE: &str = "pivotCache";
-const EXT_DATA_MODEL: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
+pub(crate) const EXT_DATA_MODEL: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
 const NS_X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
 /// The model connection every data-model PivotTable's cache points at.
 const MODEL_CONNECTION_NAME: &str = "ThisWorkbookDataModel";
@@ -359,6 +359,12 @@ pub fn write_model_pivot(
     report: &[Vec<Value>],
     model_data: Option<&[u8]>,
 ) -> Result<Vec<u8>, IoError> {
+    // The model the reader could not keep refuses every save; refuse here too, before the attach
+    // changes report cells and kept parts the caller cannot roll back. Replacement bytes do not
+    // clear the refusal: the original model is still lost.
+    if let Some(model) = &wb.dropped_model {
+        return Err(IoError::DroppedPart { part: model.name.clone(), reason: model.reason.clone() });
+    }
     attach_model_pivot(wb, sheet, location, spec, report, model_data)?;
     crate::write_xlsx(wb)
 }
@@ -1357,27 +1363,17 @@ fn pivot_part_named<'a>(defs: &'a Preserved, name: &str) -> Option<&'a Preserved
 /// The PivotTable definition part named `name` and the cache it uses, recovered from the part's
 /// own `pivotCacheDefinition` relationship; the definition is searched in `defs`, the cache part
 /// in `caches`. A definition the reader kept without its own relationship (the workbook names its
-/// cache by `cacheId` alone) resolves through the workbook's `<pivotCache>` entry with that id.
+/// cache by `cacheId` alone) resolves through [`cache_by_id`].
 fn existing_pivot(defs: &Preserved, caches: &Preserved, name: &str) -> Option<ExistingPivot> {
     let part = pivot_part_named(defs, name)?;
     let usable = (|| {
         let root = crate::xml::parse(&part.data).ok()?;
         let cache_id = root.attr_u32("cacheId").filter(|id| *id > 0)?;
-        let direct = part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)).map(|r| r.target.clone());
-        let target = match direct {
-            Some(target) => target,
-            None => {
-                // The `<pivotCache>` entry of the workbook: `cacheId` → `r:id` → the relationship
-                // that names the cache part.
-                let rid = caches
-                    .elements
-                    .iter()
-                    .filter(|e| e.slot == SLOT_PIVOT_CACHE)
-                    .filter_map(|e| crate::xml::parse(e.xml.as_bytes()).ok())
-                    .find(|entry| entry.attr_u32("cacheId") == Some(cache_id))
-                    .and_then(|entry| entry.attr("id").map(str::to_string))?;
-                caches.rels.iter().find(|r| r.id == rid && !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE))?.target.clone()
-            }
+        let target = match part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)) {
+            Some(rel) => rel.target.clone(),
+            // The `<pivotCache>` entry of the workbook: `cacheId` → `r:id` → the relationship
+            // that names the cache part.
+            None => cache_by_id(caches, cache_id)?,
         };
         let cache = caches.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&target))?;
         Some((cache.name.clone(), cache_id))
@@ -1386,6 +1382,33 @@ fn existing_pivot(defs: &Preserved, caches: &Preserved, name: &str) -> Option<Ex
         Some((cache_part, cache_id)) => Some(ExistingPivot::Usable { table_part: part.name.clone(), cache_part, cache_id }),
         None => Some(ExistingPivot::Stale { table_part: part.name.clone() }),
     }
+}
+
+/// The cache part the workbook's `<pivotCache>` entry `id` names: the entry's `r:id` through the
+/// workbook relationship of that id.
+fn cache_by_id(p: &Preserved, id: u32) -> Option<String> {
+    let rid = p
+        .elements
+        .iter()
+        .filter(|e| e.slot == SLOT_PIVOT_CACHE)
+        .filter_map(|e| crate::xml::parse(e.xml.as_bytes()).ok())
+        .find(|entry| entry.attr_u32("cacheId") == Some(id))?
+        .attr("id")?
+        .to_string();
+    p.rels.iter().find(|r| r.id == rid && !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)).map(|r| r.target.clone())
+}
+
+/// Whether the definition part `q` reads the cache part `cache`: by its own
+/// `pivotCacheDefinition` relationship, or by a workbook `cacheId` that resolves to it — the
+/// reader keeps a reopened definition without its relationship when the workbook names the cache
+/// by id alone, and that pivot reads the same bytes all the same.
+fn uses_cache(p: &Preserved, q: &PreservedPart, cache: &str) -> bool {
+    if q.rels.iter().any(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE) && r.target.eq_ignore_ascii_case(cache)) {
+        return true;
+    }
+    let Ok(root) = crate::xml::parse(&q.data) else { return false };
+    let Some(id) = root.attr_u32("cacheId").filter(|id| *id > 0) else { return false };
+    cache_by_id(p, id).is_some_and(|target| target.eq_ignore_ascii_case(cache))
 }
 
 /// Drops a PivotTable definition part that cannot be updated in place, together with its cache and
@@ -1407,16 +1430,15 @@ fn drop_stale_pivot(p: &mut Preserved, table_part: &str, wb: &Workbook) {
         // Another pivot can share this cache part. Its bytes and workbook binding (the
         // `pivotCacheDefinition` relationship and the `<pivotCache>` entry naming it) belong to
         // that pivot too, so all three stay when the cache is shared; removing only the binding
-        // would orphan the other pivot's `cacheId`.
+        // would orphan the other pivot's `cacheId`. The other pivot's definition can sit at the
+        // workbook's level or, as the reader keeps a reopened one, on its sheet, and can name the
+        // cache by its own relationship or only by the workbook's `cacheId`.
         let shared = p
             .parts
             .iter()
-            .any(|q| !q.name.eq_ignore_ascii_case(table_part) && q.rels.iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(cache)))
-            || wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).any(|defs| {
-                defs.parts
-                    .iter()
-                    .any(|q| !q.name.eq_ignore_ascii_case(table_part) && q.rels.iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(cache)))
-            });
+            .chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|defs| defs.parts.iter()))
+            .filter(|q| !q.name.eq_ignore_ascii_case(table_part))
+            .any(|q| uses_cache(p, q, cache));
         if !shared {
             let ty = rel_uri(REL_PIVOT_CACHE);
             let mut ids: Vec<String> = vec![];
@@ -1582,16 +1604,11 @@ pub fn attach_model_pivot(
     // other pivot reads, so an update that rewrote them would change that pivot too: the shared
     // cache keeps its part, and this pivot gets a new one (and a fresh `<pivotCaches>` id). The
     // reader keeps a reopened definition with its sheet, so those count as users of the cache as
-    // well as the workbook's own definitions.
+    // well as the workbook's own definitions — by their own relationship or by the workbook's
+    // `cacheId` alone.
     let shared_cache = reused.as_ref().is_some_and(|(table_part, cache_part, _)| {
         let on_sheets = sheet_parts.iter().copied().flat_map(|defs| defs.parts.iter());
-        p.parts.iter().chain(on_sheets).any(|part| {
-            !part.name.eq_ignore_ascii_case(table_part)
-                && part
-                    .rels
-                    .iter()
-                    .any(|rel| !rel.external && rel.rel_type == rel_uri(REL_PIVOT_CACHE) && rel.target.eq_ignore_ascii_case(cache_part))
-        })
+        p.parts.iter().chain(on_sheets).filter(|part| !part.name.eq_ignore_ascii_case(table_part)).any(|part| uses_cache(p, part, cache_part))
     });
     // The definition carries the id the file already uses, so it keeps matching its
     // `<pivotCaches>` entry.
@@ -1646,13 +1663,23 @@ pub fn attach_model_pivot(
             ..Default::default()
         }),
     }
+    // The model part the workbook keeps is named by its `powerPivotData` relationship — a
+    // reopened file can hold it at `xl/model/custom.data` — so replacement bytes go into that
+    // part and the relationship stays the workbook's own. Without a relationship there is no
+    // model part yet, and `xl/model/item.data` is the one to create.
+    let model_part = p
+        .rels
+        .iter()
+        .find(|r| r.rel_type == rel_uri(REL_MODEL) && !r.external)
+        .map(|r| r.target.clone())
+        .unwrap_or_else(|| MODEL_DATA_PART.to_string());
     if let Some(data) = model_data {
-        match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(MODEL_DATA_PART)) {
-            // A kept part holds the model as read; the caller's bytes carry the session's measures,
-            // so they replace it rather than being dropped.
+        match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&model_part)) {
+            // A kept part holds the model as read; the caller's bytes carry the session's
+            // measures, so they replace it rather than being dropped.
             Some(part) => part.data = Arc::from(data),
             None => p.parts.push(PreservedPart {
-                name: MODEL_DATA_PART.to_string(),
+                name: model_part.clone(),
                 content_type: CT_MODEL_DATA.to_string(),
                 data: Arc::from(data),
                 ..Default::default()
@@ -1663,8 +1690,8 @@ pub fn attach_model_pivot(
     if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
         let _ = ensure_rel(p, REL_CONNECTIONS, "xl/connections.xml");
     }
-    if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/model/item.data")) {
-        let _ = ensure_rel(p, REL_MODEL, "xl/model/item.data");
+    if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(&model_part)) {
+        let _ = ensure_rel(p, REL_MODEL, &model_part);
     }
     add_pivot_cache(p, built.cache_id, &cache_rid)?;
     let resolved = resolve_connections(p, built);

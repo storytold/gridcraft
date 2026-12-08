@@ -87,7 +87,10 @@ impl<'a> Package<'a> {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(self.bytes)).ok()?;
         (0..zip.len()).find_map(|i| {
             let file = zip.by_index(i).ok()?;
-            (file.name().ok()? == wanted).then(|| file.size())
+            // An archive may store the name with a leading slash or backslashes: compare through
+            // the same canonical lookup the reader resolves the part with, not the raw entry name.
+            let name = file.name().ok()?;
+            (self.opc.canonical(&name).as_deref() == Some(wanted.as_str())).then(|| file.size())
         })
     }
 
@@ -182,5 +185,22 @@ mod tests {
         assert_eq!(resolve("a", "../../../x"), "x");
         assert_eq!(split_dir("xl/workbook.xml"), ("xl", "workbook.xml"));
         assert_eq!(split_dir("x.xml"), ("", "x.xml"));
+    }
+
+    #[test]
+    fn part_size_finds_an_entry_stored_with_a_leading_slash() {
+        // A writer that stores the model as `/xl/model/item.data` still declares its size in the
+        // zip directory: the reader resolves the part (leading slash ignored), so the size lookup
+        // must answer through the same canonical names or `DroppedPart::size` comes back empty.
+        let model = b"model bytes";
+        let bytes = crate::tests::make_zip(&[
+            ("[Content_Types].xml", crate::tests::CT.as_bytes()),
+            ("_rels/.rels", crate::tests::ROOT_RELS.as_bytes()),
+            ("/xl/model/item.data", model.as_slice()),
+        ]);
+        let pkg = Package::open(&bytes).expect("the package opens");
+        assert_eq!(pkg.part_size("xl/model/item.data"), Some(model.len() as u64));
+        assert_eq!(pkg.part_size("/xl/model/item.data"), Some(model.len() as u64));
+        assert_eq!(pkg.part_size("xl/absent.xml"), None);
     }
 }

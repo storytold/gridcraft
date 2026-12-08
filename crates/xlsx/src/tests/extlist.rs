@@ -171,6 +171,41 @@ fn the_reserved_xml_prefix_is_not_declared_on_the_kept_declaration() {
 }
 
 #[test]
+fn a_vendor_data_model_child_is_not_the_declaration() {
+    // A vendor extension with a direct `dataModel` child of its own sits before the real one.
+    // The kept fragment must be the x15 declaration at the data model's own URI — not the
+    // vendor's text stored under both URIs while the real declaration goes missing.
+    let vendor = "{10000000-0000-0000-0000-000000000000}";
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}" xmlns:x15="{NS_X15}"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><extLst><ext uri="{vendor}" xmlns:vendor="urn:vendor"><vendor:dataModel vendor:flag="1"/></ext><ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext></extLst></workbook>"#
+    );
+    let (wb, report) = read_xlsx(&book_package(&workbook)).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains(vendor) && w.contains("dropped")), "{:?}", report.warnings);
+    let book = part(&write_xlsx(&wb).unwrap(), "xl/workbook.xml");
+    let list = ext_lst(&book);
+    assert_eq!(list.matches("<x15:dataModel").count(), 1, "{list}");
+    assert!(list.contains(r#"name="T""#), "the real declaration is kept: {list}");
+    assert!(!list.contains("vendor:dataModel"), "the vendor's text is not markup: {list}");
+    crate::xml::parse(book.as_bytes()).expect("the kept extension stays well-formed");
+}
+
+#[test]
+fn a_declaration_beyond_the_event_readers_attribute_cap_is_kept() {
+    // The workbook parser accepts a root with more namespace declarations than the extraction
+    // reader's per-tag attribute cap (1,024). A workbook at that size must not lose the
+    // declaration it kept while the model part itself stays.
+    let decls = (0..1025).map(|i| format!(r#" xmlns:d{i}="urn:d{i}""#)).collect::<String>();
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}" xmlns:x15="{NS_X15}"{decls}><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><extLst><ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext></extLst></workbook>"#
+    );
+    let (wb, report) = read_xlsx(&book_package(&workbook)).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("FCE2AD5D")), "{:?}", report.warnings);
+    let book = part(&write_xlsx(&wb).unwrap(), "xl/workbook.xml");
+    assert!(book.contains("<x15:dataModel"), "the declaration is kept: {}", &book[..book.len().min(400)]);
+    crate::xml::parse(book.as_bytes()).expect("the saved workbook stays well-formed");
+}
+
+#[test]
 fn a_sheet_with_only_kept_extensions_gets_an_ext_list() {
     let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData/><extLst>{PLV}</extLst></worksheet>"#);
     let rels = format!(
