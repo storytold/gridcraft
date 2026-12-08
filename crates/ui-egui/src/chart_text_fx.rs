@@ -130,10 +130,7 @@ impl Mask {
             // `ChartShadow.alpha` is a 0–100 percentage; the colour's own alpha is respected too,
             // so a transparent configured shadow never darkens the text.
             let (shadow, shadow_color) = match shadow {
-                Some((mask, color, alpha)) => (
-                    mask.alpha[i].min(1.0) * (alpha as f32 / 100.0).clamp(0.0, 1.0) * (color.a() as f32 / 255.0),
-                    color,
-                ),
+                Some((mask, color, alpha)) => (mask.alpha[i].min(1.0) * (alpha as f32 / 100.0).clamp(0.0, 1.0) * (color.a() as f32 / 255.0), color),
                 None => (0.0, color),
             };
             let s = shadow.clamp(0.0, 1.0);
