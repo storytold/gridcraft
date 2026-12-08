@@ -1141,7 +1141,7 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let iterative = match p.get("iterative") {
-        Some(Json::Bool(v)) => Some(v),
+        Some(Json::Bool(v)) => Some(*v),
         Some(_) => return Err(bad(CMD, "iterative must be true or false")),
         None => None,
     };
@@ -1167,7 +1167,7 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         None => None,
     };
     let precision_as_displayed = match p.get("precisionAsDisplayed") {
-        Some(Json::Bool(v)) => Some(v),
+        Some(Json::Bool(v)) => Some(*v),
         Some(_) => return Err(bad(CMD, "precisionAsDisplayed must be true or false")),
         None => None,
     };

@@ -4214,12 +4214,17 @@ fn calculation_options_enable_iterative_calculation() {
     // Empty params change nothing and report the settings.
     let r = s.execute("formulas.calculationOptions", json!({})).unwrap();
     assert_eq!(r["iterative"], true);
-    // Limits are kept within Excel's: 1–32767 iterations, a non-negative change.
-    let r = s.execute("formulas.calculationOptions", json!({"maxIterations": 0, "maxChange": -0.5})).unwrap();
-    assert_eq!((r["maxIterations"].as_u64(), r["maxChange"].as_f64()), (Some(1), Some(0.5)));
-    let r = s.execute("formulas.calculationOptions", json!({"maxIterations": 100000, "maxChange": 0.0001})).unwrap();
-    assert_eq!((r["maxIterations"].as_u64(), r["maxChange"].as_f64()), (Some(32767), Some(0.0001)));
-    // Saved with the workbook.
+    // Out-of-range limits are refused: 1 to 32767 iterations, a non-negative change.
+    assert!(matches!(
+        s.execute("formulas.calculationOptions", json!({"maxIterations": 0, "maxChange": -0.5})),
+        Err(crate::EngineError::BadParams { .. })
+    ));
+    assert!(matches!(
+        s.execute("formulas.calculationOptions", json!({"maxIterations": 100000, "maxChange": 0.0001})),
+        Err(crate::EngineError::BadParams { .. })
+    ));
+    let r = s.execute("formulas.calculationOptions", json!({"maxIterations": 32767, "maxChange": 0.0001})).unwrap();
+    assert_eq!((r["maxIterations"].as_u64(), r["maxChange"].as_f64()), (Some(32767), Some(0.0001)));    // Saved with the workbook.
     reopen(&mut s);
     let calc = s.doc().unwrap().wb.calc.clone();
     assert_eq!((calc.iterative, calc.max_iterations, calc.max_change), (true, 32767, 0.0001));
