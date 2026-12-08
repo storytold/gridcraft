@@ -242,8 +242,8 @@ pub(crate) mod tests {
 
     /// Rows 2..=13 hold twelve values each in B:M (some negative, one gap, one formula); N holds
     /// a sparkline of each kind, with and without markers, one over a `TODAY()` source and one
-    /// that reads the range the defined name `Clock` picks with `RANDBETWEEN` through a literal
-    /// `INDIRECT`.
+    /// that reads a range the defined name `Clock` picks with `RANDBETWEEN` through a computed
+    /// `INDIRECT` target.
     fn corpus() -> Session {
         let mut s = Session::new();
         s.new_workbook();
@@ -285,7 +285,7 @@ pub(crate) mod tests {
         let sh = wb.sheet_mut(0).unwrap();
         let n = sh.sparklines.len();
         sh.sparklines[n - 2].source = "=B10:M10*(TODAY()>0)".into();
-        sh.sparklines[n - 1].source = "=INDIRECT(\"Clock\")".into();
+        sh.sparklines[n - 1].source = "=INDIRECT(\"Clo\" & \"ck\")".into();
         s
     }
 
@@ -458,7 +458,7 @@ pub(crate) mod tests {
         let scroll = h.state().view().scroll;
         assert!(scroll.x != scroll_before.x && scroll.y != scroll_before.y, "the sheet did scroll both ways");
         assert_eq!(stable, [], "no stable sparkline is laid out again");
-        for (cell, n) in ["N10 (TODAY())", "N11 (INDIRECT(\"Clock\"))"].iter().zip(volatile) {
+        for (cell, n) in ["N10 (TODAY())", "N11 (computed INDIRECT)"].iter().zip(volatile) {
             assert!(n >= 14, "{cell} is laid out on each of 14 frames, got {n}");
         }
         // An edit of one source cell changes the workbook: each sparkline is laid out once more.
