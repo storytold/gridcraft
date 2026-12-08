@@ -266,7 +266,7 @@ impl Table {
                             break name;
                         }
                     };
-                    let column = TableColumn { name, totals: Default::default(), totals_label: None, formula: None, unique_name: None, xml: None };
+                    let column = TableColumn { name, ..Default::default() };
                     self.columns.insert((index + offset).min(self.columns.len()), column);
                 }
             }

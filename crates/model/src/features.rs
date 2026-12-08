@@ -46,7 +46,7 @@ impl TotalsFn {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TableColumn {
     pub name: String,
     pub totals: TotalsFn,
