@@ -545,3 +545,23 @@ fn the_relay_refuses_a_reserved_op_from_an_editor() {
     };
     assert_eq!(room.submit("ann", change), Err(ApplyError::ReservedOp));
 }
+
+#[test]
+fn a_rename_after_undo_rewrites_the_restored_formula() {
+    // An undo restores a formula whose parsed tree was stripped by normalization; `Formula::expr`
+    // re-parses the text, so a later rename still follows the sheet on every replica.
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "5")]);
+    commit(&mut ann, &mut bob, vec![cell(0, "B1", "=Sheet1!A1*2")]);
+    commit(&mut ann, &mut bob, vec![cell(0, "B1", "99")]);
+    undo(&mut ann, &mut bob);
+    assert_eq!(ann.value(key(0), "B1"), Some(Value::Number(10.0)));
+
+    commit(&mut ann, &mut bob, vec![Op::RenameSheet { sheet: key(0), name: "Data".into() }]);
+    let text = |replica: &Replica| {
+        replica.workbook().sheet(0).and_then(|sheet| sheet.cell(at("B1"))).and_then(|cell| cell.formula.clone()).map(|formula| formula.text.clone())
+    };
+    assert_eq!(text(&ann), Some("Data!A1*2".into()));
+    assert_eq!(text(&bob), Some("Data!A1*2".into()));
+}
