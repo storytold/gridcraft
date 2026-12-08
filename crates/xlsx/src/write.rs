@@ -20,6 +20,7 @@ pub const CT_WORKSHEET: &str = "application/vnd.openxmlformats-officedocument.sp
 pub const CT_DRAWING: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
 pub const CT_CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 pub const CT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
+pub const CT_QUERY_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml";
 pub const CT_COMMENTS: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml";
 pub const CT_VBA: &str = "application/vnd.ms-office.vbaProject";
 pub const CT_THREADED_COMMENTS: &str = "application/vnd.ms-excel.threadedcomments+xml";
@@ -527,6 +528,7 @@ fn write_workbook_xml(
     if !names.is_empty() {
         let _ = write!(w, "<definedNames>{names}</definedNames>");
     }
+    let exts = crate::passthrough::workbook_elements(wb, "ext");
     w.push_str("<calcPr calcId=\"191029\"");
     match wb.calc.mode {
         CalcMode::Automatic => {}
@@ -550,13 +552,15 @@ fn write_workbook_xml(
     }
     if wb.calc.r1c1 {
         w.push_str(" refMode=\"R1C1\"");
+    } else if exts.contains(&format!(r#"<ext uri="{}""#, crate::extlist::LIBREOFFICE_CALC_URI)) {
+        // Write the ordinary reference style explicitly beside the separate string setting.
+        w.push_str(" refMode=\"A1\"");
     }
     if needs_calc {
         w.push_str(" fullCalcOnLoad=\"1\"");
     }
     w.push_str("/>");
     w.push_str(&pivots.workbook_xml(wb_rels));
-    let exts = crate::passthrough::workbook_elements(wb, "ext");
     if !exts.is_empty() {
         let _ = write!(w, "<extLst>{exts}</extLst>");
     }
