@@ -74,16 +74,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         let x = plot.x + b as f32 * cw;
         ctx.rect(x, top, cw, plot.bottom() - top, s.color, Some((WHITE, 0.75)));
         if chart.data_labels
-            && let Some(label) = point_label(
-                chart,
-                0,
-                b,
-                *c as f64,
-                "General",
-                &s.name,
-                labels.get(b).map(String::as_str),
-                None,
-            )
+            && let Some(label) = point_label(chart, 0, b, *c as f64, "General", &s.name, labels.get(b).map(String::as_str), None)
         {
             ctx.data_label_point(x + cw / 2.0, top - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, s.color);
         }

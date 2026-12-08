@@ -2252,11 +2252,7 @@ fn treemap_and_histogram_shapes() {
 #[test]
 fn a_histogram_series_point_override_applies_without_group_options() {
     let vals: Vec<f64> = (0..20).map(|i| i as f64).collect();
-    let data = || ChartData {
-        categories: vec![],
-        series: vec![series("h", &vals, [10, 20, 30, 255], ChartKind::Histogram)],
-        ..Default::default()
-    };
+    let data = || ChartData { categories: vec![], series: vec![series("h", &vals, [10, 20, 30, 255], ChartKind::Histogram)], ..Default::default() };
     let plain = chart(ChartKind::Histogram);
     let plain = render(&plain, &data(), 600.0, 400.0, &ApproxMeasure);
     let full = data_labels(&plain).len();
@@ -4028,27 +4024,24 @@ fn a_group_point_text_setting_survives_a_series_point_override() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.title = None;
     c.legend = LegendPos::None;
-    c.format.data_label_options = Some(points([(1, ChartPointLabels {
-        text: gridcraft_model::ChartTextFormat { bold: Some(true), ..Default::default() },
-        ..Default::default()
-    })]));
+    c.format.data_label_options = Some(points([(
+        1,
+        ChartPointLabels { text: gridcraft_model::ChartTextFormat { bold: Some(true), ..Default::default() }, ..Default::default() },
+    )]));
     c.format.series.insert(
         0,
         gridcraft_model::ChartSeriesFormat {
-            label_points: [(1u16, ChartPointLabels {
-                text: gridcraft_model::ChartTextFormat { size: Some(12.0), ..Default::default() },
-                ..Default::default()
-            })]
+            label_points: [(
+                1u16,
+                ChartPointLabels { text: gridcraft_model::ChartTextFormat { size: Some(12.0), ..Default::default() }, ..Default::default() },
+            )]
             .into_iter()
             .collect(),
             ..Default::default()
         },
     );
     let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
-    let label = prims
-        .iter()
-        .find(|p| matches!(p, Prim::Text { role, text, .. } if role == "data_labels" && text == "20"))
-        .expect("point 1's label");
+    let label = prims.iter().find(|p| matches!(p, Prim::Text { role, text, .. } if role == "data_labels" && text == "20")).expect("point 1's label");
     match label {
         Prim::Text { size, bold, .. } => {
             assert_eq!(*size, 12.0, "the series override wins");

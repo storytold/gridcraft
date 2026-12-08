@@ -632,7 +632,6 @@ mod tests {
         assert!((spans[1][0].1 - 1.0).abs() < 1e-9, "{:?}", spans[1][0]);
     }
 
-
     #[test]
     fn pyramid_to_max_preview_says_it_is_unsupported() {
         let data = data(&[&[Some(10.0), Some(20.0)]]);

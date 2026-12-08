@@ -163,10 +163,7 @@ pub(crate) fn point_label<'a>(
         return None;
     }
     let fill = point.map(|p| &p.fill).filter(|surface| !surface.is_default()).or_else(|| group.map(|p| &p.fill).filter(|s| !s.is_default()));
-    let mut text_format = group
-        .map(|p| &p.text)
-        .filter(|text| **text != ChartTextFormat::default())
-        .cloned();
+    let mut text_format = group.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default()).cloned();
     if let Some(point) = point.filter(|p| p.text != ChartTextFormat::default()) {
         let merged = text_format.get_or_insert_with(ChartTextFormat::default);
         merge_label_text(merged, &point.text);
@@ -917,11 +914,8 @@ mod fill_tests {
 
     #[test]
     fn a_series_fill_choice_replaces_the_inherited_fill_alternatives() {
-        let mut style = gridcraft_model::ChartTextFormat {
-            picture: Some(gridcraft_model::ChartPictureFill::default()),
-            size: Some(9.0),
-            ..Default::default()
-        };
+        let mut style =
+            gridcraft_model::ChartTextFormat { picture: Some(gridcraft_model::ChartPictureFill::default()), size: Some(9.0), ..Default::default() };
         let override_fill = gridcraft_model::ChartTextFormat { color: Some([1, 2, 3, 255]), ..Default::default() };
         merge_label_text(&mut style, &override_fill);
         assert!(style.picture.is_none(), "the inherited picture is dropped by the colour choice");

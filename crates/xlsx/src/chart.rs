@@ -2653,7 +2653,11 @@ pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &s
 
 /// As [`format_extension`], but keeps pictures whose native output was omitted as an extension
 /// fallback, so a hidden element's fill survives a save/reopen cycle.
-pub(crate) fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashMap<[u8; 32], usize>) -> String {
+pub(crate) fn format_extension_native(
+    format: &gridcraft_model::ChartFormat,
+    prefix: &str,
+    written: &std::collections::HashMap<[u8; 32], usize>,
+) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, Some(written));
     extension_xml(&stored, prefix)

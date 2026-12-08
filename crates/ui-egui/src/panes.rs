@@ -3105,10 +3105,7 @@ mod chart_numeric_tests {
     #[test]
     fn label_point_edits_reach_an_imported_series_override() {
         let mut format = gridcraft_engine::model::ChartFormat::default();
-        format.series.entry(0).or_default().label_points.insert(
-            1,
-            gridcraft_engine::model::ChartPointLabels { delete: true, ..Default::default() },
-        );
+        format.series.entry(0).or_default().label_points.insert(1, gridcraft_engine::model::ChartPointLabels { delete: true, ..Default::default() });
         edit_label_point(&mut format, 2, |spec| {
             spec.delete = false;
             spec.show_value = Some(false);

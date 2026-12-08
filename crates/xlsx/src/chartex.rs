@@ -307,16 +307,36 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             crate::chart::merge_text_props(role, &native_text);
             // The native value is the effective one: an option override that says otherwise would
             // be merged over the role on the next render and export, restoring the old value.
-            if native_text.name.is_some() { options.text.name = None; }
-            if native_text.size.is_some() { options.text.size = None; }
-            if native_text.color.is_some() { options.text.color = None; }
-            if native_text.gradient.is_some() { options.text.gradient = None; }
-            if native_text.pattern.is_some() { options.text.pattern = None; }
-            if native_text.picture.is_some() { options.text.picture = None; }
-            if native_text.bold.is_some() { options.text.bold = None; }
-            if native_text.italic.is_some() { options.text.italic = None; }
-            if native_text.caps { options.text.caps = false; }
-            if !native_text.effects.is_default() { options.text.effects = Default::default(); }
+            if native_text.name.is_some() {
+                options.text.name = None;
+            }
+            if native_text.size.is_some() {
+                options.text.size = None;
+            }
+            if native_text.color.is_some() {
+                options.text.color = None;
+            }
+            if native_text.gradient.is_some() {
+                options.text.gradient = None;
+            }
+            if native_text.pattern.is_some() {
+                options.text.pattern = None;
+            }
+            if native_text.picture.is_some() {
+                options.text.picture = None;
+            }
+            if native_text.bold.is_some() {
+                options.text.bold = None;
+            }
+            if native_text.italic.is_some() {
+                options.text.italic = None;
+            }
+            if native_text.caps {
+                options.text.caps = false;
+            }
+            if !native_text.effects.is_default() {
+                options.text.effects = Default::default();
+            }
         }
         if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
             options.text.effects = Default::default();
