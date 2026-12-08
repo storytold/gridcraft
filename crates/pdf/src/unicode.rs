@@ -53,7 +53,7 @@ fn resolve_named(
     italic: bool,
     load: impl FnOnce() -> Option<UnicodeFont>,
 ) -> Option<usize> {
-    if name.len() > 256 {
+    if name.len() > 256 || name.trim().is_empty() {
         return None;
     }
     {
@@ -387,6 +387,15 @@ pub(super) fn test_font(bold: bool, italic: bool) -> super::Font {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_names_use_the_default_font_without_loading_a_face() {
+        let named = Mutex::new(Vec::new());
+        let missing = Mutex::new(BTreeSet::new());
+        for name in ["", "  "] {
+            assert_eq!(resolve_named(&named, &missing, name, false, false, || panic!("blank name reached font lookup")), None);
+        }
+    }
 
     /// Failed lookups are reused across case variants, bounded, and isolated by style.
     #[test]
