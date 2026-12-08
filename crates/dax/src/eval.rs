@@ -1966,9 +1966,7 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
         }
         // Microsoft documents `DATE(...) + TIME(...)` as a DATATABLE data value. Both operands
         // must still be constant date/time calls: ordinary arithmetic stays a computed cell.
-        BoundExpr::Binary { op: BinaryOp::Add, left, right } => {
-            datetime_constant_call(left) && datetime_constant_call(right)
-        }
+        BoundExpr::Binary { op: BinaryOp::Add, left, right } => datetime_constant_call(left) && datetime_constant_call(right),
         // A sign on a numeric literal is still a literal, not a computed expression.
         BoundExpr::Unary { op: UnaryOp::Plus | UnaryOp::Neg, expr } => {
             matches!(expr.as_ref(), BoundExpr::Literal(Literal::Integer(_) | Literal::Decimal(_)))
@@ -2283,7 +2281,14 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "ISCURRENCY" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Currency(_)))),
         "DATE" => Ok(Scalar::DateTime(date_serial(number(0)? as i64, number(1)? as i64, number(2)? as i64, 0, 0, 0))),
         "TIME" => {
-            let seconds = (number(0)? * 3600.0 + number(1)? * 60.0 + number(2)?).rem_euclid(86_400.0);
+            const MAX_TIME_PART: f64 = 32_767.0;
+            let (h, m, sec) = (number(0)?, number(1)?, number(2)?);
+            for value in [h, m, sec] {
+                if !value.is_finite() || !(0.0..=MAX_TIME_PART).contains(&value) {
+                    return Err(EvalError::new("TIME argument must be between 0 and 32767"));
+                }
+            }
+            let seconds = (h * 3600.0 + m * 60.0 + sec).rem_euclid(86_400.0);
             Ok(Scalar::DateTime(seconds / 86_400.0))
         }
         "YEAR" => Ok(Scalar::Integer(date_parts(number(0)?).0)),
