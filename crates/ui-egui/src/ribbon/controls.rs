@@ -103,7 +103,8 @@ pub(super) fn wide_split_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &st
     let name = if label.is_empty() { tr(ui, tip).to_string() } else { label.replace('\n', " ") };
     let enabled = ui.is_enabled();
     m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
-    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
+    let options = tr(ui, "Options");
+    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, crate::widgets::split_options_name(&name, &options)));
     let tip = tr(ui, tip);
     (m.on_hover_text(tip), a.on_hover_text(tip))
 }

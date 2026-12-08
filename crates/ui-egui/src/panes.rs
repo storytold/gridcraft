@@ -1016,6 +1016,24 @@ fn data_label_position_supported(kind: gridcraft_engine::model::ChartKind, posit
     }
 }
 
+/// The Custom-mode temp key belongs to one chart and axis: `x`/`y` alone would leak the choice
+/// into another chart whose pane is open later.
+fn display_units_id(chart: u32, horizontal: bool) -> egui::Id {
+    egui::Id::unique(("axis_display_units_custom", chart, horizontal))
+}
+
+#[cfg(test)]
+mod display_units_tests {
+    use super::display_units_id;
+
+    #[test]
+    fn custom_mode_is_scoped_to_one_chart_and_axis() {
+        assert_ne!(display_units_id(1, true), display_units_id(2, true));
+        assert_ne!(display_units_id(1, true), display_units_id(1, false));
+        assert_eq!(display_units_id(1, true), display_units_id(1, true));
+    }
+}
+
 /// Format Axis ▸ Display units: the divisor applied to the axis labels, with Excel's presets and
 /// a custom divisor. `None` leaves the labels unscaled. `custom_id` remembers that Custom was
 /// picked while the divisor still matches a preset, which the value alone cannot express.
@@ -1273,7 +1291,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             .changed();
                         if numeric {
                             ui.separator();
-                            changed |= chart_display_units(ui, axis, egui::Id::unique(("axis_display_units_custom", x)));
+                            changed |= chart_display_units(ui, axis, display_units_id(chart.id, x));
                         }
                     });
                     chart_section(ui, "Tick Marks", |ui| {
@@ -1746,7 +1764,7 @@ fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
         }
         if let Some(glow) = effects.glow.as_mut() {
             changed |= chart_effect_color(ui, "Glow Color", &mut glow.color);
-            changed |= chart_effect_percent(ui, "Glow Transparency (%)", &mut glow.alpha);
+            changed |= effect_transparency(ui, "Glow Transparency (%)", &mut glow.alpha);
             changed |= chart_number_f32(ui, "Glow Size (0–150 pt)", &mut glow.radius);
         }
     });
@@ -1791,8 +1809,8 @@ fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
             }
         });
         if let Some(reflection) = effects.reflection.as_mut() {
-            changed |= chart_effect_percent(ui, "Reflection Start Transparency (%)", &mut reflection.start_alpha);
-            changed |= chart_effect_percent(ui, "Reflection End Transparency (%)", &mut reflection.end_alpha);
+            changed |= effect_transparency(ui, "Reflection Start Transparency (%)", &mut reflection.start_alpha);
+            changed |= effect_transparency(ui, "Reflection End Transparency (%)", &mut reflection.end_alpha);
             changed |= chart_number_f32(ui, "Reflection Size (%)", &mut reflection.size_y);
             changed |= chart_number_f32(ui, "Reflection Horizontal Size (%)", &mut reflection.size_x);
             changed |= chart_number_f32(ui, "Reflection Distance (pt)", &mut reflection.distance);
@@ -1830,7 +1848,7 @@ fn chart_shadow_controls(ui: &mut Ui, label: &str, inner: bool, value: &mut Opti
             let color = format!("{label} Color");
             changed |= chart_effect_color(ui, &color, &mut shadow.color);
             let transparency = format!("{label} Transparency (%)");
-            changed |= chart_effect_percent(ui, &transparency, &mut shadow.alpha);
+            changed |= effect_transparency(ui, &transparency, &mut shadow.alpha);
             let blur = format!("{label} Blur (0–150 pt)");
             changed |= chart_number_f32(ui, &blur, &mut shadow.blur);
             let distance = format!("{label} Distance (0–200 pt)");
@@ -1907,6 +1925,38 @@ fn chart_effect_percent(ui: &mut Ui, label: &str, value: &mut Option<u8>) -> boo
         true
     } else {
         false
+    }
+}
+
+/// Effects store opacity (`alpha`), while the pane shows transparency. Convert on both edges so
+/// typing 20% transparency stores 80% opacity, not 20%.
+fn effect_transparency(ui: &mut Ui, label: &str, alpha: &mut Option<u8>) -> bool {
+    let mut transparency = transparency_of_opacity(*alpha);
+    let changed = chart_effect_percent(ui, label, &mut transparency);
+    if changed {
+        *alpha = opacity_of_transparency(transparency);
+    }
+    changed
+}
+
+fn transparency_of_opacity(alpha: Option<u8>) -> Option<u8> {
+    alpha.map(|a| 100u8.saturating_sub(a.min(100)))
+}
+
+fn opacity_of_transparency(transparency: Option<u8>) -> Option<u8> {
+    transparency.map(|t| 100u8.saturating_sub(t.min(100)))
+}
+
+#[cfg(test)]
+mod effect_transparency_tests {
+    use super::{opacity_of_transparency, transparency_of_opacity};
+
+    #[test]
+    fn pane_transparency_and_stored_opacity_are_inverses() {
+        assert_eq!(transparency_of_opacity(Some(80)), Some(20));
+        assert_eq!(opacity_of_transparency(Some(20)), Some(80));
+        assert_eq!(opacity_of_transparency(transparency_of_opacity(Some(80))), Some(80));
+        assert_eq!(opacity_of_transparency(None), None, "an unset effect stays unset");
     }
 }
 

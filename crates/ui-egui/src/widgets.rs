@@ -262,6 +262,10 @@ pub fn split_button(ui: &mut Ui, icon: Icon, accent: Option<Color32>, tip: &str)
     (m.on_hover_text(tip_text(ui, tip)).clicked(), a)
 }
 
+/// The accessible name of a split button's arrow half, with a translated `Options` suffix.
+pub(crate) fn split_options_name(name: &str, options: &str) -> String {
+    format!("{name} {options}")
+}
 /// A small ribbon split button with a label (Error Checking): the icon and label run the default
 /// action, the arrow at the right opens a menu. Returns (main response, arrow response).
 pub fn small_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (Response, Response) {
@@ -277,7 +281,8 @@ pub fn small_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (R
     let name = label.replace('\n', " ");
     let enabled = ui.is_enabled();
     m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
-    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} options")));
+    let options = tr(ui, "Options");
+    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, split_options_name(&name, &options)));
     if m.hovered() || a.hovered() {
         ui.painter().rect_filled(rect, 4.0, t.hover);
         for (part, r) in [(&m, main), (&a, arrow)] {
@@ -764,6 +769,16 @@ mod glyph_button_tests {
         out.textures_delta.clear();
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.contains('✓'))));
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(_))), "the code-drawn check must paint vector paths");
+    }
+}
+
+#[cfg(test)]
+mod split_button_name_tests {
+    use super::split_options_name;
+
+    #[test]
+    fn the_arrow_name_uses_the_supplied_translated_options_word() {
+        assert_eq!(split_options_name("Paste", "Možnosti"), "Paste Možnosti");
     }
 }
 
