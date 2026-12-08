@@ -424,9 +424,11 @@ impl ModelType {
             // held. Compare with a bounded tolerance: 0.0003 scales to 2.9999999999999996 in
             // binary floating point, while 1.23456 is genuinely off the four-decimal grid
             // (CodeRabbit, #3422).
+            // Currency is stored as a scaled i64: check that the rounded scale names the same
+            // value, not merely that the scaling error is small (CodeRabbit, #3422 follow-up).
             let rounded = scaled.round();
             rounded.is_finite()
-                && (scaled - rounded).abs() <= rounded.abs() * f64::EPSILON
+                && (rounded / 10_000.0) == number
                 && rounded >= -(2f64.powi(63))
                 && rounded < 2f64.powi(63)
         };
@@ -2014,5 +2016,16 @@ mod tests {
             assert_eq!(status["tables"][0]["name"], "Sales");
         });
         let _ = std::fs::remove_dir_all(base);
+    }
+    #[test]
+    fn currency_type_rejects_values_that_do_not_survive_a_round_trip() {
+        let (path, dir) = write_model(
+            "currency-roundtrip",
+            r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[300000000000.00006]]}],"relationships":[],"measures":[]}"#,
+        );
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        assert!(s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"})).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

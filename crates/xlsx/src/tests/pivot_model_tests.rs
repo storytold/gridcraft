@@ -1393,3 +1393,19 @@ fn a_literal_blank_text_member_round_trips_as_text() {
     assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("(blank)".into())]);
     assert!(!pivots[0].spec.filters[0].include_blank, "a text member is not a blank filter");
 }
+
+#[test]
+fn a_member_label_with_a_separator_keeps_its_shared_item_index() {
+    let mut spec = spec();
+    spec.column_members = vec![vec![ModelPivotScalar::Text("US".into()), ModelPivotScalar::Text("A|B".into())]];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("A|B"), Value::text("Total Amount")],
+        vec![Value::text("East"), Value::number(10.0), Value::number(10.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<colItems count=\"2\">").nth(1).unwrap().split("</colItems>").next().unwrap();
+    assert!(body.contains("<i><x v=\"1\"/></i>"), "A|B is member 1: {body}");
+}

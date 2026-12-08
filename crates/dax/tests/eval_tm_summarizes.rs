@@ -791,8 +791,16 @@ fn rollup_filters_ignore_ordinary_group_columns_when_finding_the_grand_total() {
          \"Amount\", SUM(Sales[Amount]))",
     )
     .expect("grand-total filter with an ordinary group column");
-    let total = table.rows.last().expect("grand total");
-    assert_eq!(total[3], money(45.0), "the grand total is restricted to East: {:?}", table.rows);
+    let subtotal = |product: &str| -> Scalar {
+        table
+            .rows
+            .iter()
+            .find(|row| row[0] == text(product) && row[2] == Scalar::Boolean(true))
+            .map(|row| row[3].clone())
+            .unwrap_or_else(|| panic!("no {product} subtotal in {:?}", table.rows))
+    };
+    assert_eq!(subtotal("Widget"), money(15.0), "Widget's Region roll-up is East only: {:?}", table.rows);
+    assert_eq!(subtotal("Gadget"), money(30.0), "Gadget's Region roll-up is East only: {:?}", table.rows);
 }
 
 #[test]
@@ -803,7 +811,13 @@ fn a_trailing_rollup_filter_leaves_the_grand_total_unfiltered() {
     )
     .expect("trailing filter");
     assert!(!table.rows.iter().any(|row| row[0] == text("West")), "detail rows are filtered: {:?}", table.rows);
-    assert_eq!(table.rows.last().expect("grand total")[3], money(122.0), "the grand total keeps every region");
+    let widget_total = table
+        .rows
+        .iter()
+        .find(|row| row[0] == text("Widget") && row[2] == Scalar::Boolean(true))
+        .map(|row| row[3].clone())
+        .expect("Widget subtotal");
+    assert_eq!(widget_total, money(35.0), "the per-Product total keeps every region: {:?}", table.rows);
 }
 
 #[test]

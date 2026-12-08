@@ -774,7 +774,7 @@ fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
     let parts: Vec<&str> = label.split('|').map(str::trim).filter(|part| !part.is_empty()).collect();
     for (index, member) in members.iter().enumerate().take(UNKNOWN_ITEM as usize) {
         let text = member.label();
-        if parts.iter().any(|part| *part == text) {
+        if label == text || parts.iter().any(|part| *part == text) {
             return index as u32;
         }
         if let ModelPivotScalar::Number(number) = member
@@ -803,11 +803,15 @@ fn axis_item_cache(
         return String::new();
     }
     let value_count = value_count.max(1);
-    let known: Vec<String> = members
-        .iter()
-        .flatten()
-        .map(|member| member.label())
-        .chain(fields.iter().flat_map(|field| field.items.iter().map(|member| member.label())))
+    let known: Vec<Vec<String>> = (0..field_indices.len())
+        .map(|field| {
+            let list = members
+                .get(field)
+                .filter(|list| !list.is_empty())
+                .map(Vec::as_slice)
+                .or_else(|| field_indices.get(field).and_then(|index| fields.get(*index)).map(|field| field.items.as_slice()));
+            list.unwrap_or(&[]).iter().map(|member| member.label()).collect()
+        })
         .collect();
     let mut out = String::new();
     let mut count = 0usize;
@@ -847,8 +851,9 @@ fn axis_item_cache(
             }
         } else {
             // A known member named "Total Energy" is data, not a subtotal; only a label that no
-            // shared item names and that ends in "Total" is a generated subtotal row.
-            let named = row.iter().any(|label| label.as_deref().is_some_and(|label| known.iter().any(|member| member == label)));
+            let named = row.iter().enumerate().any(|(field, label)| {
+                label.as_deref().is_some_and(|label| known.get(field).is_some_and(|members| members.iter().any(|member| member == label)))
+            });
             let subtotal = subtotals
                 && !named
                 && row.iter().any(|label| {
