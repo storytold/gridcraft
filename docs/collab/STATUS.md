@@ -192,8 +192,14 @@ stays docs-only, `merge-tree` clean against `origin/main` (`rc 0`) and MERGEABLE
 The engine branch is the source; the main-side patch
 `.craft/artifacts/20261208/gridcraft-5230-increment5-on-main.patch` is the starting point.
 
-Queue: (a) fork CI on `#9` is the gate for the engine half; (b) line-format inheritance is the one
-known difference between the two paths and moves into the model with (c); (c) the maintainer-side
-merge applies the engine half on upstream's rewritten command files, then `#5230` can carry both.
+Gate: fork PR `#9` at `fbfa41b8` (the port, the four cases and the old-base `ref_edit.rs` lint fix),
+`cargo xtask ci` — run 48074929037, all steps green; the four `collab_parity` cases pass
+(`insert/delete_rows/columns_moves_one_document`); Nix and SonarCloud green. `agents` still refuses
+the key, so the fork CI remains the gate.
+
+Queue: (a) line-format inheritance and the table header-cell sync after a column edit are the two
+known differences between the paths; move both into the model, then the column cases can carry a
+table; (b) the maintainer-side merge applies the engine half on upstream's rewritten command files,
+then `#5230` can carry both.
 
 `agents` still refuses the key, so the fork CI remains the gate.
