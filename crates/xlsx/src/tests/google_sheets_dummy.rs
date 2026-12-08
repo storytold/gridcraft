@@ -142,6 +142,28 @@ fn google_sheets_warning_finds_functions_after_the_cell_example_limit() {
     assert_eq!(value(&wb, "A5"), Value::Number(45.0));
 }
 
+#[test]
+fn google_sheets_warning_counts_array_cells_and_ignores_local_lambda_calls() {
+    let bytes = super::minimal(
+        concat!(
+            r#"<sheetData><row r="1">"#,
+            r#"<c r="B1"><f t="array" ref="B1:C2">IFERROR(__xludf.DUMMYFUNCTION("LET(localCalc,LAMBDA(x,x+1),localCalc(3)+QUERY(A3))"),7)</f><v>7</v></c>"#,
+            r#"<c r="C1"><v>7</v></c>"#,
+            r#"<c r="E1"><f>IFERROR(__xludf.DUMMYFUNCTION("SPLIT(A3)"),9)</f><v>9</v></c></row>"#,
+            r#"<row r="2"><c r="B2"><v>7</v></c><c r="C2"><v>7</v></c></row></sheetData>"#,
+        ),
+        &[],
+        "",
+        "",
+    );
+    let (wb, report) = read_xlsx_with(&bytes, &crate::fmla::test_known_function).unwrap();
+    let message = report.warnings.iter().find(|message| message.starts_with("Some Google Sheets formulas ")).unwrap();
+    assert!(message.contains("Affected cells (5 total): Data!B1:C2, Data!E1."), "{message}");
+    assert!(message.ends_with("Unsupported functions include QUERY, SPLIT."), "{message}");
+    assert_eq!(formula(&wb, "B1").array, gridcraft_core::RangeRef::parse("B1:C2"));
+    assert_eq!(value(&wb, "B1"), Value::Number(7.0));
+}
+
 /// Saving writes the real formula, with the file prefixes Excel expects, as for any formula
 /// GridCraft reads; reopening gives the same workbook.
 #[test]

@@ -28,7 +28,7 @@ impl SheetApp {
     }
 
     /// Turns the `warnings` a `file.open` result carries into an info-bar notice, choosing the
-    /// most important one. The Sheets fallback advisory also stays visible alongside a VBA warning.
+    /// most important one. The Sheets fallback advisory stays visible alongside other warnings.
     pub fn show_open_warnings(&mut self, r: &Json) {
         const SHEETS_ADVISORY_PREFIX: &str = "Some Google Sheets formulas ";
         // The opened workbook's window shows them, however it was opened (a script may have run
@@ -44,6 +44,7 @@ impl SheetApp {
             self.notice = None;
             return;
         }
+        let sheets = msgs.iter().copied().find(|m| m.starts_with(SHEETS_ADVISORY_PREFIX));
         let vba: Vec<&str> = msgs
             .iter()
             .copied()
@@ -61,17 +62,21 @@ impl SheetApp {
                 "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
             };
             let mut text = text.to_owned();
-            if let Some(sheets) = msgs.iter().find(|m| m.starts_with(SHEETS_ADVISORY_PREFIX)) {
+            if let Some(sheets) = sheets {
                 text.push('\n');
                 text.push_str(sheets);
             }
             self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
         } else {
-            let text = if msgs.len() == 1 {
+            let mut text = if msgs.len() == 1 {
                 msgs[0].to_string()
             } else {
                 format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
             };
+            if let Some(sheets) = sheets.filter(|warning| *warning != msgs[0]) {
+                text.push('\n');
+                text.push_str(sheets);
+            }
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
         }
     }

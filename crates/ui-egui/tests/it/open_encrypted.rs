@@ -109,6 +109,29 @@ fn a_file_picked_on_the_web_asks_for_its_password_too() {
 }
 
 #[test]
+fn password_protected_open_shows_the_google_sheets_fallback_advisory() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.run("cell.set", json!({"cell": "A1", "input": r#"=IFERROR(__xludf.DUMMYFUNCTION("QUERY(B1)"),42)"#})).unwrap();
+    let plain = gridcraft_xlsx::write_xlsx(&session.active().unwrap().wb).unwrap();
+    let encrypted = gridcraft_xlsx::testing::encrypt_workbook(&plain, PW);
+    let inbox: Inbox = Default::default();
+    let mut h = harness(Services { inbox: Some(inbox.clone()), ..Default::default() });
+    inbox.lock().unwrap().push(("Encrypted export.xlsx".into(), encrypted));
+    h.run_steps(3);
+    assert_eq!(dialog(&h).as_deref(), Some("openPassword"));
+    h.state_mut().dialog.as_mut().unwrap().values.insert("password".into(), json!(PW));
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert_eq!(dialog(&h), None);
+    assert_eq!(a1(&h), Value::Number(42.0));
+    let notice = h.state().notice.as_ref().expect("open notices").text.as_str();
+    assert!(notice.contains("password-protected"), "{notice}");
+    assert!(notice.contains("may keep returning saved fallback values"), "{notice}");
+    assert!(notice.contains("Unsupported functions include QUERY."), "{notice}");
+}
+
+#[test]
 fn an_untouched_password_field_is_incorrect_not_required() {
     let path = encrypted_file("untouched");
     let mut h = harness(Services::default());

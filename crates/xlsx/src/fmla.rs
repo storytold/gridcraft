@@ -277,7 +277,7 @@ fn unwrap_dummy_functions(e: Expr, known: &dyn Fn(&str) -> bool) -> Option<Expr>
 /// A workbook-level summary of formulas still holding Google Sheets fallback values after import.
 #[derive(Default)]
 pub(crate) struct GoogleSheetsFallbacks {
-    cells: usize,
+    cells: u64,
     examples: Vec<String>,
     functions: Vec<String>,
 }
@@ -298,9 +298,11 @@ impl GoogleSheetsFallbacks {
                 if self.functions.len() < Self::FUNCTION_LIMIT
                     && let Ok(inner) = gridcraft_formula::parse(src)
                 {
-                    inner.walk(&mut |e| {
+                    // Reuse the writer's lexical scoping to distinguish local calls from functions.
+                    prefix_params(strip_param_prefixes(inner), &[]).walk(&mut |e| {
                         if let Expr::Call(name, _) = e
                             && self.functions.len() < Self::FUNCTION_LIMIT
+                            && !name.starts_with(PARAM_PREFIX)
                             && name.len() <= 64
                             && !name.eq_ignore_ascii_case(DUMMY_FUNCTION)
                             && !known(name)
@@ -312,9 +314,11 @@ impl GoogleSheetsFallbacks {
                 }
             });
             if retained {
-                self.cells += 1;
+                let range = formula.array.or_else(|| sheet.spill_ranges.get(&at).copied());
+                self.cells = self.cells.saturating_add(range.map_or(1, |range| range.count()));
                 if self.examples.len() < Self::EXAMPLE_LIMIT {
-                    self.examples.push(format!("{}!{at}", quote_sheet(&sheet.name)));
+                    let address = range.filter(|range| !range.is_single()).map_or_else(|| at.a1(), |range| range.a1());
+                    self.examples.push(format!("{}!{address}", quote_sheet(&sheet.name)));
                 }
             }
         }
