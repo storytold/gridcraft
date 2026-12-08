@@ -73,6 +73,35 @@ fn cell_rect(h: &Harness, cell: &str) -> Rect {
 }
 
 #[test]
+fn wrap_text_keeps_dates_on_one_line_in_the_grid() {
+    let h = harness(|s| {
+        s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1:B1", "code": "mm/dd/yyyy"})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1:B1", "on": true})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
+    });
+    let a1 = cell_rect(&h, "A1");
+    let b1 = cell_rect(&h, "B1");
+    let mut hashes = false;
+    let mut date = false;
+    for shape in &h.output().shapes {
+        if let Shape::Text(text) = &shape.shape {
+            let bounds = text.visual_bounding_rect().intersect(shape.clip_rect);
+            let shown = text.galley.text();
+            if bounds.intersect(a1).is_positive() && !shown.is_empty() && shown.chars().all(|c| c == '#') {
+                hashes = text.galley.rows.len() == 1;
+            }
+            if bounds.intersect(b1).is_positive() && shown == "12/07/2026" {
+                date = text.galley.rows.len() == 1;
+            }
+        }
+    }
+    assert!(hashes, "the narrow date is replaced by a line of hashes");
+    assert!(date, "the wide date is drawn in full on one line");
+}
+
+#[test]
 fn overflow_text_stays_visible_when_source_cell_scrolls_out_left() {
     let mut h = harness(|s| {
         s.execute("cell.set", json!({"cell": "B1", "input": LEFT})).unwrap();
