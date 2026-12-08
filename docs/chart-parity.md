@@ -43,7 +43,7 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 | Chart title, axis titles | text, linked to cells, full formatting | text only |
 | Legend | position, overlay, formatting, per-entry delete | position only |
 | Data labels | value, category, series, percentage, from cells, callouts, position | one on/off flag |
-| Gridlines | major/minor per axis, formatting | major on/off; primary-axis minor flags read from XLSX, with approximate spacing and no modelled line formatting; radar does not draw minor gridlines |
+| Gridlines | major/minor per axis, formatting | major on/off; primary-axis minor gridlines per axis, read from and written to XLSX and set in the Format Chart pane or with `chart.set {minorGridlines, minorCategoryGridlines}`; turning gridlines off clears both minor settings; approximate spacing and no modelled line formatting; radar does not draw minor gridlines |
 | Axis options | min/max/units, log scale, reverse order, crossing point, display units, date axis, number format | **missing** (auto only) |
 | Multi-level category axis (a category range two or more columns wide beside the values: year beside month) | the outer levels grouped under the labels with separators | read (`multiLvlStrRef`), drawn (rows under the labels; columns beside them in bar charts; up to three outer levels), written back with Excel's level caches |
 | Doughnut hole size, first slice angle | 10–90% hole (Excel default 75%), 0–359° first slice | Format Chart pane sliders; read from and written to `c:holeSize` / `c:firstSliceAng`; documents saved before the setting existed keep their old 50% hole |

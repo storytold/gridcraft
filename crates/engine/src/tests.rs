@@ -4393,6 +4393,28 @@ fn chart_set_gridlines_none_clears_minor_gridlines() {
 }
 
 #[test]
+fn chart_set_restores_each_minor_gridline_axis() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:B7"})).unwrap();
+    s.execute("chart.set", json!({"gridlines": true})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(!c.minor_gridlines && !c.minor_category_gridlines, "major gridlines alone do not add minor ones");
+    s.execute("chart.set", json!({"minorGridlines": true})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(c.minor_gridlines && !c.minor_category_gridlines);
+    s.execute("chart.set", json!({"minorCategoryGridlines": true, "minorGridlines": false})).unwrap();
+    reopen(&mut s);
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(!c.minor_gridlines && c.minor_category_gridlines);
+    // An explicit minor setting wins over the clearing that turning gridlines off does.
+    s.execute("chart.set", json!({"gridlines": false, "minorGridlines": true})).unwrap();
+    reopen(&mut s);
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(!c.gridlines && c.minor_gridlines && !c.minor_category_gridlines);
+}
+
+#[test]
 fn chart_gridline_commands_clear_minor_gridlines_when_disabled() {
     let mut s = s();
     chart_data(&mut s);
