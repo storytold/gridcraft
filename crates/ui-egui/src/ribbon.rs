@@ -66,6 +66,19 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             // scrolls with the same arrows the card's groups use; no tab is left clipped.
             let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
+                let mut tabs: Vec<&str> = TABS.to_vec();
+                let ctx_tabs = contextual_tabs(app);
+                tabs.extend(ctx_tabs.iter());
+                // The File tab is drawn outside TABS; its letter must be discoverable too.
+                let mut keytip_tabs: Vec<&str> = Vec::new();
+                if app.chrome.file_tab {
+                    keytip_tabs.push("File");
+                }
+                keytip_tabs.extend(TABS.iter().copied());
+                keytip_tabs.extend(ctx_tabs.iter().copied());
+                // An overflowed tab is clipped out of the row with its keytip. Last frame's
+                // overflow tells us which layout the row is in before we draw it this frame.
+                let overflowed = TabsOverflow::get(ui.ctx()).overflows();
                 let mut area =
                     egui::ScrollArea::horizontal().id_salt("ribbon_tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
                 if let Some((frame, x)) = ui.ctx().data_mut(|d| d.remove_temp::<(u64, f32)>(TabsOverflow::scroll_target_id()))
@@ -80,12 +93,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         if app.chrome.file_tab {
                             file_menu(app, ui);
                         }
-                        let mut tabs: Vec<&str> = TABS.to_vec();
-                        let ctx_tabs = contextual_tabs(app);
-                        tabs.extend(ctx_tabs.iter());
-                        for tab in tabs {
-                            let active = app.ui.ribbon_tab == tab;
-                            let contextual = ctx_tabs.contains(&tab);
+                        for tab in &tabs {
+                            let contextual = ctx_tabs.contains(tab);
+                            let active = app.ui.ribbon_tab == *tab;
                             let font = theme::ui_font(13.5);
                             let label = app.ui.language.tr_tab(tab);
                             let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
@@ -116,7 +126,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             if resp.double_clicked() {
                                 app.ui.ribbon_collapsed = !collapsed;
                             }
-                            if app.keytips.prefix() == Some("")
+                            if !overflowed
+                                && app.keytips.prefix() == Some("")
                                 && let Some(sequence) = keytip_table::tab_sequence(tab)
                             {
                                 keytip(app, ui, sequence, pos2(r.center().x, r.bottom() - 1.0));
@@ -124,7 +135,15 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         }
                     });
                 });
+                let tab_row = scroll.inner_rect;
                 scroll_arrows(ui, &t, ScrollRow::Tabs, scroll);
+                // In a narrow window the row is scrolled, so a clipped tab's badge would be
+                // clipped with it. Paint all the tab letters inside the visible row instead.
+                if overflowed {
+                    for (sequence, at) in tab_keytip_badges(&keytip_tabs, tab_row) {
+                        keytip(app, ui, sequence, at);
+                    }
+                }
             });
             if collapsed {
                 return;
@@ -384,9 +403,35 @@ fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
     }
     v
 }
+/// Badge centres for a scrolled tab row: one per tab with a keytip, in tab order, inside the row's
+/// visible area. A tab clipped out of the row keeps its letter discoverable this way.
+pub(crate) fn tab_keytip_badges(tabs: &[&str], visible: Rect) -> Vec<(&'static str, egui::Pos2)> {
+    tabs.iter()
+        .filter_map(|tab| keytip_table::tab_sequence(tab))
+        .enumerate()
+        .map(|(i, sequence)| (sequence, pos2(visible.left() + 12.0 + i as f32 * 22.0, visible.bottom() - 1.0)))
+        .collect()
+}
 
 #[cfg(test)]
+
 mod tooltip_tests {
+    /// The #3563 follow-up: in a 600 px window the tab row scrolls, so the badges for tabs
+    /// clipped out of it have to be laid out inside the visible row to stay discoverable.
+    #[test]
+    fn overflowed_tabs_keep_their_keytips_in_the_visible_row() {
+        use super::{TABS, tab_keytip_badges};
+        let visible = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(580.0, 32.0));
+        let tabs: Vec<&str> = std::iter::once("File").chain(TABS.iter().copied()).collect();
+        let badges = tab_keytip_badges(&tabs, visible);
+        let with_sequence = tabs.iter().filter(|tab| super::keytip_table::tab_sequence(tab).is_some()).count();
+        assert_eq!(badges.len(), with_sequence, "every tab with a keytip has a badge");
+        let sequences: Vec<_> = badges.iter().map(|(sequence, _)| *sequence).collect();
+        assert!(sequences.contains(&"F") && sequences.contains(&"H"), "File and Home stay discoverable: {sequences:?}");
+        for (sequence, at) in badges {
+            assert!(visible.contains(at), "{sequence}'s badge at {at:?} is outside the visible row");
+        }
+    }
     /// A ribbon tooltip names its control only; `widgets::tooltip_shortcut` adds the shortcut of
     /// the platform it runs on. A Command-key glyph written into the text would show on Windows
     /// and Linux, where the shortcut is a Ctrl or Alt one (AutoSum is Alt+=).
