@@ -946,7 +946,7 @@ impl Session {
         };
         result.map(|mut value| {
             if !circular.is_empty() && (value.is_object() || value.is_null()) {
-                value["newCircularReferences"] = json!(circular);
+                value["newCircularReferences"] = Json::Array(circular.into_iter().map(Json::String).collect());
             }
             value
         })

@@ -505,7 +505,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         d.calc
             .circular
             .iter()
-            .filter(|key| !before.contains(key))
+            .filter(|key| !before.contains(*key))
             .filter_map(|(sheet, cell)| wb.sheet(*sheet).map(|sh| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), cell.a1())))
             .collect()
     });
