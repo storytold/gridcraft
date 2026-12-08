@@ -1190,12 +1190,17 @@ impl LineageBase {
         {
             probes.push((*column, key.clone()));
         }
-        let candidates: Vec<usize> =
-            match probes.into_iter().map(|(column, key)| self.column_index(column).get(&key).cloned().unwrap_or_default()).min_by_key(Vec::len) {
-                Some(rows) => rows,
-                // A set on another table, or no value at all, leaves nothing to probe.
-                None => (0..self.rows.rows.len()).collect(),
-            };
+        // The narrowest bucket is chosen by its length, and only that bucket is copied: the
+        // buckets of a large lineage are long lists of row indexes.
+        let narrowest = probes
+            .into_iter()
+            .map(|(column, key)| (self.column_index(column).get(&key).map(Vec::len).unwrap_or(0), column, key))
+            .min_by_key(|(length, _, _)| *length);
+        let candidates: Vec<usize> = match narrowest {
+            Some((_, column, key)) => self.column_index(column).get(&key).cloned().unwrap_or_default(),
+            // A set on another table, or no value at all, leaves nothing to probe.
+            None => (0..self.rows.rows.len()).collect(),
+        };
         candidates
             .into_iter()
             .filter_map(|index| self.rows.rows.get(index))

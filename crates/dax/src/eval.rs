@@ -356,10 +356,12 @@ impl FilterContext {
     fn matches_tuples(&self, table: usize, row: &[Scalar]) -> bool {
         let Some(groups) = self.tuples.get(&table) else { return true };
         groups.iter().all(|group| {
-            group
-                .rows
-                .iter()
-                .any(|values| group.columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| *key == distinct_key(value))))
+            // The group's rows are a set, so the membership is a lookup and not a scan: a group
+            // with many tuples would otherwise cost a scan per candidate row.
+            let Some(tuple) = group.columns.iter().map(|column| row.get(*column).map(distinct_key)).collect::<Option<Vec<_>>>() else {
+                return false;
+            };
+            group.rows.contains(&tuple)
         })
     }
 
