@@ -253,6 +253,11 @@ fn with_fill_space(mut text: String, fill: Option<(char, usize)>) -> String {
     text
 }
 
+/// A quarter-turn puts the numeric text along the row rather than across the column.
+fn upright_number_extent(rotation: i16, numeric: bool, show_formulas: bool, row_extent: f32) -> Option<f32> {
+    (rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
+}
+
 pub(super) struct TextPlacement<'a> {
     pub cell: CellRef,
     pub look: &'a Look,
@@ -290,8 +295,8 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap && crate::display::cell_can_wrap(wb, sh, c, &v);
     let rot = st.align.rotation;
-    let upright_number = rot.abs() == 90 && is_num && !sh.show_formulas;
-    let fit_width = if upright_number { upright_avail } else { avail };
+    let upright_number = upright_number_extent(rot, is_num, sh.show_formulas, upright_avail);
+    let fit_width = upright_number.unwrap_or(avail);
     let mut text = if sh.show_formulas {
         crate::display::cell_text(wb, sh, c)
     } else if code == "General"
@@ -374,7 +379,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             let i = i as f32;
             let (ox, oy) = if deg > 0.0 {
                 (x + pad + extents.map_or(size * 0.8, |e| e.0) * deg.to_radians().sin() + i * line_h, y + h - pad)
-            } else if upright_number {
+            } else if upright_number.is_some() {
                 // At -90° glyph ascent extends sideways. Start at the top pad of the fitted span.
                 (x + pad, y + pad)
             } else {
