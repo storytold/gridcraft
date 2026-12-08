@@ -822,22 +822,19 @@ fn parse_cached_keeps_a_long_cjk_code() {
 #[test]
 fn parse_cache_is_bounded() {
     parse_cache::clear();
-    // More distinct codes than the cache holds, with one code used again until shortly before
-    // the second generation change: all format correctly...
+    // More distinct codes than the cache holds, with one code used often enough to survive
+    // generation changes.
     let kept = "0.00\"kept\"";
-    // All codes are 11 bytes, so a generation holds 1 MiB / (384 + 3 * 11) = 2514 of them and the
-    // generation changes fall at about 2514 and 5028.
     let n = 6000;
+    let before = parse_cache::parses();
     for i in 0..n {
         let c = format!("0.00\"{i:05}\"");
         assert_eq!(text_function(&Value::Number(1.0), &c, S), Ok(format!("1.00{i:05}")));
-        // Its last use comes before the second generation change, so a cache that empties itself
-        // when full would parse it again below, and one that did not move an older hit back
-        // would lose it at the next change.
-        if i % 100 == 0 && i <= 4900 {
+        if i % 100 == 0 {
             assert!(text_function(&Value::Number(1.0), kept, S).is_ok());
         }
     }
+    assert_eq!(parse_cache::parses() - before, n + 1, "the frequently used code survives rotations");
     // ...the oldest unused ones were evicted (parsed again); the newest and the one still in use
     // are cached.
     let before = parse_cache::parses();
@@ -876,6 +873,22 @@ fn parse_cache_holds_a_bounded_number_of_bytes_of_long_codes() {
     assert_eq!(parse_cache::parses() - before, 0);
     assert!(text_function(&Value::Number(1.0), &code(0), S).is_ok());
     assert_eq!(parse_cache::parses() - before, 1);
+}
+
+#[test]
+fn parse_cache_charges_token_dense_codes_for_the_tokens_they_keep() {
+    parse_cache::clear();
+    let digits = "0".repeat(230);
+    let code = |i| format!("{digits}\"{i:04}\"");
+    for i in 0..600 {
+        NumberFormat::parse_cached(&code(i));
+    }
+
+    let before = parse_cache::parses();
+    NumberFormat::parse_cached(&code(599));
+    assert_eq!(parse_cache::parses(), before, "the newest code is still cached");
+    NumberFormat::parse_cached(&code(0));
+    assert_eq!(parse_cache::parses(), before + 1, "parsed token storage evicted the oldest code");
 }
 
 #[test]

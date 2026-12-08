@@ -448,32 +448,28 @@ fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, full: bool)
 }
 
 /// A per-thread cache of parsed format codes, used by every caller that formats many values (cell
-/// display, `TEXT` over a range, chart labels). It holds a bounded number of bytes, not of codes.
+/// display, `TEXT` over a range, chart labels). Its budget accounts for retained format storage.
 /// A parsed format depends on the code text only (the date system and values are applied when
 /// formatting), so the code is the whole key.
 mod parse_cache {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::mem::size_of;
 
-    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat};
+    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok};
 
-    /// Estimated heap bytes one generation of the cache may hold. The cache keeps at least the
-    /// codes used last up to this much and at most twice it per thread, whatever the codes are:
-    /// thousands of short codes (far more than the distinct formats a workbook holds) or some
-    /// hundred of the longest ones.
-    pub(super) const GENERATION_BYTES: usize = 1 << 20;
-    /// Estimated heap bytes of a cached code besides its text, and the estimated bytes per byte
-    /// of code text (the key, the code kept inside the parsed format, and its parsed parts),
-    /// measured with a counting allocator on short, ASCII, CJK and 4-byte-character codes.
-    pub(super) const ENTRY_BYTES: usize = 384;
-    const BYTES_PER_CODE_BYTE: usize = 3;
+    /// Budget for one generation's live entries. The map can retain spare buckets and callers may
+    /// keep format clones after eviction, so this is not a bound on total allocator use.
+    const GENERATION_BYTES: usize = 1 << 20;
+    /// Allowance for the map entry, the shared format header and allocation overhead.
+    const ENTRY_BYTES: usize = 384;
     /// Longer codes are parsed every time and never stored. Every code within the character limit
     /// fits (a character is at most 4 bytes); a longer one parses as General at once.
     pub(super) const MAX_CODE_LEN: usize = 4 * MAX_FORMAT_CODE_CHARS;
 
     /// Two generations: new codes go into `recent`; when the next code would take it past
-    /// `GENERATION_BYTES` it becomes `older` and the previous `older` is dropped. A code found in `older` moves back to
-    /// `recent`, so codes still in use survive and only ones unused for a while are evicted.
+    /// `GENERATION_BYTES` it becomes `older` and the previous `older` is dropped. A code found
+    /// in `older` moves back to `recent`, so codes still in use survive.
     #[derive(Default)]
     struct Cache {
         recent: HashMap<String, NumberFormat>,
@@ -493,7 +489,23 @@ mod parse_cache {
         }
 
         fn insert(&mut self, code: String, f: NumberFormat) {
-            let bytes = ENTRY_BYTES + BYTES_PER_CODE_BYTE * code.len();
+            let parsed = &f.inner;
+            let token_bytes = parsed
+                .sections
+                .iter()
+                .map(|section| {
+                    let text_bytes = section
+                        .toks
+                        .iter()
+                        .map(|tok| match tok {
+                            Tok::Lit(text) | Tok::FixedDenom(text) => text.capacity(),
+                            _ => 0,
+                        })
+                        .sum::<usize>();
+                    section.toks.capacity() * size_of::<Tok>() + text_bytes
+                })
+                .sum::<usize>();
+            let bytes = ENTRY_BYTES + code.capacity() + parsed.code.capacity() + parsed.sections.capacity() * size_of::<Section>() + token_bytes;
             if self.recent_bytes + bytes > GENERATION_BYTES && !self.recent.is_empty() {
                 self.older = std::mem::take(&mut self.recent);
                 self.recent_bytes = 0;
