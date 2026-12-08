@@ -1,9 +1,12 @@
 use super::graph::{Graph, HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, prof_now, spill_end, stack_position};
-use crate::eval::{NameIndex, NameLookup};
+use crate::eval::{Area, NameIndex, NameLookup};
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
+
+#[cfg(debug_assertions)]
+mod read_fence;
 
 /// Formulas a formula may calculate on demand one inside the other (each needing one another's
 /// value before it is done). Each level takes stack, so a chain deeper than this is suspended and
@@ -33,6 +36,11 @@ thread_local! {
     /// Formula trees `PassHost::run_level` walked on this thread to count their name lookups,
     /// for want of a count in the graph (`Node::name_lookups`), which a test reads.
     pub(crate) static NAME_LOOKUP_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Reads checked against a static formula's precedents on this thread
+    /// ([`within_precedents`]), which a test reads.
+    pub(crate) static PRECEDENT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Areas compared for those checks on this thread, which a test reads.
+    pub(crate) static AREAS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Formulas a worker takes from a level at a time.
@@ -61,9 +69,10 @@ pub(super) struct Watch {
     /// A list rather than a map: the check looks formulas up only when an array of the round
     /// changed (see `Calc::agrees_with_row_major`), so the map is built there, then.
     pub(super) times: Vec<(Key, u64, u64)>,
-    /// What the dynamic formulas of the round read (workers' included): the formula, the sheet
-    /// and the cells. Reads of formulas they calculate on demand belong to those formulas, whose
-    /// references the graph lists. A read is joined to the formula's entry before it when the two
+    /// What the dynamic formulas of the round read (workers' included), and what a static one read
+    /// outside its precedents and `A1#` blocks (a miss of the graph's walk; see `note_read`): the
+    /// formula, the sheet and the cells. Reads of formulas they calculate on demand belong to those
+    /// formulas, whose references the graph lists. A read is joined to the formula's entry before it when the two
     /// make one rectangle (see `note_read`).
     pub(super) reads: Vec<(Key, usize, RangeRef)>,
     /// Entries `reads` and `unforced` may still take between them, from `Plan::note_limit` (the
@@ -333,9 +342,19 @@ pub(super) struct PassHost<'a> {
     note_pool: Option<&'a std::sync::atomic::AtomicUsize>,
     /// The clock of `Watch::times`.
     clock: u64,
-    /// While `watch`: the formulas being evaluated, innermost last, each with whether it is
-    /// dynamic (its reads are noted).
-    current: Vec<(Key, bool)>,
+    /// While `watch`: the formulas being evaluated, innermost last, each with its graph node's
+    /// areas when it is static (the reads within them and its `A1#` blocks are not noted), `None`
+    /// when it is dynamic or has no node (every read is noted), and where in those areas its last
+    /// read was found (the cursor of [`within_precedents`]).
+    current: Vec<(Key, Option<&'a [Area]>, usize)>,
+    /// The blocks `spill_range` gave the formulas being evaluated: what their `A1#` references
+    /// resolved to, each once per formula, let go when the formula's evaluation ends. Kept in
+    /// planned rounds (`watch`), for `note_read`, and in debug builds, for the read fence.
+    spill_blocks: Vec<(Key, usize, RangeRef)>,
+    /// Debug builds: the formulas being evaluated and the reads found outside their precedents
+    /// (see `read_fence`).
+    #[cfg(debug_assertions)]
+    fence: read_fence::ReadFence,
     /// While `watch`: the anchors of the arrays the last `read_range` met reaching into its block
     /// from outside, which a worker keeps with a copy of the block (see `SheetBlocks::outside`).
     outside_read: Vec<CellRef>,
@@ -363,6 +382,61 @@ struct SheetBlocks {
     /// For a block that arrays reach into from outside, their anchors: a read served from the copy
     /// notes them as the read that made it did (see `Watch::unforced`).
     outside: HashMap<(CellRef, CellRef), Vec<CellRef>>,
+}
+
+/// Whether `k`'s read of `range` on `sheet` lies inside `areas` (its graph node's) or the `A1#`
+/// blocks `spill_range` gave it (in `blocks`, see `PassHost::spill_blocks`): inside one of them,
+/// or cell by cell across several next to each other, for a read of at most 4,096 cells. Areas and
+/// blocks are compared with their corners in order, whichever way round they came: a range the
+/// workbook stores for an array can hold them either way (see `Calc::forcing_roots`).
+///
+/// `cursor` is the index in `areas` of the one the formula's last read lay in. A formula's areas
+/// are its references in reading order, and it mostly reads them in that order (forward, or back
+/// through repeats the list holds once), so the search starts at the cursor and moves out from it
+/// both ways, and leaves the cursor at the area found: a read in that order compares about two
+/// areas, however many the formula lists. A read elsewhere compares the areas between, all of them
+/// at most once, as a scan of the list from its start did.
+pub(super) fn within_precedents(
+    areas: &[Area],
+    cursor: &mut usize,
+    blocks: &[(Key, usize, RangeRef)],
+    k: Key,
+    sheet: usize,
+    range: RangeRef,
+) -> bool {
+    #[cfg(test)]
+    PRECEDENT_CHECKS.with(|n| n.set(n.get().saturating_add(1)));
+    let range = RangeRef::new(range.start, range.end);
+    let mut inside = |r: &RangeRef| {
+        if let Some(found) = nearest_area(areas, *cursor, |a| a.sheet == sheet && RangeRef::new(a.range.start, a.range.end).contains_range(r)) {
+            *cursor = found;
+            return true;
+        }
+        blocks.iter().any(|&(f, s, b)| f == k && s == sheet && RangeRef::new(b.start, b.end).contains_range(r))
+    };
+    inside(&range) || (range.count() <= 4096 && range.iter().all(|c| inside(&RangeRef::cell(c))))
+}
+
+/// The index of the area of `areas` nearest `from` that `holds`: `from` itself, then the areas one
+/// after and one before it, two after and two before, out to the ends of the list, each compared
+/// once (see [`within_precedents`]).
+fn nearest_area(areas: &[Area], from: usize, mut holds: impl FnMut(&Area) -> bool) -> Option<usize> {
+    let from = from.min(areas.len().saturating_sub(1));
+    for distance in 0..areas.len() {
+        let after = from.checked_add(distance).filter(|&i| i < areas.len());
+        let before = from.checked_sub(distance).filter(|_| distance > 0);
+        if after.is_none() && before.is_none() {
+            break;
+        }
+        for i in [after, before].into_iter().flatten() {
+            #[cfg(test)]
+            AREAS_COMPARED.with(|n| n.set(n.get().saturating_add(1)));
+            if areas.get(i).is_some_and(&mut holds) {
+                return Some(i);
+            }
+        }
+    }
+    None
 }
 
 impl SheetBlocks {
@@ -619,6 +693,9 @@ impl<'a> PassHost<'a> {
             note_pool: None,
             clock: 0,
             current: Vec::new(),
+            spill_blocks: Vec::new(),
+            #[cfg(debug_assertions)]
+            fence: read_fence::ReadFence::default(),
             outside_read: Vec::new(),
             stored: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -1059,13 +1136,19 @@ impl PassHost<'_> {
         self.drawing.push((k, 0));
         let started = self.tick();
         if self.watch {
-            let dynamic = self.dynamic().is_some_and(|d| d.contains(&k));
-            self.current.push((k, dynamic));
+            let precedents = self.graph.and_then(|g| g.nodes.get(&k)).filter(|n| !n.dynamic).map(|n| &n.areas[..]);
+            self.current.push((k, precedents, 0));
         }
+        #[cfg(debug_assertions)]
+        self.fence_enter(k);
+        let blocks = self.spill_blocks.len();
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
         };
+        self.spill_blocks.truncate(blocks);
+        #[cfg(debug_assertions)]
+        self.fence_leave();
         if self.watch {
             self.current.pop();
         }
@@ -1214,7 +1297,12 @@ impl PassHost<'_> {
     }
 
     /// Notes a read of `range` on `sheet` by the formula being evaluated, if it is dynamic (see
-    /// [`Watch::reads`]). A read that makes one rectangle with the formula's entry before it
+    /// [`Watch::reads`]), or static and outside its graph node's areas and its `A1#` blocks. The
+    /// planner and the round check take a static formula's precedents from those areas, so such
+    /// a read (a miss of the graph's walk, which the read fence reports in debug builds) is
+    /// treated as a dynamic formula's: noted here, so the check sees it; on a worker the formula
+    /// is handed back instead, so the main thread calculates it at its turn and notes it there. A
+    /// read that makes one rectangle with the formula's entry before it
     /// (the same cells again, or the next ones down a column or along a row, as a loop over
     /// INDIRECT or OFFSET reads them) widens that entry, which then lists the same cells as the
     /// two would. Otherwise it takes one of the entries the round may note (`Watch::budget`)
@@ -1222,9 +1310,37 @@ impl PassHost<'_> {
     /// reads are unknown. On a worker, a formula being handed back notes nothing more (the main
     /// thread notes it at its turn), and one whose read finds no entry left is handed back.
     fn note_read(&mut self, sheet: usize, range: RangeRef) {
-        let Some(&(k, true)) = self.current.last() else { return };
-        if self.notes_wanted() {
-            self.keep_note(k, sheet, range);
+        let Some(&(k, precedents, cursor)) = self.current.last() else { return };
+        if !self.notes_wanted() {
+            return;
+        }
+        if let Some(areas) = precedents {
+            let mut cursor = cursor;
+            let inside = within_precedents(areas, &mut cursor, &self.spill_blocks, k, sheet, range);
+            if let Some(top) = self.current.last_mut() {
+                top.2 = cursor;
+            }
+            if inside {
+                return;
+            }
+            if self.base.is_some() {
+                self.blocked = true;
+                return;
+            }
+        }
+        self.keep_note(k, sheet, range);
+    }
+
+    /// `block`, given by `spill_range` for an `A1#` reference, may be read by the formula being
+    /// evaluated (see `spill_blocks`).
+    fn allow_spill_block(&mut self, sheet: usize, block: Option<RangeRef>) {
+        if !(self.watch || cfg!(debug_assertions)) {
+            return;
+        }
+        if let (Some(block), Some(&(k, _))) = (block, self.drawing.last())
+            && !self.spill_blocks.contains(&(k, sheet, block))
+        {
+            self.spill_blocks.push((k, sheet, block));
         }
     }
 
@@ -1232,7 +1348,7 @@ impl PassHost<'_> {
     /// array at `anchor` without calculating the anchor first, when it comes before the anchor
     /// in row-major order. A pair already noted is not noted again (see `Watch::paired`).
     fn note_unforced(&mut self, anchor: Key) {
-        let Some(&(k, _)) = self.current.last() else { return };
+        let Some(&(k, ..)) = self.current.last() else { return };
         if k >= anchor || !self.notes_wanted() || self.watch_out.paired.contains(&(k, anchor)) {
             return;
         }
@@ -1255,7 +1371,7 @@ impl PassHost<'_> {
         }
         // An anchor comes before the cells of its array in row-major order, and a pair is noted
         // only for a reader before the anchor: a reader after `c` notes nothing.
-        let Some(&(k, _)) = self.current.last() else { return };
+        let Some(&(k, ..)) = self.current.last() else { return };
         if k >= (sheet, c) {
             return;
         }
@@ -2372,38 +2488,17 @@ impl Host for PassHost<'_> {
         self.wb.names.parsed(position).cloned()
     }
     fn spill_range(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
-        if self.blocked {
-            return None;
-        }
-        self.note_read(sheet, RangeRef::new(anchor, anchor));
-        // On a worker, no entry left to note the read in.
-        if self.blocked {
-            return None;
-        }
-        let k = (sheet, anchor);
-        if !self.in_pass(&k) {
-            return self.wb.sheet(sheet)?.spill_ranges.get(&anchor).copied();
-        }
-        // Recalculated in this pass: its new array, unless something blocks it (#SPILL!).
-        self.compute(k);
-        let arr = self.spill(&k)?;
-        let end = CellRef::new(
-            anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)),
-            anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
-        );
-        let range = RangeRef::new(anchor, end);
-        #[cfg(test)]
-        self.walked_blocked();
-        let sh = self.wb.sheet(sheet)?;
-        let obstructed = end.row >= gridcraft_core::MAX_ROWS
-            || end.col >= gridcraft_core::MAX_COLS
-            || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (cell.formula.is_some() || !cell.value.is_empty()))
-            || sh.merges.iter().any(|m| m.intersects(&range));
-        (!obstructed).then_some(range)
+        #[cfg(debug_assertions)]
+        self.fence_read(sheet, RangeRef::cell(anchor), "spill_range");
+        let block = self.spill_block(sheet, anchor);
+        self.allow_spill_block(sheet, block);
+        block
     }
     // A read by a dynamic formula of a planned round is noted (see `Watch::reads`); the reads
     // these make inside, cell by cell, are not noted again.
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
+        #[cfg(debug_assertions)]
+        self.fence_read(sheet, RangeRef::cell(c), "cell_value");
         #[cfg(test)]
         self.read_blocked();
         self.note_read(sheet, RangeRef::new(c, c));
@@ -2416,6 +2511,8 @@ impl Host for PassHost<'_> {
         out
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
+        #[cfg(debug_assertions)]
+        self.fence_read(sheet, range, "range_values");
         #[cfg(test)]
         self.read_blocked();
         self.note_read(sheet, range);
@@ -2424,12 +2521,18 @@ impl Host for PassHost<'_> {
     // The fast block reads go through `fast_read`, which notes the arrays meeting a block they
     // decline.
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
+        #[cfg(debug_assertions)]
+        self.fence_read(sheet, range, "visit_range");
         self.fast_read(sheet, range, |h| h.visit_values(sheet, range, f), |walked| !walked)
     }
     fn range_nonempty_bounds(&mut self, sheet: usize, range: RangeRef) -> Option<Option<RangeRef>> {
+        #[cfg(debug_assertions)]
+        self.fence_read(sheet, range, "range_nonempty_bounds");
         self.fast_read(sheet, range, |h| h.nonempty_bounds(sheet, range), Option::is_none)
     }
     fn range_sum(&mut self, sheet: usize, range: RangeRef) -> Option<(f64, u64)> {
+        #[cfg(debug_assertions)]
+        self.fence_read(sheet, range, "range_sum");
         self.fast_read(sheet, range, |h| h.sum_constants(sheet, range), Option::is_none)
     }
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
@@ -2484,7 +2587,7 @@ impl PassHost<'_> {
     pub(super) fn watching_for(&mut self, reader: Key, entries: usize) {
         self.watch = true;
         self.watch_out.budget = entries;
-        self.current.push((reader, true));
+        self.current.push((reader, None, 0));
     }
 
     /// The one way into the fast block reads (`visit_values`, `nonempty_bounds`,
@@ -2505,6 +2608,38 @@ impl PassHost<'_> {
             self.note_declined_read(sheet, range);
         }
         out
+    }
+
+    /// The block an `A1#` reference to `anchor` resolves to (see [`Host::spill_range`]).
+    fn spill_block(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
+        if self.blocked {
+            return None;
+        }
+        self.note_read(sheet, RangeRef::new(anchor, anchor));
+        // On a worker, no entry left to note the read in.
+        if self.blocked {
+            return None;
+        }
+        let k = (sheet, anchor);
+        if !self.in_pass(&k) {
+            return self.wb.sheet(sheet)?.spill_ranges.get(&anchor).copied();
+        }
+        // Recalculated in this pass: its new array, unless something blocks it (#SPILL!).
+        self.compute(k);
+        let arr = self.spill(&k)?;
+        let end = CellRef::new(
+            anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)),
+            anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
+        );
+        let range = RangeRef::new(anchor, end);
+        #[cfg(test)]
+        self.walked_blocked();
+        let sh = self.wb.sheet(sheet)?;
+        let obstructed = end.row >= gridcraft_core::MAX_ROWS
+            || end.col >= gridcraft_core::MAX_COLS
+            || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (cell.formula.is_some() || !cell.value.is_empty()))
+            || sh.merges.iter().any(|m| m.intersects(&range));
+        (!obstructed).then_some(range)
     }
 
     fn read_cell(&mut self, sheet: usize, c: CellRef) -> Value {
@@ -2571,7 +2706,7 @@ impl PassHost<'_> {
             // that made the copy noted them (see `read_range`): only those anchored after it, the
             // ones `note_unforced` may note.
             let outside: Vec<CellRef> = match self.current.last() {
-                Some(&(k, _)) if self.notes_wanted() => held
+                Some(&(k, ..)) if self.notes_wanted() => held
                     .outside
                     .get(&(range.start, range.end))
                     .map(|anchors| anchors.iter().copied().filter(|&a| k < (sheet, a)).collect())
@@ -2934,7 +3069,7 @@ impl PassHost<'_> {
     /// calculated on the worker: the anchors it notes from the copy (those after it) are the ones
     /// a read of the store would note.
     fn note_stored_outside(&mut self, sheet: usize, range: RangeRef) -> Vec<CellRef> {
-        let Some(&(k, _)) = self.current.last() else { return Vec::new() };
+        let Some(&(k, ..)) = self.current.last() else { return Vec::new() };
         // An anchor reaching into the block is at or before its last cell in row-major order.
         if k >= (sheet, range.end) {
             return Vec::new();
@@ -2978,13 +3113,37 @@ mod tests {
         host.watch = true;
         host.watch_out.budget = 4;
         let reader = (0, CellRef::new(0, 9));
-        host.current.push((reader, true));
+        host.current.push((reader, None, 0));
         let column = RangeRef::new(CellRef::new(0, 3), CellRef::new(299, 3));
         host.note_read(0, RangeRef { start: column.end, end: column.start });
         assert_eq!(host.watch_out.reads, vec![(reader, 0, column)], "the backward read alone");
         host.note_read(0, RangeRef::cell(CellRef::new(1, 3)));
         assert_eq!(host.watch_out.reads, vec![(reader, 0, column)], "D2 joined with it");
         assert_eq!(host.watch_out.budget, 3, "one entry taken");
+    }
+
+    /// An `A1#` block the workbook stores with its corners backward (`A7:A5`: a range built in
+    /// memory can hold them so; a file read gives them in order) still holds the reads of its
+    /// cells. A static formula whose areas list only the anchor reads the block and A6 inside it,
+    /// which are not noted, and A8 outside it, which is.
+    #[test]
+    fn a_block_stored_backward_holds_the_reads_of_its_cells() {
+        let at = |s: &str| CellRef::parse(s).unwrap();
+        let areas = [Area { sheet: 0, range: RangeRef::cell(at("A5")) }];
+        let wb = Workbook::new();
+        let exprs = HashMap::default();
+        let mut host = PassHost::new(&wb, &exprs, None, 1, 0.0);
+        host.watch = true;
+        host.watch_out.budget = 4;
+        let reader = (0, at("B1"));
+        host.current.push((reader, Some(&areas[..]), 0));
+        host.drawing.push((reader, 0));
+        host.allow_spill_block(0, Some(RangeRef { start: at("A7"), end: at("A5") }));
+        host.note_read(0, RangeRef::new(at("A5"), at("A7")));
+        host.note_read(0, RangeRef::cell(at("A6")));
+        assert_eq!(host.watch_out.reads, vec![], "reads inside the block noted");
+        host.note_read(0, RangeRef::cell(at("A8")));
+        assert_eq!(host.watch_out.reads, vec![(reader, 0, RangeRef::cell(at("A8")))], "the read below the block");
     }
 
     /// On a worker, TRIMRANGE over a block of stored values takes its bounds from the store

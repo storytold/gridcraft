@@ -30,6 +30,10 @@ mod tests_plan;
 #[cfg(test)]
 mod tests_workers;
 
+#[cfg(test)]
+#[cfg(debug_assertions)]
+mod tests_fence;
+
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
 const INDEX_SPILLS_FROM: usize = 16;
 
@@ -259,6 +263,14 @@ pub struct Calc {
     /// Caps the reads a planned round notes, in place of `Plan::note_limit`.
     #[cfg(test)]
     pub(crate) note_cap: Option<usize>,
+    /// A miss of the precedent walk, made by a test: the formula's graph node is resolved without
+    /// the area given, so the formula reads cells outside its precedents (see
+    /// `PassHost::note_read`). The read fence's trips are then counted in `fence_trips` instead
+    /// of failing the test.
+    #[cfg(test)]
+    pub(crate) walk_miss: Option<(Key, RangeRef)>,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fence_trips: usize,
     /// Plans kept in the last recalculation: a plan dropped because no level of it goes to worker
     /// threads (`Calc::keeps_plan`) is not counted.
     #[cfg(test)]
@@ -433,6 +445,10 @@ impl Default for Calc {
             copies_read: 0,
             #[cfg(test)]
             unforced_noted: 0,
+            #[cfg(test)]
+            walk_miss: None,
+            #[cfg(all(test, debug_assertions))]
+            fence_trips: 0,
             #[cfg(test)]
             threads: None,
             #[cfg(test)]
@@ -609,6 +625,11 @@ impl Calc {
         }
         let before = names.stored();
         let resolved = formula.and_then(|f| f.with_expr(|e| precedents_counted(wb, k.0, e, names)))?;
+        #[cfg(test)]
+        let resolved = match self.walk_miss {
+            Some((at, range)) if at == k => (resolved.0.into_iter().filter(|a| a.range != range).collect(), resolved.1, resolved.2),
+            _ => resolved,
+        };
         let charge = names.stored().saturating_sub(before);
         if charge > 0 {
             self.name_charges.insert(k, charge);
@@ -1383,6 +1404,15 @@ impl Calc {
                 eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
             }
         }
+        // Debug builds: no formula of the round read outside its precedents (see `read_fence`); the
+        // calc tests fail on such a read, other debug builds log it, which shows in the desktop
+        // app's log only. Before the cycle return below, so a round that met a cycle is checked too.
+        #[cfg(all(test, debug_assertions))]
+        if self.walk_miss.is_some() {
+            self.fence_trips += host.take_fenced_reads();
+        }
+        #[cfg(debug_assertions)]
+        host.report_fenced_reads();
         #[cfg(test)]
         if !self.shadow {
             self.worker_levels += host.worker_levels;
@@ -1453,8 +1483,9 @@ impl Calc {
     /// spill covered, is, when that array reads differently from what the workbook stores (new,
     /// moved, resized, gone, other values): before it is laid out the cell reads as stored, after
     /// as the new array. So for each such array, each formula that may read its cells besides the
-    /// anchor (by its references, which the graph lists, or as a dynamic formula of the round read
-    /// them, which the host noted) must surely read them before the array is laid out in both
+    /// anchor (by its references, which the graph lists, or as a dynamic formula of the round, or
+    /// a static one outside those references, read them, which the host noted) must surely read
+    /// them before the array is laid out in both
     /// orders, or surely after in both:
     /// - planned: from when each was calculated (`Watch::times`): the array before the reader
     ///   started, or after it finished;
@@ -1668,8 +1699,8 @@ impl Calc {
     /// may read, directly or through others: the position of the first such formula. A round in
     /// row-major order calculates a formula at its turn, or earlier inside the calculation of a
     /// formula before it that reads it; a formula reads within its references (the graph's), and
-    /// a dynamic formula of the round what it read (`reads`, the same reads in both orders while
-    /// it reads the same values). So a formula is never calculated before the position given here
+    /// a dynamic formula of the round, or a static one outside its references, what it read
+    /// (`reads`, the same reads in both orders while it reads the same values). So a formula is never calculated before the position given here
     /// (its own when not listed). Each formula is reached once, and its references and noted
     /// reads are looked up once each, through the dirty formulas not reached yet in each column
     /// they cover. Every look-up, column walked and formula reached costs a unit of `budget`;
