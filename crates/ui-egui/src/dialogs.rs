@@ -121,13 +121,13 @@ impl Dialog {
         &self.name
     }
 
-    fn name_selection_edge_counts(&self) -> (u32, u32) {
-        let count = |edges: [&str; 2]| edges.into_iter().filter(|key| self.values.get(*key).and_then(Json::as_bool) == Some(true)).count() as u32;
-        (count(["top", "bottom"]), count(["left", "right"]))
+    fn name_selection_edge_counts(&self) -> Option<(u32, u32)> {
+        let checked = |key: &str| self.values.get(key).and_then(Json::as_bool).map(u32::from);
+        Some((checked("top")? + checked("bottom")?, checked("left")? + checked("right")?))
     }
 
     fn has_name_selection_edge(&self) -> bool {
-        self.name_selection_edge_counts() != (0, 0)
+        self.name_selection_edge_counts().is_some_and(|counts| counts != (0, 0))
     }
 
     pub(crate) fn validate_name_selection(&self, app: &SheetApp) -> Result<(), String> {
@@ -137,7 +137,9 @@ impl Dialog {
         if self.name_selection_target.is_none() || self.name_selection_target != app.sheet_key() {
             return Err("Return to the original worksheet to create names, or cancel and choose another range.".into());
         }
-        let (rows, cols) = self.name_selection_edge_counts();
+        let Some((rows, cols)) = self.name_selection_edge_counts() else {
+            return Err("Label edge options must be true or false.".into());
+        };
         if (rows, cols) == (0, 0) {
             return Err("Select an edge to create names.".into());
         }
