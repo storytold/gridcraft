@@ -6,6 +6,7 @@
 use egui::{Event, Shape, pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
+use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::i18n::Language;
 use gridcraft_ui_egui::theme::Tokens;
@@ -119,6 +120,36 @@ fn first_entered_circular_reference_is_announced_once_and_keyboard_dismissible()
     assert_eq!(next["newCircularReferences"], json!(["Sheet1!C1"]));
     h.run_steps(2);
     assert!(h.state().message.is_none(), "later loops are still reported to commands without opening a second warning");
+}
+
+#[test]
+fn enter_pastes_a_circular_formula_without_dismissing_its_warning() {
+    let mut h = harness(false);
+    let app = h.state_mut();
+    app.run("cell.set", json!({"cell": "B1", "input": "=$A$1"})).unwrap();
+    app.run("selection.set", json!({"cell": "B1"})).unwrap();
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert!(h.state().session.clipboard.is_some());
+    h.state_mut().run("selection.set", json!({"cell": "A1"})).unwrap();
+
+    h.key_down(egui::Key::Enter);
+    h.step();
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let formula = sheet.cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap();
+    assert_eq!(formula.text, "$A$1", "Enter pasted the copied formula into A1");
+    assert!(app.session.clipboard.is_none(), "Enter ended copy mode");
+    let (title, message) = app.message.as_ref().expect("the Enter that created the warning must leave it open");
+    assert_eq!(title, CIRCULAR);
+    assert!(message.contains("Sheet1!A1"), "{message}");
+
+    h.key_up(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().message.is_some(), "releasing Enter leaves the warning visible");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().message.is_none(), "a fresh Enter dismisses the warning");
 }
 
 #[test]

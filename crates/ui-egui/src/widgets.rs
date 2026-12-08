@@ -581,9 +581,11 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
 /// Draws the modal warning/error message; OK, Enter or Esc clears it and restores editor focus when an edit exists.
 pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     const CIRCULAR_TITLE: &str = "Circular References";
+    let mut opening_circular = false;
     if app.message.is_none()
         && let Some(at) = app.pending_circular_reference.take()
     {
+        opening_circular = true;
         app.circular_reference_shown = true;
         let message = app.ui.language.tr("GridCraft found a circular reference at {cell}.").replace("{cell}", &at);
         app.message = Some((CIRCULAR_TITLE.into(), message));
@@ -614,6 +616,9 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         (enter, escape)
     });
     let mut close = enter || escape || crate::framework::take_window_cancel(ctx);
+    // The key that pasted or committed a formula belongs to that action. The first warning
+    // must survive this frame so it can be read and dismissed with a fresh press.
+    close &= !opening_circular;
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {
