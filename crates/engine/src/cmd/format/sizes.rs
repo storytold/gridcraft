@@ -75,6 +75,9 @@ pub(super) fn row_height(s: &mut Session, p: &Json) -> Result<Json> {
                 let e = sh.rows.entry(r).or_default();
                 e.size = Some(h as f32);
                 e.hidden = h == 0.0;
+                // A row the user sized is shown or hidden by hand: a filter must not reveal it
+                // later, and a row it revealed is no longer hidden by hand.
+                e.manual = h == 0.0;
                 e.custom = true;
             }
         }
@@ -264,6 +267,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
             let e = sh.cols.entry(c).or_default();
             e.size = Some(w.ceil());
             e.hidden = false;
+            e.manual = false; // AutoFit reveals the column, so it is no longer hidden by hand.
             e.custom = false; // AutoFit makes a width set by hand automatic again (Excel).
         }
         Ok(Json::Null)
@@ -280,6 +284,8 @@ pub(super) fn autofit_rows(s: &mut Session, p: &Json) -> Result<Json> {
                     if let Some(e) = sh.rows.get_mut(&r) {
                         e.custom = false;
                         e.hidden = false;
+                        // AutoFit reveals the row, so it is no longer hidden by hand.
+                        e.manual = false;
                     }
                 }
             }

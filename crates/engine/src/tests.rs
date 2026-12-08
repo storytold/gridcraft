@@ -2818,6 +2818,65 @@ fn table_header_on_cancels_a_pending_cut() {
     assert!(s.clipboard.is_none(), "the cut is over: the insertion moved its cells");
 }
 
+/// A row the user sized is shown again, so it is no longer hidden by hand: a filter that hides it
+/// later must be able to reveal it again.
+#[test]
+fn a_row_revealed_by_its_height_is_not_left_hidden_by_hand() {
+    let mut s = s();
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    // A positive height shows the row again.
+    s.execute("home.rowHeight", json!({"rows": "2:2", "height": 20})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the row is visible");
+    // A filter that excludes the row hides it, and clearing the filter reveals it: the row is
+    // not one the user hid by hand any more.
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A2", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the filter hides the row");
+    s.execute("data.filter", json!({})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the filter's row comes back");
+}
+
+/// A formula that spills into the row the header would take is not a free row: a column name
+/// written there would break the spill.
+#[test]
+fn table_header_on_keeps_the_header_out_of_a_spill() {
+    let mut s = s();
+    // The formula spills into A2, the row the header would take.
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(2)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A3", "values": [["a"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A3:A3", "header": true, "name": "T"})).unwrap();
+    {
+        // A file can hold a table without a header row: its range starts at its first data row.
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().tables[0].header_row = false;
+    }
+    s.execute("table.headerRow", json!({"table": "T", "on": true})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert_eq!(sh.tables[0].range.a1(), "A3:A4", "the table moved down to make room for the header");
+    assert_eq!(v(&s, "A3"), Value::text("a"), "the header is below the spill");
+    assert!(!v(&s, "A1").display().contains("SPILL"), "the spill is intact");
+}
+
+/// A row the filter hid keeps its hidden state when its value changes: nothing reapplies the
+/// filter, so the row stays hidden until the filter is cleared.
+#[test]
+fn table_filter_off_reveals_a_row_the_filter_hid_before_its_value_changed() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["b"], ["a"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "b is hidden");
+    // The row's value now meets the criteria, but the filter is not reapplied.
+    s.execute("cell.set", json!({"cell": "A2", "input": "a"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the row is still hidden");
+    s.execute("data.filter", json!({})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the row comes back with the filter");
+}
+
 /// A sheet AutoFilter over part of a table is the table's filter: the install path takes it, so
 /// the removal path must take it too.
 #[test]

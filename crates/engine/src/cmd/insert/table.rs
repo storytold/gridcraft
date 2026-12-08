@@ -228,13 +228,15 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
             let start = t.range.start.row;
             let names: Vec<String> = t.columns.iter().map(|c| c.name.clone()).collect();
             // The row above can take the header when it exists, holds nothing in the table's
-            // columns, doesn't belong to another table and is not part of a merge: a merge
-            // covering the header's cells would take two column names into one merged area.
+            // columns, doesn't belong to another table and is not part of a merge or a spill: a
+            // merge covering the header's cells would take two column names into one merged
+            // area, and a name written into a spilled cell would break the spill.
             let free_above = start.checked_sub(1).is_some_and(|row| {
                 cx.wb.sheet(si).is_some_and(|sh| {
                     (c0..=c1).all(|c| {
                         !sh.tables.iter().enumerate().any(|(i, o)| i != ti && o.range.contains(CellRef::new(row, c)))
                             && sh.cell(CellRef::new(row, c)).is_none_or(|x| x.formula.is_none() && x.value.is_empty())
+                            && sh.spill_anchor(CellRef::new(row, c)).is_none()
                     }) && !sh.merges.iter().any(|m| m.start.row <= row && row <= m.end.row && m.start.col <= c1 && c0 <= m.end.col)
                 })
             });
@@ -367,19 +369,20 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
     // columns, so the removal path must accept the same ranges. A filter narrower than the
     // table's width is still the table's filter.
     let hosted = af.as_ref().is_some_and(|a| a.range.start.row == full.start.row && full.contains(a.range.start) && full.contains(a.range.end));
-    let mut hide = std::collections::HashSet::new();
-    if let Some(sh) = cx.wb.sheet(si) {
-        if !table_filter.is_empty()
-            && let Some(r) = filter_range
-        {
-            hide.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, r, &table_filter));
-        }
-        if hosted
-            && let Some(a) = &af
-            && !a.criteria.is_empty()
-        {
-            hide.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, a.range, &a.criteria));
-        }
+    // The rows the removed filter covered: the span below its header. A row whose value changed
+    // since the filter was applied no longer fails its criteria, but the filter hid it, so it is
+    // revealed with the rest.
+    let mut covered: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    if !table_filter.is_empty()
+        && let Some(r) = filter_range
+    {
+        covered.extend(r.start.row.saturating_add(1)..=r.end.row);
+    }
+    if hosted
+        && let Some(a) = &af
+        && !a.criteria.is_empty()
+    {
+        covered.extend(a.range.start.row.saturating_add(1)..=a.range.end.row);
     }
     let saved_af = if hosted { None } else { af };
     // Rows the filters that stay in place exclude must stay hidden: the retained sheet AutoFilter
@@ -408,19 +411,23 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
     if let Some(t) = sh.tables.get_mut(ti) {
         t.filter.clear();
     }
-    for row in &hide {
-        if !excluded.contains(row)
-            && let Some(info) = sh.rows.get_mut(row)
-            // A row the user hid by hand stays hidden: the filter owns only the rows it hides.
-            && !info.manual
-        {
+    for row in &covered {
+        // A row a filter that stays in place excludes keeps its state, and a row the user hid by
+        // hand is not the filter's to reveal.
+        if excluded.contains(row) {
+            continue;
+        }
+        if let Some(info) = sh.rows.get_mut(row) {
+            if info.manual {
+                continue;
+            }
             info.hidden = false;
         }
     }
     // The filters that stay in place keep the rows they exclude hidden, but only the rows the
     // removed filter covered: a retained filter elsewhere on the sheet is not this table's
     // business, and its criteria need not have been reapplied since.
-    for row in hide.iter().filter(|row| excluded.contains(row)) {
+    for row in covered.iter().filter(|row| excluded.contains(row)) {
         sh.rows.entry(*row).or_default().hidden = true;
     }
 }
