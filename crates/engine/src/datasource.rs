@@ -15,6 +15,8 @@ pub const DEFAULT_MAX_ROWS: usize = 1_048_575;
 pub const MAX_COLS: usize = 16_384;
 /// Connect and query timeout, in seconds, when the caller gives none.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
+/// Longest timeout, in seconds, a query may ask for: what a stored one is held to as well.
+pub const MAX_TIMEOUT_SECS: u64 = 3600;
 
 /// One query against one database.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,12 +148,11 @@ pub fn redact(connection: &str) -> String {
     let mut out = String::with_capacity(connection.len());
     let mut i = 0;
     while i < connection.len() {
-        let hit = ["pwd=", "password="].iter().find(|k| lower[i..].starts_with(**k) && (i == 0 || lower[..i].ends_with([';', ' ', '\t', '?', '&'])));
-        match hit {
-            Some(k) => {
-                out.push_str(&connection[i..i + k.len()]);
+        match secret_value_start(&lower, i) {
+            Some(value_at) => {
+                out.push_str(&connection[i..value_at]);
                 out.push_str("***");
-                i += k.len();
+                i = value_at;
                 i += connection[i..].find([';', ' ', '\t']).unwrap_or(connection.len() - i);
             }
             None => {
@@ -162,6 +163,18 @@ pub fn redact(connection: &str) -> String {
         }
     }
     out
+}
+
+/// Where the value of a `pwd` or `password` key that starts at byte `i` of `lower` begins, after
+/// the `=` and any blanks around it (libpq and ODBC both allow them): `None` when no such key does.
+fn secret_value_start(lower: &str, i: usize) -> Option<usize> {
+    if i > 0 && !lower[..i].ends_with([';', ' ', '\t', '?', '&']) {
+        return None;
+    }
+    let key = ["password", "pwd"].into_iter().find(|k| lower[i..].starts_with(k))?;
+    let blanks = [' ', '\t'];
+    let value = lower[i + key.len()..].trim_start_matches(blanks).strip_prefix('=')?.trim_start_matches(blanks);
+    Some(lower.len() - value.len())
 }
 
 /// `v` as an SQL string literal (MySQL also treats `\` as an escape character).

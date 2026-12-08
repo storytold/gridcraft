@@ -26,18 +26,24 @@ pub enum Verify {
 pub fn postgres_ssl_mode(connection: &str) -> (String, Verify) {
     let lower = connection.to_ascii_lowercase();
     let mut at = 0;
-    while let Some(i) = lower[at..].find("sslmode=").map(|i| at + i) {
-        at = i + "sslmode=".len();
+    while let Some(i) = lower[at..].find("sslmode").map(|i| at + i) {
+        at = i + "sslmode".len();
         if i > 0 && !lower[..i].ends_with([' ', '\t', '?', '&']) {
             continue;
         }
-        let end = lower[at..].find([' ', '\t', '&']).map_or(lower.len(), |e| at + e);
-        let verify = match &lower[at..end] {
+        // libpq allows blanks around the `=`.
+        let blanks = [' ', '\t'];
+        let Some(value) = lower[at..].trim_start_matches(blanks).strip_prefix('=').map(|v| v.trim_start_matches(blanks)) else {
+            continue;
+        };
+        let start = lower.len() - value.len();
+        let end = lower[start..].find([' ', '\t', '&']).map_or(lower.len(), |e| start + e);
+        let verify = match &lower[start..end] {
             "verify-full" => Verify::Full,
             "verify-ca" => Verify::Ca,
             _ => return (connection.to_string(), Verify::None),
         };
-        return (format!("{}require{}", &connection[..at], &connection[end..]), verify);
+        return (format!("{}sslmode=require{}", &connection[..i], &connection[end..]), verify);
     }
     (connection.to_string(), Verify::None)
 }
@@ -170,6 +176,10 @@ mod tests {
         assert_eq!(postgres_ssl_mode("host=h sslmode=verify-ca user=u"), ("host=h sslmode=require user=u".into(), Verify::Ca));
         assert_eq!(postgres_ssl_mode("postgres://h/db?a=1&sslmode=require"), ("postgres://h/db?a=1&sslmode=require".into(), Verify::None));
         assert_eq!(postgres_ssl_mode("postgres://h/xsslmode=verify-full"), ("postgres://h/xsslmode=verify-full".into(), Verify::None));
+        // Blanks around `=` mean the same, and still verify.
+        assert_eq!(postgres_ssl_mode("host=h sslmode = verify-full user=u"), ("host=h sslmode=require user=u".into(), Verify::Full));
+        assert_eq!(postgres_ssl_mode("host=h sslmode =\tverify-ca"), ("host=h sslmode=require".into(), Verify::Ca));
+        assert_eq!(postgres_ssl_mode("host=h sslmodex=1 sslmode = require"), ("host=h sslmodex=1 sslmode = require".into(), Verify::None));
     }
 
     #[test]

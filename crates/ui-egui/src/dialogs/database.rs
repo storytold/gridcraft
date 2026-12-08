@@ -443,7 +443,17 @@ pub(super) fn from_database(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
     if *confirm && mode != "sql" && db_str(d, "table").is_empty() {
         *confirm = false;
         d.values.insert("error".into(), json!(lang.tr("Connect and choose a table, or switch to SQL query.")));
+    } else if *confirm && mode != "sql" && no_column_selected(d) {
+        *confirm = false;
+        d.values.insert("error".into(), json!(lang.tr("Tick at least one column to import, or switch to SQL query.")));
     }
+}
+
+/// Whether the chosen table has columns and none of them is ticked: nothing to import (the
+/// engine reads an empty list as every column).
+fn no_column_selected(d: &Dialog) -> bool {
+    let len = |k: &str| d.values.get(k).and_then(Json::as_array).map_or(0, Vec::len);
+    len("columns") > 0 && len("selected") == 0
 }
 
 /// The table grid (filterable) and, below, the chosen table's columns as checkboxes.
@@ -555,6 +565,17 @@ mod tests {
         assert_eq!((s.host.as_str(), s.dsn.as_str(), s.file.as_str()), ("db", "", ""));
         let s = saved_profile(ConnectionProfile { driver: "odbc".into(), host: "db".into(), dsn: "DSN=x".into(), ..Default::default() });
         assert_eq!((s.host.as_str(), s.dsn.as_str()), ("", "DSN=x"));
+    }
+
+    #[test]
+    fn unticking_every_column_is_not_an_import_of_all_of_them() {
+        let dialog =
+            |columns: Json, selected: Json| Dialog::custom("fromDatabase", "From Database", json!({"columns": columns, "selected": selected}));
+        let cols = json!([{"name": "a"}, {"name": "b"}]);
+        assert!(no_column_selected(&dialog(cols.clone(), json!([]))));
+        assert!(!no_column_selected(&dialog(cols, json!(["a"]))));
+        // A table whose columns are not loaded yet has nothing to untick.
+        assert!(!no_column_selected(&dialog(json!([]), json!([]))));
     }
 
     #[test]

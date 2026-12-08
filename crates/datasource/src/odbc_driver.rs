@@ -43,6 +43,10 @@ pub fn run(req: &DbRequest) -> Result<DbTable, String> {
             let rows = conn.tables("", "", "", "TABLE,VIEW").map_err(|e| format!("ODBC: {e}"))?;
             let mut table = DbTable { columns: vec!["schema".into(), "name".into(), "type".into()], rows: Vec::new(), truncated: false };
             for r in rows {
+                if table.rows.len() >= req.max_rows {
+                    table.truncated = true;
+                    break;
+                }
                 let r = r.map_err(|e| format!("ODBC: {e}"))?;
                 let t = |s: String| DbValue::Text(s);
                 table.rows.push(vec![t(text(&r.schema)), t(text255(&r.table)), t(text255(&r.table_type))]);
@@ -53,6 +57,10 @@ pub fn run(req: &DbRequest) -> Result<DbTable, String> {
             let rows = conn.columns("", schema.as_deref().unwrap_or(""), name, "").map_err(|e| format!("ODBC: {e}"))?;
             let mut table = DbTable { columns: vec!["name".into(), "type".into()], rows: Vec::new(), truncated: false };
             for r in rows {
+                if table.rows.len() >= req.max_rows {
+                    table.truncated = true;
+                    break;
+                }
                 let r = r.map_err(|e| format!("ODBC: {e}"))?;
                 let ty = r.type_name.as_str().ok().flatten().unwrap_or("").to_string();
                 table.rows.push(vec![DbValue::Text(text255(&r.column_name)), DbValue::Text(ty)]);

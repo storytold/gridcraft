@@ -140,6 +140,12 @@ mod tests {
         assert_eq!(redact("Driver={X};Pwd=a;b"), "Driver={X};Pwd=***;b");
         assert_eq!(redact("postgres://u@h/db?password=x"), "postgres://u@h/db?password=***");
         assert_eq!(redact("postgres://u@h/db?sslmode=disable&password=x"), "postgres://u@h/db?sslmode=disable&password=***");
+        // Blanks around `=` are allowed, so they must not hide a password.
+        assert_eq!(redact("host=db password = x user=bob"), "host=db password = *** user=bob");
+        assert_eq!(redact("DSN=Sales;UID=bob;PWD =hunter2"), "DSN=Sales;UID=bob;PWD =***");
+        assert_eq!(redact("host=db password\t=\tx"), "host=db password\t=\t***");
+        // A key that only starts like one is left alone.
+        assert_eq!(redact("host=db passwordless=1 pwdx = 2"), "host=db passwordless=1 pwdx = 2");
     }
 
     #[test]

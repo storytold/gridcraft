@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use gridcraft_engine::datasource::{DbRequest, DbTable, DbValue};
+use gridcraft_engine::datasource::{DbRequest, DbTable, DbValue, MAX_TIMEOUT_SECS};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
@@ -12,7 +12,8 @@ pub fn run(req: &DbRequest) -> Result<DbTable, String> {
     let path = req.connection.strip_prefix("sqlite://").or_else(|| req.connection.strip_prefix("sqlite:")).unwrap_or(&req.connection);
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| format!("Could not open the SQLite database: {e}"))?;
-    let timeout = Duration::from_secs(req.timeout_secs);
+    // `busy_timeout` panics on a duration that does not fit its millisecond count.
+    let timeout = Duration::from_secs(req.timeout_secs.clamp(1, MAX_TIMEOUT_SECS));
     conn.busy_timeout(timeout).map_err(|e| format!("SQLite: {e}"))?;
     // Interrupt a query that runs past the timeout. This module is native only, so the clock is safe.
     #[allow(clippy::disallowed_methods)]
@@ -58,11 +59,18 @@ fn value(v: ValueRef<'_>, decl: &str) -> DbValue {
     }
 }
 
+/// SQL functions that load code or read and write files. SQLite's own shell adds `readfile` and
+/// `writefile` and this build has neither, but a build that did would let a stored query reach
+/// any file.
+const FILE_FUNCTIONS: &[&str] = &["load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"];
+
 /// Keeps the query inside the one local file the connection names: ATTACH (which VACUUM INTO
-/// also goes through) could open a network share or write a file of the query's choosing.
+/// also goes through) could open a network share or write a file of the query's choosing, and
+/// so could the functions in [`FILE_FUNCTIONS`].
 fn authorize(ctx: AuthContext<'_>) -> Authorization {
     match ctx.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
+        AuthAction::Function { function_name } if FILE_FUNCTIONS.iter().any(|f| function_name.eq_ignore_ascii_case(f)) => Authorization::Deny,
         _ => Authorization::Allow,
     }
 }
@@ -171,6 +179,15 @@ mod tests {
         let started = Instant::now();
         assert!(run(&r).is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_huge_timeout_from_a_workbook_does_not_panic() {
+        let (path, _c) = db();
+        for timeout_secs in [0, u64::MAX] {
+            let r = DbRequest { timeout_secs, ..req(&path, "SELECT id FROM t", 10) };
+            assert_eq!(run(&r).unwrap().rows.len(), 3, "{timeout_secs}");
+        }
     }
 
     #[test]

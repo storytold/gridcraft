@@ -8,7 +8,9 @@ use gridcraft_model::{Cell, DbQuery, MAX_DB_QUERIES, TableColumn, TotalsFn};
 use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, Result, always, bad, bool_param, cmd, edit, has_doc, str_param};
-use crate::datasource::{DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT_SECS, DRIVERS, DbOp, DbRequest, DbTable, DbValue, driver_for_connection, select_sql};
+use crate::datasource::{
+    DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT_SECS, DRIVERS, DbOp, DbRequest, DbTable, DbValue, MAX_TIMEOUT_SECS, driver_for_connection, select_sql,
+};
 use crate::{EngineError, Session};
 
 /// Longest text a cell holds (Excel's limit).
@@ -208,7 +210,7 @@ fn from_database(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let max_rows_param = p.get("maxRows").and_then(Json::as_u64).map(|n| usize::try_from(n).unwrap_or(usize::MAX).clamp(1, DEFAULT_MAX_ROWS));
     let max_rows = max_rows_param.unwrap_or(DEFAULT_MAX_ROWS);
-    let timeout_param = p.get("timeout").and_then(Json::as_u64).map(|t| t.clamp(1, 3600));
+    let timeout_param = p.get("timeout").and_then(Json::as_u64).map(|t| t.clamp(1, MAX_TIMEOUT_SECS));
     source(s)?;
     let table = run_op(s, &c, DbOp::Query, query.clone(), max_rows, timeout_param.unwrap_or(DEFAULT_TIMEOUT_SECS))?;
     let name = str_param(p, "sheet")
@@ -454,7 +456,8 @@ fn ready(s: &mut Session, q: &DbQuery, tname: &str, password: Option<&str>) -> R
 
 /// Runs `q` on `c`'s connection, with its row limit and timeout.
 fn fetch(s: &Session, q: &DbQuery, c: &Conn, max_rows: usize) -> Result<DbTable> {
-    run_op(s, c, DbOp::Query, q.query.clone(), max_rows, q.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS))
+    // A workbook read from a file can hold any timeout: hold it to the range an import allows.
+    run_op(s, c, DbOp::Query, q.query.clone(), max_rows, q.timeout_secs.map_or(DEFAULT_TIMEOUT_SECS, |t| t.clamp(1, MAX_TIMEOUT_SECS)))
 }
 
 /// The error of a request the data source is still running in the background.
@@ -752,6 +755,23 @@ mod tests {
         assert_eq!(r["rows"], 1);
         assert_eq!(r["truncated"], true);
         assert_eq!(seen.lock().unwrap()[0].max_rows, 1);
+    }
+
+    #[test]
+    fn refresh_holds_a_stored_timeout_to_the_allowed_range() {
+        let (mut s, next, seen) = swappable();
+        *next.lock().unwrap() = ints(&["a"], &[&[1]]);
+        s.execute("data.fromDatabase", json!({"driver": "sqlite", "connection": "/x.db", "query": "q"})).unwrap();
+        for stored in [0, u64::MAX] {
+            edit(&mut s, |cx| {
+                cx.wb.db_queries[0].timeout_secs = Some(stored);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("data.refresh", json!({})).unwrap();
+            let asked = seen.lock().unwrap().last().unwrap().timeout_secs;
+            assert!((1..=MAX_TIMEOUT_SECS).contains(&asked), "{stored} became {asked}");
+        }
     }
 
     #[test]
