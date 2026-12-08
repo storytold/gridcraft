@@ -62,6 +62,55 @@ fn chartex_text(tx: &El) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
+/// Applies a native label text style over the stored role/option pair, clearing option fields the
+/// native style supersedes so the next export does not restore them.
+fn apply_native_label_text(
+    format: &mut gridcraft_model::ChartFormat,
+    options: &mut gridcraft_model::ChartDataLabels,
+    native_text: &gridcraft_model::ChartTextFormat,
+    effective: &gridcraft_model::ChartTextFormat,
+    effects_stated: bool,
+) {
+    if native_text != effective {
+        let role = format.text.entry("data_labels".to_string()).or_default();
+        crate::chart::merge_text_props(role, native_text);
+        if native_text.name.is_some() {
+            options.text.name = None;
+        }
+        if native_text.size.is_some() {
+            options.text.size = None;
+        }
+        if native_text.color.is_some() {
+            options.text.color = None;
+        }
+        if native_text.gradient.is_some() {
+            options.text.gradient = None;
+        }
+        if native_text.pattern.is_some() {
+            options.text.pattern = None;
+        }
+        if native_text.picture.is_some() {
+            options.text.picture = None;
+        }
+        if native_text.bold.is_some() {
+            options.text.bold = None;
+        }
+        if native_text.italic.is_some() {
+            options.text.italic = None;
+        }
+        if native_text.caps {
+            options.text.caps = false;
+        }
+        if !native_text.effects.is_default() {
+            options.text.effects = Default::default();
+        }
+    }
+    if effects_stated && native_text.effects.is_default() {
+        options.text.effects = Default::default();
+        format.text.entry("data_labels".to_string()).or_default().effects = Default::default();
+    }
+}
+
 pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&El>) -> Option<Chart> {
     use craft_drawingml::chart::ChartType;
     let kind = match dc.kind {
@@ -302,48 +351,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         let native_text = crate::chart::text_props_from_part(dl);
         let mut effective = format.text.get("data_labels").cloned().unwrap_or_default();
         crate::chart::merge_text_props(&mut effective, &options.text);
-        if native_text != effective {
-            let role = format.text.entry("data_labels".to_string()).or_default();
-            crate::chart::merge_text_props(role, &native_text);
-            // The native value is the effective one: an option override that says otherwise would
-            // be merged over the role on the next render and export, restoring the old value.
-            if native_text.name.is_some() {
-                options.text.name = None;
-            }
-            if native_text.size.is_some() {
-                options.text.size = None;
-            }
-            if native_text.color.is_some() {
-                options.text.color = None;
-            }
-            if native_text.gradient.is_some() {
-                options.text.gradient = None;
-            }
-            if native_text.pattern.is_some() {
-                options.text.pattern = None;
-            }
-            if native_text.picture.is_some() {
-                options.text.picture = None;
-            }
-            if native_text.bold.is_some() {
-                options.text.bold = None;
-            }
-            if native_text.italic.is_some() {
-                options.text.italic = None;
-            }
-            if native_text.caps {
-                options.text.caps = false;
-            }
-            if !native_text.effects.is_default() {
-                options.text.effects = Default::default();
-            }
-        }
-        if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
-            options.text.effects = Default::default();
-            // The effective style is the role merged with its options; clearing only the option
-            // writes the stored role effect again on the next export.
-            format.text.entry("data_labels".to_string()).or_default().effects = Default::default();
-        }
+        apply_native_label_text(&mut format, &mut options, &native_text, &effective, crate::chart::part_states_effects(dl));
         format.data_label_options = (!options.is_default()).then_some(options);
     }
     crate::chart::sanitize_chart_format(&mut format);

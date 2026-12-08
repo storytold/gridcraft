@@ -4041,14 +4041,15 @@ fn a_group_point_text_setting_survives_a_series_point_override() {
         },
     );
     let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
-    let label = prims.iter().find(|p| matches!(p, Prim::Text { role, text, .. } if role == "data_labels" && text == "20")).expect("point 1's label");
-    match label {
-        Prim::Text { size, bold, .. } => {
-            assert_eq!(*size, 12.0, "the series override wins");
-            assert!(*bold, "the group point's bold still applies");
-        }
-        _ => unreachable!(),
+    let mut checked = false;
+    if let Some(Prim::Text { size, bold, .. }) =
+        prims.iter().find(|p| matches!(p, Prim::Text { role, text, .. } if role == "data_labels" && text == "20"))
+    {
+        assert_eq!(*size, 12.0, "the series override wins");
+        assert!(*bold, "the group point's bold still applies");
+        checked = true;
     }
+    assert!(checked, "point 1's label was rendered as text");
 }
 
 #[test]

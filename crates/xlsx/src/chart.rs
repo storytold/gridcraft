@@ -914,6 +914,47 @@ pub(crate) fn read_chart_media(root: &El, budget: &mut ChartReadBudget, pictures
 
 // ---------------------------------------------------------------- formatting
 
+/// Overlays a native point label on a stored override. Only properties the native entry states
+/// replace stored ones; effects are kept unless an effect list was explicitly present.
+fn merge_native_point_label(stored: &mut gridcraft_model::ChartPointLabels, label: gridcraft_model::ChartPointLabels, effects_stated: bool) {
+    stored.delete = label.delete;
+    if label.show_value.is_some() {
+        stored.show_value = label.show_value;
+    }
+    if label.show_series_name.is_some() {
+        stored.show_series_name = label.show_series_name;
+    }
+    if label.show_category_name.is_some() {
+        stored.show_category_name = label.show_category_name;
+    }
+    if label.show_percentage.is_some() {
+        stored.show_percentage = label.show_percentage;
+    }
+    if label.show_legend_key.is_some() {
+        stored.show_legend_key = label.show_legend_key;
+    }
+    if label.position.is_some() {
+        stored.position = label.position;
+    }
+    if label.number_format.is_some() {
+        stored.number_format = label.number_format;
+    }
+    if !label.fill.is_default() || effects_stated {
+        let mut fill = label.fill;
+        if !effects_stated {
+            fill.effects = stored.fill.effects.clone();
+        }
+        stored.fill = fill;
+    }
+    if label.text != gridcraft_model::ChartTextFormat::default() || effects_stated {
+        let mut text = label.text;
+        if !effects_stated {
+            text.effects = stored.text.effects.clone();
+        }
+        stored.text = text;
+    }
+}
+
 /// Starts from saved extension overrides, then overlays supported native properties.
 /// Absent hidden gridlines retain their stored style; the final result is sanitized before use.
 fn read_format(
@@ -1177,45 +1218,10 @@ fn read_format(
             .collect();
         for (idx, label) in native {
             let stored = points.entry(idx).or_default();
-            stored.delete = label.delete;
-            if label.show_value.is_some() {
-                stored.show_value = label.show_value;
-            }
-            if label.show_series_name.is_some() {
-                stored.show_series_name = label.show_series_name;
-            }
-            if label.show_category_name.is_some() {
-                stored.show_category_name = label.show_category_name;
-            }
-            if label.show_percentage.is_some() {
-                stored.show_percentage = label.show_percentage;
-            }
-            if label.show_legend_key.is_some() {
-                stored.show_legend_key = label.show_legend_key;
-            }
-            if label.position.is_some() {
-                stored.position = label.position;
-            }
-            if label.number_format.is_some() {
-                stored.number_format = label.number_format;
-            }
             // An effect list the native entry explicitly states (including an empty one) wins;
             // when it is absent the stored effect is kept rather than replaced by a default.
             let stated = effects_stated.contains(&idx);
-            if !label.fill.is_default() || stated {
-                let mut fill = label.fill;
-                if !stated {
-                    fill.effects = stored.fill.effects.clone();
-                }
-                stored.fill = fill;
-            }
-            if label.text != gridcraft_model::ChartTextFormat::default() || stated {
-                let mut text = label.text;
-                if !stated {
-                    text.effects = stored.text.effects.clone();
-                }
-                stored.text = text;
-            }
+            merge_native_point_label(stored, label, stated);
         }
         if !points.is_empty() {
             format.series.entry(index).or_default().label_points = points;
