@@ -232,14 +232,14 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
     // A press that starts in the band resizes wherever it is released. egui forgets where a press
     // began once the button is up, so keep it here.
     let press_id = egui::Id::unique("gc_window_press_on_edge");
-    let pressed_now = ctx.input(|i| {
+    let press_pos = ctx.input(|i| {
         i.events.iter().rev().find_map(|e| match e {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(in_edge(*pos)),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
             _ => None,
         })
     });
-    if let Some(on_edge) = pressed_now {
-        ctx.data_mut(|d| d.insert_temp(press_id, on_edge));
+    if let Some(start) = press_pos {
+        ctx.data_mut(|d| d.insert_temp(press_id, in_edge(start)));
     }
     let press_on_edge = ctx.data(|d| d.get_temp::<bool>(press_id)).unwrap_or(false);
     egui::Area::new(egui::Id::unique("gc_window_controls")).order(egui::Order::Foreground).fixed_pos(controls.min).show(ctx, |ui| {
@@ -317,25 +317,28 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    let l = pos.x <= screen.min.x + RESIZE_BAND;
-    let r = pos.x >= screen.max.x - RESIZE_BAND;
-    let top = pos.y <= screen.min.y + RESIZE_BAND;
-    let b = pos.y >= screen.max.y - RESIZE_BAND;
-    let dir = match (l, r, top, b) {
-        (true, false, true, false) => Some(egui::viewport::ResizeDirection::NorthWest),
-        (false, true, true, false) => Some(egui::viewport::ResizeDirection::NorthEast),
-        (true, false, false, true) => Some(egui::viewport::ResizeDirection::SouthWest),
-        (false, true, false, true) => Some(egui::viewport::ResizeDirection::SouthEast),
-        (true, false, _, _) => Some(egui::viewport::ResizeDirection::West),
-        (false, true, _, _) => Some(egui::viewport::ResizeDirection::East),
-        (_, _, true, false) => Some(egui::viewport::ResizeDirection::North),
-        (_, _, false, true) => Some(egui::viewport::ResizeDirection::South),
-        _ => None,
+    let resize_at = |p: egui::Pos2| {
+        if controls.contains(p) && !in_edge(p) {
+            return None;
+        }
+        let l = p.x <= screen.min.x + RESIZE_BAND;
+        let r = p.x >= screen.max.x - RESIZE_BAND;
+        let top = p.y <= screen.min.y + RESIZE_BAND;
+        let b = p.y >= screen.max.y - RESIZE_BAND;
+        match (l, r, top, b) {
+            (true, false, true, false) => Some(egui::viewport::ResizeDirection::NorthWest),
+            (false, true, true, false) => Some(egui::viewport::ResizeDirection::NorthEast),
+            (true, false, false, true) => Some(egui::viewport::ResizeDirection::SouthWest),
+            (false, true, false, true) => Some(egui::viewport::ResizeDirection::SouthEast),
+            (true, false, _, _) => Some(egui::viewport::ResizeDirection::West),
+            (false, true, _, _) => Some(egui::viewport::ResizeDirection::East),
+            (_, _, true, false) => Some(egui::viewport::ResizeDirection::North),
+            (_, _, false, true) => Some(egui::viewport::ResizeDirection::South),
+            _ => None,
+        }
     };
     // Show the resize cursor over the edge band, as a system frame would.
-    if let Some(dir) = dir
-        && (!controls.contains(pos) || in_edge(pos))
-    {
+    if let Some(dir) = resize_at(pos) {
         use egui::viewport::ResizeDirection as D;
         ctx.set_cursor_icon(match dir {
             D::North | D::South => egui::CursorIcon::ResizeVertical,
@@ -344,10 +347,8 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
             D::NorthEast | D::SouthWest => egui::CursorIcon::ResizeNeSw,
         });
     }
-    if let Some(dir) = dir
-        && ctx.input(|i| i.pointer.primary_pressed())
-        && (!controls.contains(pos) || in_edge(pos))
-    {
+    // A resize starts where the button went down; the pointer may already have moved on.
+    if let Some(dir) = press_pos.and_then(resize_at) {
         let direction = match dir {
             egui::ResizeDirection::North => "north",
             egui::ResizeDirection::South => "south",
@@ -457,6 +458,18 @@ mod title_bar_tests {
             commands.extend(frame.viewport_output.into_values().flat_map(|v| v.commands));
         }
         assert!(!commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
+    }
+
+    #[test]
+    fn a_quick_drag_inward_from_the_edge_still_starts_the_resize() {
+        let (mut app, ctx) = frameless_window();
+        let (edge, inside) = (egui::pos2(WINDOW.x - 3.0, 20.0), egui::pos2(WINDOW.x - 7.0, 20.0));
+        let press = egui::Event::PointerButton { pos: edge, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        window_frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(edge)]);
+        // The button is still held, and the pointer has left the band before the frame runs.
+        let frame = window_frame_with(&mut app, &ctx, vec![press, egui::Event::PointerMoved(inside)]);
+        let commands: Vec<_> = frame.viewport_output.into_values().flat_map(|v| v.commands).collect();
+        assert!(commands.contains(&egui::ViewportCommand::BeginResize(egui::ResizeDirection::East)), "{commands:?}");
     }
 
     /// Lay out a title in a real egui frame, checking baselines and returning (text, width, dot width).
