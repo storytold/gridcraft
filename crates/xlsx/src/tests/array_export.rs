@@ -492,7 +492,7 @@ fn legacy_implicit_intersection_distinguishes_workbook_and_local_names() {
         let sheet = book.sheet(0).unwrap();
         for (address, text, saved) in [("B1", "Rates", 7.0), ("C1", "@[0]!Rates", 10.0), ("B2", "@[0]!Rates", 20.0), ("C2", "Rates", 7.0)] {
             let cell = sheet.cell(at(address)).unwrap();
-            assert_eq!(cell.formula.as_ref().unwrap().text, text, "{address}");
+            assert_eq!(cell.formula.as_ref().unwrap().text(), text, "{address}");
             assert_eq!(cell.value, Value::Number(saved), "{address}");
         }
     }
