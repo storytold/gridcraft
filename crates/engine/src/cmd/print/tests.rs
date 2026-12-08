@@ -1533,6 +1533,35 @@ fn right_to_left_sheets_keep_a_non_dyadic_gradient_stop() {
     assert_eq!(ltr_black + rtl_black, 6, "the black band must mirror: LTR {ltr_black}, RTL {rtl_black}");
 }
 
+/// A stop that sits exactly half a band from a tile centre keeps its band: the distance check
+/// must not drop it because the two numbers differ in their last bit.
+#[test]
+fn right_to_left_sheets_keep_a_gradient_stop_half_a_band_from_a_centre() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 0.0 },
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.2, color: Color::Rgb(0x000000) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ],
+    );
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    // 100 px is 75 pt, so the gradient is ten tiles across and the stop sits half a band from a
+    // tile centre.
+    s.execute("home.columnWidth", json!({"cols": "A", "width": 100})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (ltr, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    s.execute("view.rightToLeft", json!({"on": true})).unwrap();
+    let (rtl, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    let black = |pdf: &[u8]| fill_colours(pdf).into_iter().position(|c| c == [0.0, 0.0, 0.0]);
+    let ltr_black = black(&ltr).unwrap_or_else(|| panic!("the interior stop's black band is missing from LTR"));
+    let rtl_black = black(&rtl).unwrap_or_else(|| panic!("the interior stop's black band is missing from RTL"));
+    // Ten tiles plus the added stop sample; the mirror puts the band at the other end.
+    assert_eq!(ltr_black + rtl_black, 10, "the black band must mirror: LTR {ltr_black}, RTL {rtl_black}");
+}
+
 /// Tiles follow the cell's size, as the grid renderer's mesh does: a small cell must not pay for a
 /// 16×16 grid, and a large one still reaches the cap.
 #[test]

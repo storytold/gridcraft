@@ -320,7 +320,11 @@ fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], mirror: bool) -> 
     let mut stops: Vec<f64> = Vec::new();
     for stop in knots {
         let knot = stop.position;
-        if knot > 0.0 && knot < 1.0 && samples.iter().chain(stops.iter()).all(|s| (s - knot).abs() >= band * 0.5) {
+        // The comparison tolerates the rounding of the arithmetic: a stop that sits exactly half
+        // a band from a tile centre must not be dropped because the two numbers differ in their
+        // last bit.
+        let half = band * 0.5;
+        if knot > 0.0 && knot < 1.0 && samples.iter().chain(stops.iter()).all(|s| (s - knot).abs() >= half - half * 1e-9) {
             stops.push(knot);
         }
     }
