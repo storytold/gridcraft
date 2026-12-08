@@ -442,12 +442,49 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         cfs.iter_mut().flat_map(|r| r.rule.formulas_mut()).for_each(follow_insert);
         dvs.iter_mut().flat_map(|r| r.formulas_mut()).for_each(follow_insert);
 
+        // The columns that move carry their table metadata (the file's column id among it): the
+        // insert below gives the destination fresh columns, so the moved ones take their place.
+        let moved_table_columns: Vec<(usize, Vec<gridcraft_model::TableColumn>)> = cx
+            .wb
+            .sheet(sheet)
+            .map(|sh| {
+                sh.tables
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.range.start.col <= moved_from && moved_from + count <= t.range.end.col + 1)
+                    .map(|(i, t)| {
+                        let idx = (moved_from - t.range.start.col) as usize;
+                        (i, t.columns.iter().skip(idx).take(count as usize).cloned().collect())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(before, count as i64);
             shift_sheet_features(sh, Axis::Cols, before, count, true);
         }
         rewrite(cx, &name, &insert)?;
+        // The moved columns keep their metadata: without this the destination keeps the fresh
+        // columns the insert made, and a moved column loses the file's column id a query field
+        // names it by.
+        if !moved_table_columns.is_empty() {
+            let sh = cx.sheet_mut(sheet)?;
+            for (ti, cols) in &moved_table_columns {
+                let Some(t) = sh.tables.get_mut(*ti) else { continue };
+                // The insert made room only where `shift_table_columns` does: strictly inside
+                // the table's columns.
+                if !(before > t.range.start.col && before <= t.range.end.col) {
+                    continue;
+                }
+                let idx = (before - t.range.start.col) as usize;
+                for (k, col) in cols.iter().enumerate() {
+                    if let Some(slot) = t.columns.get_mut(idx + k) {
+                        *slot = col.clone();
+                    }
+                }
+            }
+        }
 
         let mut touched = Vec::new();
         crate::cmd::edit::place_moved_rules(cx, (sheet, sheet), source, at, (cfs, dvs))?;

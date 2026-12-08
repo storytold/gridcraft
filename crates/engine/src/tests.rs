@@ -2411,8 +2411,28 @@ fn tables_and_structured_refs() {
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
 }
 
+/// A column moved inside a table keeps its metadata: the file's column id follows the column, so
+/// a query field still names it after the move.
+#[test]
+fn moving_a_table_column_keeps_its_file_id() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["Item", "Qty", "Note"], [1, 2, 3], [4, 5, 6]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C3", "header": true, "name": "T"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let cols = &mut wb.sheet_mut(0).unwrap().tables[0].columns;
+        cols[0].file_id = Some(5);
+        cols[1].file_id = Some(9);
+    }
+    // Move the first column after the second, inside the table.
+    s.execute("sheet.moveColumns", json!({"cols": "A:A", "before": 2})).unwrap();
+    let d = s.doc().unwrap();
+    let cols = &d.wb.active().unwrap().tables[0].columns;
+    assert_eq!(cols.iter().map(|c| c.file_id).collect::<Vec<_>>(), [Some(9), Some(5), None], "the ids follow their columns");
+}
+
 /// A column the user added to the sheet has no id in the file: the id belongs to the column that
-/// survives at its address, even when the new column carries the same header.
+/// survives at its address, even when its new column carries the same header.
 #[test]
 fn a_resized_table_keeps_the_file_id_on_the_column_that_survives() {
     let mut s = s();

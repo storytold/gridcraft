@@ -220,8 +220,9 @@ pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u
     part_rels_xml(&p.rels, &names)
 }
 
-/// Rewrites every `tableColumnId` attribute (any prefix) through `columns`, naming no column (`0`)
-/// where the column is gone. `None` when the XML is damaged, which leaves the kept part unchanged.
+/// Rewrites the query field's `tableColumnId` attribute through `columns`, naming no column (`0`)
+/// where the column is gone; an attribute of the same name in another namespace is left alone.
+/// `None` when the XML is damaged, which leaves the kept part unchanged.
 fn map_query_table_columns(data: &[u8], columns: &HashMap<u32, u32>) -> Option<Vec<u8>> {
     // A kept part can be written in UTF-16: quick-xml reads UTF-8 only, so the part is decoded
     // first, as the sibling rewrites do.
@@ -234,12 +235,13 @@ fn map_query_table_columns(data: &[u8], columns: &HashMap<u32, u32>) -> Option<V
         let mut out = BytesStart::new(name);
         for a in e.attributes().with_checks(false) {
             let a = a.ok()?;
-            let k = a.key.local_name();
             // The value is decoded before it is read: a character reference (`&#50;`) is a
             // number in the file, and the decoded value is escaped again when it is written
             // back, so an attribute holding a quote stays well-formed.
             let value = a.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok()?;
-            let new = if k.as_ref().as_bytes() == b"tableColumnId" {
+            // Only the query field's own attribute: an extension attribute with the same local
+            // name (`x:tableColumnId`) is not a column reference and keeps its value.
+            let new = if a.key.into_inner() == "tableColumnId" {
                 value.trim().parse::<u32>().ok().map(|id| *columns.get(&id).unwrap_or(&0))
             } else {
                 None

@@ -646,7 +646,7 @@ fn a_query_table_part_is_decoded_and_escaped_on_save() {
     );
     // The part is written in UTF-16, names its column with a character reference and quotes an
     // attribute with single quotes around a value that holds a double quote.
-    let query = r#"<?xml version="1.0"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="2"><queryTableField id="1" tableColumnId="&#53;" name='Note"x'/><queryTableField id="2" tableColumnId="9" name="Qty"/></queryTableFields></queryTableRefresh></queryTable>"#;
+    let query = r#"<?xml version="1.0"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:ext="urn:gridcraft:test" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="2"><queryTableField id="1" tableColumnId="&#53;" name='Note"x'/><queryTableField id="2" tableColumnId="9" name="Qty"/></queryTableFields><ext:note ext:tableColumnId="7"/></queryTableRefresh></queryTable>"#;
     let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
     let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
     let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
@@ -680,6 +680,11 @@ fn a_query_table_part_is_decoded_and_escaped_on_save() {
         fields(u.text(&query_part).as_bytes()),
         [("Note\"x".to_string(), 1), ("Qty".to_string(), 2)],
         "the character reference names the column it belongs to and the name keeps its quote"
+    );
+    assert!(
+        u.text(&query_part).contains("tableColumnId=\"7\""),
+        "an extension attribute with the same local name keeps its value: {}",
+        u.text(&query_part)
     );
 }
 
