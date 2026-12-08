@@ -238,7 +238,7 @@ fn map_query_table_columns(data: &[u8], columns: &HashMap<u32, u32>) -> Option<V
             // The value is decoded before it is read: a character reference (`&#50;`) is a
             // number in the file, and the decoded value is escaped again when it is written
             // back, so an attribute holding a quote stays well-formed.
-            let value = a.unescape_value().ok()?;
+            let value = a.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok()?;
             let new = if k.as_ref().as_bytes() == b"tableColumnId" {
                 value.trim().parse::<u32>().ok().map(|id| *columns.get(&id).unwrap_or(&0))
             } else {
