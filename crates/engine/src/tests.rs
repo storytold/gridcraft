@@ -5232,8 +5232,16 @@ fn deleting_the_primary_comment_keeps_earlier_threads_and_is_undoable() {
     let note = CellRef::parse("B3").unwrap();
     s.execute("review.newComment", json!({"cell": "B2", "text": "primary"})).unwrap();
     s.execute("review.newNote", json!({"cell": "B3", "text": "ordinary note"})).unwrap();
-    let first = gridcraft_model::CommentThread { author: "Ada".into(), text: "first".into(), replies: vec![], resolved: false, dates: vec![] };
+    let first = gridcraft_model::CommentThread {
+        uid: Default::default(),
+        author: "Ada".into(),
+        text: "first".into(),
+        replies: vec![],
+        resolved: false,
+        dates: vec![],
+    };
     let previous = gridcraft_model::CommentThread {
+        uid: Default::default(),
         author: "Bob".into(),
         text: "previous".into(),
         replies: vec![("Cal".into(), "reply".into())],
@@ -5244,9 +5252,10 @@ fn deleting_the_primary_comment_keeps_earlier_threads_and_is_undoable() {
     sheet.comments.get_mut(&cell).unwrap().other_threads = vec![first.clone(), previous.clone()];
     let before = sheet.comments.clone();
 
-    s.execute("review.deleteComment", json!({"cell": "B2"})).unwrap();
+    s.execute("review.deleteComment", json!({"cell": "B2", "primaryOnly": true})).unwrap();
     let after = &s.doc().unwrap().wb.active().unwrap().comments;
     let promoted = &after[&cell];
+    assert_eq!(promoted.uid.get(), previous.uid.get());
     assert_eq!((promoted.author.as_str(), promoted.text.as_str()), ("Bob", "previous"));
     assert_eq!(promoted.replies, previous.replies);
     assert_eq!(promoted.dates, previous.dates);
@@ -5260,6 +5269,35 @@ fn deleting_the_primary_comment_keeps_earlier_threads_and_is_undoable() {
     let after = &s.doc().unwrap().wb.active().unwrap().comments;
     assert!(!after.contains_key(&note));
     assert_eq!(after[&cell], before[&cell]);
+}
+
+#[test]
+fn deleting_comments_on_the_selection_clears_all_threads_and_is_undoable() {
+    let mut s = s();
+    for at in ["B2", "B3", "C2"] {
+        s.execute("review.newComment", json!({"cell": at, "text": "Primary"})).unwrap();
+    }
+    let cell = CellRef::parse("B2").unwrap();
+    let outside = CellRef::parse("C2").unwrap();
+    let sheet = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sheet.comments.get_mut(&cell).unwrap().other_threads.push(gridcraft_model::CommentThread {
+        uid: Default::default(),
+        author: "Ada".into(),
+        text: "Earlier".into(),
+        replies: vec![],
+        resolved: false,
+        dates: vec![],
+    });
+    let before = sheet.comments.clone();
+
+    s.execute("selection.set", json!({"range": "B2:B3"})).unwrap();
+    s.execute("review.deleteComment", json!({})).unwrap();
+    let after = &s.doc().unwrap().wb.active().unwrap().comments;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[&outside], before[&outside]);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().comments, before);
 }
 
 /// A cut moves the block's notes, hyperlinks and merged areas with it. The source's cells and
@@ -6544,6 +6582,7 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     for r in 2..=2001u32 {
         let note = gridcraft_model::Comment {
+            uid: Default::default(),
             author: "a".into(),
             text: format!("note {r}"),
             replies: vec![],

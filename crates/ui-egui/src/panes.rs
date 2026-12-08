@@ -56,7 +56,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
 fn comments(app: &mut SheetApp, ui: &mut Ui) {
     let Some(d) = app.session.active() else { return };
     let Some(sh) = d.wb.active() else { return };
-    let sheet_key = (d.uid, d.wb.active_sheet());
+    let sheet_key = (d.uid, sh.uid.get());
     let list: Vec<(String, gridcraft_engine::model::Comment)> = sh.comments.iter().map(|(c, m)| (c.a1(), m.clone())).collect();
     if list.is_empty() {
         ui.label(egui::RichText::new("No comments on this sheet yet. Select a cell and choose New Comment.").italics());
@@ -91,8 +91,14 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                     ui.separator();
                 }
                 show_thread(ui, &c.author, &c.text, &c.replies, c.resolved);
-                let key = egui::Id::unique(("reply", &cell));
-                let mut draft: String = ui.ctx().data_mut(|m| m.get_temp(key)).unwrap_or_default();
+                let key = egui::Id::unique(("comment_reply", sheet_key, &cell));
+                let uid = c.uid.get();
+                let mut draft = ui
+                    .ctx()
+                    .data(|m| m.get_temp::<(u64, String)>(key))
+                    .filter(|(thread, _)| *thread == uid)
+                    .map(|(_, text)| text)
+                    .unwrap_or_default();
                 // Buttons first, right to left, so the reply field gets exactly the width they leave:
                 // a field sized by a guess wider than the row pushes the resizable pane wider every frame.
                 ui.horizontal(|ui| {
@@ -108,7 +114,7 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                         let send = ui.small_button("Send").clicked();
                         let r = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("Reply…").desired_width(ui.available_width()));
                         if delete {
-                            match app.run("review.deleteComment", json!({"cell": cell})) {
+                            match app.run("review.deleteComment", json!({"cell": cell, "primaryOnly": true})) {
                                 // An earlier thread may now be primary at the same cell.
                                 Ok(_) => draft.clear(),
                                 Err(error) => app.alert(error),
@@ -119,7 +125,13 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                         }
                     });
                 });
-                ui.ctx().data_mut(|m| m.insert_temp(key, draft));
+                ui.ctx().data_mut(|m| {
+                    if draft.is_empty() {
+                        m.remove::<(u64, String)>(key);
+                    } else {
+                        m.insert_temp(key, (uid, draft));
+                    }
+                });
             });
         ui.add_space(6.0);
     }

@@ -225,6 +225,7 @@ fn sample() -> Workbook {
     s.comments.insert(
         at("B2"),
         Comment {
+            uid: Default::default(),
             author: "Ann".into(),
             text: "Note & <stuff>\nline 2".into(),
             replies: vec![],
@@ -239,6 +240,7 @@ fn sample() -> Workbook {
     s.comments.insert(
         at("C3"),
         Comment {
+            uid: Default::default(),
             author: "Bob".into(),
             text: "second".into(),
             replies: vec![],
@@ -253,6 +255,7 @@ fn sample() -> Workbook {
     s.comments.insert(
         at("D4"),
         Comment {
+            uid: Default::default(),
             author: "Ann & Co".into(),
             text: "Threaded <one>\nsecond line".into(),
             replies: vec![("Bob".into(), "first reply".into()), ("Ann & Co".into(), "second reply".into())],
@@ -267,6 +270,7 @@ fn sample() -> Workbook {
     s.comments.insert(
         at("E5"),
         Comment {
+            uid: Default::default(),
             author: "Cy".into(),
             text: "open thread".into(),
             replies: vec![],
@@ -510,6 +514,7 @@ fn sample() -> Workbook {
     s3.comments.insert(
         at("A1"),
         Comment {
+            uid: Default::default(),
             author: "Bob".into(),
             text: "other sheet".into(),
             replies: vec![],
@@ -881,6 +886,7 @@ fn cell_text_carriage_returns_survive_xlsx_roundtrip() {
     sheet.comments.insert(
         at("A1"),
         Comment {
+            uid: Default::default(),
             author: "Tester".into(),
             text: "Note\r\ntext".into(),
             replies: vec![],
@@ -1595,6 +1601,7 @@ fn bad_comment_dates_are_left_out() {
     let mut wb = Workbook::new();
     let s = Arc::make_mut(&mut wb.sheets[0]);
     let c = Comment {
+        uid: Default::default(),
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
@@ -2528,6 +2535,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
     s.comments.insert(
         at("B2"),
         Comment {
+            uid: Default::default(),
             author: "Reviewer".into(),
             text: "Checked".into(),
             replies: vec![],

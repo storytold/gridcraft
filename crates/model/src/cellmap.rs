@@ -34,6 +34,7 @@ mod tests {
         s.comments.insert(
             a1,
             Comment {
+                uid: Default::default(),
                 author: "Example".into(),
                 text: "note".into(),
                 replies: vec![("B".into(), "r".into())],
@@ -50,9 +51,11 @@ mod tests {
         assert!(!json.contains("\"other_threads\""));
         let back: Sheet = serde_json::from_str(&json)?;
         assert_eq!(back.comments, s.comments);
+        assert_ne!(back.comments[&a1].uid.get(), s.comments[&a1].uid.get());
         assert_eq!(back.hyperlinks, s.hyperlinks);
 
         s.comments.get_mut(&a1).unwrap().other_threads.push(CommentThread {
+            uid: Default::default(),
             author: "Dara".into(),
             text: "Earlier thread".into(),
             replies: vec![("Mo".into(), "Earlier reply".into())],

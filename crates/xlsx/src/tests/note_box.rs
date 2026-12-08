@@ -87,6 +87,7 @@ fn a_box_that_would_start_before_the_sheet_is_clamped_to_it() {
 fn a_new_note_gets_the_default_box() {
     let mut wb = Workbook::new();
     let note = Comment {
+        uid: Default::default(),
         author: "A".into(),
         text: "t".into(),
         replies: vec![],

@@ -86,6 +86,7 @@ pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut 
         sheet.comments.insert(
             cell,
             Comment {
+                uid: Default::default(),
                 author,
                 text,
                 replies: vec![],
@@ -276,7 +277,7 @@ pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
                     by_id.entry(id).and_modify(|root| *root = None).or_insert(Some((cell, roots.len())));
                 }
                 let dates = if date.is_empty() { vec![] } else { vec![date] };
-                roots.push(CommentThread { author, text, replies: vec![], resolved: t.flag("done", false), dates });
+                roots.push(CommentThread { uid: Default::default(), author, text, replies: vec![], resolved: t.flag("done", false), dates });
             }
         }
     }
@@ -302,6 +303,7 @@ pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
         if let Some(previous) = sheet.comments.remove(&cell).filter(|comment| comment.threaded) {
             let mut earlier = previous.other_threads;
             earlier.push(CommentThread {
+                uid: previous.uid,
                 author: previous.author,
                 text: previous.text,
                 replies: previous.replies,
@@ -314,6 +316,7 @@ pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
         sheet.comments.insert(
             cell,
             Comment {
+                uid: primary.uid,
                 author: primary.author,
                 text: primary.text,
                 replies: primary.replies,

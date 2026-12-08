@@ -103,6 +103,7 @@ fn a_reply_draft_is_discarded_only_when_its_primary_thread_is_deleted() {
     }
     let wb = std::sync::Arc::make_mut(&mut h.state_mut().session.doc_mut().unwrap().wb);
     wb.sheet_mut(0).unwrap().comments.get_mut(&primary).unwrap().other_threads.push(CommentThread {
+        uid: Default::default(),
         author: "Ada".into(),
         text: EARLIER.into(),
         replies: vec![("Eve".into(), "Earlier reply".into())],
@@ -188,6 +189,68 @@ fn a_reply_draft_is_discarded_only_when_its_primary_thread_is_deleted() {
     assert_eq!(replies, ["Earlier reply", "Fresh reply"]);
     assert_eq!(reply_field(&h, NEIGHBOR).value().as_deref(), Some("Neighbor draft"));
     assert_eq!(comment_at(&h, neighbor).replies.len(), 1);
+}
+
+#[test]
+fn ribbon_and_keytip_clear_the_selected_comments_without_reusing_their_drafts() {
+    const PRIMARY: &str = "Primary thread";
+    const NEIGHBOR: &str = "Neighbor thread";
+    let primary = CellRef::parse("B2").unwrap();
+    let neighbor = CellRef::parse("D2").unwrap();
+
+    for keytip in [false, true] {
+        let mut h = harness();
+        for (cell, text) in [("B2", PRIMARY), ("B3", "Second selected cell"), ("D2", NEIGHBOR)] {
+            h.state_mut().run("review.newComment", json!({"cell": cell, "text": text, "author": "Ada"})).unwrap();
+        }
+        let wb = std::sync::Arc::make_mut(&mut h.state_mut().session.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().comments.get_mut(&primary).unwrap().other_threads.push(CommentThread {
+            uid: Default::default(),
+            author: "Bob".into(),
+            text: "Earlier thread".into(),
+            replies: vec![],
+            resolved: false,
+            dates: vec![],
+        });
+        h.state_mut().run("ui.ribbonTab", json!({"tab": "Review"})).unwrap();
+        h.state_mut().run("review.showComments", json!({"on": true})).unwrap();
+        h.state_mut().run("selection.set", json!({"range": "B2:B3"})).unwrap();
+        h.run_steps(4);
+        type_reply(&mut h, NEIGHBOR, "Keep this draft");
+        type_reply(&mut h, PRIMARY, "Reply for the old thread");
+
+        let grid_top = h.state().grid.rect.unwrap().top();
+        let delete = h
+            .query_all_by(|node| node.role() == Role::Button && node.label().as_deref() == Some("Delete"))
+            .find(|node| node.rect().top() < grid_top)
+            .expect("the Review ribbon's Delete button");
+        if keytip {
+            delete.focus();
+            h.step();
+            h.key_press(Key::F10);
+            h.run_steps(2);
+            for (key, text) in [(Key::R, "r"), (Key::D, "d")] {
+                h.input_mut().events.extend([
+                    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                    Event::Text(text.into()),
+                    Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+                ]);
+                h.run_steps(2);
+            }
+        } else {
+            delete.click();
+            h.run_steps(3);
+        }
+        let comments = &h.state().session.doc().unwrap().wb.active().unwrap().comments;
+        assert_eq!(comments.len(), 1, "keytip={keytip}");
+        assert!(comments.contains_key(&neighbor));
+        assert_eq!(reply_field(&h, NEIGHBOR).value().as_deref(), Some("Keep this draft"));
+
+        h.state_mut().run("review.newComment", json!({"cell": "B2", "text": PRIMARY, "author": "Ada"})).unwrap();
+        h.run_steps(3);
+        assert!(reply_field(&h, PRIMARY).value().unwrap_or_default().is_empty());
+        assert!(comment_at(&h, primary).replies.is_empty());
+    }
 }
 
 fn drag(h: &mut Harness, from: Pos2, to: Pos2) {
