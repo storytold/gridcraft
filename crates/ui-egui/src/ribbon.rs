@@ -322,9 +322,11 @@ fn scroll_arrows(ui: &mut Ui, t: &Tokens, row: ScrollRow<'_>, scroll: egui::scro
         ui.painter().rect_filled(r, 4.0, if resp.hovered() { t.hover } else { t.ribbon });
         ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
         icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), if left { Icon::Left } else { Icon::Right }, t.text);
-        let name = if left { left_name } else { right_name };
+        // The accessible name is the same translated string the tooltip shows: a screen reader
+        // hears the language the interface is in, not the English source.
+        let name = crate::i18n::current(ui.ctx()).tr(if left { left_name } else { right_name });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        if resp.on_hover_text(crate::i18n::current(ui.ctx()).tr(name)).clicked() {
+        if resp.on_hover_text(name).clicked() {
             target = Some(if left { offset - step } else { offset + step });
         }
     }
