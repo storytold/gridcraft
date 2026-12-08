@@ -430,7 +430,7 @@ fn show_locked_formula(
     response
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct FormulaDragAnchor {
     cell: (u64, u64, CellRef),
     index: usize,
