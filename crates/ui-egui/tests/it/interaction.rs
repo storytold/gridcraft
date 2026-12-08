@@ -700,7 +700,7 @@ fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx()
     h.run_steps(3);
     h.get_by_label("0.00").click();
     h.run_steps(2);
-    h.get_by_label("OK").click();
+    h.get_by_label("   OK   ").click();
     h.run_steps(3);
     assert!(h.state().dialog.is_none());
 
