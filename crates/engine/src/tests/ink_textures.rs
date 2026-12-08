@@ -426,14 +426,25 @@ fn stroke_limits_are_errors_not_truncation() {
     // A malformed point or a wrong-typed width is refused rather than skipped.
     assert!(s.execute("draw.stroke", json!({"points": [[0, 0], ["x", 1]]})).is_err());
     assert!(s.execute("draw.stroke", json!({"points": [[0, 0], [1, 1]], "width": "wide"})).is_err());
-    // A finite coordinate past the InkML reader and writer's bound is refused: it would saturate
-    // the stroke's box to an infinite anchor and format each point to hundreds of characters.
+    // A finite coordinate past the sheet's own extent is refused: it would saturate the stroke's
+    // box to an infinite anchor and format each point to hundreds of characters.
+    let past_the_sheet = format!("±{:.0}", crate::cmd::draw::MAX_STROKE_COORD);
     for far in [1e300, -1e300, crate::cmd::draw::MAX_STROKE_COORD * 2.0] {
         let err = s.execute("draw.stroke", json!({"points": [[0, 0], [far, 1]]})).unwrap_err().to_string();
-        assert!(err.contains("10,000,000"), "{err}");
+        assert!(err.contains(&past_the_sheet), "{err}");
     }
-    // The bound itself is accepted.
-    s.execute("draw.stroke", json!({"points": [[0, 0], [crate::cmd::draw::MAX_STROKE_COORD, 1]]})).unwrap();
+    // A stroke on a lower row sits past the round 10,000,000 this guard used to allow. The sheet
+    // holds it, so it is accepted: a default-height row around 500,002 used to be dropped.
+    s.execute("draw.stroke", json!({"points": [[0.0, 10_000_040.0], [10.0, 10_000_050.0]]})).unwrap();
+    // The absolute coordinate is inside the sheet, but the trace stored on the shape is relative to
+    // its start: a span the InkML reader and writer cannot round-trip is refused separately.
+    let err = s
+        .execute("draw.stroke", json!({"points": [[0, 0], [crate::cmd::draw::MAX_STROKE_TRACE * 2.0, 1]]}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("spans at most"), "{err}");
+    // The span bound itself is accepted.
+    s.execute("draw.stroke", json!({"points": [[0, 0], [crate::cmd::draw::MAX_STROKE_TRACE, 1]]})).unwrap();
 }
 
 /// A texture import takes one source: giving both a path and base64 is refused.

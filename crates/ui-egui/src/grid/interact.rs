@@ -308,7 +308,10 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
                     Some((texture, scale)) => json!({"points": pts, "texture": texture.id.clone(), "textureScale": scale}),
                     None => json!({"points": pts}),
                 };
-                let _ = app.run("draw.stroke", params);
+                // The buffer is already drained, so a refusal the caller never hears about would
+                // drop the stroke in silence: a span or sample count past the command's limits is
+                // reported the way every other command failure is.
+                app.run_or_alert("draw.stroke", params);
             }
             return true;
         }

@@ -69,10 +69,17 @@ impl Tier {
     }
 
     /// The upload for `key` when this tier holds it, stamped as drawn this frame. A key denied by
-    /// the ceiling answers with the same stable fallback instead of being decoded again.
+    /// the ceiling answers with the same stable fallback instead of being decoded again — until a
+    /// later frame evicts room, which forgets the denial so the caller re-admits the texture
+    /// rather than painting the fallback for the rest of the session.
     fn get(&mut self, ctx: &egui::Context, key: &str, frame: u64) -> Option<Option<TextureHandle>> {
         if self.overflow.contains(key) {
-            return Some(self.fallback(ctx));
+            self.evict_stale(frame);
+            if self.is_full() {
+                return Some(self.fallback(ctx));
+            }
+            self.overflow.remove(key);
+            return None;
         }
         let entry = self.entries.get_mut(key)?;
         entry.used = frame;
@@ -110,6 +117,16 @@ impl Tier {
     /// asking for room), so an insert cannot evict the uploads the same frame still needs.
     fn oldest_drawn_before(&self, before: u64) -> Option<String> {
         self.entries.iter().filter(|(_, e)| e.used < before).min_by_key(|(_, e)| e.used).map(|(key, _)| key.clone())
+    }
+
+    /// Drops the uploads no frame has drawn until the tier is back inside both budgets, so stale
+    /// entries make room for what the canvas now paints instead of denying it. Entries the asking
+    /// frame already drew stay; if nothing is evictable the tier really is full.
+    fn evict_stale(&mut self, frame: u64) {
+        while self.is_full() {
+            let Some(oldest) = self.oldest_drawn_before(frame) else { break };
+            self.remove(&oldest);
+        }
     }
 
     /// Whether the tier already holds twice its item budget: past this no new upload is admitted,
@@ -173,13 +190,11 @@ impl Tier {
         if let Some(texture) = self.get(ctx, key, frame) {
             return texture;
         }
-        // A new frame drops uploads no frame is painting first, so a later pattern trims an
-        // overshot tier back towards the budget. Entries the current frame drew stay: when the
-        // tier is past a ceiling after that, the stable fallback answers before any decode.
-        while self.entries.len() >= self.max_items {
-            let Some(oldest) = self.oldest_drawn_before(frame) else { break };
-            self.remove(&oldest);
-        }
+        // A new frame drops uploads no frame is painting first, so a tier that filled up or
+        // overshot makes room for the pattern it now paints. Entries the current frame drew stay:
+        // when the tier is still past a ceiling after that, the stable fallback answers before any
+        // decode.
+        self.evict_stale(frame);
         if self.is_full() {
             self.note_overflow(key);
             return self.fallback(ctx);
@@ -210,6 +225,9 @@ impl Cache {
         if let Some(texture) = self.strokes.get(ctx, &ink.id, frame) {
             return texture;
         }
+        // A canvas that moved on makes room first: the uploads no frame is painting are dropped,
+        // so a tier that filled up denies nothing while evictable entries are left.
+        self.strokes.evict_stale(frame);
         // The stroke tier checks its ceilings inside `insert`, after a decode. A frame painting
         // more patterns than it can hold must not pay that decode on every repaint, so answer with
         // the stable fallback before decoding when the tier cannot admit another upload.
@@ -732,6 +750,33 @@ mod tests {
         let second: Vec<_> = textures.iter().map(|t| c.stroke(&ctx, t).map(|h| h.id())).collect();
         assert_eq!(first, second, "every texture keeps its handle on the repaint");
         assert_eq!(decode_count(), decodes, "a denied texture is not decoded again");
+    }
+
+    /// A tier that filled up makes room from the uploads no frame is painting: a texture denied by
+    /// a full frame is admitted again once that frame is stale, instead of painting the fallback
+    /// for the rest of the session.
+    #[test]
+    fn a_stroke_texture_denied_by_a_full_frame_returns_once_the_tier_evicts() {
+        let ctx = egui::Context::default();
+        let mut c = Cache { strokes: Tier::new(MAX_SIDE, usize::MAX, 2), ..Default::default() };
+        advance(&ctx);
+        let textures: Vec<InkTexture> = (0..4).map(|i| distinct(32, 32, i)).collect();
+        for t in &textures {
+            c.stroke(&ctx, t);
+        }
+        assert_eq!(c.strokes.entries.len(), 4, "the tier sits at its hard ceiling");
+        // The same frame asks for a fifth texture: nothing it holds is evictable, so the stable
+        // fallback paints it and the denial is remembered.
+        let denied = distinct(32, 32, 9);
+        let painted = c.stroke(&ctx, &denied).map(|h| h.id());
+        let fallback = c.strokes.fallback.clone().expect("the overflow mints the fallback").id();
+        assert_eq!(painted, Some(fallback), "a full frame still paints the fallback");
+        // The next frame has moved on: the uploads it painted are stale, so the tier evicts them
+        // and the denied texture comes back instead of being denied for the rest of the session.
+        advance(&ctx);
+        let retry = c.stroke(&ctx, &denied).map(|h| h.id());
+        assert_ne!(retry, Some(fallback), "a denial does not outlive the frame that caused it");
+        assert!(c.strokes.entries.contains_key(&denied.id), "the texture is cached again");
     }
 
     /// The byte ceiling is hard too: a frame painting textures past it keeps its own uploads only

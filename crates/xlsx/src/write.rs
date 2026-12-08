@@ -295,12 +295,18 @@ fn workbook_view_attrs(wb: &Workbook) -> String {
 
 /// A copy of `wb` with the veryHidden `GridCraft Ink` sheet appended, when a save must keep
 /// textures or GridCraft-only stroke data; `None` when there is nothing to keep.
-fn workbook_with_ink_sheet(wb: &Workbook) -> Option<Workbook> {
-    let data = crate::ink_sheet::from_workbook(wb)?;
+fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
+    let Some(data) = crate::ink_sheet::from_workbook(wb) else { return Ok(None) };
+    // The reader refuses a package whose `<sheet>` count is past its own limit, and this append is
+    // one more: a workbook already at the limit would be written as a file GridCraft cannot
+    // reopen, so the save is refused instead.
+    if wb.sheets.len() >= MAX_SHEETS {
+        return Err(IoError::TooLarge(format!("the workbook's {MAX_SHEETS} worksheets leave no room for the ink sheet")));
+    }
     let name = crate::ink_sheet::unique_name(wb);
     let mut copy = wb.clone();
     copy.sheets.push(std::sync::Arc::new(crate::ink_sheet::build(&name, &data)));
-    Some(copy)
+    Ok(Some(copy))
 }
 
 /// Writes the workbook for the file `book_name` (a bare file name). A PivotChart is bound to its
@@ -321,7 +327,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     // InkML: Excel drops it. It travels in a veryHidden worksheet, added to a copy of the workbook
     // and only while there is such data, so a workbook Excel can represent whole is written as
     // Excel would write it.
-    let with_ink = workbook_with_ink_sheet(wb);
+    let with_ink = workbook_with_ink_sheet(wb)?;
     let wb = with_ink.as_ref().unwrap_or(wb);
     let mut out = Out {
         parts: vec![],

@@ -78,8 +78,9 @@ pub struct Ctx<'a> {
     pub cells: u64,
 }
 
-/// The most worksheets read from one workbook (as the XLS reader allows).
-const MAX_SHEETS: usize = 4096;
+/// The most worksheets read from one workbook (as the XLS reader allows). The writer accounts for
+/// it too: the veryHidden ink sheet is one more `<sheet>` element on the way out.
+pub(crate) const MAX_SHEETS: usize = 4096;
 /// The most shared strings read from one workbook (as the XLS reader allows): each is an
 /// `Arc<str>` of its own, so a hundred million tiny `<si/>` would ask for gigabytes.
 const MAX_STRINGS: usize = 4_000_000;
@@ -621,7 +622,6 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             }
         };
         let mut external_pivots = vec![];
-        legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         sheet.visibility = sheet_visibility(se);
         // GridCraft's own veryHidden ink sheet: read for the textures and per-stroke data Excel
         // can't hold, then dropped from the model (it is written again on save only while that
@@ -629,9 +629,14 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         // version cannot read (a damaged layout, or one a newer GridCraft wrote) stays an ordinary
         // model sheet, so saving here never deletes data a later version still understands.
         if consume_ink_sheet(&mut cx, &sheet, &mut ink_data) {
+            // The sheet never reaches `wb.sheets`, so it must not claim an index: the next
+            // retained worksheet would be handed these positions and have its own dynamic
+            // references rewritten as legacy ones.
+            cx.legacy_formulas.clear();
             file_to_model.push(None);
             continue;
         }
+        legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
             Ok(p) => {
                 sheet.pivots = p.tables;

@@ -97,11 +97,23 @@ pub fn is_ink_sheet(sheet: &Sheet) -> bool {
 /// A name for the sheet that no other sheet uses: `GridCraft Ink`, then `GridCraft Ink 2`, ….
 /// The reader does not depend on the suffix (it looks for the marker), so this only keeps the
 /// workbook valid.
+/// A free name for the veryHidden ink sheet: one no worksheet in the model holds, and none a
+/// preserved chart sheet holds either. `chart_sheet_usable` drops a preserved chart sheet whose
+/// name a model sheet has taken, so naming the ink sheet after one would delete it on the save
+/// that added it.
 pub fn unique_name(wb: &Workbook) -> String {
-    if wb.sheet_index(INK_SHEET_NAME).is_none() {
+    // Excel caps a sheet name at 31 characters and compares names without regard to case, which is
+    // how `chart_sheet_usable` decides that a preserved chart sheet conflicts with a model sheet.
+    let key = |name: &str| -> String { name.chars().take(31).map(|c| c.to_ascii_lowercase()).collect() };
+    let taken = |name: &str| {
+        let key = key(name);
+        wb.sheet_index(name).is_some()
+            || wb.preserved.as_ref().is_some_and(|p| p.sheets.iter().any(|s| key(&s.name) == key))
+    };
+    if !taken(INK_SHEET_NAME) {
         return INK_SHEET_NAME.to_string();
     }
-    (2..).map(|n| format!("{INK_SHEET_NAME} {n}")).find(|name| wb.sheet_index(name).is_none()).unwrap_or_else(|| INK_SHEET_NAME.to_string())
+    (2..).map(|n| format!("{INK_SHEET_NAME} {n}")).find(|name| !taken(name)).unwrap_or_else(|| INK_SHEET_NAME.to_string())
 }
 
 /// Puts one value at `row`/`col` of the sheet the layout draws.

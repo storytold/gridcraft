@@ -21,11 +21,19 @@ pub const MAX_TEXTURE_SCALE: f32 = gridcraft_model::MAX_INK_TEXTURE_SCALE;
 /// caller never loses data without hearing about it.
 pub const MAX_STROKE_POINTS: usize = 20_000;
 
-/// The furthest a stroke point may sit from the sheet's origin, in sheet points: the same bound the
-/// xlsx InkML reader and writer apply, so a stroke accepted here is one a save can write natively.
-/// A finite value like `1e300` would otherwise saturate the stroke's box to `f32::INFINITY` and
-/// format each point to hundreds of characters.
-pub const MAX_STROKE_COORD: f64 = 1e7;
+/// The furthest a stroke point may sit from the sheet's origin, in sheet pixels: every row
+/// (`gridcraft_core::MAX_ROWS` = 1,048,576) at the tallest height `home.rowHeight` accepts
+/// (546 px = 409.5 pt), which reaches further than any column at the widest `home.columnWidth`
+/// accepts (1800 px). The round 10,000,000 this replaced was already passed by a default-height
+/// row (20 px) around row 500,002: the guard rejected a stroke the sheet can hold, before the
+/// conversion below ever ran.
+pub const MAX_STROKE_COORD: f64 = 1_048_576.0 * 546.0;
+
+/// The largest offset the xlsx InkML reader and writer keep for one point of a stroke, in sheet
+/// pixels. The trace below is stored relative to the stroke's start, so it is the *span* that has
+/// to fit this bound, not the absolute position: a point at row 500,000 is fine, a stroke ten
+/// million pixels wide is not one a reopened file can keep.
+pub const MAX_STROKE_TRACE: f64 = 1e7;
 
 /// A numeric parameter: absent (or null) is `None`; a value present that is not a finite number is
 /// refused. Every `draw.*` parameter follows one policy: wrong types and unknown names are errors,
@@ -775,7 +783,9 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
                         pair.get(i)
                             .and_then(Json::as_f64)
                             .filter(|v| v.is_finite() && v.abs() <= MAX_STROKE_COORD)
-                            .ok_or_else(|| bad("draw.stroke", "each point's x and y must be finite numbers within ±10,000,000 sheet points"))
+                            .ok_or_else(|| {
+                                bad("draw.stroke", format!("each point's x and y must be finite numbers within ±{MAX_STROKE_COORD:.0} sheet points"))
+                            })
                     };
                     Ok([coord(0)?, coord(1)?])
                 })
@@ -789,6 +799,12 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     let miny = pts.iter().map(|q| q[1]).fold(f64::INFINITY, f64::min).max(0.0);
     let maxx = pts.iter().map(|q| q[0]).fold(f64::NEG_INFINITY, f64::max);
     let maxy = pts.iter().map(|q| q[1]).fold(f64::NEG_INFINITY, f64::max);
+    // The trace stored on the shape is relative to this start, so the span — not the absolute
+    // position — has to fit the InkML round-trip bound. Checked separately from the absolute
+    // coordinates above: a low row is reachable, a stroke wider than the file can keep is not.
+    if maxx - minx > MAX_STROKE_TRACE || maxy - miny > MAX_STROKE_TRACE {
+        return Err(bad("draw.stroke", format!("a stroke spans at most {MAX_STROKE_TRACE:.0} sheet points")));
+    }
 
     let tool = match text(p, "brush", "draw.stroke")?.or(text(p, "kind", "draw.stroke")?) {
         Some(name) => parse_tool(name).ok_or_else(|| bad("draw.stroke", format!("unknown brush '{name}'")))?,

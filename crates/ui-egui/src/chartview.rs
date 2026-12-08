@@ -383,14 +383,9 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                                     _ => line,
                                 };
                                 // A Fountain or Brush Pen is pressure-tapered: the mesh takes one
-                                // width per point, so the texture does not flatten the brush.
-                                let mesh = match ink.tool {
-                                    InkTool::FountainPen | InkTool::BrushPen => {
-                                        let widths = ink_pressure_widths(pts.len(), w, &ink.pressure);
-                                        crate::ink_textures::tapered_stroke_mesh(&pts, w, &widths, tint, handle.id(), aspect, w * scale)
-                                    }
-                                    _ => crate::ink_textures::stroke_mesh(&pts, w, tint, handle.id(), aspect, w * scale),
-                                };
+                                // width per point, so the texture does not flatten the brush. The
+                                // points go through the paint bound like every other ink path.
+                                let mesh = textured_mesh(&pts, w, ink.tool, &ink.pressure, tint, handle.id(), aspect, w * scale);
                                 p.add(egui::Shape::mesh(mesh));
                             }
                             None => paint_ink(p, &pts, sp, ink, line, geo.z),
@@ -835,9 +830,48 @@ fn ink_pressure(pressure: &[u16], point: usize, k: usize, count: usize) -> f32 {
 }
 
 /// One width per point for a pressure-tapered mesh: the same recorded pressure (or fallback
-/// swell) `paint_tapered` uses, with the one-pixel floor a painted segment has.
+/// swell) `paint_tapered` uses, with the one-pixel floor a painted segment has. `point_at(k)` maps
+/// painted point `k` to the recorded point whose pressure it takes.
+fn pressure_widths(count: usize, width: f32, point_at: impl Fn(usize) -> usize, pressure: &[u16]) -> Vec<f32> {
+    (0..count).map(|k| (width * ink_pressure(pressure, point_at(k), k, count)).max(1.0)).collect()
+}
+
+/// [`pressure_widths`] over every recorded point of a stroke painted at full detail.
 pub(crate) fn ink_pressure_widths(count: usize, width: f32, pressure: &[u16]) -> Vec<f32> {
-    (0..count).map(|i| (width * ink_pressure(pressure, i, i, count)).max(1.0)).collect()
+    pressure_widths(count, width, |k| k, pressure)
+}
+
+/// [`pressure_widths`] over the points a decimated stroke kept: `idx[k]` is the recorded point
+/// whose pressure paints point `k`, so a stroke that loses points to the paint bound keeps each
+/// surviving point's own pressure.
+pub(crate) fn ink_pressure_widths_at(idx: &[usize], width: f32, pressure: &[u16]) -> Vec<f32> {
+    pressure_widths(idx.len(), width, |k| idx[k], pressure)
+}
+
+/// The mesh a stroke painted with an imported texture is drawn with. Every other paint path runs
+/// its recorded points through [`MAX_PAINT_POINTS`] first, so a 20,000-point stroke costs a
+/// bounded number of shapes a frame; without it this branch allocates four vertices per point per
+/// frame for every long textured stroke. The taper samples the recorded pressure at the points
+/// that survive, so decimating does not flatten the brush.
+pub(crate) fn textured_mesh(
+    pts: &[Pos2],
+    width: f32,
+    tool: gridcraft_engine::model::InkTool,
+    pressure: &[u16],
+    tint: Color32,
+    tex_id: egui::TextureId,
+    tex_aspect: f32,
+    tile: f32,
+) -> egui::Mesh {
+    let idx = sample_indices(pts.len(), MAX_PAINT_POINTS);
+    let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
+    match tool {
+        gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen => {
+            let widths = ink_pressure_widths_at(&idx, width, pressure);
+            crate::ink_textures::tapered_stroke_mesh(&pts, width, &widths, tint, tex_id, tex_aspect, tile)
+        }
+        _ => crate::ink_textures::stroke_mesh(&pts, width, tint, tex_id, tex_aspect, tile),
+    }
 }
 
 /// A pressure-tapered line: each point's pressure sets the segment's width, and a stroke without
@@ -1001,6 +1035,37 @@ pub(crate) mod tests {
     thread_local! {
         /// Charts resolved and rendered on this thread (a test runs on its own thread).
         pub(crate) static RENDERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A textured stroke is painted through the paint bound: a long stroke yields a mesh of at
+    /// most MAX_PAINT_POINTS points instead of four vertices per recorded point per frame, and
+    /// the ribbon still runs the whole recorded path.
+    #[test]
+    fn a_long_textured_stroke_paints_a_bounded_mesh() {
+        let pts: Vec<Pos2> = (0..5000).map(|i| pos2(i as f32, 0.0)).collect();
+        let pressure = vec![16_384u16; pts.len()];
+        let mesh = textured_mesh(
+            &pts,
+            4.0,
+            gridcraft_engine::model::InkTool::BrushPen,
+            &pressure,
+            Color32::WHITE,
+            egui::TextureId::Managed(1),
+            1.0,
+            4.0,
+        );
+        assert!(
+            mesh.vertices.len() <= 4 * MAX_PAINT_POINTS,
+            "the mesh is bounded per frame: {} vertices for {} recorded points",
+            mesh.vertices.len(),
+            pts.len()
+        );
+        let (x0, x1) = mesh
+            .vertices
+            .iter()
+            .map(|v| v.pos.x)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        assert!((x0 - 0.0).abs() < 1e-3 && (x1 - 4999.0).abs() < 1e-3, "the decimated ribbon still runs the whole stroke: {x0}..{x1}");
     }
 
     /// The production measure is not monotone for labels with a line break: egui lays the text out
