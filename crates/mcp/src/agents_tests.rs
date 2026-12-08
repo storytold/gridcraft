@@ -233,8 +233,7 @@ fn remote_backend_over_tcp() {
 fn remote_backend_does_not_retry_a_refused_handshake() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::mpsc::{self, TryRecvError};
-    use std::time::Instant;
+    use std::sync::mpsc::{self, RecvTimeoutError};
 
     use craft_automation::security::{AuthStep, ServerHandshake};
 
@@ -244,8 +243,7 @@ fn remote_backend_does_not_retry_a_refused_handshake() {
     let (finished, done) = mpsc::channel();
     let handle = std::thread::spawn(move || {
         let mut attempts = 0;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        for _ in 0..2_500 {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     attempts += 1;
@@ -257,17 +255,14 @@ fn remote_backend_does_not_retry_a_refused_handshake() {
                     assert_eq!(step, AuthStep::Challenged);
                     writeln!(stream, "{reply}").unwrap();
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if !matches!(done.try_recv(), Err(TryRecvError::Empty)) {
-                        break;
-                    }
-                    assert!(Instant::now() < deadline, "client did not finish");
-                    std::thread::sleep(Duration::from_millis(2));
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => match done.recv_timeout(Duration::from_millis(2)) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return attempts,
+                    Err(RecvTimeoutError::Timeout) => {}
+                },
                 Err(e) => panic!("{e}"),
             }
         }
-        attempts
+        panic!("client did not finish");
     });
     let mut window = Window::new(port, "1".repeat(64));
     let response = crate::call_tool(&mut window, "get_cell", &json!({"cell": "A1"}));
