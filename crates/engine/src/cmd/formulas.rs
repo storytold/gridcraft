@@ -7,8 +7,8 @@ use gridcraft_model::{CalcMode, Cell, DefinedName, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cmd, edit, f64_param, has_doc, ok, stash, str_param,
-    target_range, target_ranges, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cmd, edit, has_doc, ok, stash, str_param,
+    target_range, target_ranges, target_sheet,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -1128,22 +1128,64 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         Some("automatic") => Some(CalcMode::Automatic),
         _ => None,
     };
+    // Every check runs before anything is applied, so a refused call leaves the settings as they
+    // were. A parameter that is present with a value of the wrong type is refused, not read as
+    // missing, and a name the command does not take is refused rather than ignored.
+    const CMD: &str = "formulas.calculationOptions";
+    const PARAMS: &[&str] = &["mode", "iterative", "maxIterations", "maxChange", "precisionAsDisplayed"];
+    if let Some(obj) = p.as_object() {
+        for key in obj.keys() {
+            if !PARAMS.contains(&key.as_str()) {
+                return Err(bad(CMD, format!("unknown parameter `{key}`: the command takes mode, iterative, maxIterations, maxChange and precisionAsDisplayed")));
+            }
+        }
+    }
+    let iterative = match p.get("iterative") {
+        Some(Json::Bool(v)) => Some(v),
+        Some(_) => return Err(bad(CMD, "iterative must be true or false")),
+        None => None,
+    };
+    let max_iterations = match p.get("maxIterations") {
+        Some(v) => {
+            let n = v.as_f64().ok_or_else(|| bad(CMD, "maxIterations must be a whole number from 1 to 32767"))?;
+            if n.fract() != 0.0 {
+                return Err(bad(CMD, format!("maxIterations {n} must be a whole number")));
+            }
+            if !(1.0..=gridcraft_model::CalcSettings::MAX_ITERATIONS as f64).contains(&n) {
+                return Err(bad(CMD, format!("maxIterations {n} is outside 1 to 32767")));
+            }
+            Some(n as u32)
+        }
+        None => None,
+    };
+    let max_change = match p.get("maxChange") {
+        Some(v) => match v.as_f64() {
+            Some(d) if d >= 0.0 => Some(d),
+            Some(d) => return Err(bad(CMD, format!("maxChange {d} is negative: give the magnitude to use"))),
+            None => return Err(bad(CMD, "maxChange must be a number")),
+        },
+        None => None,
+    };
+    let precision_as_displayed = match p.get("precisionAsDisplayed") {
+        Some(Json::Bool(v)) => Some(v),
+        Some(_) => return Err(bad(CMD, "precisionAsDisplayed must be true or false")),
+        None => None,
+    };
     edit(s, |cx| {
         let before = cx.wb.calc.clone();
         if let Some(m) = mode {
             cx.wb.calc.mode = m;
         }
-        if let Some(v) = bool_param(p, "iterative") {
+        if let Some(v) = iterative {
             cx.wb.calc.iterative = v;
         }
-        if let Some(v) = u32_param(p, "maxIterations") {
+        if let Some(v) = max_iterations {
             cx.wb.calc.set_max_iterations(v);
         }
-        if let Some(v) = f64_param(p, "maxChange") {
+        if let Some(v) = max_change {
             cx.wb.calc.set_max_change(v);
         }
-        let precision = bool_param(p, "precisionAsDisplayed");
-        if let Some(v) = precision {
+        if let Some(v) = precision_as_displayed {
             cx.wb.calc.precision_as_displayed = v;
             if v && !before.precision_as_displayed {
                 crate::cmd::round_all_constants_as_displayed(&mut cx.wb);
@@ -1207,6 +1249,37 @@ mod tests {
             assert_eq!(result["formula"], "=SUM(Table1[Price])", "{params}");
             assert_eq!(result["value"], json!(9.0), "{params}");
         }
+    }
+
+    #[test]
+    fn calculation_options_refuse_unknown_and_mistyped_parameters() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let settings = |s: &mut Session| s.execute("formulas.calculationOptions", json!({})).unwrap();
+        let before = settings(&mut s);
+        for params in [
+            json!({"mdoe": "manual"}),
+            json!({"iterative": "yes"}),
+            json!({"iterative": 1}),
+            json!({"maxIterations": 0}),
+            json!({"maxIterations": 40000}),
+            json!({"maxIterations": -5}),
+            json!({"maxIterations": 2.5}),
+            json!({"maxIterations": "50"}),
+            json!({"maxChange": "x"}),
+            json!({"maxChange": -0.5}),
+            json!({"precisionAsDisplayed": "true"}),
+            json!({"precisionAsDisplayed": 1}),
+        ] {
+            let key = params.as_object().unwrap().keys().next().unwrap().clone();
+            let err = s.execute("formulas.calculationOptions", params.clone()).unwrap_err();
+            assert!(matches!(err, EngineError::BadParams { .. }), "{params}: {err:?}");
+            assert!(err.to_string().contains(key.as_str()), "{params}: {err}");
+            assert_eq!(settings(&mut s), before, "{params}");
+        }
+        // The settings the command reports can be sent back as parameters.
+        s.execute("formulas.calculationOptions", before.clone()).unwrap();
+        assert_eq!(settings(&mut s), before);
     }
 
     #[test]
