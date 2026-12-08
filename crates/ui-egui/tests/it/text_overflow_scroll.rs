@@ -102,6 +102,43 @@ fn wrap_text_keeps_dates_on_one_line_in_the_grid() {
 }
 
 #[test]
+fn rotated_wrapped_dates_fit_the_row_height_in_the_grid() {
+    for (angle, radians) in [("up", -std::f32::consts::FRAC_PI_2), ("down", std::f32::consts::FRAC_PI_2)] {
+        let h = harness(|s| {
+            s.execute("range.setValues", json!({"range": "A1:B2", "values": [[46363, null], [null, 46363]]})).unwrap();
+            s.execute("home.numberFormat", json!({"range": "A1:B2", "code": "mm/dd/yyyy"})).unwrap();
+            s.execute("home.wrapText", json!({"range": "A1:B2", "on": true})).unwrap();
+            s.execute("home.orientation", json!({"range": "A1:B2", "angle": angle})).unwrap();
+            s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+            s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
+            s.execute("home.rowHeight", json!({"rows": "1:1", "height": 160})).unwrap();
+            s.execute("home.rowHeight", json!({"rows": "2:2", "height": 30})).unwrap();
+        });
+        let a1 = cell_rect(&h, "A1");
+        let b2 = cell_rect(&h, "B2");
+        let mut tall_date = false;
+        let mut short_hashes = false;
+        for shape in &h.output().shapes {
+            let Shape::Text(text) = &shape.shape else { continue };
+            if (text.angle - radians).abs() >= 0.001 || text.galley.rows.len() != 1 {
+                continue;
+            }
+            let bounds = text.visual_bounding_rect();
+            let shown = text.galley.text();
+            if shown == "12/07/2026" && bounds.intersects(a1) {
+                assert!(shape.clip_rect.expand(1.0).contains_rect(bounds), "{angle}: the tall cell shows the whole date");
+                tall_date = true;
+            }
+            if !shown.is_empty() && shown.chars().all(|ch| ch == '#') && bounds.intersect(shape.clip_rect).intersect(b2).is_positive() {
+                short_hashes = true;
+            }
+        }
+        assert!(tall_date, "{angle}: the narrow column still draws the full date vertically");
+        assert!(short_hashes, "{angle}: a wide column still shows hashes when the row is too short");
+    }
+}
+
+#[test]
 fn overflow_text_stays_visible_when_source_cell_scrolls_out_left() {
     let mut h = harness(|s| {
         s.execute("cell.set", json!({"cell": "B1", "input": LEFT})).unwrap();
