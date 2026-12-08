@@ -125,7 +125,7 @@ impl Presence {
 
     /// Drop every peer whose last frame is at least `ttl` ticks old.
     pub fn expire(&mut self, now: u64, ttl: u64) {
-        let stale: Vec<String> = self.seen.iter().filter(|(_, seen)| now.saturating_sub(**seen) >= ttl).map(|(peer, _)| peer.clone()).collect();
+        let stale: Vec<String> = self.seen.iter().filter(|(_, seen)| now.saturating_sub(**seen) >= ttl).map(|(peer, _)| peer.to_owned()).collect();
         for peer in stale {
             self.leave(&peer);
         }
