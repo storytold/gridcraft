@@ -247,8 +247,6 @@ pub struct PhoneticString {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workbook {
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub extensions: std::collections::BTreeMap<String, Arc<serde_json::Value>>,
     pub sheets: Vec<Arc<Sheet>>,
     pub names: Vec<DefinedName>,
     pub styles: StyleTable,
@@ -637,7 +635,6 @@ impl Workbook {
     /// A new workbook with one sheet, "Sheet1".
     pub fn new() -> Workbook {
         Workbook {
-            extensions: Default::default(),
             sheets: vec![Arc::new(Sheet::new("Sheet1"))],
             names: vec![],
             styles: StyleTable::default(),

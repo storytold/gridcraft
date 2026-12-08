@@ -302,8 +302,6 @@ fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
 }
 
 pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
-    let project = crate::project_data::prepare(wb)?;
-    let wb = project.as_ref().unwrap_or(wb);
     validate_xlsx_workbook(wb)?;
     let mut out = Out {
         parts: vec![],

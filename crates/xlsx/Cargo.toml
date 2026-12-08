@@ -9,11 +9,14 @@ description = "GridCraft file formats: XLSX (SpreadsheetML) and CSV import/expor
 workspace = true
 
 [features]
+default = ["wingman"]
+wingman = []
 # Builds password-encrypted workbooks in code for other crates' tests (a dev-dependency feature;
 # never enabled in a shipped build).
 test-support = []
 
 [dependencies]
+craft-ai-agents.workspace = true
 serde_json.workspace = true
 gridcraft-core = { workspace = true }
 gridcraft-formula = { workspace = true }

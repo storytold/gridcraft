@@ -80,3 +80,7 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 [[test]]
 name = "mac_menu_appkit"
 harness = false
+
+[features]
+default = ["wingman"]
+wingman = []

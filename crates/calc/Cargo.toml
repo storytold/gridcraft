@@ -16,3 +16,7 @@ gridcraft-functions = { workspace = true }
 gridcraft-numfmt = { workspace = true }
 gridcraft-model = { workspace = true }
 log = { workspace = true }
+
+[features]
+default = ["wingman"]
+wingman = []

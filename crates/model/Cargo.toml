@@ -9,6 +9,8 @@ description = "GridCraft document model: workbooks, sheets, cells, styles, table
 workspace = true
 
 [features]
+default = ["wingman"]
+wingman = []
 # Counts work for other crates' growth tests (a dev-dependency feature; never enabled in a
 # shipped build).
 test-support = []

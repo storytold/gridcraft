@@ -13,3 +13,7 @@ craft-ai-agents.workspace = true
 gridcraft-core = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[features]
+default = ["wingman"]
+wingman = []

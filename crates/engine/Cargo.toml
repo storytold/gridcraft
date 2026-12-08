@@ -41,3 +41,7 @@ zip = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.27"
+
+[features]
+default = ["wingman"]
+wingman = []
