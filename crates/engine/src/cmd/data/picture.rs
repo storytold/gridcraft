@@ -271,25 +271,38 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let header = p.get("header").and_then(Json::as_bool).unwrap_or(false);
     let sheet = crate::cmd::target_sheet(s, p)?;
+    let doc = s.doc()?;
+    let fallback = if sheet == doc.wb.active_sheet() {
+        doc.selection.active
+    } else {
+        doc.sheet_selections.get(sheet).map_or_else(Default::default, |selection| selection.active)
+    };
+    let at = crate::cmd::cell_param_on(s, p, "at", sheet)?.unwrap_or(fallback);
+    let end = at.offset(rows.len() as i64 - 1, width as i64 - 1).ok_or_else(|| bad(CMD, "the table does not fit on the sheet from that cell"))?;
+    // Validate before activation: a refused insertion must not leave another sheet active.
+    for row in &rows {
+        for text in row {
+            if text.encode_utf16().count() > gridcraft_core::MAX_CELL_CHARS as usize {
+                return Err(bad(CMD, format!("a cell holds more than {} characters", gridcraft_core::MAX_CELL_CHARS)));
+            }
+        }
+    }
+    let original_sheet = s.doc()?.wb.active_sheet();
+    let original_selection = s.doc()?.selection.clone();
     // Select the inserted range on the sheet that receives it, not on whichever sheet was
     // active when the preview opened.
-    if sheet != s.doc()?.wb.active_sheet() {
+    if sheet != original_sheet {
         s.execute("sheet.activate", json!({"sheet": sheet}))?;
     }
-    let at = crate::cmd::cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.active);
-    let end = at.offset(rows.len() as i64 - 1, width as i64 - 1).ok_or_else(|| bad(CMD, "the table does not fit on the sheet from that cell"))?;
     let mut inserted = 0u64;
     // A protected sheet may allow content edits but not formatting: keep the values, drop only
     // the header's bold, as apply_style does for a protection that forbids format_cells.
     let can_format = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.protection.as_ref()).is_none_or(|protection| protection.format_cells);
-    edit(s, |cx| {
+    let edited = edit(s, |cx| {
         for (ri, row) in rows.iter().enumerate() {
             for ci in 0..width {
                 let Some(address) = at.offset(ri as i64, ci as i64) else { continue };
                 let text = row.get(ci).map(String::as_str).unwrap_or("");
-                if text.encode_utf16().count() > gridcraft_core::MAX_CELL_CHARS as usize {
-                    return Err(bad(CMD, format!("a cell holds more than {} characters", gridcraft_core::MAX_CELL_CHARS)));
-                }
                 if text.is_empty() {
                     // Clearing a preview cell removes its value, not the destination's style.
                     cx.sheet_mut(sheet)?.set_value(address, Value::Empty);
@@ -313,7 +326,16 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
         }
         *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
         Ok(())
-    })?;
+    });
+    if let Err(error) = edited {
+        if sheet != original_sheet {
+            s.execute("sheet.activate", json!({"sheet": original_sheet}))?;
+            if let Ok(doc) = s.doc_mut() {
+                doc.selection = original_selection;
+            }
+        }
+        return Err(error);
+    }
     Ok(json!({"range": RangeRef::new(at, end).a1(), "cells": inserted, "header": header}))
 }
 
@@ -566,5 +588,16 @@ mod tests {
         let original = s.active().expect("doc").wb.sheets[0].name.clone();
         s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": format!("{original}!B2"), "sheet": "Target"})).expect_err("wrong sheet");
         s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "Target!B2", "sheet": "Target"})).expect("matching sheet");
+    }
+
+    #[test]
+    fn a_refused_insertion_leaves_the_original_sheet_active() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("home.insertSheet", json!({"name": "Target"})).expect("sheet");
+        let original = s.active().expect("doc").wb.sheets[0].name.clone();
+        s.execute("sheet.activate", json!({"sheet": original})).expect("active");
+        let original_index = s.active().expect("doc").wb.active_sheet();
+        s.execute("data.insertPictureTable", json!({"rows": [["x", "y"]], "at": "XFD1048576", "sheet": "Target"})).expect_err("out of range");
+        assert_eq!(s.active().expect("doc").wb.active_sheet(), original_index, "a failed insert does not switch sheets");
     }
 }
