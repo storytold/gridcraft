@@ -1795,6 +1795,14 @@ fn formatted_chart_xml() -> String {
     )
 }
 
+/// Original generated chart fixture, also as a PivotChart whose cached values match its cells.
+fn chart_preservation_cases() -> [String; 2] {
+    let chart = formatted_chart_xml();
+    let pivot =
+        chart.replacen("<c:chart>", r#"<c:pivotSource><c:name>[Book.xlsx]Data!PivotTable1</c:name><c:fmtId val="0"/></c:pivotSource><c:chart>"#, 1);
+    [chart, pivot]
+}
+
 /// Sheets "Data" (with the chart in its drawing) and "Notes" (the cell the chart's title shows).
 /// `chart_rels` are the chart part's relationships.
 fn embedded_chart_package(chart: &str, chart_rels: &[(&str, &str, &str)]) -> Vec<u8> {
@@ -1849,50 +1857,62 @@ fn same_chart(a: &gridcraft_model::Chart, b: &gridcraft_model::Chart) -> bool {
 
 #[test]
 fn an_unedited_embedded_chart_keeps_its_xml_and_parts_on_save() {
-    let chart = formatted_chart_xml();
-    let (wb, rep) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
-    assert!(!rep.warnings.iter().any(|w| w.contains("chart") || w.contains("dropped")), "{:?}", rep.warnings);
-    assert_eq!(wb.sheet(0).unwrap().charts.len(), 1);
+    for chart in chart_preservation_cases() {
+        let (wb, rep) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+        assert!(!rep.warnings.iter().any(|w| w.contains("chart") || w.contains("dropped")), "{:?}", rep.warnings);
+        assert_eq!(wb.sheet(0).unwrap().charts.len(), 1);
+        let ch = &wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.pivot.is_some(), chart.contains("<c:pivotSource>"));
+        assert_eq!(ch.series[0].values, "Data!$B$2:$B$4", "matching caches leave the series live");
+        let values = [10.0, 20.0, 30.0].map(gridcraft_core::Value::Number).to_vec();
+        assert_eq!(crate::chart::ref_values(&wb, 0, &ch.series[0].values), Some(values));
 
-    let out = write_xlsx(&wb).unwrap();
-    let u = Unpacked::new(&out);
-    u.assert_valid();
-    // The chart part, byte for byte, and its style, colour and user-shape parts behind the same
-    // relationship ids.
-    let part = written_chart(&u);
-    assert_eq!(u.text(&part), chart);
-    let crels = u.rels(&part);
-    for (id, body) in [("rId1", CHART_STYLE), ("rId2", CHART_COLORS), ("rId3", CHART_SHAPES)] {
-        let r = crels.iter().find(|r| r.0 == id).unwrap_or_else(|| panic!("no {id} in {crels:?}"));
-        assert_eq!(u.text(&r.2), body, "{id}");
+        let out = write_xlsx(&wb).unwrap();
+        let u = Unpacked::new(&out);
+        u.assert_valid();
+        // The chart part, byte for byte, and its style, colour and user-shape parts behind the same
+        // relationship ids.
+        let part = written_chart(&u);
+        assert_eq!(u.text(&part), chart);
+        let crels = u.rels(&part);
+        for (id, body) in [("rId1", CHART_STYLE), ("rId2", CHART_COLORS), ("rId3", CHART_SHAPES)] {
+            let r = crels.iter().find(|r| r.0 == id).unwrap_or_else(|| panic!("no {id} in {crels:?}"));
+            assert_eq!(u.text(&r.2), body, "{id}");
+        }
+        // Reading the output gives the same chart, and a second save keeps it again.
+        let (wb2, rep2) = read_xlsx(&out).unwrap();
+        assert!(!rep2.warnings.iter().any(|w| w.contains("chart") || w.contains("dropped")), "{:?}", rep2.warnings);
+        assert!(same_chart(&wb2.sheet(0).unwrap().charts[0], &wb.sheet(0).unwrap().charts[0]));
+        let again = Unpacked::new(&write_xlsx(&wb2).unwrap());
+        again.assert_valid();
+        assert_eq!(again.text(&written_chart(&again)), chart);
     }
-    // Reading the output gives the same chart, and a second save keeps it again.
-    let (wb2, rep2) = read_xlsx(&out).unwrap();
-    assert!(!rep2.warnings.iter().any(|w| w.contains("chart") || w.contains("dropped")), "{:?}", rep2.warnings);
-    assert!(same_chart(&wb2.sheet(0).unwrap().charts[0], &wb.sheet(0).unwrap().charts[0]));
-    let again = Unpacked::new(&write_xlsx(&wb2).unwrap());
-    again.assert_valid();
-    assert_eq!(again.text(&written_chart(&again)), chart);
 }
 
 #[test]
 fn a_moved_and_resized_kept_chart_keeps_its_xml() {
-    let chart = formatted_chart_xml();
-    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
-    let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
-    ch.anchor.cell = gridcraft_core::CellRef::new(20, 6);
-    ch.anchor.width += 120.0;
-    ch.anchor.height /= 2.0;
-    let moved = ch.anchor;
-    let out = write_xlsx(&wb).unwrap();
-    let u = Unpacked::new(&out);
-    u.assert_valid();
-    assert_eq!(u.text(&written_chart(&u)), chart);
-    // The drawing, which GridCraft writes, has the new position.
-    let (wb2, _) = read_xlsx(&out).unwrap();
-    let a = wb2.sheet(0).unwrap().charts[0].anchor;
-    assert_eq!(a.cell, moved.cell);
-    assert!((a.width - moved.width).abs() < 1.0 && (a.height - moved.height).abs() < 1.0, "{a:?} vs {moved:?}");
+    for chart in chart_preservation_cases() {
+        let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+        let ch = &wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.pivot.is_some(), chart.contains("<c:pivotSource>"));
+        assert_eq!(ch.series[0].values, "Data!$B$2:$B$4", "matching caches leave the series live");
+        let values = [10.0, 20.0, 30.0].map(gridcraft_core::Value::Number).to_vec();
+        assert_eq!(crate::chart::ref_values(&wb, 0, &ch.series[0].values), Some(values));
+        let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+        ch.anchor.cell = gridcraft_core::CellRef::new(20, 6);
+        ch.anchor.width += 120.0;
+        ch.anchor.height /= 2.0;
+        let moved = ch.anchor;
+        let out = write_xlsx(&wb).unwrap();
+        let u = Unpacked::new(&out);
+        u.assert_valid();
+        assert_eq!(u.text(&written_chart(&u)), chart);
+        // The drawing, which GridCraft writes, has the new position.
+        let (wb2, _) = read_xlsx(&out).unwrap();
+        let a = wb2.sheet(0).unwrap().charts[0].anchor;
+        assert_eq!(a.cell, moved.cell);
+        assert!((a.width - moved.width).abs() < 1.0 && (a.height - moved.height).abs() < 1.0, "{a:?} vs {moved:?}");
+    }
 }
 
 #[test]

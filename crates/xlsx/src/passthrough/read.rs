@@ -53,7 +53,7 @@ fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Res
             let has_custom_root = partial
                 .as_ref()
                 .filter(|root| root.local() == "Relationships")
-                .is_some_and(|root| root.kids("Relationship").any(|r| is_custom_property_type(r.attr("Type"))));
+                .is_some_and(|root| root.children("Relationship").any(|r| is_custom_property_type(r.attr("Type"))));
             return Ok(incomplete_roots(has_custom_root));
         }
         Err(e) => return Err(format!("{name}: {e}")),
@@ -270,6 +270,7 @@ impl KeptReader {
         wb_part: &str,
         wb_xml: &xml::El,
         file_to_model: &[Option<usize>],
+        libreoffice_ref_syntax: Option<&str>,
     ) -> (Option<Arc<Preserved>>, SourceProperties) {
         let mut custom_properties =
             SourceProperties { roots: self.package_rels.as_ref().ok().map_or(PropertyRoots::Unknown, |source| source.custom_roots), leaf: false };
@@ -385,8 +386,7 @@ impl KeptReader {
             x.push_str("/>");
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
-        // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
-        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), &mut p);
+        crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), libreoffice_ref_syntax, &mut p);
         ((!p.is_empty()).then(|| Arc::new(p)), custom_properties)
     }
 

@@ -36,6 +36,7 @@ mod interact;
 mod keyboard;
 mod menus;
 mod quadrant;
+pub(crate) use quadrant::paint_checkbox;
 mod selection;
 mod show;
 mod tables;
@@ -58,6 +59,11 @@ pub use show::show;
 #[cfg(test)]
 use tables::filter_table_range;
 pub use tables::{TableHeading, filter_button_rect, heading_table, table_headings};
+
+/// Whether the worksheet's resolved number format draws a checkbox for a Boolean or empty value.
+pub(crate) fn has_checkbox_format(wb: &Workbook, sheet_index: usize, sheet: &Sheet, cell: CellRef, cf: &mut CfCache) -> bool {
+    cell_paint::look(wb, sheet_index, sheet, cell, cf).0.style.num_fmt.as_str() == "checkbox"
+}
 
 pub const COL_HEADER_H: f32 = 21.0;
 pub(crate) const COMPACT_DISPLAY_SCALE: f32 = 0.8;
