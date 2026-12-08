@@ -56,6 +56,9 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
             format.vertical_gridline = Default::default();
         }
         _ => {
+            if element == ChartElement::Legend {
+                format.legend = Default::default();
+            }
             if let Some(role) = text_role(element) {
                 format.text.remove(role);
             }
@@ -276,5 +279,16 @@ mod tests {
         assert_eq!(format.x_axis, Default::default(), "reset discards every axis override");
         reset_element_format(&mut format, ChartElement::YAxis);
         assert_eq!(format.y_axis, Default::default());
+    }
+
+    #[test]
+    fn resetting_the_legend_clears_its_box_as_well_as_its_text() {
+        let mut format = ChartFormat::default();
+        format.legend.fill = Some([1, 2, 3, 255]);
+        format.legend.border = Some([4, 5, 6, 255]);
+        format.text.insert("legend".into(), Default::default());
+        reset_element_format(&mut format, ChartElement::Legend);
+        assert_eq!(format.legend, Default::default());
+        assert!(!format.text.contains_key("legend"));
     }
 }

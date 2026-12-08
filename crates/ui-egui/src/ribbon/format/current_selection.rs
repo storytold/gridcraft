@@ -16,6 +16,12 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> C
     let lang = app.ui.language;
     let choices = crate::chart_tools::element_choices(chart, &names, |label| lang.tr(label).to_owned());
     let mut element = selected_element(ui.ctx(), id);
+    // A stored element from an older selection (or another workbook) may have no control in this
+    // chart; fall back to the one group every chart has rather than formatting a phantom element.
+    if !choices.iter().any(|(choice, _)| *choice == element) {
+        element = ChartElement::ChartArea;
+        select_element(ui.ctx(), id, element);
+    }
     let shown =
         choices.iter().find(|(choice, _)| *choice == element).map(|(_, label)| label.clone()).unwrap_or_else(|| lang.tr(element.label()).to_owned());
     ui.add_space(10.0);
@@ -40,4 +46,37 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> C
         }
     });
     element
+}
+
+fn effective_element(ctx: &egui::Context, id: u32, choices: &[(ChartElement, String)]) -> ChartElement {
+    let mut element = selected_element(ctx, id);
+    // A stored element from an older selection (or another workbook) may have no control in this
+    // chart; fall back to the one group every chart has rather than formatting a phantom element.
+    if !choices.iter().any(|(choice, _)| *choice == element) {
+        element = ChartElement::ChartArea;
+        select_element(ctx, id, element);
+    }
+    element
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_element_falls_back_to_chart_area() {
+        let ctx = egui::Context::default();
+        let choices = vec![(ChartElement::ChartArea, "Chart Area".into()), (ChartElement::Series(0), "Series 1".into())];
+        select_element(&ctx, 7, ChartElement::Series(3));
+        assert_eq!(effective_element(&ctx, 7, &choices), ChartElement::ChartArea);
+        assert_eq!(selected_element(&ctx, 7), ChartElement::ChartArea, "the pane now shows what it formats");
+    }
+
+    #[test]
+    fn a_valid_element_is_kept() {
+        let ctx = egui::Context::default();
+        let choices = vec![(ChartElement::ChartArea, "Chart Area".into()), (ChartElement::Series(0), "Series 1".into())];
+        select_element(&ctx, 7, ChartElement::Series(0));
+        assert_eq!(effective_element(&ctx, 7, &choices), ChartElement::Series(0));
+    }
 }
