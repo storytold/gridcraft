@@ -1338,7 +1338,8 @@ fn keep_local_provenance(restored: &mut Workbook, restored_keys: &[SheetKey], lo
         let Some(local_sheet) = local_keys.iter().position(|known| known == key).and_then(|local_index| local.sheets.get(local_index)) else {
             continue;
         };
-        let Some(sheet) = restored.sheets.get_mut(index) else { continue };
+        let Some(shared) = restored.sheets.get_mut(index) else { continue };
+        let sheet = Arc::make_mut(shared);
         sheet.uid = local_sheet.uid;
         sheet.file_id = local_sheet.file_id;
         sheet.preserved = local_sheet.preserved.clone();
