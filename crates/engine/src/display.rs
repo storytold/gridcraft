@@ -203,8 +203,13 @@ pub fn range_text(wb: &Workbook, sheet: usize, r: RangeRef) -> String {
 
 /// The existing plain-text clipboard limit, shared with its HTML representation.
 pub(crate) fn clipboard_range(r: RangeRef) -> RangeRef {
-    if r.count() > 2_000_000 { RangeRef::new(r.start, r.start.offset_clamped(1999, 999)) } else { r }
+    if r.count() > CLIPBOARD_CELLS { RangeRef::new(r.start, r.start.offset_clamped(1999, 999)) } else { r }
 }
+
+/// How many cells the plain-text clipboard holds. A range bigger than this is cut down to a
+/// rectangle that is not the selection, so a command that reads a range as text must refuse it
+/// instead of importing something else.
+pub(crate) const CLIPBOARD_CELLS: u64 = 2_000_000;
 
 /// Status-bar statistics for a selection: average, count (non-empty), numerical count, min,
 /// max, sum.

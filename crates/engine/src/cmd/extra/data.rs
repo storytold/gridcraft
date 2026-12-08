@@ -367,6 +367,12 @@ pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let r = if r.is_single() { crate::selection::current_region(sh, r.start) } else { r };
+    // The import reads the range as text, and the text is bounded like the clipboard's: a bigger
+    // range would be cut down to a rectangle that is not the selection, so it is refused instead
+    // of importing something else.
+    if r.count() > crate::display::CLIPBOARD_CELLS {
+        return Err(bad("data.fromTableRange", "that range is too large to import"));
+    }
     let text = crate::display::range_text(&d.wb, d.wb.active_sheet(), r);
     from_csv(s, &json!({"text": text, "delimiter": "\t", "sheet": format!("{} (2)", sh.name).chars().take(31).collect::<String>()}))
 }
@@ -502,5 +508,16 @@ mod tests {
         // Small imports still work.
         let out = s.execute("data.getData", json!({"text": r#"[{"a": 1}, {"b": 2}]"#})).unwrap();
         assert_eq!((out["rows"].as_u64(), out["cols"].as_u64()), (Some(3), Some(2)), "{out}");
+    }
+
+    /// A range too big for the text the import reads is refused: the text is cut down to the
+    /// clipboard's rectangle, so the import would bring other rows and columns.
+    #[test]
+    fn a_range_too_large_to_import_is_refused() {
+        let mut s = s();
+        let sheets = s.doc().unwrap().wb.sheets.len();
+        let err = s.execute("data.fromTableRange", json!({"range": "A1:B1000001"})).expect_err("too many cells");
+        assert!(err.to_string().contains("too large"), "{err}");
+        assert_eq!(s.doc().unwrap().wb.sheets.len(), sheets, "nothing was imported");
     }
 }

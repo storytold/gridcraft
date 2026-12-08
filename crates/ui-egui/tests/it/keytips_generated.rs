@@ -2250,10 +2250,7 @@ fn keytip_aps_() {
 fn keytip_apt_() {
     let mut h = harness(blank());
     sequence(&mut h, "APT", false);
-    assert!(h.state().dialog.is_none(), "APT must not open a dialog");
-    assert!(h.state().message.is_none(), "APT must not open a message box");
-    assert!(h.state().toast.is_none(), "APT must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "APT must not journal");
+    assert!(h.state().message.is_some() || h.state().toast.is_some(), "APT must invoke data.fromTableRange and surface its missing-params error");
 }
 
 #[test]

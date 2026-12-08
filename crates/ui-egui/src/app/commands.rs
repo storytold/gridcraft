@@ -215,8 +215,32 @@ impl SheetApp {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
-            Ok(_) => {}
+            // A command that reports failures in its result (Refresh All's PivotTables) keeps what
+            // worked and says what did not: the report stays stale where the refresh failed.
+            Ok(result) => self.report_result_errors(id, &result),
         }
+    }
+
+    /// Shows the failures a command reported in its result. Refresh All refreshes the
+    /// PivotTables it can and names the ones it could not.
+    fn report_result_errors(&mut self, id: &str, result: &Json) {
+        let Some(errors) = result.get("errors").and_then(Json::as_array).filter(|e| !e.is_empty()) else { return };
+        let text = errors
+            .iter()
+            .map(|e| {
+                let what = e.get("pivot").and_then(Json::as_str).unwrap_or_default();
+                let why = e.get("error").and_then(Json::as_str).unwrap_or_default();
+                match (what.is_empty(), why.is_empty()) {
+                    (true, _) => why.to_string(),
+                    (false, true) => what.to_string(),
+                    (false, false) => format!("{what}: {why}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let title = gridcraft_engine::find_command(id).map(|c| c.label.to_string()).unwrap_or_else(|| id.to_string());
+        self.follow_active_window();
+        self.message = Some((title, text));
     }
 
     /// Runs AutoSum on the active cell without entering it (`enter: false`) and points the
@@ -587,5 +611,36 @@ impl SheetApp {
             Some(b) => b.page = page,
             None => self.backstage = Some(backstage::Backstage::new(page)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test app with a new workbook and default services.
+    fn app() -> SheetApp {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        SheetApp::new(session, crate::Services::default())
+    }
+
+    /// Refresh All keeps the PivotTables it can refresh and names the ones it could not: a
+    /// report that stays stale must not pass unnoticed.
+    #[test]
+    fn a_command_that_reports_failures_shows_them() {
+        let mut app = app();
+        app.report_result_errors("data.refreshAll", &json!({"refreshed": 1, "errors": [{"pivot": "PivotTable1", "error": "it does not fit"}]}));
+        let (title, text) = app.message.clone().expect("the failure is shown");
+        assert_eq!(title, "Refresh All");
+        assert_eq!(text, "PivotTable1: it does not fit");
+    }
+
+    /// A command that reports no failure leaves the window quiet.
+    #[test]
+    fn a_command_that_reports_no_failures_says_nothing() {
+        let mut app = app();
+        app.report_result_errors("data.refreshAll", &json!({"refreshed": 2, "errors": []}));
+        assert!(app.message.is_none(), "{:?}", app.message);
     }
 }

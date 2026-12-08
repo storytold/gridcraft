@@ -2052,10 +2052,9 @@
   {
    "seq": "APT",
    "kind": "command",
-   "target": "data.fromTable",
-   "pending": true,
-   "excel": "From Table (query)",
-   "note": "gap #12; reserved until the command lands"
+   "target": "data.fromTableRange",
+   "excel": "From Table/Range",
+   "note": ""
   },
   {
    "seq": "AQ",
