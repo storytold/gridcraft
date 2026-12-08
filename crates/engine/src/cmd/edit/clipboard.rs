@@ -7,6 +7,15 @@ use super::{
 
 // ---------------------------------------------------------------- clipboard
 
+fn trim_clipboard_range(sh: &gridcraft_model::Sheet, range: RangeRef) -> RangeRef {
+    if range.is_full_cols() || range.is_full_rows() {
+        let used = sh.used_range().unwrap_or(RangeRef::cell(range.start));
+        range.intersection(&used.union(&RangeRef::cell(range.start))).unwrap_or(range)
+    } else {
+        range
+    }
+}
+
 fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let multiple = || EngineError::Other("This action won't work on multiple selections.".into());
     let sheet = target_sheet(s, p)?;
@@ -18,20 +27,12 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let mut selected = ranges.first().copied().unwrap_or_default();
     let d = s.doc()?;
     let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
-    let trim = |range: RangeRef| {
-        if range.is_full_cols() || range.is_full_rows() {
-            let used = sh.used_range().unwrap_or(RangeRef::cell(range.start));
-            range.intersection(&used.union(&RangeRef::cell(range.start))).unwrap_or(range)
-        } else {
-            range
-        }
-    };
     let (wb, range, areas) = if ranges.len() > 1 {
-        let areas: Vec<RangeRef> = ranges.iter().map(|r| trim(*r)).collect();
+        let areas: Vec<RangeRef> = ranges.iter().map(|r| trim_clipboard_range(sh, *r)).collect();
         let (wb, block) = slide_together(&d.wb, sheet, &areas).ok_or_else(multiple)?;
         (std::sync::Arc::new(wb), block, areas)
     } else {
-        let range = trim(ranges.first().copied().unwrap_or_default());
+        let range = trim_clipboard_range(sh, ranges.first().copied().unwrap_or_default());
         // A copied range with rows a filter hides takes only the rows showing: they are copied
         // like a multi-area selection stacked top to bottom (formulas as values), as in Excel.
         // A cut still takes every row.
@@ -237,6 +238,70 @@ pub(super) fn copy(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, false)
 }
 
+pub(super) fn copy_markdown(s: &mut Session, p: &Json) -> Result<Json> {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let too_large = || EngineError::Other("The selection is too large to copy as Markdown.".into());
+    let sheet = target_sheet(s, p)?;
+    let ranges = target_ranges(s, p)?;
+    let [range] = ranges.as_slice() else {
+        return Err(EngineError::Other("Select one range to copy as Markdown.".into()));
+    };
+    let wb = &s.doc()?.wb;
+    let Some(sh) = wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
+    let range = trim_clipboard_range(sh, *range);
+    if crate::display::clipboard_range(range) != range {
+        return Err(too_large());
+    }
+
+    let mut text = String::new();
+    let mut rows = (range.start.row..=range.end.row).filter(|&row| !sh.is_row_hidden(row));
+    let Some(header) = rows.next() else {
+        return Err(EngineError::Other("The selection has no visible rows to copy.".into()));
+    };
+    for row in std::iter::once(header).chain(rows) {
+        text.push('|');
+        for col in range.start.col..=range.end.col {
+            text.push(' ');
+            let cell = crate::display::cell_text(wb, sh, CellRef::new(row, col));
+            write_markdown_cell(&mut text, &cell);
+            text.push_str(" |");
+            if text.len() > MAX_BYTES {
+                return Err(too_large());
+            }
+        }
+        text.push('\n');
+        if row == header {
+            text.push('|');
+            for _ in range.start.col..=range.end.col {
+                text.push_str(" --- |");
+            }
+            text.push('\n');
+        }
+    }
+    if text.len() > MAX_BYTES {
+        return Err(too_large());
+    }
+    Ok(json!({"range": range.a1(), "text": text}))
+}
+
+fn write_markdown_cell(out: &mut String, text: &str) {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, '\r' | '\n') {
+            if c == '\r' {
+                let _ = chars.next_if_eq(&'\n');
+            }
+            out.push_str("<br>");
+        } else {
+            // Cell text is literal, including characters Markdown would turn into inline markup.
+            if matches!(c, '\\' | '|' | '*' | '_' | '`' | '~' | '[' | ']' | '<' | '>' | '&') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+}
+
 pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, true)
 }
@@ -318,6 +383,7 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     // only as far as the text's own shape, so spans in the markup can't expand without bound.
     let html = str_param(p, "html").map(|html| crate::clip_html::table_cells(html, h, w)).unwrap_or_default();
     edit(s, |cx| {
+        cx.entry = true;
         for (ri, row) in rows.iter().enumerate() {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };

@@ -17,7 +17,12 @@ use crate::{IoError, ReadReport};
 pub struct Ctx<'a> {
     pub pkg: Package<'a>,
     pub report: ReadReport,
-    pub sst: Vec<Arc<str>>,
+    /// The shared strings by index, `None` for a string that lost all its text at the element cap:
+    /// a cell using it reads as one naming a string the table doesn't hold.
+    pub sst: Vec<Option<Arc<str>>>,
+    /// The shared strings longer than Excel allows in a cell, by index: a sheet counts each cell
+    /// it reads that uses one, without scanning the text again.
+    pub long_strings: std::collections::HashSet<usize>,
     /// Phonetic (furigana) data of the shared strings, one entry per base text.
     pub phonetics: Vec<PhoneticString>,
     /// Cell format index → model style.
@@ -35,6 +40,15 @@ pub struct Ctx<'a> {
     pub cell_pictures: Vec<Option<Arc<CellPicture>>>,
     /// x14 conditional-format ids of the current sheet's data bars, with the index of the rule in `cond_formats`.
     pub cf_ext_ids: Vec<(String, usize)>,
+    /// PivotCharts (by chart id) and their series' cached points, checked against the cells once
+    /// every sheet is read.
+    pub pivot_charts: Vec<(u32, Vec<crate::chart::PivotSeriesCache>)>,
+    /// Shared point-expansion budget across all charts in the workbook.
+    pub chart_budget: crate::chart::ChartReadBudget,
+    /// Kept extensions of the current sheet's `<extLst>` (URI, rebuilt XML), until attached.
+    pub sheet_exts: Vec<(String, String)>,
+    /// URIs of the current sheet's extensions that were dropped.
+    pub sheet_exts_dropped: Vec<String>,
     /// Cells of the worksheet being read whose formulas lack dynamic-array metadata (legacy
     /// formulas, evaluated with implicit intersection), collected per sheet.
     pub legacy_formulas: Vec<gridcraft_core::CellRef>,
@@ -46,6 +60,9 @@ pub struct Ctx<'a> {
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
+    /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
+    /// original XML is kept for saving (see `passthrough`).
+    pub chart_parts: Vec<(u32, String)>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
 }
@@ -161,6 +178,16 @@ pub fn find_rel<'r>(rels: &'r [Rel], kind: &str) -> Option<&'r Rel> {
     rels.iter().find(|r| r.kind == kind)
 }
 
+/// What one shared string (`si`) may hold: one `phoneticPr`, and its text without a count, as plain
+/// text `t`, rich-text runs `r` and phonetic runs `rPh`. The schema allows one `t`, but a second one
+/// is text the reader has always kept (joined to the first, as in an inline string), and dropping
+/// text would lose the user's data at the next save, so a string past Excel's length is kept whole
+/// and warned about instead (its size stays bounded by the part's size limit,
+/// [`MAX_PART`](crate::package::MAX_PART) bytes). Of other names, the parser hands over up to
+/// [`MAX_UNLISTED_CHILD_NAMES`](xml::MAX_UNLISTED_CHILD_NAMES) once each, which the reader leaves
+/// out and counts in a warning, and drops the rest.
+const STRING_CHILDREN: &[(&str, usize)] = &[("t", usize::MAX), ("phoneticPr", 1), ("r", usize::MAX), ("rPh", usize::MAX)];
+
 fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError> {
     // Shared strings, streamed item by item. Phonetic (furigana) runs are kept next to the text
     // they annotate, so an open + save does not delete them.
@@ -170,29 +197,98 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
                 let mut sst = Vec::new();
                 let mut phonetics = Vec::new();
                 let mut dropped = 0usize;
-                let res = xml::parse_streaming(&b, &["si"], &mut |si| {
+                let mut long_strings = std::collections::HashSet::new();
+                let mut cut = 0usize;
+                let mut lost = 0usize;
+                let mut unplaced = 0usize;
+                let mut props_lost = 0usize;
+                let res = xml::parse_streaming(&b, xml::Streaming { split: &["si"], children: STRING_CHILDREN }, &mut |si| {
                     if sst.len() >= MAX_STRINGS {
                         return Err(IoError::TooLarge(format!("the workbook has more than {MAX_STRINGS} shared strings")));
                     }
                     let text = xml::rich_text(&si);
+                    // A string that lost a `t` or a run at the element cap lost text.
+                    let text_lost = si.cut != 0 && (si.lost(STRING_CHILDREN, "t") || si.lost(STRING_CHILDREN, "r"));
                     let raw = si.kids("rPh").count();
-                    let (runs, props) = xml::phonetic_data(&si, &text);
-                    dropped += raw.saturating_sub(runs.len());
-                    if !runs.is_empty() || props.is_some() {
-                        phonetics.push(PhoneticString { text: text.clone(), runs, props });
+                    if text_lost {
+                        // Phonetic runs point into the text as the file held it; a part lost at the
+                        // cap moves what came after it, so a run could land on other characters.
+                        // All of them, damaged or not, are dropped and counted with the cut, and the
+                        // string's phonetic properties go with them, so nothing is filed under the
+                        // shortened text, where it would stand in for an intact string's reading.
+                        unplaced += raw;
+                        props_lost += usize::from(si.child("phoneticPr").is_some());
                     }
-                    sst.push(Arc::from(text));
+                    if si.cut != 0 {
+                        cut += 1;
+                        // One that lost text and kept none (an empty run kept before it holds
+                        // none) counts as missing, as in a table cut short before it, and keeps
+                        // its place so the strings after it keep their indexes. One that lost
+                        // only phonetic parts keeps its text, empty or not.
+                        if text_lost && text.is_empty() {
+                            lost += 1;
+                            sst.push(None);
+                            return Ok(());
+                        }
+                    }
+                    // Cut or not, text longer than Excel allows is counted by each sheet for the
+                    // cells that use it.
+                    if xml::exceeds_cell_text(&text) {
+                        long_strings.insert(sst.len());
+                    }
+                    if !text_lost {
+                        let (runs, props) = xml::phonetic_data(&si, &text);
+                        dropped += raw.saturating_sub(runs.len());
+                        if !runs.is_empty() || props.is_some() {
+                            phonetics.push(PhoneticString { text: text.clone(), runs, props });
+                        }
+                    }
+                    sst.push(Some(Arc::from(text)));
                     Ok(())
                 });
-                match res {
-                    Ok(_) => {}
-                    Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
-                    Err(e) => cx.warn(format!("shared strings are damaged ({e}); kept {} strings", sst.len())),
+                let (dropped_elements, ignored) = match res {
+                    Ok(s) => (s.dropped, s.unlisted),
+                    Err(xml::StreamFailure { error: IoError::TooLarge(m), .. }) => return Err(IoError::TooLarge(m)),
+                    Err(f) => {
+                        cx.warn(format!("shared strings are damaged ({}); kept {} strings", f.error, sst.len()));
+                        (f.dropped, f.unlisted)
+                    }
+                };
+                if dropped_elements > 0 {
+                    cx.warn(format!(
+                        "shared strings: dropped {dropped_elements} element(s), counting what they held, that a string may not hold (a second phoneticPr, unknown elements, or more elements than a part may hold)"
+                    ));
                 }
                 if dropped > 0 {
                     cx.warn(format!("shared strings: {dropped} phonetic runs were dropped (bad sb/eb or no reading)"));
                 }
+                if ignored > 0 {
+                    cx.warn(format!(
+                        "shared strings: {ignored} element(s) GridCraft does not read (unknown elements) were left out and will not be saved"
+                    ));
+                }
+                if cut > 0 {
+                    // A string that kept nothing of its text is said to be missing, so its cells are
+                    // not taken for cells that kept part of a string.
+                    let missing = if lost > 0 { format!("; {lost} of them kept no text and count as missing strings") } else { String::new() };
+                    let phonetic = if unplaced > 0 {
+                        format!(
+                            "; {unplaced} phonetic run(s) in strings that lost text were dropped, since their offsets point into the text as it was"
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let props = if props_lost > 0 {
+                        format!("; {props_lost} of them dropped their phonetic properties with the text they lost")
+                    } else {
+                        String::new()
+                    };
+                    cx.warn(format!(
+                        "shared strings: {cut} string(s) were being read when the part reached its element limit; each lost, whole, the parts that did not fit within that limit{missing}{phonetic}{props}"
+                    ));
+                }
                 cx.sst = sst;
+                cx.long_strings = long_strings;
                 cx.keep_phonetics(phonetics);
             }
             None => cx.warn(format!("missing part {}", r.target)),
@@ -238,12 +334,12 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
 }
 
 /// Read the workbook XML selected by the package's root relationships.
-fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<El, IoError> {
-    let xml = match pkg.read_xml(part)? {
-        Some(xml) => xml,
+fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Option<String>), IoError> {
+    let (part, bytes) = match pkg.read(part)? {
+        Some(bytes) => (part, bytes),
         None => {
             if pkg.has("xl/workbook.xml") && part != "xl/workbook.xml" {
-                pkg.read_xml("xl/workbook.xml")?.ok_or_else(|| IoError::Format("no workbook part".into()))?
+                ("xl/workbook.xml", pkg.read("xl/workbook.xml")?.ok_or_else(|| IoError::Format("no workbook part".into()))?)
             } else if pkg.has("content.xml") {
                 return Err(IoError::Format("this is an OpenDocument file, not XLSX".into()));
             } else {
@@ -251,10 +347,12 @@ fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<El, IoError> {
             }
         }
     };
+    let xml = xml::parse(&bytes).map_err(|e| crate::package::prefix(part, e))?;
     if xml.name != "workbook" {
         return Err(IoError::Format(format!("unexpected root element <{}> in workbook part", xml.name)));
     }
-    Ok(xml)
+    let ref_syntax = crate::extlist::libreoffice_ref_syntax(&xml, &bytes);
+    Ok((xml, ref_syntax))
 }
 
 /// Read workbook-level settings before processing the individual sheets.
@@ -291,6 +389,14 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
         wb.protected_structure = p.flag("lockStructure", false);
         wb.structure_password = if wb.protected_structure { crate::sheet_read::read_password(p, "workbook") } else { None };
     }
+    if let Some(f) = xml.child("fileSharing") {
+        // The iterated hash has bare attribute names; the legacy one is `reservationPassword`.
+        wb.write_reservation = Some(gridcraft_model::WriteReservation {
+            user_name: f.attr("userName").unwrap_or("").to_string(),
+            read_only_recommended: f.flag("readOnlyRecommended", false),
+            password: crate::sheet_read::read_password(f, "").or_else(|| crate::sheet_read::read_password(f, "reservation")),
+        });
+    }
 }
 
 /// The single window modelled by GridCraft: prefer the first visible window,
@@ -308,6 +414,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         pkg,
         report: ReadReport::default(),
         sst: vec![],
+        long_strings: Default::default(),
         phonetics: vec![],
         xf_map: vec![],
         dxfs: vec![],
@@ -319,15 +426,20 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         num_fmts: Default::default(),
         cell_pictures: vec![],
         cf_ext_ids: vec![],
+        pivot_charts: vec![],
+        chart_budget: crate::chart::ChartReadBudget::new(),
+        sheet_exts: vec![],
+        sheet_exts_dropped: vec![],
         legacy_formulas: vec![],
         shared_formula_bytes: 0,
         known_function,
         python: Default::default(),
+        chart_parts: vec![],
         cells: 0,
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
-    let wb_xml = workbook_xml(&mut cx.pkg, &wb_part)?;
+    let (wb_xml, libreoffice_ref_syntax) = workbook_xml(&mut cx.pkg, &wb_part)?;
     let wb_rels = cx.pkg.rels(&wb_part)?;
     let mut kept = crate::passthrough::KeptReader::new(&mut cx);
     cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {
@@ -375,6 +487,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     // Legacy formula cells per model sheet, rewritten once names and tables are known.
     let mut legacy_formulas: Vec<(usize, Vec<gridcraft_core::CellRef>)> = vec![];
     let mut pivot_caches = crate::pivot::CachesIn::new(&wb_xml, &wb_rels);
+    pivot_caches.read_connections(&mut cx, &wb_rels);
     let sheet_els: Vec<&El> = wb_xml.child("sheets").map(|s| s.kids("sheet").collect()).unwrap_or_default();
     if sheet_els.len() > MAX_SHEETS {
         return Err(IoError::TooLarge(format!("the workbook has more than {MAX_SHEETS} sheets")));
@@ -414,14 +527,20 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 (Sheet::new(name.clone()), Default::default())
             }
         };
+        let mut external_pivots = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
-            Ok(p) => sheet.pivots = p,
+            Ok(p) => {
+                sheet.pivots = p.tables;
+                external_pivots = p.external;
+            }
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => cx.warn(format!("PivotTables on sheet \"{name}\" could not be read: {e}")),
         }
-        sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &read_controls);
+        sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &external_pivots, &read_controls);
+        sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
+        kept.charts(&mut cx, &mut sheet);
         sheet.visibility = match se.attr("state") {
             Some("hidden") => Visibility::Hidden,
             Some("veryHidden") => Visibility::VeryHidden,
@@ -435,9 +554,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
-
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
-    let mut chart_names: Vec<(String, String)> = vec![];
+    let mut chart_names = Vec::new();
     if let Some(dn) = wb_xml.child("definedNames") {
         for d in dn.kids("definedName") {
             let Some(name) = d.attr("name") else { continue };
@@ -454,7 +572,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 continue;
             }
             if lname.starts_with("_xlchart.") {
-                chart_names.push((lname, crate::fmla::from_file(&crate::chart::chart_ref_from_file(text))));
+                chart_names.push((lname, scope, crate::fmla::from_file(&crate::chart::chart_ref_from_file(text))));
                 continue;
             }
             if lname == "_xlnm.print_area" || lname == "_xlnm.print_titles" {
@@ -482,12 +600,16 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     if !chart_names.is_empty() {
-        let resolve = |f: &mut String| {
-            if let Some((_, r)) = chart_names.iter().find(|(n, _)| f.eq_ignore_ascii_case(n)) {
-                *f = r.clone();
-            }
-        };
-        for sheet in wb.sheets.iter_mut().filter(|s| !s.charts.is_empty()) {
+        for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
+            let resolve = |f: &mut String| {
+                let workbook_name = f.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+                let lookup = workbook_name.unwrap_or(f);
+                let find = |wanted| chart_names.iter().find(|(name, scope, _)| lookup.eq_ignore_ascii_case(name) && *scope == wanted);
+                let found = if workbook_name.is_some() { find(None) } else { find(Some(si)).or_else(|| find(None)) };
+                if let Some((_, _, range)) = found {
+                    *f = range.clone();
+                }
+            };
             for ch in Arc::make_mut(sheet).charts.iter_mut() {
                 for s in ch.series.iter_mut() {
                     resolve(&mut s.values);
@@ -497,6 +619,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             }
         }
     }
+
+    // Names and hidden chart-name references are ready before deciding which caches to plot.
+    crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
 
     // Document properties.
     if let Some(r) = find_rel(&root_rels, "core-properties").cloned()
@@ -528,7 +653,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.as_deref());
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }

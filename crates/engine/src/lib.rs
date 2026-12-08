@@ -13,6 +13,7 @@ mod chart_svg;
 mod clip_html;
 pub mod cmd;
 pub mod display;
+pub mod file_access;
 pub mod fill;
 pub mod io;
 pub mod links;
@@ -40,6 +41,7 @@ pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command, register_te
 pub use gridcraft_calc as calc;
 pub use gridcraft_core as core;
 pub use gridcraft_formula as formula;
+pub use gridcraft_functions as functions;
 pub use gridcraft_math as math;
 pub use gridcraft_model as model;
 pub use gridcraft_numfmt as numfmt;
@@ -206,6 +208,9 @@ pub struct DocState {
     /// The format `path`'s content was recognised as when its extension doesn't name one (an
     /// XLSX called `budget.dat`): Save writes it back in that format.
     pub content_kind: Option<io::FileKind>,
+    /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
+    /// Save never writes over it, so the reservation holds; Save As to another file still works.
+    pub read_only_source: Option<String>,
     /// Whether the scripts stored in this workbook may run (`automate.runScript`). A workbook
     /// that arrives already carrying scripts (opened from a file) starts untrusted until the
     /// user trusts it in this session (`automate.trustScripts`); one with no scripts starts
@@ -364,6 +369,7 @@ impl DocState {
             sheet_selections: vec![],
             unlocked_ranges: vec![],
             content_kind: None,
+            read_only_source: None,
             scripts_trusted,
             trust,
             touched: None,
@@ -949,11 +955,15 @@ impl Session {
             Ok(Err(e)) => {
                 // The error from `f` is the one to report. A rollback fails only when the group
                 // has already ended, and then there is nothing left to undo.
-                let _ = self.group_rollback(token);
+                if let Err(rollback) = self.group_rollback(token) {
+                    log::debug!("group rollback after a failed command: {rollback}");
+                }
                 Err(e)
             }
             Err(panic) => {
-                let _ = self.group_rollback(token);
+                if let Err(rollback) = self.group_rollback(token) {
+                    log::debug!("group rollback after a panic: {rollback}");
+                }
                 std::panic::resume_unwind(panic)
             }
         }
@@ -1025,8 +1035,10 @@ impl Session {
         let opened: Vec<(u64, u64)> = self.groups.iter().filter(|g| g.id >= first).map(|g| (g.id, g.doc)).collect();
         for (id, doc) in opened {
             // A group inside one rolled back before it is already gone.
-            if self.groups.iter().any(|g| g.id == id) {
-                let _ = self.group_rollback(GroupToken { id, doc });
+            if self.groups.iter().any(|g| g.id == id)
+                && let Err(e) = self.group_rollback(GroupToken { id, doc })
+            {
+                log::debug!("group {id} rollback: {e}");
             }
         }
     }
