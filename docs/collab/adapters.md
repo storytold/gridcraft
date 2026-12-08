@@ -17,9 +17,9 @@ One crate, app side only, no protocol type and no transport:
 | `SheetKey` | a session-stable sheet identity; the initial sheets are keyed by position, an added sheet carries the key the author chose. A rename or reorder does not retarget an edit. |
 | `ChangeSet` | the ordered unit: `version`, `actor`, `origin` (edit/undo/redo) and `ops`. JSON-serialisable as-is. |
 | `Op` | cell write (`Auto` input like the formula bar, or `Blank`), merge, unmerge, sheet rename, sheet add; `RestoreCell` is reserved for undo/redo. |
-| `Document::apply_ops` | validates the whole set on a copy of the workbook, commits only if every op succeeds, then recalculates with `gridcraft_calc::Calc`. |
+| `Document::apply_ops` (internal) | validates the whole set on a copy of the workbook, commits only if every op succeeds, then recalculates with `gridcraft_calc::Calc`. Callers enter through `Replica::author` or `Replica::apply_remote`. |
 | `Replica::author` / `apply_remote` | a viewer is refused locally; a remote version at or below the held one is a replay (duplicate), a gap is refused. |
-| per-actor history | cell-only sets are inverted from exact cell snapshots; an undo/redo is a new ordered change set and is refused when a peer changed one of its cells. Structural sets are not undoable yet and start a new history. |
+| per-actor history | cell-only sets are inverted from exact cell snapshots; a cell's picture travels with its snapshot, and a formula's or Python cell's cached result is not part of the comparison. An undo is a new ordered change set and is refused when a peer changed — or wrote and then reverted — one of its cells; any remote write clears the redo stack. Structural sets, local or remote, are not undoable yet and start a new history. |
 
 Scale in this increment: 5 conformance scenarios (two replicas converge on cells and formulas; a
 structural command lands on both; a viewer is refused locally and still receives; undo reverses
@@ -28,10 +28,12 @@ version-gap, undo-conflict and wire-round-trip cases.
 
 Not in this increment, on purpose: row/column insert and delete, sheet delete/move, presence,
 roles beyond the local viewer gate, commit to `.xlsx`, snapshots and reconnect. Those need the
-session surface below, not a local protocol fork. Two local limits to know while reading the
+session surface below, not a local protocol fork. Three local limits to know while reading the
 tests: typed dates do not apply their automatic number format yet (the value is right, the cell
-format is not), and volatile functions (`NOW`, `RAND`) are evaluated by each replica, so their
-results need to travel in the ordered set before they can be asserted across replicas.
+format is not), a bare number typed into a percentage-formatted cell is stored as-is instead of
+being divided by 100 the way the app's formula-bar rule does, and volatile functions (`NOW`,
+`RAND`) are evaluated by each replica, so their results need to travel in the ordered set before
+they can be asserted across replicas.
 
 ## Contract surfaces this adapter must meet
 

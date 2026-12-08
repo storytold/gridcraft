@@ -3,7 +3,9 @@
 //! directly. The names and the assertions are the branch's; only the transport is gone.
 
 use gridcraft_collab_adapter::{ApplyError, CellInput, ChangeSet, EditError, Op, Origin, Replica, Role, SheetKey};
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{CellError, CellRef, RangeRef, Value};
+use gridcraft_model::{CellPicture, Workbook};
+use std::sync::Arc;
 
 fn key(index: u64) -> SheetKey {
     SheetKey(index)
@@ -203,4 +205,75 @@ fn a_change_set_survives_the_wire() {
     bob.apply_remote(&received).expect("the peer applies the wire form");
     assert_eq!(bob.value(key(0), "A1"), Some(Value::Number(3.0)));
     assert_eq!(bob.value(key(0), "B1"), Some(Value::Text("hello".into())));
+}
+
+#[test]
+fn undo_survives_a_recalculated_formula_result() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "3")]);
+    commit(&mut ann, &mut bob, vec![cell(0, "B1", "=A1*2")]);
+    assert_eq!(ann.value(key(0), "B1"), Some(Value::Number(6.0)));
+
+    commit(&mut bob, &mut ann, vec![cell(0, "A1", "4")]);
+    assert_eq!(ann.value(key(0), "B1"), Some(Value::Number(8.0)), "only the cached result moved");
+
+    undo(&mut ann, &mut bob);
+    assert_eq!(ann.value(key(0), "B1"), Some(Value::Empty));
+    assert_eq!(bob.value(key(0), "B1"), Some(Value::Empty));
+    assert_eq!(ann.value(key(0), "A1"), Some(Value::Number(4.0)), "bob's edit stays");
+}
+
+#[test]
+fn undo_refuses_a_peer_write_that_returned_to_the_recorded_value() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "5")]);
+    commit(&mut bob, &mut ann, vec![cell(0, "A1", "6")]);
+    commit(&mut bob, &mut ann, vec![cell(0, "A1", "5")]);
+
+    assert_eq!(ann.undo(), Err(EditError::CellChanged { sheet: key(0), at: at("A1") }));
+    assert_eq!(ann.value(key(0), "A1"), Some(Value::Number(5.0)), "bob's write stays");
+}
+
+#[test]
+fn a_remote_rename_starts_a_new_history() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "3"), cell(0, "B1", "=Sheet1!A1*2")]);
+    commit(&mut bob, &mut ann, vec![Op::RenameSheet { sheet: key(0), name: "Data".into() }]);
+
+    assert_eq!(ann.undo(), Err(EditError::NothingToUndo), "the saved references would come back as #REF!");
+    assert_eq!(ann.value(key(0), "B1"), Some(Value::Number(6.0)));
+    let formula = ann.workbook().sheet(0).and_then(|sheet| sheet.cell(at("B1"))).and_then(|cell| cell.formula.clone());
+    assert_eq!(formula.map(|formula| formula.text.clone()), Some("Data!A1*2".into()));
+}
+
+#[test]
+fn undo_restores_a_cell_picture_the_write_removed() {
+    let picture = Arc::new(CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: "a chart".into() });
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).expect("the blank workbook has a sheet").set_picture(at("A1"), Arc::clone(&picture));
+    let mut ann = Replica::new("ann", Role::Editor, wb.clone());
+    let mut bob = Replica::new("bob", Role::Editor, wb);
+
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "9")]);
+    assert_eq!(ann.value(key(0), "A1"), Some(Value::Number(9.0)));
+    assert!(ann.workbook().sheet(0).is_some_and(|sheet| sheet.cell_pictures.is_empty()), "the write removes the picture");
+
+    undo(&mut ann, &mut bob);
+    assert_eq!(ann.value(key(0), "A1"), Some(Value::Error(CellError::Value)), "the picture's fallback is back");
+    assert_eq!(ann.workbook().sheet(0).and_then(|sheet| sheet.cell_pictures.get(&at("A1"))), Some(&picture));
+    assert_eq!(bob.workbook().sheet(0).and_then(|sheet| sheet.cell_pictures.get(&at("A1"))), Some(&picture));
+}
+
+#[test]
+fn a_reversed_range_is_refused_before_it_can_underflow() {
+    let mut bob = Replica::blank("bob", Role::Editor);
+    let reversed = RangeRef { start: CellRef::new(1, 0), end: CellRef::new(0, 0) };
+    let merge = ChangeSet { version: 1, actor: "ann".into(), origin: Origin::Edit, ops: vec![Op::Merge { sheet: key(0), range: reversed }] };
+    assert_eq!(bob.apply_remote(&merge), Err(ApplyError::InvalidRange(reversed)));
+    let unmerge = ChangeSet { version: 1, actor: "ann".into(), origin: Origin::Edit, ops: vec![Op::Unmerge { sheet: key(0), range: reversed }] };
+    assert_eq!(bob.apply_remote(&unmerge), Err(ApplyError::InvalidRange(reversed)));
+    assert_eq!(bob.workbook().sheet(0).map(|sheet| sheet.merges.len()), Some(0));
 }

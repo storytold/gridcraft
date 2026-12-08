@@ -26,7 +26,7 @@ use gridcraft_calc::Calc;
 use gridcraft_core::parse::parse_input;
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_formula::adjust;
-use gridcraft_model::{Cell, Formula, Sheet, Workbook};
+use gridcraft_model::{Cell, CellPicture, Formula, Sheet, Workbook};
 use serde::{Deserialize, Serialize};
 
 /// The largest merged area this increment will clear. Excel allows bigger areas, but clearing
@@ -75,12 +75,34 @@ pub enum CellInput {
 /// submitting one gets [`EditError::ReservedOp`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Op {
-    Cell { sheet: SheetKey, at: CellRef, input: CellInput },
-    Merge { sheet: SheetKey, range: RangeRef },
-    Unmerge { sheet: SheetKey, range: RangeRef },
-    RenameSheet { sheet: SheetKey, name: String },
-    AddSheet { key: SheetKey, name: String },
-    RestoreCell { sheet: SheetKey, at: CellRef, cell: Option<Cell> },
+    Cell {
+        sheet: SheetKey,
+        at: CellRef,
+        input: CellInput,
+    },
+    Merge {
+        sheet: SheetKey,
+        range: RangeRef,
+    },
+    Unmerge {
+        sheet: SheetKey,
+        range: RangeRef,
+    },
+    RenameSheet {
+        sheet: SheetKey,
+        name: String,
+    },
+    AddSheet {
+        key: SheetKey,
+        name: String,
+    },
+    RestoreCell {
+        sheet: SheetKey,
+        at: CellRef,
+        cell: Option<Cell>,
+        #[serde(default)]
+        picture: Option<Arc<CellPicture>>,
+    },
 }
 
 /// The ordered unit of collaboration.
@@ -207,6 +229,10 @@ impl Document {
         self.wb.sheet(self.index(key)?).and_then(|sheet| sheet.cell(at))
     }
 
+    fn picture(&self, key: SheetKey, at: CellRef) -> Option<Arc<CellPicture>> {
+        self.wb.sheet(self.index(key)?).and_then(|sheet| sheet.cell_pictures.get(&at).cloned())
+    }
+
     fn index(&self, key: SheetKey) -> Option<usize> {
         self.keys.iter().position(|known| *known == key)
     }
@@ -243,9 +269,9 @@ impl Document {
                     add_sheet(&mut wb, &mut keys, *key, name)?;
                     structural = true;
                 }
-                Op::RestoreCell { sheet, at, cell } => {
+                Op::RestoreCell { sheet, at, cell, picture } => {
                     let index = sheet_index(&keys, *sheet)?;
-                    restore_cell(&mut wb, *sheet, index, *at, cell)?;
+                    restore_cell(&mut wb, *sheet, index, *at, cell, picture)?;
                     changed.push((*sheet, *at));
                 }
             }
@@ -281,7 +307,22 @@ struct CellState {
     sheet: SheetKey,
     at: CellRef,
     before: Option<Cell>,
+    /// The picture `set_cell` removes when the edit replaces the cell. It is not part of the
+    /// [`Cell`], so undo has to carry it separately or the picture is lost.
+    before_picture: Option<Arc<CellPicture>>,
     after: Option<Cell>,
+    /// A peer has written this cell since the step was recorded, even if the value it holds now
+    /// happens to equal the recorded one again.
+    peer_touched: bool,
+}
+
+/// A cell as it was before one operation of a local edit.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    sheet: SheetKey,
+    at: CellRef,
+    cell: Option<Cell>,
+    picture: Option<Arc<CellPicture>>,
 }
 
 impl Replica {
@@ -348,7 +389,14 @@ impl Replica {
         if undoable {
             let states = before
                 .into_iter()
-                .map(|(sheet, at, previous)| CellState { sheet, at, before: previous, after: normalize(self.doc.cell(sheet, at).cloned()) })
+                .map(|snapshot| CellState {
+                    sheet: snapshot.sheet,
+                    at: snapshot.at,
+                    before: snapshot.cell,
+                    before_picture: snapshot.picture,
+                    after: normalize(self.doc.cell(snapshot.sheet, snapshot.at).cloned()),
+                    peer_touched: false,
+                })
                 .collect();
             self.undo.push(Step { states });
         } else if applied.structural {
@@ -371,6 +419,22 @@ impl Replica {
         let applied = self.doc.apply_ops(change.version, &change.ops)?;
         // Any remote write invalidates this actor's redo: the state it would return to is gone.
         self.redo.clear();
+        if applied.structural {
+            // A remote rename retargets the references saved in history (a formula that named the
+            // old sheet would come back as `#REF!`), and a merge or unmerge clears cells a step
+            // holds. Like a local structural author, a remote structural set starts a new history.
+            self.undo.clear();
+        } else if change.actor != self.actor {
+            // Equal final content is not proof that nobody touched the cell: a peer may have
+            // written it and written the actor's value back. Remember the touch in the step.
+            for (sheet, at) in &applied.changed {
+                for state in self.undo.iter_mut().flat_map(|step| step.states.iter_mut()) {
+                    if state.sheet == *sheet && state.at == *at {
+                        state.peer_touched = true;
+                    }
+                }
+            }
+        }
         Ok(applied)
     }
 
@@ -381,21 +445,30 @@ impl Replica {
         if self.role == Role::Viewer {
             return Err(EditError::Viewer);
         }
-        let Some(step) = self.undo.pop() else {
+        let Some(mut step) = self.undo.pop() else {
             return Err(EditError::NothingToUndo);
         };
         let conflict = step.states.iter().find_map(|state| {
             let current = normalize(self.doc.cell(state.sheet, state.at).cloned());
-            (current != state.after).then_some((state.sheet, state.at))
+            (state.peer_touched || !same_content(&current, &state.after)).then_some((state.sheet, state.at))
         });
         if let Some((sheet, at)) = conflict {
             self.undo.push(step);
             return Err(EditError::CellChanged { sheet, at });
         }
-        let ops: Vec<Op> = step.states.iter().map(|state| Op::RestoreCell { sheet: state.sheet, at: state.at, cell: state.before.clone() }).collect();
+        let ops: Vec<Op> = step
+            .states
+            .iter()
+            .map(|state| Op::RestoreCell { sheet: state.sheet, at: state.at, cell: state.before.clone(), picture: state.before_picture.clone() })
+            .collect();
         let version = self.doc.version().saturating_add(1);
         match self.doc.apply_ops(version, &ops) {
             Ok(_) => {
+                // The restore is now the newest write of these cells; an older peer touch no
+                // longer says anything about the state redo would return to.
+                for state in &mut step.states {
+                    state.peer_touched = false;
+                }
                 self.redo.push(step);
                 Ok(ChangeSet { version, actor: self.actor.clone(), origin: Origin::Undo, ops })
             }
@@ -411,21 +484,25 @@ impl Replica {
         if self.role == Role::Viewer {
             return Err(EditError::Viewer);
         }
-        let Some(step) = self.redo.pop() else {
+        let Some(mut step) = self.redo.pop() else {
             return Err(EditError::NothingToRedo);
         };
         let conflict = step.states.iter().find_map(|state| {
             let current = normalize(self.doc.cell(state.sheet, state.at).cloned());
-            (current != state.before).then_some((state.sheet, state.at))
+            (state.peer_touched || !same_content(&current, &state.before)).then_some((state.sheet, state.at))
         });
         if let Some((sheet, at)) = conflict {
             self.redo.push(step);
             return Err(EditError::CellChanged { sheet, at });
         }
-        let ops: Vec<Op> = step.states.iter().map(|state| Op::RestoreCell { sheet: state.sheet, at: state.at, cell: state.after.clone() }).collect();
+        let ops: Vec<Op> =
+            step.states.iter().map(|state| Op::RestoreCell { sheet: state.sheet, at: state.at, cell: state.after.clone(), picture: None }).collect();
         let version = self.doc.version().saturating_add(1);
         match self.doc.apply_ops(version, &ops) {
             Ok(_) => {
+                for state in &mut step.states {
+                    state.peer_touched = false;
+                }
                 self.undo.push(step);
                 Ok(ChangeSet { version, actor: self.actor.clone(), origin: Origin::Redo, ops })
             }
@@ -436,13 +513,18 @@ impl Replica {
         }
     }
 
-    fn capture(&self, ops: &[Op]) -> Vec<(SheetKey, CellRef, Option<Cell>)> {
-        let mut out: Vec<(SheetKey, CellRef, Option<Cell>)> = Vec::new();
+    fn capture(&self, ops: &[Op]) -> Vec<Snapshot> {
+        let mut out: Vec<Snapshot> = Vec::new();
         for op in ops {
             if let Op::Cell { sheet, at, .. } = op
-                && !out.iter().any(|(known_sheet, known_at, _)| known_sheet == sheet && known_at == at)
+                && !out.iter().any(|known| known.sheet == *sheet && known.at == *at)
             {
-                out.push((*sheet, *at, normalize(self.doc.cell(*sheet, *at).cloned())));
+                out.push(Snapshot {
+                    sheet: *sheet,
+                    at: *at,
+                    cell: normalize(self.doc.cell(*sheet, *at).cloned()),
+                    picture: self.doc.picture(*sheet, *at),
+                });
             }
         }
         out
@@ -454,14 +536,36 @@ fn is_reserved(op: &Op) -> bool {
 }
 
 fn normalize(cell: Option<Cell>) -> Option<Cell> {
-    cell.map(|mut cell| {
-        if let Some(formula) = cell.formula.take() {
-            let mut plain = (*formula).clone();
-            plain.expr = None;
-            cell.formula = Some(Arc::new(plain));
-        }
-        cell
-    })
+    cell.map(normalize_cell)
+}
+
+fn normalize_cell(mut cell: Cell) -> Cell {
+    if let Some(formula) = cell.formula.take() {
+        let mut plain = (*formula).clone();
+        plain.expr = None;
+        cell.formula = Some(Arc::new(plain));
+    }
+    cell
+}
+
+/// Whether two snapshots hold the same content, not just the same cached result.
+///
+/// A formula's or a Python cell's `value` is a cache: a peer's edit to a precedent recalculates it
+/// without touching the cell, so comparing values would refuse an undo nobody conflicted with.
+fn same_content(current: &Option<Cell>, recorded: &Option<Cell>) -> bool {
+    match (current, recorded) {
+        (None, None) => true,
+        (Some(current), Some(recorded)) => comparable(current) == comparable(recorded),
+        _ => false,
+    }
+}
+
+fn comparable(cell: &Cell) -> Cell {
+    let mut cell = normalize_cell(cell.clone());
+    if cell.formula.is_some() || cell.py.is_some() {
+        cell.value = Value::Empty;
+    }
+    cell
 }
 
 fn sheet_index(keys: &[SheetKey], key: SheetKey) -> Result<usize, ApplyError> {
@@ -469,7 +573,10 @@ fn sheet_index(keys: &[SheetKey], key: SheetKey) -> Result<usize, ApplyError> {
 }
 
 fn validate_range(range: RangeRef) -> Result<(), ApplyError> {
-    if range.start.is_valid() && range.end.is_valid() { Ok(()) } else { Err(ApplyError::InvalidRange(range)) }
+    // `RangeRef` deserialisation does not order its endpoints, and `count`/`iter_range` subtract
+    // rows and columns without checking, so a reversed pair would underflow before any bound test.
+    let ordered = range.start.row <= range.end.row && range.start.col <= range.end.col;
+    if ordered && range.start.is_valid() && range.end.is_valid() { Ok(()) } else { Err(ApplyError::InvalidRange(range)) }
 }
 
 fn write_cell(wb: &mut Workbook, key: SheetKey, index: usize, at: CellRef, input: &CellInput) -> Result<(), ApplyError> {
@@ -501,7 +608,14 @@ fn write_cell(wb: &mut Workbook, key: SheetKey, index: usize, at: CellRef, input
     Ok(())
 }
 
-fn restore_cell(wb: &mut Workbook, key: SheetKey, index: usize, at: CellRef, cell: &Option<Cell>) -> Result<(), ApplyError> {
+fn restore_cell(
+    wb: &mut Workbook,
+    key: SheetKey,
+    index: usize,
+    at: CellRef,
+    cell: &Option<Cell>,
+    picture: &Option<Arc<CellPicture>>,
+) -> Result<(), ApplyError> {
     if !at.is_valid() {
         return Err(ApplyError::InvalidCell(at));
     }
@@ -511,6 +625,9 @@ fn restore_cell(wb: &mut Workbook, key: SheetKey, index: usize, at: CellRef, cel
         None => {
             let _ = sheet.remove_cell(at);
         }
+    }
+    if let Some(picture) = picture {
+        sheet.set_picture(at, Arc::clone(picture));
     }
     Ok(())
 }
