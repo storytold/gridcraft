@@ -123,11 +123,7 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
                     continue;
                 }
                 if !is_known_function(name) && !locals.iter().any(|local| same_name(local, name)) {
-                    let visible_name = if let Some((scope, bare)) = name.rsplit_once('!') {
-                        wb.sheet_index(scope).and_then(|sheet| wb.name(bare, sheet))
-                    } else {
-                        wb.name(name, sheet)
-                    };
+                    let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
                     if visible_name.is_none() {
                         return true;
                     }
