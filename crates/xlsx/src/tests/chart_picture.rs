@@ -248,6 +248,7 @@ fn picture_on_a_hidden_legend_survives_a_reopen() {
     let mut shown = back.sheets[0].charts[0].clone();
     shown.legend = LegendPos::Bottom;
     let shown_bytes = write_xlsx(&workbook(vec![shown])).unwrap();
+    let shown_xml = text(&shown_bytes, "xl/charts/chart1.xml");
     assert!(shown_xml.contains("<c:legend"), "the legend is written: {shown_xml}");
     assert!(!shown_xml.contains("\"picture\""), "both locations are now native: {shown_xml}");
 }

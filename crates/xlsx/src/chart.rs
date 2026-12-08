@@ -2510,6 +2510,7 @@ pub(crate) fn read_custom_format(root: &El) -> Option<gridcraft_model::ChartForm
 
 /// The GridCraft extension for `format`, without picture fills: their bytes live in media parts
 /// referenced from the native XML, never base64-inlined in the chart part.
+#[cfg(test)]
 pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &str) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, None);

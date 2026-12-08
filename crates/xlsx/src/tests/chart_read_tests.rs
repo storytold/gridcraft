@@ -225,9 +225,24 @@ fn series_names_with_quotes_survive_a_save() {
 #[test]
 fn chartex_pictures_survive_a_save_without_native_embedding() {
     let mut c = Chart {
+        id: 1,
         kind: ChartKind::BoxWhisker,
+        anchor: Default::default(),
+        title: None,
         series: vec![gridcraft_model::Series { values: "{1,2,3}".into(), ..Default::default() }],
-        ..Default::default()
+        legend: gridcraft_model::LegendPos::None,
+        data_labels: false,
+        data_table: None,
+        gridlines: false,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        source: None,
+        by_rows: false,
+        pivot: None,
+        format: gridcraft_model::ChartFormat::default(),
     };
     let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
     data.extend((0..512).map(|_| 0u8));
