@@ -222,7 +222,10 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         for (row, k) in &keep {
             if *k {
                 if let Some(e) = shm.rows.get_mut(row) {
-                    e.hidden = false;
+                    // A row the user hid by hand stays hidden.
+                    if !e.manual {
+                        e.hidden = false;
+                    }
                     if *e == gridcraft_model::LineInfo::default() {
                         shm.rows.remove(row);
                     }

@@ -310,9 +310,13 @@ pub(super) fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Js
             for i in a..=b.min(a.saturating_add(1_048_575)) {
                 let map = if rows { &mut sh.rows } else { &mut sh.cols };
                 if on {
-                    map.entry(i).or_default().hidden = true;
+                    let e = map.entry(i).or_default();
+                    e.hidden = true;
+                    // A row the user hid by hand must survive a filter that clears its criteria.
+                    e.manual = true;
                 } else if let Some(e) = map.get_mut(&i) {
                     e.hidden = false;
+                    e.manual = false;
                     if e.size == Some(0.0) {
                         e.size = None;
                     }

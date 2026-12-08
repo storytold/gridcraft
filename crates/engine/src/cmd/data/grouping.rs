@@ -118,6 +118,9 @@ pub(super) fn detail(s: &mut Session, p: &Json, hide: bool) -> Result<Json> {
 /// group expanded and leave it invisible (#1714).
 fn set_hidden(e: &mut LineInfo, hidden: bool) {
     e.hidden = hidden;
+    // A row a collapsed group hides is hidden by hand: a filter that clears its criteria must not
+    // reveal it.
+    e.manual = hidden;
     if !hidden && e.size == Some(0.0) {
         e.size = None;
     }

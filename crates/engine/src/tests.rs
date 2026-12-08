@@ -2763,6 +2763,126 @@ fn table_filter_off_keeps_rows_the_sheet_autofilter_excludes() {
     assert!(sh.is_row_hidden(3), "the sheet AutoFilter still excludes it");
 }
 
+/// A merge over the row the header would take is not free: writing the column names into it
+/// would put two names into one merged area, which the engine refuses elsewhere.
+#[test]
+fn table_header_on_keeps_the_header_out_of_a_merge() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B3", "values": [["H1", "H2"], ["a", 1], ["b", 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true, "name": "T"})).unwrap();
+    s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap();
+    // The header's row is empty now, so it can be merged: the merge covers the row the header
+    // would take.
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("table.headerRow", json!({"table": "T", "on": true})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert_eq!(sh.tables[0].range.a1(), "A2:B4", "the table moved down to make room for the header");
+    assert_eq!(v(&s, "A2"), Value::text("H1"), "the header is below the merge");
+    assert_eq!(v(&s, "B2"), Value::text("H2"));
+    assert_eq!(sh.merges.len(), 1, "the merge is kept");
+}
+
+/// A table whose last row would leave the sheet cannot take a header row: the shift drops the
+/// table, so the command must refuse instead of reporting success with the table gone.
+#[test]
+fn table_header_on_refuses_when_the_table_would_leave_the_sheet() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1048575", "values": [["H"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1048575:A1048576", "header": true, "name": "T"})).unwrap();
+    s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap();
+    // The former header's cell is taken, so the header has to be inserted, and the table's only
+    // row would move past the last row of the sheet.
+    s.execute("cell.set", json!({"cell": "A1048575", "input": "x"})).unwrap();
+    let err = s.execute("table.headerRow", json!({"table": "T", "on": true})).unwrap_err();
+    assert!(err.to_string().contains("no room"), "{err}");
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables.len(), 1, "the table is still there");
+}
+
+/// The insertion moves the cells a cut recorded, so the cut is over: a later paste would take
+/// the wrong cells.
+#[test]
+fn table_header_on_cancels_a_pending_cut() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["x"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A2:A3", "header": true, "name": "T"})).unwrap();
+    // A file can hold a table without a header row: its range starts at its first data row.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().tables[0].header_row = false;
+    }
+    s.execute("edit.cut", json!({"range": "A3"})).unwrap();
+    assert!(s.clipboard.is_some(), "the cut is waiting");
+    s.execute("table.headerRow", json!({"table": "T", "on": true})).unwrap();
+    assert!(s.clipboard.is_none(), "the cut is over: the insertion moved its cells");
+}
+
+/// A sheet AutoFilter over part of a table is the table's filter: the install path takes it, so
+/// the removal path must take it too.
+#[test]
+fn table_filter_off_removes_a_partial_width_sheet_filter() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B3", "values": [["H", "N"], ["a", 1], ["b", 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true, "name": "T"})).unwrap();
+    // A file can hold a sheet AutoFilter over part of a table: it starts on the table's header
+    // row and lies inside its columns, so the install path takes it as the table's filter.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.autofilter = Some(gridcraft_model::AutoFilter {
+            range: gridcraft_core::RangeRef::new(CellRef::new(0, 0), CellRef::new(2, 0)),
+            criteria: vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })],
+        });
+        sh.rows.entry(2).or_default().hidden = true;
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.is_none(), "the filter over the table is gone");
+    assert!(!sh.is_row_hidden(2), "the row the filter hid comes back");
+}
+
+/// A row the user hid by hand is not the filter's to reveal: clearing the filter leaves it
+/// hidden, as Excel does.
+#[test]
+fn table_filter_off_keeps_a_row_hidden_by_hand() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["b"], ["a"], ["c"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A4", "header": true, "name": "T"})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "the row hidden by hand is hidden");
+    assert!(sh.is_row_hidden(3), "c is hidden by the filter");
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "the row hidden by hand stays hidden");
+    assert!(!sh.is_row_hidden(3), "the row only the filter hid comes back");
+}
+
+/// Clearing a table's filter says nothing about the rows another filter covers: a retained
+/// sheet AutoFilter keeps its own rows, even where its criteria no longer match.
+#[test]
+fn table_filter_off_leaves_rows_outside_the_table_alone() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C5:C7", "values": [["S"], ["x"], ["x"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    // The sheet filter is installed from a cell outside the table, so it is a sheet AutoFilter
+    // and not the table's own filter.
+    s.execute("selection.set", json!({"cell": "C5"})).unwrap();
+    s.execute("data.filter", json!({"range": "C5:C7"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "C", "values": ["x"]})).unwrap();
+    // The visible row no longer matches, but the filter is not reapplied.
+    s.execute("cell.set", json!({"cell": "C6", "input": "y"})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(5), "the row is visible");
+    s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(5), "clearing the table's filter does not hide a row it never covered");
+}
+
 #[test]
 fn headerless_table_saves_without_a_header_and_keeps_its_names() {
     let mut s = s();

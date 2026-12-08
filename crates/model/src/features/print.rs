@@ -270,6 +270,10 @@ pub struct LineInfo {
     /// without it widen when a number format makes their numbers wider (`home.increaseDecimal`…).
     #[serde(default)]
     pub custom: bool,
+    /// The row was hidden by hand, not by a filter. A filter must not reveal such a row when it
+    /// clears its own criteria: the user hid it, so only the user unhides it.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 #[cfg(test)]

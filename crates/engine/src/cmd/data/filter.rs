@@ -56,7 +56,9 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
             sh.autofilter = None;
             for r in filtered {
                 if let Some(info) = sh.rows.get_mut(&r) {
-                    info.hidden = false;
+                    if !info.manual {
+                        info.hidden = false;
+                    }
                 }
             }
             cx.structural = true;
@@ -634,7 +636,10 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
         {
             for row in unhide {
                 if let Some(info) = shm.rows.get_mut(&row) {
-                    info.hidden = false;
+                    // A row the user hid by hand stays hidden.
+                    if !info.manual {
+                        info.hidden = false;
+                    }
                 }
             }
         }
@@ -696,7 +701,10 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
         if h {
             shm.rows.entry(row).or_default().hidden = true;
         } else if let Some(e) = shm.rows.get_mut(&row) {
-            e.hidden = false;
+            // A row the user hid by hand stays hidden: the filter only owns the rows it hides.
+            if !e.manual {
+                e.hidden = false;
+            }
         }
     }
 }

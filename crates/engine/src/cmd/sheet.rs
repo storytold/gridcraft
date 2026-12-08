@@ -258,7 +258,7 @@ fn rewrite_many(cx: &mut Ctx, target: &str, edits: &[Edit]) -> Result<()> {
 
 /// Inserting or deleting cells moves the copied block away from the stored source range, so, like
 /// Excel, it cancels copy/cut mode for this workbook (a later paste would take the wrong cells).
-fn cancel_copy_mode(s: &mut Session) {
+pub(crate) fn cancel_copy_mode(s: &mut Session) {
     let uid = s.doc().map(|d| d.uid).ok();
     if s.clipboard.as_ref().is_some_and(|c| Some(c.doc_uid) == uid) {
         s.clipboard = None;

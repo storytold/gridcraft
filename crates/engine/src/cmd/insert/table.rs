@@ -213,7 +213,10 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
 /// worth of cells is inserted for the header instead of refusing.
 pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
-    edit(s, |cx| {
+    // The insertion path moves cells, so a cut waiting in the clipboard would paste from cells
+    // that moved: the copy mode is cancelled when the edit succeeds, as Insert Cells does.
+    let mut inserted = false;
+    let out = edit(s, |cx| {
         let Some(t) = cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)) else { return Ok(Json::Null) };
         let want = on.unwrap_or(!t.header_row);
         if want == t.header_row {
@@ -225,13 +228,14 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
             let start = t.range.start.row;
             let names: Vec<String> = t.columns.iter().map(|c| c.name.clone()).collect();
             // The row above can take the header when it exists, holds nothing in the table's
-            // columns and doesn't belong to another table.
+            // columns, doesn't belong to another table and is not part of a merge: a merge
+            // covering the header's cells would take two column names into one merged area.
             let free_above = start.checked_sub(1).is_some_and(|row| {
                 cx.wb.sheet(si).is_some_and(|sh| {
                     (c0..=c1).all(|c| {
                         !sh.tables.iter().enumerate().any(|(i, o)| i != ti && o.range.contains(CellRef::new(row, c)))
                             && sh.cell(CellRef::new(row, c)).is_none_or(|x| x.formula.is_none() && x.value.is_empty())
-                    })
+                    }) && !sh.merges.iter().any(|m| m.start.row <= row && row <= m.end.row && m.start.col <= c1 && c0 <= m.end.col)
                 })
             });
             if free_above {
@@ -257,6 +261,15 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                             "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet.".into(),
                         ));
                     }
+                    // A table that moves down with the shift must stay on the sheet: the shift
+                    // drops a table whose last row would pass the last row, and the command
+                    // would report success with the table gone.
+                    for t in &sh.tables {
+                        let moves = t.range.end.row >= start && t.range.start.col <= c1 && t.range.end.col >= c0;
+                        if moves && t.range.end.row >= MAX_ROWS - 1 {
+                            return Err(EngineError::Other("There's no room below the table for the header row.".into()));
+                        }
+                    }
                     sh.name.clone()
                 };
                 let sh = cx.sheet_mut(si)?;
@@ -271,6 +284,7 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                 for (i, name) in names.iter().enumerate() {
                     sh.set_value(CellRef::new(start, c0 + i as u32), gridcraft_core::Value::text(name.as_str()));
                 }
+                inserted = true;
             }
         } else {
             let old_start = t.range.start.row;
@@ -297,7 +311,13 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
         }
         cx.structural = true;
         Ok(Json::Null)
-    })
+    })?;
+    if inserted {
+        // The cells a cut recorded have moved, so the cut is over: the clipboard is left as it
+        // was when the edit failed.
+        crate::cmd::sheet::cancel_copy_mode(s);
+    }
+    Ok(out)
 }
 
 /// Filter Button: shows or hides the header dropdowns, as the Table Design box does. Hiding them
@@ -342,12 +362,11 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
         return;
     };
     let af = cx.wb.sheet(si).and_then(|sh| sh.autofilter.clone());
-    // The sheet AutoFilter hosted on this table's header row is the table's filter too.
-    let hosted = af.as_ref().is_some_and(|a| {
-        a.range.start == full.start
-            && a.range.end.col == full.end.col
-            && (a.range.end.row == full.end.row || Some(a.range.end.row) == filter_range.map(|r| r.end.row))
-    });
+    // The sheet AutoFilter hosted on this table's header row is the table's filter too: the
+    // install path accepts a filter that starts on the table's first row and lies inside its
+    // columns, so the removal path must accept the same ranges. A filter narrower than the
+    // table's width is still the table's filter.
+    let hosted = af.as_ref().is_some_and(|a| a.range.start.row == full.start.row && full.contains(a.range.start) && full.contains(a.range.end));
     let mut hide = std::collections::HashSet::new();
     if let Some(sh) = cx.wb.sheet(si) {
         if !table_filter.is_empty()
@@ -389,15 +408,20 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
     if let Some(t) = sh.tables.get_mut(ti) {
         t.filter.clear();
     }
-    for row in hide {
-        if !excluded.contains(&row)
-            && let Some(info) = sh.rows.get_mut(&row)
+    for row in &hide {
+        if !excluded.contains(row)
+            && let Some(info) = sh.rows.get_mut(row)
+            // A row the user hid by hand stays hidden: the filter owns only the rows it hides.
+            && !info.manual
         {
             info.hidden = false;
         }
     }
-    for row in excluded {
-        sh.rows.entry(row).or_default().hidden = true;
+    // The filters that stay in place keep the rows they exclude hidden, but only the rows the
+    // removed filter covered: a retained filter elsewhere on the sheet is not this table's
+    // business, and its criteria need not have been reapplied since.
+    for row in hide.iter().filter(|row| excluded.contains(row)) {
+        sh.rows.entry(*row).or_default().hidden = true;
     }
 }
 
