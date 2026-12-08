@@ -332,15 +332,37 @@ fn visible_formula_text<'a>(wb: &Workbook, sh: &'a Sheet, c: CellRef) -> Option<
     (!crate::display::formula_hidden(wb, sh, c)).then_some(f.text.as_str())
 }
 
-/// Mode-independent `<kind>:<val>:<eff_disp>` base key of a non-blank cell.
+#[cfg(test)]
+thread_local! {
+    /// How often this thread formatted a cell value for the filter (tests check each cell is formatted once).
+    static FORMAT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `v` (the value of `c`) through `c`'s number format, as the grid shows it. Callers format a cell
+/// once and pass the text on: number formatting is the costly part of a filter row.
+fn formatted_value(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value) -> String {
+    #[cfg(test)]
+    FORMAT_CALLS.with(|n| n.set(n.get() + 1));
+    crate::display::value_text_as(wb, v, wb.styles.get(sh.style_id(c)).num_fmt.as_str())
+}
+
+/// What `c` shows given its formatted value `shown` (see [`crate::display::cell_text`]): its formula
+/// when Show Formulas is on and the formula is not hidden, otherwise `shown`.
+fn display_text<'a>(wb: &Workbook, sh: &Sheet, c: CellRef, shown: &'a str) -> std::borrow::Cow<'a, str> {
+    match sh.show_formulas.then(|| visible_formula_text(wb, sh, c)).flatten() {
+        Some(f) => std::borrow::Cow::Owned(format!("={f}")),
+        None => std::borrow::Cow::Borrowed(shown),
+    }
+}
+
+/// Mode-independent `<kind>:<val>:<eff_disp>` base key of a non-blank cell whose formatted value is `shown`.
 ///
 /// Cells with distinct non-empty formatted displays (`42` vs `42.00`) stay distinct, whereas a cell
 /// whose custom format displays only whitespace falls back to its underlying value (`42`), keeping
 /// General `42` stable if later formatted as spaces.
-fn cell_base_token(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value) -> String {
+fn cell_base_token(v: &Value, shown: &str) -> String {
     let typed = typed_value_token(v);
-    let vtext = crate::display::value_text_as(wb, v, wb.styles.get(sh.style_id(c)).num_fmt.as_str());
-    let eff = filter_case_key(if vtext.trim().is_empty() { v.display() } else { vtext }.trim());
+    let eff = if shown.trim().is_empty() { filter_case_key(v.display().trim()) } else { filter_case_key(shown.trim()) };
     format!("{typed}:{}", pct_encode(&eff))
 }
 
@@ -351,8 +373,12 @@ pub(crate) fn slicer_tile_text(wb: &Workbook, sh: &Sheet, c: CellRef) -> Option<
     if filter_dropdown_blank(&v) {
         return None;
     }
-    let vtext = crate::display::value_text_as(wb, &v, wb.styles.get(sh.style_id(c)).num_fmt.as_str());
-    let tile = if vtext.trim().is_empty() { v.display().trim().to_string() } else { vtext.trim().to_string() };
+    slicer_tile_of(&v, &formatted_value(wb, sh, c, &v))
+}
+
+/// [`slicer_tile_text`] of a non-blank value `v` whose formatted value is `shown`.
+fn slicer_tile_of(v: &Value, shown: &str) -> Option<String> {
+    let tile = if shown.trim().is_empty() { v.display().trim().to_string() } else { shown.trim().to_string() };
     (!tile.is_empty()).then_some(tile)
 }
 
@@ -363,9 +389,8 @@ pub(crate) fn slicer_identity_token(tile: &str) -> String {
 
 /// Canonical checklist identity for `c`: `"d:<base>"` when formulas and constants share a value
 /// group, `"f:<base>:<formula>"` / `"c:<base>"` when formulas are distinguished, or `"w:<base>:<ws>"`
-/// when disambiguating whitespace-formatted cells.
-fn cell_identity_token(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str, split_formulas: bool, split_fmtws: bool) -> String {
-    let base = cell_base_token(wb, sh, c, v);
+/// when disambiguating whitespace-formatted cells. `base` is the cell's [`cell_base_token`].
+fn cell_identity_token(wb: &Workbook, sh: &Sheet, c: CellRef, base: &str, shown: &str, split_formulas: bool, split_fmtws: bool) -> String {
     if split_fmtws && shown.trim().is_empty() {
         return format!("w:{base}:{}", pct_encode(&shown.to_ascii_lowercase()));
     }
@@ -385,9 +410,9 @@ fn id_splits_base(id: &str, base: &str) -> bool {
         || id.strip_prefix("f:").and_then(stored).is_some_and(|(_, tail)| tail.is_some())
 }
 
-/// Checks whether a non-blank cell matches any primary stored identity (`d:`, `c:`, `f:`, `w:`, `s:`).
-fn row_matches_primary_identities(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, identities: &[String]) -> bool {
-    let base = cell_base_token(wb, sh, c, v);
+/// Checks whether a non-blank cell with formatted value `shown` matches any primary stored identity (`d:`, `c:`, `f:`, `w:`, `s:`).
+fn row_matches_primary_identities(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str, identities: &[String]) -> bool {
+    let base = cell_base_token(v, shown);
     // Stored bases are re-folded, so identities saved with ASCII-only folding match every row of their merged entry.
     let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| *b == base).map(|(_, tail)| tail);
     let mut formula_enc: Option<Option<String>> = None;
@@ -410,10 +435,9 @@ fn row_matches_primary_identities(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Val
             let Some(Some(tail)) = stored(rest) else {
                 return false;
             };
-            let shown = crate::display::value_text_as(wb, v, wb.styles.get(sh.style_id(c)).num_fmt.as_str());
             shown.trim().is_empty() && pct_encode(&shown.to_ascii_lowercase()) == tail
         } else if let Some(rest) = id.strip_prefix("s:") {
-            slicer_enc.get_or_insert_with(|| slicer_tile_text(wb, sh, c).map(|t| pct_encode(&t.to_lowercase()))).as_deref() == Some(rest)
+            slicer_enc.get_or_insert_with(|| slicer_tile_of(v, shown).map(|t| pct_encode(&t.to_lowercase()))).as_deref() == Some(rest)
         } else {
             false
         }
@@ -429,25 +453,36 @@ fn table_filter_range(t: &gridcraft_model::Table) -> Option<RangeRef> {
     (end_row >= t.range.start.row).then(|| RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col)))
 }
 
-/// Marks which criterion spellings are displayed labels, so those spellings cannot also
-/// match a different cell by its canonical value. Include rows beyond the checklist's cap.
-fn value_keys(wb: &Workbook, sh: &Sheet, range: RangeRef, col: u32, values: &[String]) -> HashMap<String, bool> {
-    let mut keys: HashMap<_, _> = values.iter().map(|value| (filter_case_key(value.trim()), false)).collect();
-    let mut remaining = keys.len();
-    for row in range.start.row.saturating_add(1)..=range.end.row {
-        if remaining == 0 {
-            break;
+struct ValueKeys {
+    labels: HashMap<String, bool>,
+    formatted: HashMap<u32, String>,
+}
+
+impl ValueKeys {
+    /// Marks which criterion spellings are displayed labels, including past the checklist's cap.
+    /// Retains the formatted values so applying the filter or building the checklist can reuse them.
+    fn new(wb: &Workbook, sh: &Sheet, range: RangeRef, col: u32, values: &[String]) -> Self {
+        let mut labels: HashMap<_, _> = values.iter().map(|value| (filter_case_key(value.trim()), false)).collect();
+        let mut remaining = labels.len();
+        let mut formatted = HashMap::new();
+        for row in range.start.row.saturating_add(1)..=range.end.row {
+            if remaining == 0 {
+                break;
+            }
+            let cell = CellRef::new(row, col);
+            let Some(v) = sh.value_ref(cell).filter(|v| !filter_dropdown_blank(v)) else { continue };
+            let shown = formatted_value(wb, sh, cell, v);
+            let text = display_text(wb, sh, cell, &shown);
+            if let Some(is_label) = labels.get_mut(&filter_case_key(text.trim()))
+                && !*is_label
+            {
+                *is_label = true;
+                remaining -= 1;
+            }
+            formatted.insert(row, shown);
         }
-        let cell = CellRef::new(row, col);
-        if sh.value_ref(cell).is_some_and(|v| !filter_dropdown_blank(v))
-            && let Some(shown) = keys.get_mut(&filter_case_key(crate::display::cell_text(wb, sh, cell).trim()))
-            && !*shown
-        {
-            *shown = true;
-            remaining -= 1;
-        }
+        Self { labels, formatted }
     }
-    keys
 }
 
 /// Precomputed per-criterion statistics, blank flags, and value keys for evaluating rows.
@@ -455,7 +490,7 @@ struct PreparedFilter<'a> {
     range: RangeRef,
     criteria: &'a [(u32, FilterCriterion)],
     criterion_blanks: Vec<bool>,
-    criterion_values: HashMap<usize, HashMap<String, bool>>,
+    criterion_values: HashMap<usize, ValueKeys>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
 }
 
@@ -479,7 +514,7 @@ impl<'a> PreparedFilter<'a> {
                     return None;
                 }
                 let col = range.start.col.checked_add(*off)?;
-                Some((i, value_keys(wb, sh, range, col, values)))
+                Some((i, ValueKeys::new(wb, sh, range, col, values)))
             })
             .collect();
         let mut col_stats = HashMap::new();
@@ -506,7 +541,13 @@ impl<'a> PreparedFilter<'a> {
         Self { range, criteria, criterion_blanks, criterion_values, col_stats }
     }
 
-    /// Evaluates a single criterion `(i, off, crit)` on `row`.
+    fn preformatted(&self, i: usize, row: u32) -> Option<&str> {
+        self.criterion_values.get(&i)?.formatted.get(&row).map(String::as_str)
+    }
+
+    /// Evaluates a single criterion `(i, off, crit)` on `row`. `known_shown` is the cell's formatted
+    /// value when the caller already has it; otherwise the cell is formatted at most once, and only
+    /// for criteria that read its text.
     #[allow(clippy::too_many_arguments)]
     fn criterion_matches(
         &self,
@@ -518,17 +559,20 @@ impl<'a> PreparedFilter<'a> {
         crit: &FilterCriterion,
         pre_migration: bool,
         icon_uses_hidden: bool,
+        known_shown: Option<&str>,
     ) -> bool {
         let Some(col) = self.range.start.col.checked_add(off) else {
             return true;
         };
         let c = CellRef::new(row, col);
         let v = sh.value(c);
-        let text = crate::display::cell_text(wb, sh, c);
+        let formatted = std::cell::OnceCell::new();
+        let shown = || known_shown.or_else(|| self.preformatted(i, row)).unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)));
+        let text = || display_text(wb, sh, c, shown());
         match crit {
             FilterCriterion::Values { values, blanks, identities } => {
                 let matches_non_blank = || {
-                    let shown = crate::display::value_text_as(wb, &v, wb.styles.get(sh.style_id(c)).num_fmt.as_str());
+                    let shown = shown();
                     if identities
                         .iter()
                         .filter_map(|id| id.strip_prefix("fmtws:"))
@@ -538,11 +582,11 @@ impl<'a> PreparedFilter<'a> {
                     }
                     let has_primary = identities.iter().any(|id| !id.starts_with("fmtws:"));
                     if has_primary {
-                        row_matches_primary_identities(wb, sh, c, &v, identities)
+                        row_matches_primary_identities(wb, sh, c, &v, shown, identities)
                     } else {
                         self.criterion_values.get(&i).is_some_and(|keys| {
-                            keys.contains_key(&filter_case_key(text.trim()))
-                                || keys.get(&filter_case_key(v.display().trim())).is_some_and(|is_label| {
+                            keys.labels.contains_key(&filter_case_key(text().trim()))
+                                || keys.labels.get(&filter_case_key(v.display().trim())).is_some_and(|is_label| {
                                     // Show Formulas changes the label, not the ability to filter by the result.
                                     !*is_label || (sh.show_formulas && visible_formula_text(wb, sh, c).is_some())
                                 })
@@ -553,7 +597,10 @@ impl<'a> PreparedFilter<'a> {
                     if filter_blank(&v) {
                         *blanks
                     } else if filter_dropdown_blank(&v) {
-                        *blanks || values.iter().any(|x| x.eq_ignore_ascii_case(&text))
+                        *blanks || {
+                            let text = text();
+                            values.iter().any(|x| x.eq_ignore_ascii_case(&text))
+                        }
                     } else {
                         matches_non_blank()
                     }
@@ -564,6 +611,7 @@ impl<'a> PreparedFilter<'a> {
                 }
             }
             FilterCriterion::Custom { a, b, and } => {
+                let text = text();
                 let x = custom_ok(&v, &text, &a.0, &a.1);
                 match b {
                     Some(b) => {
@@ -602,7 +650,7 @@ impl<'a> PreparedFilter<'a> {
         if self.criteria.is_empty() || row <= self.range.start.row || row > self.range.end.row {
             return true;
         }
-        self.criteria.iter().enumerate().all(|(i, (off, crit))| self.criterion_matches(wb, sh, row, i, *off, crit, pre_migration, true))
+        self.criteria.iter().enumerate().all(|(i, (off, crit))| self.criterion_matches(wb, sh, row, i, *off, crit, pre_migration, true, None))
     }
 
     /// Whether `row` passes every active criterion except `excluded_offset`.
@@ -610,7 +658,7 @@ impl<'a> PreparedFilter<'a> {
         self.criteria
             .iter()
             .enumerate()
-            .all(|(i, (off, crit))| *off == excluded_offset || self.criterion_matches(wb, sh, row, i, *off, crit, false, false))
+            .all(|(i, (off, crit))| *off == excluded_offset || self.criterion_matches(wb, sh, row, i, *off, crit, false, false, None))
     }
 }
 
@@ -806,10 +854,11 @@ pub fn filter_by_cell_params(wb: &Workbook, sh: &Sheet, c: CellRef, col: &str) -
     if filter_dropdown_blank(&v) {
         return json!({"column": col, "values": [], "blanks": true});
     }
-    let t = crate::display::cell_text(wb, sh, c);
+    let shown = formatted_value(wb, sh, c, &v);
+    let t = display_text(wb, sh, c, &shown);
     let has_visible_formula = sh.show_formulas && visible_formula_text(wb, sh, c).is_some();
     let raw = if has_visible_formula || t.trim().is_empty() { v.display().trim().to_string() } else { t.trim().to_string() };
-    let id = cell_identity_token(wb, sh, c, &v, &t, sh.show_formulas, false);
+    let id = cell_identity_token(wb, sh, c, &cell_base_token(&v, &shown), &shown, sh.show_formulas, false);
     json!({"column": col, "values": [raw], "identities": [id], "blanks": false})
 }
 
@@ -883,22 +932,29 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
         }
         let c = CellRef::new(row, col);
         let v = sh.value(c);
-        let blank = filter_dropdown_blank(&v);
-        let t = if blank { "(Blanks)".to_string() } else { crate::display::cell_text(wb, sh, c) };
-        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false));
-        if blank {
+        if filter_dropdown_blank(&v) {
+            let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, None));
             seen.entry(None).and_modify(|(_, entry, _)| entry.checked |= on).or_insert((
                 sort_key(&Value::Empty),
-                FilterChoice { label: t, value: None, identity: None, checked: on },
+                FilterChoice { label: "(Blanks)".to_string(), value: None, identity: None, checked: on },
                 (String::new(), ""),
             ));
             continue;
         }
-        let base = cell_base_token(wb, sh, c, &v);
+        // Each row is formatted once; its label, identity and checkbox all reuse the text.
+        let formatted;
+        let shown = if let Some(shown) = selected.and_then(|(i, _)| prepared.preformatted(i, row)) {
+            shown
+        } else {
+            formatted = formatted_value(wb, sh, c, &v);
+            &formatted
+        };
+        let t = display_text(wb, sh, c, shown);
+        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some(shown)));
+        let base = cell_base_token(&v, shown);
         let split_formulas = sh.show_formulas || selected_identities.is_some_and(|ids| ids.iter().any(|id| id_splits_base(id, &base)));
         let split_fmtws = true;
-        let shown = crate::display::value_text_as(wb, &v, wb.styles.get(sh.style_id(c)).num_fmt.as_str());
-        let id = cell_identity_token(wb, sh, c, &v, &shown, split_formulas, split_fmtws);
+        let id = cell_identity_token(wb, sh, c, &base, shown, split_formulas, split_fmtws);
         let val_trimmed = v.display().trim().to_string();
         let formula_src = visible_formula_text(wb, sh, c);
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
@@ -1187,5 +1243,66 @@ mod unicode_filter_tests {
         sh.autofilter.as_mut().unwrap().criteria = vec![(0, FilterCriterion::Values { values: vec!["Ä".into()], blanks: false, identities: again })];
         s.execute("data.reapply", json!({})).unwrap();
         assert!(!is_hidden(&s, 1) && !is_hidden(&s, 2) && is_hidden(&s, 3), "reapplying the unchanged checklist keeps the same rows");
+    }
+
+    /// Building the dropdown and applying a value criterion format each non-blank cell once (the
+    /// dropdown formatted it 4 to 7 times), and the entries stay as they were.
+    #[test]
+    fn dropdown_and_apply_format_each_cell_once() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["H"], [1.5], [45000], ["text"], [42], [7], [null], [3]]})).unwrap();
+        s.execute("cell.set", json!({"cell": "A9", "input": "=A2*2"})).unwrap();
+        for (range, code) in [("A2", "0.00"), ("A3", "m/d/yyyy"), ("A4", "@"), ("A5", ";;;"), ("A6", "0.0 \"kg\""), ("A9", "0.0")] {
+            s.execute("home.numberFormat", json!({"range": range, "code": code})).unwrap();
+        }
+        s.execute("data.filter", json!({"range": "A1:A9"})).unwrap();
+        let non_blank = 7;
+        fn format_calls(f: impl FnOnce()) -> usize {
+            FORMAT_CALLS.with(|n| n.set(0));
+            f();
+            FORMAT_CALLS.with(std::cell::Cell::get)
+        }
+        // The entries as the dropdown built them before it formatted each row once.
+        let expected = |text_checked: bool| {
+            [
+                ("1.50", Some("d:n:1.5:1.50")),
+                ("3", Some("d:n:3:3")),
+                ("3.0", Some("d:n:3:3.0")),
+                ("7.0 kg", Some("d:n:7:7.0%20kg")),
+                ("42", Some("w:n:42:42:")),
+                ("3/15/2023", Some("d:n:45000:3%2F15%2F2023")),
+                ("text", Some("d:t:text:text")),
+                ("(Blanks)", None),
+            ]
+            .map(|(label, identity): (&str, Option<&str>)| FilterChoice {
+                label: label.into(),
+                value: identity.map(|_| label.into()),
+                identity: identity.map(Into::into),
+                checked: label != "text" || text_checked,
+            })
+            .to_vec()
+        };
+        let wb = s.doc().unwrap().wb.clone();
+        assert_eq!(format_calls(|| drop(filter_choices(&wb, 0, 0))), non_blank, "no criterion");
+        let choices = filter_choices(&wb, 0, 0);
+        assert_eq!(choices, expected(true));
+        let checks: Vec<_> = choices.iter().map(|c| (c, c.label != "text")).collect();
+        s.execute("data.filterBy", filter_choices_params("A", &checks)).unwrap();
+        let mut wb = (*s.doc().unwrap().wb).clone();
+        assert!(wb.active().unwrap().is_row_hidden(3) && !wb.active().unwrap().is_row_hidden(1));
+        assert_eq!(format_calls(|| drop(filter_choices(&wb, 0, 0))), non_blank, "with a criterion on the column");
+        assert_eq!(filter_choices(&wb, 0, 0), expected(false));
+        assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying the criterion");
+
+        // A canonical spelling with no matching label needs the whole column scanned before
+        // checking rows. The scan's formatted text is reused by both consumers.
+        s.execute("data.filterBy", json!({"column": "A", "values": ["1.5"]})).unwrap();
+        let mut wb = (*s.doc().unwrap().wb).clone();
+        let mut choices = Vec::new();
+        assert_eq!(format_calls(|| choices = filter_choices(&wb, 0, 0)), non_blank, "with a criterion without identities");
+        assert_eq!(choices.iter().filter(|c| c.checked).map(|c| c.label.as_str()).collect::<Vec<_>>(), ["1.50"]);
+        assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying a criterion without identities");
+        assert!(!wb.active().unwrap().is_row_hidden(1) && wb.active().unwrap().is_row_hidden(2));
     }
 }
