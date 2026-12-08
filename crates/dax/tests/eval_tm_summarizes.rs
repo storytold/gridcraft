@@ -763,22 +763,47 @@ fn rollupaddissubtotal_filters_apply_at_their_levels() {
         ]
     );
 
-    // A filter after a pair belongs to that pair's level: the product level's subtotals and the
-    // grand total are restricted to East, the detail rows are not.
+    // A filter after a pair belongs to that pair's retained grouping level: the detail rows are
+    // restricted to East, while the region subtotals and grand total stay whole.
     let level = eval_table(
         "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", Sales[Product], \"ProductTotal\", TREATAS({\"East\"}, Sales[Region])), \
          \"Amount\", SUM(Sales[Amount]))",
     )
     .expect("per-level filter");
-    assert!(level.rows.iter().any(|row| row[0] == text("West") && row[1] == text("Widget")), "detail rows stay whole: {:?}", level.rows);
+    assert!(level.rows.iter().any(|row| row[0] == text("East") && row[1] == text("Widget")), "East detail survives: {:?}", level.rows);
+    assert!(!level.rows.iter().any(|row| row[0] == text("West") && row[1] == text("Widget")), "West detail is filtered: {:?}", level.rows);
     let region_subtotals: Vec<&Scalar> = level
         .rows
         .iter()
         .filter(|row| row[1] == Scalar::Blank && row[2] == Scalar::Boolean(false) && row[3] == Scalar::Boolean(true))
         .map(|row| &row[0])
         .collect();
-    assert_eq!(region_subtotals, vec![&text("East")], "only East has a region subtotal: {:?}", level.rows);
-    assert_eq!(level.rows.last().expect("grand total")[4], money(45.0), "the grand total is restricted to East");
+    assert_eq!(region_subtotals.len(), 4, "shallower subtotals are unfiltered: {:?}", level.rows);
+    assert_eq!(level.rows.last().expect("grand total")[4], money(122.0), "the grand total is unfiltered");
+}
+
+#[test]
+fn rollup_filters_ignore_ordinary_group_columns_when_finding_the_grand_total() {
+    // Product is an ordinary grouping column, so a full rollup rolls only Region. A leading
+    // grand-total filter must still apply even though two columns are grouped (CodeRabbit, #3422).
+    let table = eval_table(
+        "SUMMARIZECOLUMNS(Sales[Product], ROLLUPADDISSUBTOTAL(TREATAS({\"East\"}, Sales[Region]), Sales[Region], \"RegionTotal\"), \
+         \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("grand-total filter with an ordinary group column");
+    let total = table.rows.last().expect("grand total");
+    assert_eq!(total[3], money(45.0), "the grand total is restricted to East: {:?}", table.rows);
+}
+
+#[test]
+fn a_trailing_rollup_filter_leaves_the_grand_total_unfiltered() {
+    let table = eval_table(
+        "SUMMARIZECOLUMNS(Sales[Product], ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", TREATAS({\"East\"}, Sales[Region])), \
+         \"Amount\", SUM(Sales[Amount]))",
+    )
+    .expect("trailing filter");
+    assert!(!table.rows.iter().any(|row| row[0] == text("West")), "detail rows are filtered: {:?}", table.rows);
+    assert_eq!(table.rows.last().expect("grand total")[3], money(122.0), "the grand total keeps every region");
 }
 
 #[test]

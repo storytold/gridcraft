@@ -1219,7 +1219,7 @@ fn multi_field_axis_items_have_one_x_per_field_and_subtotals() {
     let body = items.split("</rowItems>").next().expect("row items end");
     assert!(body.starts_with("<i><x/><x v=\"0\"/></i>"), "the first item starts at member 0 of both fields: {body}");
     assert!(body.contains("<i><x v=\"0\"/><x v=\"1\"/></i>"), "each item names both fields: {body}");
-    assert!(body.contains("<i t=\"subtotal\">"), "the East subtotal needs its own item: {body}");
+    assert!(body.contains("<i t=\"default\">"), "the East subtotal needs a valid item type: {body}");
     assert!(body.contains("<i t=\"grand\">"), "the grand total needs its own item: {body}");
 }
 
@@ -1285,4 +1285,111 @@ fn an_unpatchable_connections_part_fails_instead_of_naming_a_missing_connection(
     }));
     let error = attach_model_pivot(&mut wb, "Pivot", at("A1"), &spec(), &report(), None).expect_err("the connection cannot be added");
     assert!(error.to_string().contains("closing tag"), "{error}");
+}
+
+#[test]
+fn failed_preparation_leaves_the_report_cells_untouched() {
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+            data: Arc::from(br#"<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#.to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let error = attach_model_pivot(&mut wb, "Pivot", at("A1"), &spec(), &report(), None).expect_err("connections cannot be patched");
+    assert!(error.to_string().contains("closing tag"), "{error}");
+    assert_eq!(wb.sheet(1).map(|sheet| sheet.value(at("A1"))), Some(Value::default()), "the report must not be written on failure");
+}
+
+#[test]
+fn a_second_pivot_cannot_take_an_occupied_cache_id() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect("first pivot");
+    let mut second = spec();
+    second.name = "Other".into();
+    let error = attach_model_pivot(&mut wb, "Pivot", at("A12"), &second, &report(), None).expect_err("cache id 1 is taken by another cache");
+    assert!(error.to_string().contains("another pivot cache"), "{error}");
+}
+
+#[test]
+fn a_combined_header_matches_its_whole_member_not_a_shorter_one() {
+    let mut spec = spec();
+    spec.column_members = vec![vec![ModelPivotScalar::Text("US".into()), ModelPivotScalar::Text("USA".into())]];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("USA | Widget"), Value::text("Total Amount")],
+        vec![Value::text("East"), Value::number(10.0), Value::number(10.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let items = table.split("<colItems count=\"").nth(1).expect("column items").split('>').next().unwrap();
+    assert_eq!(items, "2", "two header cells make two items: {table}");
+    let body = table.split("<colItems count=\"2\">").nth(1).unwrap().split("</colItems>").next().unwrap();
+    assert!(body.contains("<i><x v=\"1\"/></i>"), "USA is member 1, not the prefix US: {body}");
+}
+
+#[test]
+fn a_known_member_named_total_is_not_a_subtotal() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("Total Energy".into()), ModelPivotScalar::Text("East".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.row_subtotals = true;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Total Amount")],
+        vec![Value::text("Total Energy"), Value::number(10.0)],
+        vec![Value::text("East"), Value::number(20.0)],
+        vec![Value::text("East Total"), Value::number(20.0)],
+        vec![Value::text("Grand Total"), Value::number(30.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let items = table.split("<rowItems count=\"").nth(1).unwrap().split('>').next().unwrap();
+    assert_eq!(items, "4", "{table}");
+    let body = table.split("<rowItems count=\"4\">").nth(1).unwrap().split("</rowItems>").next().unwrap();
+    assert!(body.contains("<i><x v=\"0\"/></i>"), "Total Energy is a data item: {body}");
+    assert!(body.contains("<i t=\"default\"><x v=\"1\"/></i>"), "only the generated subtotal uses a valid item type: {body}");
+    assert!(!body.contains("t=\"subtotal\""), "subtotal is not a valid ST_ItemType: {body}");
+}
+
+#[test]
+fn multiple_values_name_their_data_field_on_column_items() {
+    let mut spec = spec();
+    spec.measures.push(ModelPivotMeasure {
+        table: "Sales".into(),
+        name: "Total Quantity".into(),
+        formula: "SUM(Sales[Quantity])".into(),
+        number_format: None,
+    });
+    spec.values.push(ModelPivotValue { measure: "Total Quantity".into(), caption: "Quantity".into(), number_format: None });
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<colItems count=\"").nth(1).unwrap();
+    let count: usize = body.split('>').next().unwrap().parse().unwrap();
+    assert_eq!(count, 8, "three column headers plus the grand total, each for two values: {table}");
+    assert!(body.contains("<i i=\"0\">") && body.contains("<i i=\"1\">"), "each item names its data field: {body}");
+    assert!(body.contains("<i t=\"grand\" i=\"1\">"), "grand-total items name their data field too: {body}");
+}
+
+#[test]
+fn a_literal_blank_text_member_round_trips_as_text() {
+    let mut spec = spec();
+    spec.filters = vec![ModelPivotFilter {
+        field: field("Sales", "Region"),
+        allowed: vec![ModelPivotScalar::Text("(blank)".into())],
+        include_blank: false,
+        all: false,
+    }];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let cache = text(&entries(&bytes), "xl/pivotCache/pivotCacheDefinition1.xml");
+    assert!(cache.contains("<s v=\"(blank)\"/>"), "the literal text member is a shared item: {cache}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("(blank)".into())]);
+    assert!(!pivots[0].spec.filters[0].include_blank, "a text member is not a blank filter");
 }

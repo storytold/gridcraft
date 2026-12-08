@@ -421,8 +421,14 @@ impl ModelType {
         let scaled_in_range = |number: f64| {
             let scaled = number * 10_000.0;
             // Currency is stored as a scaled i64: a value with more than four decimals cannot be
-            // held, even when the scaled number still fits in range.
-            scaled.is_finite() && scaled.fract() == 0.0 && scaled >= -(2f64.powi(63)) && scaled < 2f64.powi(63)
+            // held. Compare with a bounded tolerance: 0.0003 scales to 2.9999999999999996 in
+            // binary floating point, while 1.23456 is genuinely off the four-decimal grid
+            // (CodeRabbit, #3422).
+            let rounded = scaled.round();
+            rounded.is_finite()
+                && (scaled - rounded).abs() <= rounded.abs() * f64::EPSILON
+                && rounded >= -(2f64.powi(63))
+                && rounded < 2f64.powi(63)
         };
         match self {
             ModelType::String => true,
@@ -727,7 +733,13 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     } else if let Some(path) = p.get("path").and_then(Json::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            std::fs::read_to_string(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?
+            // An MCP caller's read authority applies to model-file loads as it does to
+            // `file.open`: a path must not bypass the configured automation roots
+            // (CodeRabbit, #3422).
+            let mut file = crate::file_access::open_read(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut file, &mut text).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
+            text
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -1972,11 +1984,35 @@ mod tests {
 
         let (path, dir) = write_model(
             "currency-scale-ok",
-            r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[1.2345]]}],"relationships":[],"measures":[]}"#,
+            r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[1.2345],[0.0003],[-0.0003]]}],"relationships":[],"measures":[]}"#,
         );
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
-        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"})).expect("four decimals fit");
+        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"}))
+            .expect("four decimals fit despite binary scaling error");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn load_respects_confined_file_access() {
+        let base = std::env::temp_dir().join(format!("gridcraft-dax-confine-{}", std::process::id()));
+        let allowed = base.join("allowed");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&allowed).expect("allowed dir");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        let json = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#;
+        std::fs::write(allowed.join("model.json"), json).expect("allowed model");
+        std::fs::write(outside.join("model.json"), json).expect("outside model");
+        let roots = crate::file_access::AutomationRoots::new(Some(&allowed), None).expect("roots").expect("read root");
+        crate::file_access::confine(roots.as_ref(), || {
+            let mut s = Session::new();
+            let error = s
+                .execute("dataModel.load", json!({"path": outside.join("model.json").to_string_lossy()}))
+                .expect_err("a confined agent cannot read outside the read root");
+            assert!(error.to_string().contains("outside the read root"), "{error}");
+            let status = s.execute("dataModel.load", json!({"path": allowed.join("model.json").to_string_lossy()})).expect("authorized path");
+            assert_eq!(status["tables"][0]["name"], "Sales");
+        });
+        let _ = std::fs::remove_dir_all(base);
     }
 }

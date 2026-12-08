@@ -977,19 +977,21 @@ fn apply_rollup_filters(
     ev: &Evaluator<'_>,
     rollup_filters: &[RollupFilter<'_>],
     dimensions: &[RollupDimension],
-    column_count: usize,
     selection: &[usize],
     filters: (&mut FilterContext, &mut FilterContext),
     ctx: &mut Context,
 ) -> Result<(), EvalError> {
-    let rolled_count = rolled_columns(dimensions, selection).len();
+    let rolled = rolled_columns(dimensions, selection);
+    // Ordinary group-by columns are present even in the grand total, so a full rollup is every
+    // column of the rollup dimensions, not every column of the grouping (CodeRabbit, #3422).
+    let rollup_column_count: usize = dimensions.iter().map(|dimension| dimension.levels.iter().map(Vec::len).sum::<usize>()).sum();
     let (group_filters, measure_filters) = filters;
     for filter in rollup_filters {
         let applies = match filter.level {
-            RollupLevel::GrandTotal => rolled_count == column_count,
+            RollupLevel::GrandTotal => rolled.len() == rollup_column_count,
             RollupLevel::Level { dimension, level } => dimensions
                 .get(dimension)
-                .and_then(|rollup| selection.get(dimension).map(|depth| rollup.levels.len().saturating_sub(*depth) <= level))
+                .and_then(|rollup| selection.get(dimension).map(|depth| rollup.levels.len().saturating_sub(*depth) == level + 1))
                 .unwrap_or(false),
         };
         if !applies {
@@ -1088,7 +1090,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             ev,
             &parsed.rollup_filters,
             &parsed.dimensions,
-            parsed.columns.len(),
             &selection,
             (&mut selection_group_filters, &mut selection_measure_filters),
             ctx,

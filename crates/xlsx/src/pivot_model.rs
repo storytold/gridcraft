@@ -764,19 +764,21 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
 /// Index Excel uses for an item the report does not name (a subtotal level or an unknown member).
 const UNKNOWN_ITEM: u32 = u32::MAX;
 
-/// The shared-item index a report label names. A combined label (`East | Widget`) also matches a
-/// member contained in it, which is how a multi-field column axis is rendered in one header cell.
+/// The shared-item index a report label names. A combined label (`East | Widget`) names one
+/// member per `|`-separated part: matching the whole label as a substring picks `US` for `USA`
+/// instead of the member the header actually shows (CodeRabbit, #3422).
 fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
     let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) else {
         return UNKNOWN_ITEM;
     };
+    let parts: Vec<&str> = label.split('|').map(str::trim).filter(|part| !part.is_empty()).collect();
     for (index, member) in members.iter().enumerate().take(UNKNOWN_ITEM as usize) {
         let text = member.label();
-        if label == text || (label.contains('|') && label.contains(&text)) {
+        if parts.iter().any(|part| *part == text) {
             return index as u32;
         }
         if let ModelPivotScalar::Number(number) = member
-            && label.parse::<f64>().is_ok_and(|value| value == *number)
+            && parts.iter().any(|part| part.parse::<f64>().is_ok_and(|value| value == *number))
         {
             return index as u32;
         }
@@ -784,9 +786,9 @@ fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
     UNKNOWN_ITEM
 }
 
-/// One `<i>` per report row or column of an axis, each with one `<x>` per field. Flattening the
-/// fields into one item each, or omitting the report's subtotal rows, makes Excel reject or
-/// misrender a multi-field PivotTable.
+/// One `<i>` per report row/column per value, each with one `<x>` per field. Flattening the
+/// fields into one item each, omitting the report's subtotal rows or leaving every column item
+/// on data field 0 makes Excel reject or misrender a multi-field/multi-value PivotTable.
 fn axis_item_cache(
     tag: &str,
     field_indices: &[usize],
@@ -794,16 +796,26 @@ fn axis_item_cache(
     members: &[Vec<ModelPivotScalar>],
     labels: &[Vec<Option<String>>],
     grand_totals: bool,
+    subtotals: bool,
+    value_count: usize,
 ) -> String {
     if field_indices.is_empty() {
         return String::new();
     }
+    let value_count = value_count.max(1);
+    let known: Vec<String> = members
+        .iter()
+        .flatten()
+        .map(|member| member.label())
+        .chain(fields.iter().flat_map(|field| field.items.iter().map(|member| member.label())))
+        .collect();
     let mut out = String::new();
     let mut count = 0usize;
     let mut grand_written = false;
-    let push = |kind: Option<&str>, indexes: &[u32], out: &mut String, count: &mut usize| {
+    let push = |kind: Option<&str>, indexes: &[u32], data_field: Option<usize>, out: &mut String, count: &mut usize| {
         let attribute = kind.map(|kind| format!(" t=\"{kind}\"")).unwrap_or_default();
-        out.push_str(&format!("<i{attribute}>"));
+        let data = data_field.map(|field| format!(" i=\"{field}\"")).unwrap_or_default();
+        out.push_str(&format!("<i{attribute}{data}>"));
         for (position, index) in indexes.iter().enumerate() {
             if *count == 0 && position == 0 && *index == 0 {
                 out.push_str("<x/>");
@@ -814,6 +826,7 @@ fn axis_item_cache(
         out.push_str("</i>");
         *count += 1;
     };
+    let data_fields = |value: usize| (value_count > 1).then_some(value);
     for row in labels {
         let first = row.first().and_then(Option::as_deref).unwrap_or("");
         let grand = first.eq_ignore_ascii_case("Grand Total");
@@ -829,14 +842,30 @@ fn axis_item_cache(
             .collect();
         if grand {
             grand_written = true;
-            push(Some("grand"), &vec![0u32; field_indices.len()], &mut out, &mut count);
+            for value in 0..value_count {
+                push(Some("grand"), &vec![0u32; field_indices.len()], data_fields(value), &mut out, &mut count);
+            }
         } else {
-            let subtotal = row.iter().any(|label| label.as_deref().is_some_and(|label| label.to_ascii_lowercase().contains("total")));
-            push(if subtotal { Some("subtotal") } else { None }, &indexes, &mut out, &mut count);
+            // A known member named "Total Energy" is data, not a subtotal; only a label that no
+            // shared item names and that ends in "Total" is a generated subtotal row.
+            let named = row.iter().any(|label| label.as_deref().is_some_and(|label| known.iter().any(|member| member == label)));
+            let subtotal = subtotals
+                && !named
+                && row.iter().any(|label| {
+                    label.as_deref().is_some_and(|label| {
+                        let label = label.trim().to_ascii_lowercase();
+                        label == "total" || label.ends_with(" total")
+                    })
+                });
+            for value in 0..value_count {
+                push(if subtotal { Some("default") } else { None }, &indexes, data_fields(value), &mut out, &mut count);
+            }
         }
     }
     if grand_totals && !grand_written {
-        push(Some("grand"), &vec![0u32; field_indices.len()], &mut out, &mut count);
+        for value in 0..value_count {
+            push(Some("grand"), &vec![0u32; field_indices.len()], data_fields(value), &mut out, &mut count);
+        }
     }
     format!("<{tag} count=\"{count}\">{out}</{tag}>")
 }
@@ -998,9 +1027,18 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
         out
     };
     s.push_str(&axis_xml("rowFields", &row_x, false));
-    s.push_str(&axis_item_cache("rowItems", &row_x, &fields, &spec.row_members, &row_labels, spec.grand_totals));
+    s.push_str(&axis_item_cache("rowItems", &row_x, &fields, &spec.row_members, &row_labels, spec.grand_totals, spec.row_subtotals, 1));
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
-    s.push_str(&axis_item_cache("colItems", &col_x, &fields, &spec.column_members, &col_labels, spec.grand_totals));
+    s.push_str(&axis_item_cache(
+        "colItems",
+        &col_x,
+        &fields,
+        &spec.column_members,
+        &col_labels,
+        spec.grand_totals,
+        spec.column_subtotals,
+        if values_on_columns { spec.values.len() } else { 1 },
+    ));
 
     if !spec.filters.is_empty() {
         let _ = write!(s, "<pageFields count=\"{}\">", spec.filters.len());
@@ -1250,8 +1288,19 @@ fn add_pivot_cache(p: &mut Preserved, cache_id: u32, rid: &str) -> Result<(), Io
     let cache_id = cache_id.max(1);
     let child = format!("<pivotCache cacheId=\"{cache_id}\" r:id=\"{}\"/>", esc_attr(rid));
     if let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) {
-        if element.xml.contains(&format!("cacheId=\"{cache_id}\"")) {
-            return Ok(());
+        let taken = element.xml.match_indices("<pivotCache").find_map(|(at, _)| {
+            let end = element.xml.get(at..)?.find("/>").map(|end| at + end + 2)?;
+            let tag = element.xml.get(at..end)?;
+            tag.contains(&format!("cacheId=\"{cache_id}\"")).then(|| tag.to_string())
+        });
+        if let Some(tag) = taken {
+            // The same id may name the same cache again (a field-list reapply), but never a
+            // different cache: the pivot would then point at another table's definitions
+            // (CodeRabbit, #3422).
+            if tag.contains(&format!("r:id=\"{}\"", esc_attr(rid))) {
+                return Ok(());
+            }
+            return Err(IoError::Format(format!("cache id {cache_id} already names another pivot cache")));
         }
         if !append_xml_before(&mut element.xml, "</pivotCaches>", &child) {
             return Err(IoError::Xml("the workbook's kept <pivotCaches> element is not closed".into()));
@@ -1457,16 +1506,12 @@ pub fn attach_model_pivot(
     {
         return Err(IoError::TooLarge("the data model part is larger than 512 MB".into()));
     }
-    write_report(wb, sheet_index, location, report)?;
-
-    // A field-list pane re-applies one pivot as its fields change, so update the pivot the workbook
-    // already keeps under this name instead of accumulating a second definition and cache.
+    // Prepare every fallible change before touching the workbook: a connections patch or a
+    // cache-id collision must not leave overwritten report cells or a removed stale pivot
+    // (CodeRabbit, #3422).
     let existing = wb.preserved.as_deref().and_then(|p| existing_pivot(p, &spec.name));
-    if let Some(ExistingPivot::Stale { table_part }) = &existing {
-        drop_stale_pivot(wb, table_part);
-    }
-    let reused = match existing {
-        Some(ExistingPivot::Usable { table_part, cache_part, cache_id }) => Some((table_part, cache_part, cache_id)),
+    let reused = match &existing {
+        Some(ExistingPivot::Usable { table_part, cache_part, cache_id }) => Some((table_part.clone(), cache_part.clone(), *cache_id)),
         _ => None,
     };
     let updating = reused.is_some();
@@ -1478,10 +1523,24 @@ pub fn attach_model_pivot(
     }
     let built = &built;
     let table_xml = build_table_xml(built, location, report);
-
-    let p = preserved(wb);
-    let connection_id = ensure_connections(p, built.connection_id)?;
+    let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
+    let connection_id = ensure_connections(&mut staged, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;
+    let (cache_part, table_part) = match &reused {
+        Some((table_part, cache_part, _)) => (cache_part.clone(), table_part.clone()),
+        None => (
+            fresh_part_name(&staged, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
+            fresh_part_name(&staged, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
+        ),
+    };
+    let staged_rid = ensure_rel(&mut staged, REL_PIVOT_CACHE, &cache_part);
+    add_pivot_cache(&mut staged, built.cache_id, &staged_rid)?;
+    write_report(wb, sheet_index, location, report)?;
+    wb.preserved = Some(Arc::new(staged));
+    if let Some(ExistingPivot::Stale { table_part }) = &existing {
+        drop_stale_pivot(wb, table_part);
+    }
+    let p = preserved(wb);
     let (cache_part, table_part) = match reused {
         Some((table_part, cache_part, _)) => (cache_part, table_part),
         None => (
@@ -2014,7 +2073,15 @@ fn read_table(
             } else if !named.is_empty() {
                 let member = member_from_name(page.attr("name").unwrap_or(""));
                 match member {
-                    Some(text) => vec![filter_member(&text, data_type)],
+                    // A literal text member named "(blank)" must stay text: only a real shared
+                    // item can make the value Blank. Excel leaves shared items empty for many
+                    // OLAP filters, where the typed conversion is the only source.
+                    Some(text) => field_def_items
+                        .iter()
+                        .find(|item| item.label() == text)
+                        .cloned()
+                        .map(|item| vec![item])
+                        .unwrap_or_else(|| vec![filter_member(&text, data_type)]),
                     None => field_def_items.to_vec(),
                 }
             } else {
