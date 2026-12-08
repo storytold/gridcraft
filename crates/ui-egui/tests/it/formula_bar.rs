@@ -269,3 +269,26 @@ fn code_editor_indents_and_keeps_indentation() {
     h.run_steps(1);
     assert_eq!(h.state().text, "if x:\n    y = 1\n        z");
 }
+
+#[test]
+fn escape_in_the_frame_the_copy_menu_opens_keeps_the_edit() {
+    use egui::PointerButton;
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut h = crate::common::os_harness(blank(), egui::os::OperatingSystem::Nix);
+    h.state_mut().begin_edit(Some("unsaved text".into()), true);
+    h.run_steps(3);
+    let pos = h.get_by_label("Formula Bar").rect().left_center() + vec2(20.0, 0.0);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.input_mut().events.extend(key(Key::Escape, Modifiers::NONE));
+    h.run_steps(1);
+    assert_eq!(h.state().editor.as_ref().map(|edit| edit.text.as_str()), Some("unsaved text"), "the opening menu owns Escape");
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape also closes the opening menu");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().editor.is_none(), "ordinary Escape still cancels the edit");
+}

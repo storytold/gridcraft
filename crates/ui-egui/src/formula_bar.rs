@@ -496,7 +496,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     // Keys the editor handles itself (before the TextEdit sees them), only where it has focus.
     let focused = ui.ctx().memory(|m| m.focused());
     let has_focus = focused == Some(id) || (mine && (ed.request_focus || focused.is_none()));
-    let EditorKeyOutcome { action, arrow, cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
+    let EditorKeyOutcome { action, arrow, mut cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
     // The text widget.
     let refs = formula_refs(&ed.text);
     let t = Tokens::get(ui.ctx());
@@ -630,7 +630,16 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         };
     }
     if !on_sheet && mine && !dialog_open {
-        egui::Popup::context_menu(&resp).id(id.with("text_copy")).show(|ui| {
+        let popup = egui::Popup::context_menu(&resp).id(id.with("text_copy"));
+        // Shortcuts run before the text widget: Escape may already have been consumed
+        // when this frame's secondary click opens the menu. Close that menu, not the edit.
+        let popup = if cancel && resp.secondary_clicked() {
+            cancel = false;
+            popup.open_memory(egui::SetOpenCommand::Bool(false))
+        } else {
+            popup
+        };
+        popup.show(|ui| {
             if ui.add_enabled(ed.anchor != ed.caret, egui::Button::new(app.ui.language.tr("Copy"))).clicked() {
                 let start = ed.anchor.min(ed.caret);
                 let end = ed.anchor.max(ed.caret);
