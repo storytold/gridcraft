@@ -4,7 +4,7 @@
 
 Interaction, controls and feel, against Excel. Part of [target-app-parity.md](target-app-parity.md).
 **UI/UX fidelity: ~55% ready, 50–80 h** (estimated). Ribbon command coverage is measured
-separately in [parity-checklist.md](parity-checklist.md) (281 / 296).
+separately in [parity-checklist.md](parity-checklist.md) (282 / 296).
 
 Sources: `crates/ui-egui/src` (ribbon, grid, editor, formula bar, dialogs, panes),
 `crates/engine/src/cmd` (shortcuts in command specs), the owner's black-box notes
@@ -393,6 +393,7 @@ scrollbar bugs 2–4 · pixel/feel pass against observed Excel 7–12.
 | 2026-10-19 | minor | Ctrl+Enter (`range.fill`) gives each cell what typing the input there gives: a General cell gets the automatic number format (`5%`, `$5`, `3/4/2026`, `=TODAY()`) even when it already held a value, and a cell with its own format, a formatted row or column, or Text keeps it. Cells that held a value used to keep General (`5%` showed 0.05), and empty cells took the active cell's format |
 | 2026-10-19 | trivial | While a mouse button is held (a click or a drag selecting cells) the selection outline is drawn on its cells at once instead of gliding after the pointer, which read as lag; keyboard moves still glide |
 | 2026-10-18 | minor | Keytip letters typed with left Alt held continue the sequence (Alt+H, O, A / Alt+H, O, I ran nothing before: Alt+letter cancelled keytips); other Alt combinations, AltGr and macOS Option are unchanged (#1846) |
+| 2026-10-17 | major | Ribbon: missing groups and controls wired in and placed as Excel places them — Add-ins; Recommended PivotTables and PivotChart; theme Colors/Fonts/Effects; Background; Scale to Fit; Arrange; Recently Used; From Text/CSV and From Table/Range; Queries & Connections; Advanced; Consolidate; Thesaurus; Custom Views; the Window and Macros groups; Scripting Tools (Checkbox moves after Illustrations, Freeze Panes into Window); Insert ▸ Charts shows Excel's eight category drop-downs (Waterfall, Funnel, Stock and Radar split out of Hierarchy, Combo on its own). Controls whose command only reports data (Add-ins, Queries & Connections, Thesaurus, Custom Views) show it in a dialog and Switch Windows lists the open windows, Consolidate opens its dialog, PivotChart asks which report to chart instead of failing, and the Window group stacks as in Excel so the View tab fits 1200 px |
 | 2026-10-14 | minor | Punctuation shortcuts follow the character the keyboard layout types, digits keep their position: on a Croatian or German keyboard Ctrl+Shift+, (`;`) inserts the date instead of decreasing the font size, Ctrl+Shift+. (`:`) the time, Ctrl++ opens Insert, Ctrl+' copies the formula above, and Ctrl+Shift+0 (`=`) unhides columns instead of opening Insert |
 | 2026-10-17 | minor | A Ctrl+Alt+letter key that types a character (a user-defined Windows hotkey such as Ctrl+Alt+A for `ä`) types it instead of running the Ctrl+letter shortcut, e.g. Select All (#1530) |
 | 2026-10-17 | minor | Conditional formatting: 2-/3-colour scale editor with per-stop type/value/colour, reached from New Rule… → Format all cells based on their values and Color Scales › More Rules…; Manage Rules edits a scale in place (part of #1165) |

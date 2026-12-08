@@ -252,6 +252,7 @@ fn block(s: &Session, p: &Json) -> Result<RangeRef> {
     }
     Ok(current_region(sh, d.selection.active))
 }
+
 /// Largest offset (points) `object.move` accepts from the anchor cell.
 const MAX_OBJECT_OFFSET: f64 = 100_000.0;
 
