@@ -893,6 +893,7 @@ fn format_as_table_keytip_focuses_and_applies_styles_by_keyboard() {
     assert_eq!(tables(&h)[0].style, "TableStyleLight1");
 
     sequence(&mut h, &[Key::H, Key::T], false);
+    assert_eq!(h.state().keytips.prefix(), None, "the gallery owns the keyboard after HT");
     assert!(h.get_by_role_and_label(Role::Button, "TableStyleLight1").is_focused());
     key(&mut h, Key::ArrowRight);
     assert!(h.get_by_role_and_label(Role::Button, "TableStyleLight2").is_focused());

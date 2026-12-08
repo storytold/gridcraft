@@ -369,7 +369,11 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     let ft = big_button(ui, Icon::FormatTable, "Format\nas Table", "Format as Table", true);
     control_keytip(app, ui, &ft, "home.formatAsTable");
     let forced = invoke(app, "home.formatAsTable");
-    egui::Popup::menu(&ft).open_memory(popup_command(forced, ft.clicked())).show(|ui| table_gallery(app, ui, "home.formatAsTable", forced));
+    // Use spatial focus navigation for the style grid instead of the menu's vertical navigation.
+    egui::Popup::menu(&ft)
+        .kind(egui::PopupKind::Popup)
+        .open_memory(popup_command(forced, ft.clicked()))
+        .show(|ui| table_gallery(app, ui, "home.formatAsTable", forced));
     let cs = big_button(ui, Icon::CellStyles, "Cell\nStyles", "Cell Styles", true);
     anchor_keytip(app, ui, &cs, &["home.newCellStyle"]);
     egui::Popup::menu(&cs).show(|ui| cell_style_gallery(app, ui));
