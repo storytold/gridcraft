@@ -60,18 +60,37 @@ modelled workbook: unmodelled kept file content (`Sheet::preserved`) and a sheet
 not serialised, so a peer that applies a structural undo should be expected to re-read them from
 the file when the commit path arrives.
 
+## Increment 3 in this branch: presence and the relay's role check
+
+| piece | what it does |
+|---|---|
+| `PresenceKind` / `PresenceValue` | the ephemeral kinds RFC-0020 names for a sheet: active sheet, cursor, selection and viewport. A value fixes its kind, so a cursor cannot be stored under the selection key. |
+| `Presence` | latest-wins state per peer and kind, a snapshot for a joining peer, immediate removal on leave and a TTL expiry driven by a caller-supplied tick. It has no serde form and never enters a `ChangeSet` or a `DocumentImage`; announcing does not change the document version. |
+| `Room` | the relay seam: `join`/`grant`/`revoke` hold the role the server read from the token, `announce` accepts presence from viewers too, and `submit` applies the role to every set. |
+| `Room::submit` | the author is overwritten from the session (`sub`), never taken from the change set; a viewer is refused with `ApplyError::Forbidden` even if it bypasses `Replica::author`; a reserved undo/redo op is refused with `ApplyError::ReservedOp` even from an editor. |
+
+Scale in increment 3: latest-wins per peer and kind, presence leaves the document and version
+untouched, a viewer is visible in presence but refused on the relay, a forged author is ignored,
+revocation drops both write access and presence, a joiner receives the others' presence, a silent
+peer expires after the TTL, and an editor cannot smuggle a reserved op through the relay.
+
+Limits of this increment: the room is an in-process conformance double, not the transport; it does
+not assign versions or dedupe replayed sets, which stay behind the session trait. Role changes take
+effect through `grant`/`revoke` only, as ADR-0008 requires a new token.
+
 ## Contract surfaces this adapter must meet
 
 1. **Session.** Ordered submission with opaque scope locks; `crdt.*` passthrough. `ChangeSet` is
    the ordered payload this crate applies; the transport, leases and version assignment stay
    behind the contract trait.
-2. **Presence.** Ephemeral latest-wins per peer and kind, never in the document. Not in increment 1;
-   `SheetKey` is the identity presence will carry.
+2. **Presence.** Ephemeral latest-wins per peer and kind, never in the document, allowed without
+   edit permission. `Presence`/`Room` are the app-side seam; `SheetKey` is the sheet identity
+   presence carries.
 3. **Text.** `Texts` behind the engine; `craft-crdt` only through the differential oracle. This
    crate has no text path, so it neither replaces nor duplicates `Texts`.
-4. **Commit and roles.** Save stays the app's `.xlsx` path. The viewer gate here is local and
-   authoritative-server enforcement still comes with the contracts; commit round-trip is a later
-   increment.
+4. **Commit and roles.** Save stays the app's `.xlsx` path. `Room::submit` is the authoritative
+   role check; the transport's JWT, lease and revocation belong to the contract, and commit
+   round-trip is a later increment.
 
 Anything that needs a new contract surface is an issue on `craft-libs`, not a local fork.
 
@@ -89,6 +108,6 @@ Anything that needs a new contract surface is an issue on `craft-libs`, not a lo
 ## Next increments
 
 1. Contracts land in `craft-libs`; add the session trait and pin one revision (house rule 10).
-2. Presence and the server-side role check; then per-user history moves into the session.
+2. Per-user history moves into the session; the room's version assignment and replay dedupe join it.
 3. Commit `.xlsx` round-trip and reconnect catch-up against the same conformance set, including the
    floating-object, PivotTable and Python rewrites listed as increment-2 limits.

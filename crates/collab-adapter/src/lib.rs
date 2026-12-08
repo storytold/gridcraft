@@ -7,12 +7,14 @@
 //! on who applied it. Sheets are addressed by a session-stable [`SheetKey`], not by name or
 //! index, and a rename therefore cannot retarget a concurrent edit.
 //!
-//! This is the second increment: cell writes, merges and unmerges, sheet rename/add/delete/move and
-//! row/column insertion and deletion. A structural set is undoable through a document image: the
-//! engine cannot invert a deleted row cell by cell, so a structural step records the workbook
-//! before and after it and restores the image only while the document still holds exactly the
-//! state that step produced. Presence, roles and the session traits arrive with the `craft-libs`
-//! contracts; until those land this is a preliminary surface, not a pin (see
+//! This is the third increment: cell writes, merges and unmerges, sheet rename/add/delete/move,
+//! row/column insertion and deletion, plus ephemeral presence and the relay's authoritative role
+//! check. A structural set is undoable through a document image: the engine cannot invert a
+//! deleted row cell by cell, so a structural step records the workbook before and after it and
+//! restores the image only while the document still holds exactly the state that step produced.
+//! Presence never enters the document, and a viewer is refused by [`Room::submit`] even when it
+//! bypasses the local gate in [`Replica::author`]. The transport stays behind the `craft-libs`
+//! session trait; until those contracts land this is a preliminary surface, not a pin (see
 //! `docs/collab/adapters.md`).
 //!
 //! Every change set is applied to a copy of the workbook and committed only if all of its
@@ -23,6 +25,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gridcraft_calc::Calc;
@@ -51,6 +54,190 @@ pub enum Role {
     Viewer,
     Editor,
     Owner,
+}
+
+impl Role {
+    /// Whether the role may submit a change set. The relay checks the same rule, so a client that
+    /// bypasses its local gate still cannot write.
+    pub fn can_write(self) -> bool {
+        !matches!(self, Role::Viewer)
+    }
+}
+
+/// One kind of ephemeral presence state. Presence is latest-wins per peer and kind, is never
+/// persisted and never enters the document (ADR-0006, RFC-0020).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PresenceKind {
+    /// The sheet the peer is looking at.
+    ActiveSheet,
+    /// The peer's cell cursor.
+    Cursor,
+    /// The peer's selected range.
+    Selection,
+    /// The part of the sheet the peer can see: its top-left cell and its size in cells.
+    Viewport,
+}
+
+/// The app-level presence payload, bounded by the transport (≤2 KiB, ADR-0006). The variant fixes
+/// the [`PresenceKind`], so a peer cannot store a cursor under the selection key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PresenceValue {
+    Sheet(SheetKey),
+    Cursor(CellRef),
+    Selection(RangeRef),
+    Viewport { top: CellRef, rows: u32, cols: u32 },
+}
+
+impl PresenceValue {
+    pub fn kind(&self) -> PresenceKind {
+        match self {
+            PresenceValue::Sheet(_) => PresenceKind::ActiveSheet,
+            PresenceValue::Cursor(_) => PresenceKind::Cursor,
+            PresenceValue::Selection(_) => PresenceKind::Selection,
+            PresenceValue::Viewport { .. } => PresenceKind::Viewport,
+        }
+    }
+}
+
+/// Ephemeral presence for every peer in a room, one latest value per peer and kind.
+///
+/// A joining peer is handed the current table; a leave or a closed socket removes the peer at
+/// once, and [`Presence::expire`] drops a peer that has been silent for the TTL. Nothing here is
+/// serialised into a [`ChangeSet`] or a [`DocumentImage`], and announcing never changes the
+/// document version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Presence {
+    peers: BTreeMap<String, BTreeMap<PresenceKind, PresenceValue>>,
+    seen: BTreeMap<String, u64>,
+}
+
+impl Presence {
+    /// Store the peer's latest value of the value's kind, replacing the previous one.
+    pub fn announce(&mut self, peer: &str, value: PresenceValue) {
+        self.peers.entry(peer.to_owned()).or_default().insert(value.kind(), value);
+    }
+
+    /// Record that the peer sent a frame at `now` (a caller-supplied tick; presence has no clock
+    /// of its own so tests stay deterministic).
+    pub fn touch(&mut self, peer: &str, now: u64) {
+        self.seen.insert(peer.to_owned(), now);
+    }
+
+    /// Drop every peer whose last frame is at least `ttl` ticks old.
+    pub fn expire(&mut self, now: u64, ttl: u64) {
+        let stale: Vec<String> = self.seen.iter().filter(|(_, seen)| now.saturating_sub(**seen) >= ttl).map(|(peer, _)| peer.clone()).collect();
+        for peer in stale {
+            self.leave(&peer);
+        }
+    }
+
+    /// The peer left or its connection closed: forget it immediately (ADR-0006).
+    pub fn leave(&mut self, peer: &str) {
+        self.peers.remove(peer);
+        self.seen.remove(peer);
+    }
+
+    pub fn get(&self, peer: &str, kind: PresenceKind) -> Option<&PresenceValue> {
+        self.peers.get(peer).and_then(|kinds| kinds.get(&kind))
+    }
+
+    /// Every peer with any presence state, in stable order.
+    pub fn peers(&self) -> Vec<&str> {
+        self.peers.keys().map(String::as_str).collect()
+    }
+
+    /// The state a joining peer receives: what every other peer has, never its own stale entries.
+    pub fn snapshot_for(&self, joining: &str) -> Vec<(String, PresenceValue)> {
+        self.peers
+            .iter()
+            .filter(|(peer, _)| peer.as_str() != joining)
+            .flat_map(|(peer, kinds)| kinds.values().map(|value| (peer.clone(), value.clone())))
+            .collect()
+    }
+}
+
+/// The authoritative relay seam: session identities and roles, plus the ephemeral presence it
+/// fans out.
+///
+/// RFC-0020 and ADR-0008 put the write check on the relay, not on the client: a role comes from
+/// the session (the JWT `sub` and `role`), the author of a change set is assigned here from the
+/// session and never taken from the set, and a viewer is refused even if it bypasses
+/// [`Replica::author`]. The real relay lives behind the `craft-libs` session trait; this in-process
+/// room is the conformance double for the adapter side.
+#[derive(Clone, Debug, Default)]
+pub struct Room {
+    roles: BTreeMap<String, Role>,
+    presence: Presence,
+}
+
+impl Room {
+    pub fn new() -> Room {
+        Room::default()
+    }
+
+    /// Admit a peer with the role the server read from its token.
+    pub fn join(&mut self, actor: impl Into<String>, role: Role) {
+        self.roles.insert(actor.into(), role);
+    }
+
+    /// Change a peer's role. ADR-0008: a role changes only with a new token, so the caller decides
+    /// when the session is re-issued; this room only stores the result.
+    pub fn grant(&mut self, actor: impl Into<String>, role: Role) {
+        self.join(actor, role);
+    }
+
+    /// Revoke all access: writes are refused and the peer's presence disappears.
+    pub fn revoke(&mut self, actor: &str) {
+        self.roles.remove(actor);
+        self.presence.leave(actor);
+    }
+
+    pub fn role(&self, actor: &str) -> Option<Role> {
+        self.roles.get(actor).copied()
+    }
+
+    pub fn presence(&self) -> &Presence {
+        &self.presence
+    }
+
+    /// Latest-wins presence from any admitted peer, viewers included (ADR-0006).
+    pub fn announce(&mut self, actor: &str, value: PresenceValue) -> Result<(), ApplyError> {
+        if !self.roles.contains_key(actor) {
+            return Err(ApplyError::NotInSession(actor.to_owned()));
+        }
+        self.presence.announce(actor, value);
+        Ok(())
+    }
+
+    /// The presence a joining peer is handed; a viewer may ask for it too.
+    pub fn snapshot_for(&self, actor: &str) -> Result<Vec<(String, PresenceValue)>, ApplyError> {
+        if !self.roles.contains_key(actor) {
+            return Err(ApplyError::NotInSession(actor.to_owned()));
+        }
+        Ok(self.presence.snapshot_for(actor))
+    }
+
+    /// Admit a change set as `session`, the identity the relay read from the token.
+    ///
+    /// The author field is overwritten from the session, a viewer is refused with
+    /// [`ApplyError::Forbidden`], and a reserved undo/redo op is refused even from an editor. The
+    /// returned set is what the relay broadcasts; the adapter applies it through
+    /// [`Replica::apply_remote`].
+    pub fn submit(&mut self, session: &str, change: ChangeSet) -> Result<ChangeSet, ApplyError> {
+        let Some(role) = self.roles.get(session).copied() else {
+            return Err(ApplyError::NotInSession(session.to_owned()));
+        };
+        if !role.can_write() {
+            return Err(ApplyError::Forbidden(session.to_owned()));
+        }
+        if change.ops.iter().any(is_reserved) {
+            return Err(ApplyError::ReservedOp);
+        }
+        let mut accepted = change;
+        // ADR-0008 §7: the author comes from the token, not from the operation body.
+        accepted.actor = session.to_owned();
+        Ok(accepted)
+    }
 }
 
 /// Why a change set exists. An undo or redo is itself an ordered change set, so the room applies
@@ -238,6 +425,12 @@ pub enum ApplyError {
     LastSheet,
     #[error("version gap: the document is at {current}, the change set is {got}")]
     VersionGap { current: u64, got: u64 },
+    #[error("actor {0:?} is not in the session")]
+    NotInSession(String),
+    #[error("actor {0:?} has no write permission in this session")]
+    Forbidden(String),
+    #[error("undo and redo operations are built by the replica, not by a caller")]
+    ReservedOp,
 }
 
 /// Why a local edit failed.
@@ -497,7 +690,7 @@ impl Replica {
     /// broadcast. A viewer is refused here; a remote viewer still receives what others write
     /// through [`Replica::apply_remote`].
     pub fn author(&mut self, ops: Vec<Op>) -> Result<ChangeSet, EditError> {
-        if self.role == Role::Viewer {
+        if !self.role.can_write() {
             return Err(EditError::Viewer);
         }
         if ops.iter().any(is_reserved) {
@@ -572,7 +765,7 @@ impl Replica {
     /// still equals the image the step produced, so an undo never silently drops someone else's
     /// edit.
     pub fn undo(&mut self) -> Result<ChangeSet, EditError> {
-        if self.role == Role::Viewer {
+        if !self.role.can_write() {
             return Err(EditError::Viewer);
         }
         let Some(mut step) = self.undo.pop() else {
@@ -607,7 +800,7 @@ impl Replica {
 
     /// Puts the last undone step back as a new ordered change set, under the same rules.
     pub fn redo(&mut self) -> Result<ChangeSet, EditError> {
-        if self.role == Role::Viewer {
+        if !self.role.can_write() {
             return Err(EditError::Viewer);
         }
         let Some(mut step) = self.redo.pop() else {

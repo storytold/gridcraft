@@ -2,7 +2,9 @@
 //! as an in-process room: the ordered change sets are the seam, so a test can deliver them
 //! directly. The names and the assertions are the branch's; only the transport is gone.
 
-use gridcraft_collab_adapter::{ApplyError, Axis, CellInput, ChangeSet, EditError, Op, Origin, Replica, Role, SheetKey};
+use gridcraft_collab_adapter::{
+    ApplyError, Axis, CellInput, ChangeSet, EditError, Op, Origin, Presence, PresenceKind, PresenceValue, Replica, Role, Room, SheetKey,
+};
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{CellPicture, Workbook};
 use std::sync::Arc;
@@ -426,4 +428,120 @@ fn a_reversed_range_is_refused_before_it_can_underflow() {
     let unmerge = ChangeSet { version: 1, actor: "ann".into(), origin: Origin::Edit, ops: vec![Op::Unmerge { sheet: key(0), range: reversed }] };
     assert_eq!(bob.apply_remote(&unmerge), Err(ApplyError::InvalidRange(reversed)));
     assert_eq!(bob.workbook().sheet(0).map(|sheet| sheet.merges.len()), Some(0));
+}
+
+#[test]
+fn presence_is_latest_wins_per_peer_and_kind() {
+    let mut room = Room::new();
+    room.join("ann", Role::Editor);
+    room.join("bob", Role::Viewer);
+
+    room.announce("ann", PresenceValue::Cursor(at("A1"))).expect("a cursor");
+    room.announce("ann", PresenceValue::Cursor(at("B2"))).expect("a newer cursor replaces it");
+    room.announce("ann", PresenceValue::Selection(address("A1:C3"))).expect("a selection is its own kind");
+    room.announce("bob", PresenceValue::Cursor(at("C3"))).expect("a viewer has presence");
+
+    assert_eq!(room.presence().get("ann", PresenceKind::Cursor), Some(&PresenceValue::Cursor(at("B2"))));
+    assert_eq!(room.presence().get("ann", PresenceKind::Selection), Some(&PresenceValue::Selection(address("A1:C3"))));
+    assert_eq!(room.presence().get("bob", PresenceKind::Cursor), Some(&PresenceValue::Cursor(at("C3"))));
+    assert_eq!(room.presence().peers(), vec!["ann", "bob"]);
+}
+
+#[test]
+fn presence_never_touches_the_document_or_its_version() {
+    let mut room = Room::new();
+    room.join("ann", Role::Editor);
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1")]);
+
+    let image = ann.document().image();
+    room.announce("ann", PresenceValue::Sheet(key(0))).expect("presence");
+    room.announce("ann", PresenceValue::Viewport { top: at("A1"), rows: 20, cols: 8 }).expect("presence");
+
+    assert_eq!(ann.version(), 1, "presence does not advance the document version");
+    assert_eq!(ann.document().image(), image, "presence never enters the document");
+}
+
+#[test]
+fn a_viewer_has_presence_but_the_relay_refuses_its_write() {
+    let mut room = Room::new();
+    room.join("ann", Role::Editor);
+    room.join("vic", Role::Viewer);
+    room.announce("vic", PresenceValue::Cursor(at("D4"))).expect("a viewer may send presence");
+
+    let forged = ChangeSet { version: 1, actor: "ann".into(), origin: Origin::Edit, ops: vec![cell(0, "A1", "9")] };
+    assert_eq!(room.submit("vic", forged), Err(ApplyError::Forbidden("vic".into())));
+    assert_eq!(room.presence().get("vic", PresenceKind::Cursor), Some(&PresenceValue::Cursor(at("D4"))), "the viewer stays visible");
+}
+
+#[test]
+fn the_relay_takes_the_author_from_the_session_not_the_change_set() {
+    let mut room = Room::new();
+    room.join("ann", Role::Editor);
+    room.join("vic", Role::Viewer);
+
+    let change = ChangeSet { version: 1, actor: "vic".into(), origin: Origin::Edit, ops: vec![cell(0, "A1", "7")] };
+    let accepted = room.submit("ann", change).expect("the session author writes");
+    assert_eq!(accepted.actor, "ann", "the body's author is not trusted");
+}
+
+#[test]
+fn a_revoked_peer_loses_its_write_and_its_presence() {
+    let mut room = Room::new();
+    room.join("ann", Role::Editor);
+    room.announce("ann", PresenceValue::Cursor(at("A1"))).expect("presence");
+
+    room.revoke("ann");
+    assert_eq!(room.role("ann"), None);
+    assert!(room.presence().peers().is_empty(), "revocation clears presence");
+
+    let change = ChangeSet { version: 1, actor: "ann".into(), origin: Origin::Edit, ops: vec![cell(0, "A1", "1")] };
+    assert_eq!(room.submit("ann", change), Err(ApplyError::NotInSession("ann".into())));
+    assert_eq!(room.announce("ann", PresenceValue::Cursor(at("A2"))), Err(ApplyError::NotInSession("ann".into())));
+}
+
+#[test]
+fn a_joining_peer_receives_the_presence_of_the_others() {
+    let mut room = Room::new();
+    room.join("ann", Role::Editor);
+    room.join("bob", Role::Editor);
+    room.join("vic", Role::Viewer);
+    room.announce("ann", PresenceValue::Cursor(at("A1"))).expect("presence");
+    room.announce("ann", PresenceValue::Selection(address("A1:B2"))).expect("presence");
+    room.announce("bob", PresenceValue::Sheet(key(0))).expect("presence");
+
+    let snapshot = room.snapshot_for("vic").expect("a viewer is handed presence on join");
+    assert_eq!(snapshot.len(), 3);
+    assert!(snapshot.iter().all(|(peer, _)| peer != "vic"), "a joiner does not receive its own stale entries");
+    assert!(snapshot.contains(&("ann".into(), PresenceValue::Cursor(at("A1")))));
+    assert!(snapshot.contains(&("bob".into(), PresenceValue::Sheet(key(0)))));
+}
+
+#[test]
+fn a_silent_peer_expires_after_the_ttl() {
+    let mut presence = Presence::default();
+    presence.announce("ann", PresenceValue::Cursor(at("A1")));
+    presence.announce("bob", PresenceValue::Cursor(at("B1")));
+    presence.touch("ann", 10);
+    presence.touch("bob", 20);
+
+    presence.expire(39, 30);
+    assert!(presence.get("ann", PresenceKind::Cursor).is_some(), "under the ttl");
+    presence.expire(40, 30);
+    assert!(presence.get("ann", PresenceKind::Cursor).is_none(), "silent for the full ttl");
+    assert!(presence.get("bob", PresenceKind::Cursor).is_some(), "bob is newer");
+}
+
+#[test]
+fn the_relay_refuses_a_reserved_op_from_an_editor() {
+    let mut room = Room::new();
+    room.join("ann", Role::Editor);
+    let change = ChangeSet {
+        version: 1,
+        actor: "ann".into(),
+        origin: Origin::Undo,
+        ops: vec![Op::RestoreCell { sheet: key(0), at: at("A1"), cell: None, picture: None }],
+    };
+    assert_eq!(room.submit("ann", change), Err(ApplyError::ReservedOp));
 }
