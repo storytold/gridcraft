@@ -311,10 +311,13 @@ fn chart_data_label_point_controls(
 fn edit_label_point<T>(
     format: &mut gridcraft_engine::model::ChartFormat,
     point: usize,
+    owner: Option<usize>,
     edit: impl FnOnce(&mut gridcraft_engine::model::ChartPointLabels) -> T,
 ) -> T {
     let index = (point.saturating_sub(1)) as u16;
-    let owner = format.series.iter().find(|(_, s)| s.label_points.contains_key(&index)).map(|(i, _)| *i);
+    if owner.is_some_and(|i| !format.series.contains_key(&i)) {
+        return edit(&mut gridcraft_engine::model::ChartPointLabels::default());
+    }
     if let Some(i) = owner {
         let mut spec = format.series.entry(i).or_default().label_points.remove(&index).unwrap_or_default();
         let out = edit(&mut spec);
@@ -1167,6 +1170,26 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         ui.ctx().data_mut(|d| d.insert_temp(key, picked));
         label_point = picked;
     }
+    // Two series can override the same point: choose which map the label edits target instead of
+    // always picking the lowest series key.
+    let series_key = ui.scope_id().with(("chart_data_label_series", id));
+    let mut label_series_target: Option<usize> = ui.ctx().data_mut(|d| d.get_temp(series_key)).unwrap_or(None);
+    if label_point > 0 {
+        ui.horizontal(|ui| {
+            ui.label(crate::widgets::tr(ui, "Series"));
+            ComboBox::from_id_salt(("chart_data_label_series", id))
+                .selected_text(label_series_target.map_or_else(|| crate::widgets::tr(ui, "Group").to_string(), |i| format!("Series {}", i + 1)))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut label_series_target, None, crate::widgets::tr(ui, "Group"));
+                    for (i, s) in &chart.format.series {
+                        if s.label_points.contains_key(&((label_point - 1) as u16)) {
+                            ui.selectable_value(&mut label_series_target, Some(*i), format!("Series {}", i + 1));
+                        }
+                    }
+                });
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(series_key, label_series_target));
+    }
     ui.separator();
     let mut format = chart.format.clone();
     let mut changed = false;
@@ -1405,7 +1428,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 }
                 ChartElement::DataLabels if page == 0 => {
                     if label_point > 0 {
-                        changed |= edit_label_point(&mut format, label_point, |spec| chart_surface(app, ui, &mut spec.fill));
+                        changed |= edit_label_point(&mut format, label_point, label_series_target, |spec| chart_surface(app, ui, &mut spec.fill));
                     } else {
                         let options = format.data_label_options.get_or_insert_default();
                         changed |= chart_surface(app, ui, &mut options.fill);
@@ -1436,7 +1459,34 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     if label_point > 0 {
                         let mut inherited_options = format.data_label_options.clone().unwrap_or_default();
                         inherited_options.points.clear();
-                        changed |= edit_label_point(&mut format, label_point, |spec| {
+                        let index = (label_point.saturating_sub(1)) as u16;
+                        // The group point is the layer between chart options and the series
+                        // override; resolve it before editing so the first click has the effect
+                        // the renderer will show.
+                        if let Some(group) = format.data_label_options.as_ref().and_then(|o| o.points.get(&index)) {
+                            if let Some(v) = group.show_value {
+                                inherited_options.show_value = v;
+                            }
+                            if let Some(v) = group.show_series_name {
+                                inherited_options.show_series_name = v;
+                            }
+                            if let Some(v) = group.show_category_name {
+                                inherited_options.show_category_name = v;
+                            }
+                            if let Some(v) = group.show_percentage {
+                                inherited_options.show_percentage = v;
+                            }
+                            if let Some(v) = group.show_legend_key {
+                                inherited_options.show_legend_key = v;
+                            }
+                            if group.position.is_some() {
+                                inherited_options.position = group.position.clone();
+                            }
+                            if group.number_format.is_some() {
+                                inherited_options.number_format = group.number_format.clone();
+                            }
+                        }
+                        changed |= edit_label_point(&mut format, label_point, label_series_target, |spec| {
                             let index = (label_point.saturating_sub(1)) as u16;
                             inherited_options.points.insert(index, spec.clone());
                             let edited = chart_data_label_point_controls(ui, chart, &mut inherited_options, label_point);
@@ -3106,7 +3156,7 @@ mod chart_numeric_tests {
     fn label_point_edits_reach_an_imported_series_override() {
         let mut format = gridcraft_engine::model::ChartFormat::default();
         format.series.entry(0).or_default().label_points.insert(1, gridcraft_engine::model::ChartPointLabels { delete: true, ..Default::default() });
-        edit_label_point(&mut format, 2, |spec| {
+        edit_label_point(&mut format, 2, Some(0), |spec| {
             spec.delete = false;
             spec.show_value = Some(false);
         });

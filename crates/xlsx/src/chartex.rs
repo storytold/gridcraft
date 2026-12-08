@@ -340,6 +340,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         }
         if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
             options.text.effects = Default::default();
+            // The effective style is the role merged with its options; clearing only the option
+            // writes the stored role effect again on the next export.
+            format.text.entry("data_labels".to_string()).or_default().effects = Default::default();
         }
         format.data_label_options = (!options.is_default()).then_some(options);
     }

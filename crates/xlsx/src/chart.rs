@@ -1167,6 +1167,14 @@ fn read_format(
         let mut points = format.series.get(&index).map(|s| s.label_points.clone()).unwrap_or_default();
         let mut native = std::collections::BTreeMap::new();
         read_point_labels(&mut native, dl, pictures);
+        // One pass over the labels: searching `dl.children` again for each parsed entry would be
+        // quadratic for charts with many point overrides.
+        let effects_stated: std::collections::HashSet<u16> = dl
+            .children
+            .iter()
+            .filter(|d| d.name == "dLbl" && part_states_effects(d))
+            .filter_map(|d| d.child_val("idx").and_then(|v| v.parse::<u16>().ok()))
+            .collect();
         for (idx, label) in native {
             let stored = points.entry(idx).or_default();
             stored.delete = label.delete;
@@ -1193,21 +1201,17 @@ fn read_format(
             }
             // An effect list the native entry explicitly states (including an empty one) wins;
             // when it is absent the stored effect is kept rather than replaced by a default.
-            let effects_stated = dl
-                .children
-                .iter()
-                .find(|d| d.name == "dLbl" && d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) == Some(idx))
-                .is_some_and(part_states_effects);
-            if !label.fill.is_default() || effects_stated {
+            let stated = effects_stated.contains(&idx);
+            if !label.fill.is_default() || stated {
                 let mut fill = label.fill;
-                if !effects_stated {
+                if !stated {
                     fill.effects = stored.fill.effects.clone();
                 }
                 stored.fill = fill;
             }
-            if label.text != gridcraft_model::ChartTextFormat::default() || effects_stated {
+            if label.text != gridcraft_model::ChartTextFormat::default() || stated {
                 let mut text = label.text;
-                if !effects_stated {
+                if !stated {
                     text.effects = stored.text.effects.clone();
                 }
                 stored.text = text;
