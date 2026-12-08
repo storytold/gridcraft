@@ -49,16 +49,8 @@ Scale in increment 2: row insert/delete, column insert, sheet delete, sheet move
 undo and redo with convergence on two replicas, a refused structural undo after a peer write, a
 wire round trip of a structural set and of its image, and the last-sheet refusal.
 
-Limits of this increment, to be closed before commit to `.xlsx`: the adapter shifts cells, line
-formats, merges, conditional formats, validations, table ranges, autofilter, notes, links, cell
-pictures, sparkline anchors and the print area. It does not move floating objects (charts,
-images, shapes, slicers, controls) or PivotTables, does not grow a table's column list when whole
-columns are inserted across it, and does not rewrite `xl(...)` literals in Python cells; the
-engine's command path does all of those, and moving them here needs either that path exposed
-above the engine or a shared helper. An image applied over the wire also carries only the
-modelled workbook: unmodelled kept file content (`Sheet::preserved`) and a sheet's file id are
-not serialised, so a peer that applies a structural undo should be expected to re-read them from
-the file when the commit path arrives.
+Limits of this increment, closed or refused by increment 5 below: floating objects, PivotTables,
+a table's column list on whole-column insert, Python `xl(...)` literals and `Sheet::preserved`.
 
 ## Increment 3 in this branch: presence and the relay's role check
 
@@ -97,6 +89,36 @@ of increment 2 still applies to a saved file; the version and key order travel o
 external file change still belongs to the cabinet's `409` path, not to this crate; the reconnect
 tail is whatever the relay keeps, and compaction is its concern.
 
+## Increment 5 in this branch: the structural limits, carried or refused
+
+The rule for a line edit now lives in `gridcraft-model` — `Sheet::shift_features`,
+`Workbook::rewrite_refs`, `Sheet::rewrite_attached_refs`, `Table::shift_columns` — where the
+engine's own Insert/Delete Rows and Columns commands and this crate both call it. A change set and
+the app's command therefore move one document, not two similar ones.
+
+| piece | what it does |
+|---|---|
+| floating objects | a chart, image, shape, slicer or form control follows its anchor per its `AnchorMode`: absolute stays, move-only follows and keeps its size, move-and-size is re-fitted to the lines it lands on; a deleted anchor line collapses onto its replacement. A chart's series, categories, name, bubble sizes and source block, and a control's linked cell, are rewritten with everything else. |
+| PivotTables | the report anchor and the area it last wrote follow the lines; a range source grows or shrinks, a table or defined-name source keeps its text. A PivotChart's `Sheet!PivotTable` link follows a sheet rename. |
+| tables | whole-column insert inside a table adds a column whose name no other column shares, and whole-column delete removes the matching columns. |
+| Python `xl("…")` | literals are rewritten through `gridcraft_model::python::rewrite_xl`; a deleted or resized reference makes the cached result stale, so the cell becomes new code (`#BLOCKED!`) and its spill goes. |
+| `Sheet::preserved`, `file_id`, `uid` | never on the wire and never in a `DocumentImage`; a receiver of `Op::RestoreStructure` keeps its own per `SheetKey`. A commit still carries them, because the bytes go through the app's `write_xlsx`. |
+
+Two refusals keep a set honest, and neither leaves the document moved:
+
+- `ApplyError::Unsupported` — a line edit on a sheet whose kept file content draws form controls
+  or embedded objects (their anchors live in raw legacy VML the model cannot move), and a Python
+  rewrite whose new code would not fit one cell. The whole set is refused.
+- `ApplyError::Stale` — an `Op::RestoreStructure` image whose recorded `version` is at or after the
+  set that carries it. An image can only be a state the document has already been through, so a
+  peer cannot teleport the session into an arbitrary workbook.
+
+Scale in increment 5: a chart under move-and-size, move-only and absolute anchors on two replicas,
+with its series rewritten; a table gaining a column; a pivot's anchor, last-written area and
+source; a Python literal growing, and a lost reference blocking its cell; a rewrite that would not
+fit; a sheet with kept controls; a structural undo that keeps the receiver's file id and kept
+parts; and a stale image refused.
+
 ## Contract surfaces this adapter must meet
 
 1. **Session.** Ordered submission with opaque scope locks; `crdt.*` passthrough. `ChangeSet` is
@@ -128,5 +150,5 @@ Anything that needs a new contract surface is an issue on `craft-libs`, not a lo
 
 1. Contracts land in `craft-libs`; add the session trait and pin one revision (house rule 10).
 2. Per-user history moves into the session; the room's version assignment and replay dedupe join it.
-3. Close the increment-2 rewrite limits (floating objects, PivotTables, Python `xl(...)`,
-   `Sheet::preserved`) using the engine's command path or a shared helper.
+3. Lift the kept-VML refusal: shift the raw anchors in the legacy drawing (or model the controls it
+   holds) so a line edit can move them instead of refusing.

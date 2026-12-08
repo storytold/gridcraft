@@ -117,3 +117,33 @@ ci`, 39 adapter tests. `agents` still refuses the key (`Permission denied`, no
 
 Next: the increment-2 rewrite limits (floating objects, PivotTables, Python `xl(...)`,
 `Sheet::preserved`), then the session contracts.
+
+## 40. Increment 5: the structural limits, carried or refused — code head (2026-12-08)
+
+The line-edit rule moved down into `crates/model/src/shift.rs` (`Sheet::shift_features`,
+`Workbook::rewrite_refs`, `Sheet::rewrite_attached_refs`, `Table::shift_columns`, `range_after`);
+the engine's Insert/Delete commands and `crates/collab-adapter` call it, so a replicated set and an
+app command move one document instead of two similar ones.
+
+- Floating objects (charts, images, shapes, slicers, controls) follow their `AnchorMode`: absolute
+  stays, move-only follows, move-and-size is re-fitted; a chart's series and source block and a
+  control's linked cell are rewritten with the rest.
+- PivotTables move their anchor and `last_range`; a range source moves, a table or defined-name
+  source keeps its text; a PivotChart link follows a sheet rename. Whole-column insert inside a
+  table adds a column named so no other column shares it; delete removes the matching columns.
+- Python `xl("…")` literals are rewritten; a deleted or resized reference makes the cached result
+  stale, so the cell becomes new code (`#BLOCKED!`) and its spill goes.
+- `DocumentImage` records its version; `Op::RestoreStructure` with an image at or after the set is
+  refused (`ApplyError::Stale`). Kept file content, `file_id` and `uid` never travel: a receiver
+  keeps its own per `SheetKey`.
+- `ApplyError::Unsupported` refuses a line edit on a sheet whose kept content draws form controls
+  or OLE objects (raw VML anchors) and a Python rewrite that would not fit one cell; the set is not
+  applied at all.
+
+Eight conformance cases cover the three anchor modes and the rewritten series, the table column,
+the pivot, the growing literal, the blocked cell, the refused rewrite, the kept-controls refusal,
+an undo that keeps the receiver's provenance, and a stale image. `crates/model` gains the shared
+rule; the crate has 47 tests.
+
+Gate: fork PR `copoka/gridcraft#7` (`gate/adapter-increment5`: this head plus the old-base
+`ref_edit.rs` lint fix), `cargo xtask ci`; `agents` still refuses the key, so the fork CI is the gate.
