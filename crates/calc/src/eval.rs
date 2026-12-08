@@ -246,6 +246,7 @@ impl Ctx for FnCtx<'_, '_> {
             at,
             env,
             depth: self.ev.depth,
+            track_unavailable: false,
             calls: self.ev.calls,
             stack_top: self.ev.stack_top,
             fuel: self.ev.fuel,
