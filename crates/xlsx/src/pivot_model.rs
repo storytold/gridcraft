@@ -50,7 +50,7 @@
 //! PivotTable definition. Calculated members, value filters, grouping and member properties are
 //! reported as warnings, following the range-pivot reader's style.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -1081,6 +1081,34 @@ fn model_connection_id(xml: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok()
 }
 
+/// Connection ids already present in a `xl/connections.xml` part, including non-model ones.
+fn used_connection_ids(xml: &str) -> BTreeSet<u32> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut ids = BTreeSet::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf) {
+            Ok(quick_xml::events::Event::Start(element)) | Ok(quick_xml::events::Event::Empty(element))
+                if element.local_name().as_ref() == "connection" =>
+            {
+                if let Some(id) = element
+                    .attributes()
+                    .with_checks(false)
+                    .flatten()
+                    .find(|attribute| attribute.key.local_name().as_ref() == "id")
+                    .and_then(|attribute| attribute.value.parse::<u32>().ok())
+                {
+                    ids.insert(id);
+                }
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    ids
+}
+
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
 /// (the cache must point at it).
 fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
@@ -1089,6 +1117,13 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> u32 {
         let text = String::from_utf8_lossy(&part.data).into_owned();
         if let Some(id) = model_connection_id(&text) {
             return id;
+        }
+        // Reusing a worksheet connection's id would make both caches point at the same
+        // declaration, so keep the requested id only when no connection already owns it.
+        let used = used_connection_ids(&text);
+        let mut wanted = wanted;
+        while used.contains(&wanted) {
+            wanted = wanted.saturating_add(1);
         }
         if let Some(patched) = insert_model_connection(&text, &model_connection_xml(wanted)) {
             part.data = Arc::from(patched.into_bytes());
@@ -2050,6 +2085,19 @@ mod tests {
         assert!(patched.contains(r#"<s:connection id="1" name="Source"/>"#), "the existing connection survives");
         let names = spreadsheet_elements(&patched);
         assert!(names.contains(&"connection".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn a_new_model_connection_does_not_reuse_an_existing_id() {
+        let xml = format!(r#"<connections xmlns="{NS_MAIN}"><connection id="1" name="Source"/></connections>"#);
+        let mut preserved = Preserved {
+            parts: vec![PreservedPart { name: "xl/connections.xml".into(), data: Arc::from(xml.into_bytes()), ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(ensure_connections(&mut preserved, 1), 2);
+        let text = String::from_utf8_lossy(&preserved.parts[0].data);
+        assert!(text.contains(r#"id="1" name="Source""#), "the worksheet connection survives");
+        assert_eq!(model_connection_id(&text), Some(2), "the cache points at its own connection");
     }
 
     #[test]
