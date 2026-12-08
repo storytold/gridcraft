@@ -593,8 +593,13 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             layout.columns.iter().zip(&active).filter(|(_, active)| !**active).map(|(column, _)| (column.table, column.column)).collect();
         {
             let _guard = SubtotalGuard::push(rolled_up);
-            let group = GroupContext { columns: &layout.columns, values: &values, active: &active, source: &table, rows: &group_rows };
-            let filters = group_filters(ev, ctx, &group, "SUMMARIZE")?;
+            // A plain grouping needs no extension filter context; preparing one per group would
+            // evaluate the same filters for every row and change any side-effect-free guard state.
+            let filters = if parsed.expressions.is_empty() {
+                FilterContext::default()
+            } else {
+                group_filters(ev, ctx, &group, "SUMMARIZE")?
+            };
             for (_, expression) in &parsed.expressions {
                 row.push(eval_in_group(ev, ctx, &filters, expression)?);
             }
@@ -638,8 +643,11 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
-            let group = GroupContext { columns: &columns, values, active: &active, source: &table, rows: group_rows };
-            let filters = group_filters(ev, ctx, &group, "GROUPBY")?;
+            let filters = if parsed.expressions.is_empty() {
+                FilterContext::default()
+            } else {
+                group_filters(ev, ctx, &group, "GROUPBY")?
+            };
             for (_, expression) in &parsed.expressions {
                 row.push(eval_in_group(ev, ctx, &filters, expression)?);
             }

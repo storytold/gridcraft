@@ -355,7 +355,11 @@ fn date_text(value: f64) -> String {
     if parts.hour == 0 && parts.minute == 0 && parts.second == 0 && parts.milli == 0 {
         format!("{:04}-{:02}-{:02}", parts.year, parts.month, parts.day)
     } else {
-        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second)
+        let mut text = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second);
+        if parts.milli != 0 {
+            text.push_str(&format!(".{:03}", parts.milli));
+        }
+        text
     }
 }
 
@@ -647,10 +651,14 @@ fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<Imp
             // `dataModel.evaluate` resolves a name to the first match. Name the later ones after
             // their table so each selection evaluates its own column.
             let mut name = format!("{aggregate} of {}", column.name);
-            if out.iter().any(|entry: &ImplicitMeasure| entry.name.eq_ignore_ascii_case(&name)) {
+            let collides = |candidate: &str| {
+                out.iter().any(|entry: &ImplicitMeasure| entry.name.eq_ignore_ascii_case(candidate))
+                    || model.measures.iter().any(|measure| measure.name.eq_ignore_ascii_case(candidate))
+            };
+            if collides(&name) {
                 name = format!("{name} ({})", table.name);
                 let mut suffix = 2;
-                while out.iter().any(|entry: &ImplicitMeasure| entry.name.eq_ignore_ascii_case(&name)) {
+                while collides(&name) {
                     name = format!("{aggregate} of {} ({}) {suffix}", column.name, table.name);
                     suffix += 1;
                 }
@@ -749,9 +757,9 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     } else if let Some(model) = p.get("model") {
         serde_json::to_string(model).map_err(|error| EngineError::Other(format!("invalid model JSON: {error}")))?
     } else if let Some(path) = p.get("path").and_then(Json::as_str) {
-        #[cfg(not(target_arch = "wasm32"))]
         {
-            std::fs::read_to_string(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?
+            let bytes = crate::io::read_file(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
+            String::from_utf8(bytes).map_err(|error| EngineError::Other(format!("{path} is not UTF-8: {error}")))?
         }
         #[cfg(target_arch = "wasm32")]
         {

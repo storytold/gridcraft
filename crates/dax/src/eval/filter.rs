@@ -422,11 +422,13 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
         ctx.rows.pop();
         let (partition, order) = computed?;
         // An outer single value on a PARTITIONBY column pins that column; the documented engine
-        // returns the union of partitions only for the columns without an outer value. Each
-        // column is checked on its own, so `PARTITIONBY(A, B)` with only `A` pinned keeps every
-        // `B` partition inside the selected `A`.
+        // returns the union of partitions only for the columns without an outer value. Compare
+        // the keys with the same folding FilterContext::matches uses so case and numeric variants
+        // do not create a phantom second partition.
         if let Some(split) = &split
-            && split.iter().zip(&partition).any(|(pinned, value)| pinned.as_ref().is_some_and(|pinned| pinned != value))
+            && split.iter().zip(&partition).any(|(pinned, value)| {
+                pinned.as_ref().is_some_and(|pinned| crate::value::folded_key(pinned) != crate::value::folded_key(value))
+            })
         {
             continue;
         }
@@ -678,7 +680,8 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         // evaluator cannot infer additional columns, so EXPLICIT is the bounded behaviour.
     }
 
-    let source = ev.table(search_table, &FilterContext::default());
+    let effective = if totals { FilterContext::default() } else { ctx.filters.clone() };
+    let source = ev.table(search_table, &effective);
     let matches: Vec<usize> = source
         .rows
         .iter()
@@ -691,7 +694,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     };
     let row = source.rows.get(first_match).cloned().unwrap_or_default();
 
-    let mut filters = if totals { FilterContext::default() } else { ctx.filters.clone() };
+    let mut filters = effective;
     for (_, column, value) in &pairs {
         filters.set(search_table, *column, [ScalarKey::from(value)]);
     }
