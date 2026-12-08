@@ -809,3 +809,31 @@ fn autofilter_next_to_an_out_of_date_pivot_report_is_refused() {
     assert!(e.contains("refresh"), "{e}");
     assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
 }
+
+/// The report can keep its height while its column labels move: a column field whose source
+/// header was missing at the last refresh comes back (one more header row) as an item goes away
+/// (one less data row). The row the fresh layout calls the column labels then holds an item on
+/// the sheet, so the filter is refused.
+#[test]
+fn autofilter_next_to_a_pivot_report_whose_labels_moved_is_refused() {
+    let (mut s, _, _) = report_with_side_column();
+    // Refreshed without its column field: the source header it reads is renamed.
+    s.execute("range.setValues", json!({"range": "Sheet1!B1", "values": [["Other"]]})).unwrap();
+    s.execute("data.refreshAll", json!({})).unwrap();
+    let report = s.doc().unwrap().wb.active().unwrap().pivots[0].last_range.unwrap();
+    let side = report.end.col + 1;
+    let column: Vec<Json> = (report.start.row..=report.end.row).map(|_| json!([0.5])).collect();
+    s.execute("range.setValues", json!({"range": CellRef::new(report.start.row, side).a1(), "values": column})).unwrap();
+    // The header is back and West is gone; the report on the sheet is not refreshed.
+    s.execute("range.setValues", json!({"range": "Sheet1!B1", "values": [["Status"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "Sheet1!A4", "values": [["East"], ["East"]]})).unwrap();
+    {
+        let d = s.doc().unwrap();
+        let out = crate::pivot::compute(&d.wb, &d.wb.active().unwrap().pivots[0], d.wb.active_sheet()).unwrap();
+        assert_eq!(out.height().max(1), report.height(), "the scenario keeps the report's height");
+    }
+    s.execute("selection.set", json!({"range": CellRef::new(report.end.row, side).a1()})).unwrap();
+    let e = s.execute("data.filter", json!({})).unwrap_err().to_string();
+    assert!(e.contains("refresh"), "{e}");
+    assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
+}

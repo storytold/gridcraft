@@ -163,8 +163,9 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
 /// with its column labels, as in Excel: the report filters, the blank row and the caption rows
 /// above it are not the filter's header.
 ///
-/// An error when that row can't be told: the report no longer has the height its last refresh
-/// wrote, or it can't be computed. Guessing would put a caption row in the header's place.
+/// An error when that row can't be told: the report can't be computed, no longer has the height
+/// its last refresh wrote, or shows something else on the row a fresh layout puts the column
+/// labels on. Guessing would put a caption or an item row in the header's place.
 fn below_pivot_captions(wb: &Workbook, sheet: usize, sh: &Sheet, r: RangeRef) -> Result<RangeRef> {
     // Only the topmost report the region takes in: a lower one sits below rows already in it.
     let Some((pt, lr)) =
@@ -172,19 +173,19 @@ fn below_pivot_captions(wb: &Workbook, sheet: usize, sh: &Sheet, r: RangeRef) ->
     else {
         return Ok(r);
     };
-    // How many header rows a report has comes from its layout, which only a refresh changes, so
-    // a report of the height it was written with still has its column labels on the same row.
-    let last = crate::pivot::compute(wb, pt, sheet)
-        .ok()
-        .filter(|out| out.height().max(1) == lr.height())
-        .and_then(|out| out.row_kinds.iter().rposition(|k| *k == crate::pivot::RowKind::Header));
-    let Some(last) = last else {
-        return Err(bad(
-            "data.filter",
-            "the PivotTable report in this range is out of date; refresh it first, or select the range to filter",
-        ));
+    // The same height is not enough: a column field that comes back as an item goes away keeps
+    // the height and moves the labels down a row. So the labels must be on the sheet as computed.
+    let header = crate::pivot::compute(wb, pt, sheet).ok().filter(|out| out.height().max(1) == lr.height()).and_then(|out| {
+        let last = out.row_kinds.iter().rposition(|k| *k == crate::pivot::RowKind::Header)?;
+        let row = lr.start.row + last as u32;
+        let shown = |(ci, oc): (usize, &crate::pivot::OutCell)| {
+            sh.value_ref(CellRef::new(row, lr.start.col + ci as u32)).unwrap_or(&Value::Empty) == &oc.value
+        };
+        out.grid.get(last)?.iter().enumerate().all(shown).then_some(row)
+    });
+    let Some(header) = header else {
+        return Err(bad("data.filter", "the PivotTable report in this range is out of date; refresh it first, or select the range to filter"));
     };
-    let header = lr.start.row + last as u32;
     Ok(if header > r.start.row && header < r.end.row { RangeRef::new(CellRef::new(header, r.start.col), r.end) } else { r })
 }
 
