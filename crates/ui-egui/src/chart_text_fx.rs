@@ -496,7 +496,8 @@ mod tests {
         assert_eq!(image.pixels[0], text, "zero shadow opacity leaves text unchanged");
         let image = mask.rgba(text, Some((&shadow, ink, 50)));
         let pixel = image.pixels[0];
-        assert!(pixel.r() > 0 && pixel.r() < 255, "half opacity blends: {pixel:?}");
+        assert_eq!((pixel.r(), pixel.g(), pixel.b()), (0, 0, 0), "the shadow colour is used at any opacity");
+        assert!(pixel.a() > 0 && pixel.a() < 255, "half opacity partially covers the text: {pixel:?}");
     }
 
     #[test]
