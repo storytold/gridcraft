@@ -77,7 +77,7 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             if chart.format.data_label_options.is_none() {
                 // Without options a histogram's labels are the raw counts, not series-formatted.
                 ctx.data_label(x + cw / 2.0, top - 2.0, &c.to_string(), LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
-            } else if let Some(label) = point_label(chart, b, *c as f64, "General", &s.name, labels.get(b).map(String::as_str), None) {
+            } else if let Some(label) = point_label(chart, 0, b, *c as f64, "General", &s.name, labels.get(b).map(String::as_str), None) {
                 ctx.data_label_point(x + cw / 2.0, top - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, s.color);
             }
         }
@@ -159,10 +159,14 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let cw = plot.w / n as f32;
     let bw = (cw * 0.72).clamp(1.0, 120.0);
     let y0 = plot.bottom() - ys.frac(0.0) * plot.h;
+    // `frame` reverses the category labels but not their slots; use the same slot for every mark
+    // of a category. The cumulative total still accumulates in descending value order, so the
+    // line stays a Pareto curve while its points follow the reversed axis.
+    let slot = |j: usize| if chart.format.x_axis.reversed { n - 1 - j } else { j };
     let mut pts = Vec::with_capacity(n);
     let mut cum = 0.0;
     for (j, v) in vals.iter().enumerate() {
-        let x = plot.x + (j as f32 + 0.5) * cw;
+        let x = plot.x + (slot(j) as f32 + 0.5) * cw;
         let yv = plot.bottom() - ys.frac(*v) * plot.h;
         ctx.rect(x - bw / 2.0, yv.min(y0), bw, (y0 - yv).abs().max(0.5), s.color, None);
         if chart.data_labels && n <= MAX_LABELS {
@@ -258,7 +262,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         if chart.data_labels
             && ncat <= MAX_LABELS
             && let Some(label) =
-                point_label(chart, j, if *kind == 0 { *t } else { t - b }, &s.number_format, &s.name, labels.get(j).map(String::as_str), None)
+                point_label(chart, 0, j, if *kind == 0 { *t } else { t - b }, &s.number_format, &s.name, labels.get(j).map(String::as_str), None)
         {
             ctx.data_label_point(x + bw / 2.0, yb.min(yt) - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, color);
         }
@@ -300,7 +304,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             let yc = y + bh / 2.0;
             if chart.data_labels {
                 let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
-                if let Some(label) = point_label(chart, j, value, &s.number_format, &s.name, labels.get(j).map(String::as_str), None) {
+                if let Some(label) = point_label(chart, 0, j, value, &s.number_format, &s.name, labels.get(j).map(String::as_str), None) {
                     let color = if ctx.tw(&label.text, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
                     ctx.data_label_point(plot.cx(), yc, &label, LABEL_SIZE, color, HAlign::Center, VAlign::Middle, s.color);
                 }
@@ -551,7 +555,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     None
                 } else {
                     let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
-                    point_label(chart, j, value, &s.number_format, &s.name, Some(&cat_label(data, j)), Some(*v / total))
+                    point_label(chart, 0, j, value, &s.number_format, &s.name, Some(&cat_label(data, j)), Some(*v / total))
                 };
                 if names || label.is_some() {
                     let t = label.as_ref().map_or_else(|| cat_label(data, j), |label| label.text.clone());
@@ -671,6 +675,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     && n <= MAX_LABELS
                     && let Some(mut label) = point_label(
                         chart,
+                        *si,
                         j,
                         s.values.get(j).copied().flatten().unwrap_or(0.0),
                         &s.number_format,
@@ -795,7 +800,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
             if chart.data_labels
                 && b.h > LABEL_SIZE * 3.2
-                && let Some(mut label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
+                && let Some(mut label) = point_label(chart, 0, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
             {
                 label.text = ctx.fit(&label.text, LABEL_SIZE, b.w - 8.0);
                 ctx.data_label_point(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &label, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top, fill);

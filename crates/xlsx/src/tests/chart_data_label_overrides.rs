@@ -111,12 +111,40 @@ fn point_position_number_format_fill_and_text_round_trip() {
 }
 
 #[test]
-fn series_point_labels_win_over_the_chart_group() {
+fn series_point_labels_stay_with_their_series() {
     let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="0"/><c:dLblPos val="inEnd"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="1"/><c:dLblPos val="outEnd"/></c:dLbl><c:dLbl><c:idx val="2"/><c:showSerName val="1"/></c:dLbl><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
-    let labels = read(xml).format.data_label_options.expect("data label options");
-    assert_eq!(labels.points[&1].show_value, Some(false), "the series block is more specific");
-    assert_eq!(labels.points[&1].position.as_deref(), Some("insideEnd"));
-    assert_eq!(labels.points[&2].show_series_name, Some(true), "a group-only point still reads");
+    let ch = read(xml);
+    let labels = ch.format.data_label_options.expect("data label options");
+    assert_eq!(labels.points[&1].show_value, Some(true), "the group keeps its own point");
+    assert_eq!(labels.points[&1].position.as_deref(), Some("outsideEnd"));
+    assert_eq!(labels.points[&2].show_series_name, Some(true));
+    let series = ch.format.series[&0].data_labels.as_ref().expect("series-owned labels");
+    assert_eq!(series.points[&1].show_value, Some(false), "the series override is separate");
+    assert_eq!(series.points[&1].position.as_deref(), Some("insideEnd"));
+}
+
+/// Deleting one point in one series must not hide that point in the other series.
+#[test]
+fn a_point_delete_in_one_series_does_not_reach_another() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.series.push(Series { name: Some("Second".into()), values: "Data!$C$2:$C$4".into(), ..Default::default() });
+    ch.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            data_labels: Some(with_points(0, ChartPointLabels { delete: true, ..Default::default() })),
+            ..Default::default()
+        },
+    );
+    let xml = written(&ch);
+    let series: Vec<&str> = xml.split("<c:ser>").skip(1).map(|part| part.split("</c:ser>").next().unwrap()).collect();
+    assert!(series[0].contains("<c:delete val=\"1\"/>"), "the override is written on its own series: {xml}");
+    assert!(!series[1].contains("<c:delete val=\"1\"/>"), "the other series has none");
+    assert!(!xml.contains("<c:dLbl><c:idx val=\"0\"/><c:delete"), "the group did not gain it");
+
+    let back = read(&xml);
+    assert_eq!(back.format.series[&0].data_labels.as_ref().unwrap().points[&0].delete, true, "the scoped delete survives a reopen");
+    assert!(back.format.series.get(&1).and_then(|s| s.data_labels.as_ref()).is_none());
 }
 
 #[test]

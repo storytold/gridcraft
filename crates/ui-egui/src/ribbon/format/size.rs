@@ -168,10 +168,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     }
 
     let mut payload = serde_json::Map::new();
-    for (edit, draft, value, key) in [
-        (height_edit, height_draft, height, "height"),
-        (width_edit, width_draft, width, "width"),
-    ] {
+    for (edit, draft, value, key) in [(height_edit, height_draft, height, "height"), (width_edit, width_draft, width, "width")] {
         if edit.commit {
             ui.data_mut(|d| d.remove::<f32>(draft));
             payload.insert(key.into(), json!(value));

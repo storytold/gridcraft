@@ -104,13 +104,52 @@ impl Xf {
     }
 }
 
+/// Decoded chart pictures kept while drawing one page. A supported chart can have 32 series with
+/// distinct 4096×4096 fills (2 GiB of RGBA); the per-image decoder limits and the PDF image budget
+/// do not bound this transient cache. A payload over the remaining budget still draws, it is just
+/// not retained for the following tiles.
+struct PictureCache {
+    entries: HashMap<(usize, usize, Option<image::ImageFormat>), Option<std::sync::Arc<image::RgbaImage>>>,
+    bytes: usize,
+    limit: usize,
+}
+
+const MAX_DECODED_PICTURE_BYTES: usize = 128 * 1024 * 1024;
+
+impl Default for PictureCache {
+    fn default() -> Self {
+        Self { entries: HashMap::new(), bytes: 0, limit: MAX_DECODED_PICTURE_BYTES }
+    }
+}
+
+impl PictureCache {
+    fn decoded(
+        &mut self,
+        data: &std::sync::Arc<Vec<u8>>,
+        mime: &str,
+        format: Option<image::ImageFormat>,
+    ) -> Option<std::sync::Arc<image::RgbaImage>> {
+        let key = (std::sync::Arc::as_ptr(data) as usize, data.len(), format);
+        if let Some(cached) = self.entries.get(&key) {
+            return cached.clone();
+        }
+        let decoded = decode_chart_picture(data, mime, format).map(std::sync::Arc::new);
+        let bytes = decoded.as_ref().map(|image| image.width() as usize * image.height() as usize * 4).unwrap_or(0);
+        if self.bytes.saturating_add(bytes) <= self.limit {
+            self.bytes += bytes;
+            self.entries.insert(key, decoded.clone());
+        }
+        decoded
+    }
+}
+
 /// Draws chart primitives onto a page.
 pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf) {
     use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
     let k = xf.k;
     // Tiles of one picture share their encoded bytes: decode each payload once per call, as the
-    // chart crate's rasteriser does.
-    let mut pictures: HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>> = HashMap::new();
+    // chart crate's rasteriser does, within a bound on the decoded bytes kept for the whole chart.
+    let mut pictures = PictureCache::default();
     let mut clip_note = false;
     for p in prims {
         match p {
@@ -245,7 +284,7 @@ fn draw_chart_picture(
     alpha: f32,
     source: Option<[f32; 4]>,
     clip: Option<&[[f32; 2]]>,
-    cache: &mut HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>>,
+    cache: &mut PictureCache,
 ) {
     let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
     let (dw, dh) = (w * xf.k, h * xf.k);
@@ -260,10 +299,8 @@ fn draw_chart_picture(
     let tw = ((dw / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let th = ((dh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let format = image::ImageFormat::from_mime_type(mime);
-    let decoded =
-        cache.entry((std::sync::Arc::as_ptr(data) as usize, data.len(), format)).or_insert_with(|| decode_chart_picture(data, mime, format));
-    let Some(image) = decoded.as_ref() else { return };
-    let Some((mut rgba, pw, ph)) = picture_pixels(image, source, tw, th, alpha) else { return };
+    let Some(image) = cache.decoded(data, mime, format) else { return };
+    let Some((mut rgba, pw, ph)) = picture_pixels(&image, source, tw, th, alpha) else { return };
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
@@ -863,6 +900,29 @@ mod image_tests {
         }]))
         .into_owned();
         assert!(!plain.contains("/Subtype /Image"), "a chart without pictures keeps its pixels: {plain}");
+    }
+
+    /// Distinct fills in one chart must not accumulate decoded pictures without bound. A picture
+    /// past the budget still draws; it is simply decoded again if a later tile needs it.
+    #[test]
+    fn decoded_picture_cache_is_bounded_across_distinct_payloads() {
+        let png = |color: [u8; 4]| {
+            let pixels = image::RgbaImage::from_pixel(32, 32, image::Rgba(color));
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(pixels).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+            std::sync::Arc::new(bytes)
+        };
+        let (a, b, c) = (png([255, 0, 0, 255]), png([0, 255, 0, 255]), png([0, 0, 255, 255]));
+        let size = 32 * 32 * 4;
+        let mut cache = PictureCache { limit: size * 2, ..PictureCache::default() };
+        let format = image::ImageFormat::Png;
+        assert!(cache.decoded(&a, "image/png", Some(format)).is_some());
+        assert!(cache.decoded(&b, "image/png", Some(format)).is_some());
+        assert_eq!(cache.bytes, size * 2);
+        assert!(cache.decoded(&c, "image/png", Some(format)).is_some(), "an over-budget picture still draws");
+        assert_eq!(cache.entries.len(), 2, "the third payload is not retained");
+        assert_eq!(cache.bytes, size * 2, "the bound holds");
+        assert_eq!(cache.decoded(&a, "image/png", Some(format)).unwrap().width(), 32, "retained tiles still hit");
     }
 }
 

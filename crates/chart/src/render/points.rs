@@ -23,10 +23,11 @@ pub(super) fn fill(chart: &Chart, si: usize, j: Option<usize>, fill: Rgba, strok
     compose(chart.format.series.get(&si), j.and_then(|j| point(chart, si, j)), fill, stroke)
 }
 
-/// Fill and border of a point that has no series-level colours (pie and doughnut slices): only
-/// the point's own format is consulted, so an empty map keeps the palette colours.
+/// Fill and border of a pie/doughnut slice. The Format pane stores an explicit Shape Fill on the
+/// series, so it must reach every slice beneath that slice's point override. With no explicit
+/// series colour the palette colour passed by the caller is unchanged.
 pub(super) fn point_fill(chart: &Chart, si: usize, j: usize, fill: Rgba, stroke: Option<(Rgba, f32)>) -> (Rgba, Option<(Rgba, f32)>) {
-    compose(None, point(chart, si, j), fill, stroke)
+    compose(chart.format.series.get(&si), point(chart, si, j), fill, stroke)
 }
 
 fn compose(spec: Option<&ChartSeriesFormat>, p: Option<&ChartPointFormat>, fill: Rgba, stroke: Option<(Rgba, f32)>) -> (Rgba, Option<(Rgba, f32)>) {

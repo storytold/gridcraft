@@ -163,6 +163,23 @@ impl SheetApp {
     /// that is not there) clears the selection.
     pub fn select_object_id(&mut self, id: Option<u32>) {
         self.selected_object = id.and_then(|id| self.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.object_ref(id)));
+        self.note_selected_object();
+    }
+
+    /// Records which workbook and object the transient chart-element state belongs to. Chart ids
+    /// are workbook-local: selecting the same id in another workbook must drop the old element
+    /// (and its Delete target), even when the Selection Pane only changes `selected_object`.
+    pub(crate) fn note_selected_object(&mut self) {
+        let scope = self.session.active().map(|d| d.uid).zip(self.selected_object);
+        if scope == self.selected_object_scope {
+            return;
+        }
+        if let (Some(ctx), Some((_, old))) = (&self.chart_context, self.selected_object_scope)
+            && old.kind == ObjKind::Chart
+        {
+            crate::chartview::clear_element(ctx, old.id);
+        }
+        self.selected_object_scope = scope;
     }
 
     /// Deletes the selected object (Delete and Backspace). False when nothing on the active

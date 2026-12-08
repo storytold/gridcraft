@@ -1002,6 +1002,57 @@ fn pareto_sorts_categories_and_draws_the_cumulative_line() {
     assert!(t.contains(&"100%"), "right percentage axis labels: {t:?}");
 }
 
+/// The frame reverses category labels; the bars and cumulative line must follow those labels.
+#[test]
+fn a_reversed_pareto_category_axis_moves_bars_and_labels_together() {
+    let mut c = chart(ChartKind::Pareto);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.gridlines = false;
+    let color: Rgba = [20, 96, 130, 255];
+    let d = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("Count", &[10.0, 1.0], color, ChartKind::Pareto)],
+        ..Default::default()
+    };
+    let label_x = |prims: &[Prim], text: &str| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { x, text: t, .. } if t == text => Some(*x),
+            _ => None,
+        })
+    };
+    let bars = |prims: &[Prim]| {
+        prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Rect { x, w, h, fill: Some(f), .. } if *f == color => Some((*x + *w / 2.0, *h)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let normal = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let (a, b) = (label_x(&normal, "A").unwrap(), label_x(&normal, "B").unwrap());
+    assert!(a < b, "the unreversed Pareto sorts largest first");
+    let tall = bars(&normal).into_iter().max_by(|l, r| l.1.total_cmp(&r.1)).unwrap().0;
+    assert!((tall - a).abs() < 2.0, "the tall bar sits below the first category");
+
+    c.format.x_axis.reversed = true;
+    let reversed = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let (a, b) = (label_x(&reversed, "A").unwrap(), label_x(&reversed, "B").unwrap());
+    assert!(b < a, "the reversed axis reverses the labels");
+    let tall = bars(&reversed).into_iter().max_by(|l, r| l.1.total_cmp(&r.1)).unwrap().0;
+    assert!((tall - a).abs() < 2.0, "the tall bar follows its reversed label, not its old slot");
+    let first_cumulative = reversed
+        .iter()
+        .find_map(|p| match p {
+            Prim::Line { pts, .. } if pts.len() == 2 => Some(pts[0][0]),
+            _ => None,
+        })
+        .expect("two-point cumulative line");
+    assert!((first_cumulative - tall).abs() < 2.0, "the cumulative line follows the same slot");
+}
+
 #[test]
 fn pareto_secondary_axis_is_fixed_at_100_percent() {
     let mut c = chart(ChartKind::Pareto);
@@ -4075,4 +4126,70 @@ fn empty_point_map_keeps_the_previous_output() {
     let mut explicit = c.clone();
     explicit.format.data_label_options = Some(ChartDataLabels::default());
     assert_eq!(baseline, render(&explicit, &data, 640.0, 400.0, &ApproxMeasure));
+}
+
+/// Shape Fill on a pie series is stored on the series format; it has to reach every slice, with a
+/// slice's own override still winning and a transparent fill hiding the slices.
+#[test]
+fn an_explicit_pie_series_fill_reaches_the_slices_under_point_overrides() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let palette: Rgba = [10, 20, 30, 255];
+    let red: Rgba = [200, 10, 10, 255];
+    let blue: Rgba = [10, 10, 200, 255];
+    let d = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![series("S", &[1.0, 1.0, 1.0], palette, ChartKind::Pie)],
+        ..Default::default()
+    };
+    let fills = |prims: &[Prim]| {
+        prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Wedge { fill, .. } => Some(*fill),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fills(&render(&c, &d, 480.0, 320.0, &ApproxMeasure)), vec![palette; 3]);
+
+    let mut spec = gridcraft_model::ChartSeriesFormat { fill_color: Some(red), ..Default::default() };
+    c.format.series.insert(0, spec.clone());
+    assert_eq!(fills(&render(&c, &d, 480.0, 320.0, &ApproxMeasure)), vec![red; 3], "the series fill paints all slices");
+
+    spec.points.insert(1, gridcraft_model::ChartPointFormat { fill_color: Some(blue), ..Default::default() });
+    c.format.series.insert(0, spec.clone());
+    assert_eq!(fills(&render(&c, &d, 480.0, 320.0, &ApproxMeasure)), vec![red, blue, red], "a point override wins");
+
+    spec.fill_color = Some([0, 0, 0, 0]);
+    c.format.series.insert(0, spec);
+    let fills = fills(&render(&c, &d, 480.0, 320.0, &ApproxMeasure));
+    assert_eq!(fills.iter().filter(|f| f[3] == 0).count(), 2, "No Fill hides the slices without an override");
+    assert!(fills.contains(&blue), "the point override stays visible");
+}
+
+/// A point delete recorded on one series must not hide that point in the other series.
+#[test]
+fn a_series_local_point_delete_leaves_other_series_labels_alone() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = true;
+    c.format.data_label_options = Some(ChartDataLabels {
+        points: std::iter::once((0, gridcraft_model::ChartPointLabels { delete: true, ..Default::default() })).collect(),
+        ..Default::default()
+    });
+    c.format.series.insert(
+        1,
+        gridcraft_model::ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels {
+                points: std::iter::once((0, gridcraft_model::ChartPointLabels { show_value: Some(true), ..Default::default() })).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let label = |si, value, name| crate::render::point_label(&c, si, 0, value, "0", name, None, None);
+    assert!(label(0, 1.0, "A").is_none(), "the first series deletes point 0");
+    assert!(label(1, 2.0, "B").is_some_and(|l| l.text == "2"), "the second series keeps its own point 0");
 }

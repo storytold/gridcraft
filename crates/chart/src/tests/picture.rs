@@ -173,7 +173,7 @@ fn a_tiled_picture_is_a_grid_clipped_to_the_bar() {
         })
         .collect();
     xs.sort_by(f32::total_cmp);
-    xs.dedup_by(|a, b| (*a - b).abs() < eps);
+    xs.dedup_by(|a, b| (*a - *b).abs() < eps);
     assert!(xs.len() > 1, "tiles start at several columns: {xs:?}");
 }
 

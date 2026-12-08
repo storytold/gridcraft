@@ -915,8 +915,8 @@ mod tests {
     fn insert_shape_refuses_a_negative_size() {
         let mut s = Session::new();
         s.new_workbook();
-        for bad in [json!({"preset": "plaque", "at": "A1", "width": -1, "height": 96}),
-            json!({"preset": "plaque", "at": "A1", "width": 96, "height": -1})]
+        for bad in
+            [json!({"preset": "plaque", "at": "A1", "width": -1, "height": 96}), json!({"preset": "plaque", "at": "A1", "width": 96, "height": -1})]
         {
             let err = s.execute("insert.shape", bad).unwrap_err().to_string();
             assert!(err.contains("insert.shape"), "{err}");

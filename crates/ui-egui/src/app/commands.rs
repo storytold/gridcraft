@@ -17,6 +17,23 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        // The chart-font and Selection Pane hooks read UI state before the engine runs: a command
+        // addressed to another window must see that window's own object selection.
+        if matches!(
+            id,
+            "ui.selectionPane"
+                | "home.fontName"
+                | "home.fontSize"
+                | "home.fontColor"
+                | "home.bold"
+                | "home.italic"
+                | "home.underline"
+                | "home.strikethrough"
+                | "home.increaseFontSize"
+                | "home.decreaseFontSize"
+        ) {
+            self.sync_target_ui_window(&params);
+        }
         if let Some(result) = self.format_chart_font(id, &params) {
             return result;
         }
@@ -130,6 +147,19 @@ impl SheetApp {
             }
         }
         r
+    }
+
+    /// Installs the addressed window's interface state before a UI hook reads it. The engine only
+    /// switches windows inside `session.run`, which happens after those hooks.
+    fn sync_target_ui_window(&mut self, p: &Json) {
+        let Ok(target) = gridcraft_engine::Target::from_json(p) else { return };
+        if matches!(target, gridcraft_engine::Target::Active) {
+            return;
+        }
+        let Ok(window) = self.session.target_window(target) else { return };
+        if Some(window) != self.ui_window {
+            self.enter_window(window);
+        }
     }
 
     pub fn run_or_alert(&mut self, id: &str, params: Json) {

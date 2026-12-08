@@ -1175,6 +1175,10 @@ pub struct ChartSeriesFormat {
     /// Per-point overrides (`c:dPt`), keyed by the point's position in the series data.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub points: std::collections::BTreeMap<u16, ChartPointFormat>,
+    /// Data-label options and point overrides belonging to this series (`c:ser/c:dLbls`), separate
+    /// from the chart-group defaults. Chart ids and point indices are both series-local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_labels: Option<ChartDataLabels>,
 }
 
 impl ChartSeriesFormat {

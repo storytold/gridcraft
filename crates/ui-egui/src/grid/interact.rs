@@ -160,6 +160,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
             && let Some((obj, rect, _)) = under
         {
             app.selected_object = Some(obj);
+            app.note_selected_object();
             let mut label_drag = None;
             if obj.kind == ObjKind::Chart
                 && let Some(chart) = sh.charts.iter().find(|c| c.id == obj.id)
@@ -242,6 +243,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
         && let Some((obj, rect)) = crate::chartview::hit(app, geo, sh, p)
     {
         app.selected_object = Some(obj);
+        app.note_selected_object();
         if obj.kind == ObjKind::Control {
             app.grid.focused_control = None;
         }
@@ -977,7 +979,10 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
             // label is placed from there like every other frame of the drag. Escape ends the drag
             // too and must not move it.
             drag @ Drag::ChartLabel { .. } => {
-                if resp.drag_stopped() && !crate::framework::consume_escape(&ctx) && let Some(p) = pos {
+                if resp.drag_stopped()
+                    && !crate::framework::consume_escape(&ctx)
+                    && let Some(p) = pos
+                {
                     move_chart_label(app, sh, &drag, p);
                 }
             }

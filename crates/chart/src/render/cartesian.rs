@@ -538,7 +538,7 @@ fn draw_area_series<'a>(
         if g.labels_on
             && sp.is_some()
             && let Some(v) = s.values.get(j).copied().flatten()
-            && let Some(label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
+            && let Some(label) = point_label(chart, g.series, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
         {
             let (y, valign) = match label.position {
                 Some("center") => ((ty + by) / 2.0, VAlign::Middle),
@@ -651,7 +651,7 @@ fn draw_bar_series(
             continue;
         }
         let Some(v) = s.values.get(j).copied().flatten() else { continue };
-        let Some(label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None) else { continue };
+        let Some(label) = point_label(chart, opts.series, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None) else { continue };
         let mid = (pb + pt) / 2.0;
         let inside = (HAlign::Center, VAlign::Middle);
         if g.horizontal {
@@ -750,7 +750,7 @@ fn draw_line_series(
         for (j, p) in pts.iter().enumerate() {
             if let (Some(p), Some(v)) = (p, s.values.get(j).copied().flatten())
                 && inside_plot(*p, g.plot)
-                && let Some(label) = point_label(chart, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
+                && let Some(label) = point_label(chart, opts.series, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
             {
                 let (x, y, align, valign) = match label.position {
                     Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),
@@ -1021,7 +1021,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             for (j, (p, raw)) in px.iter().zip(pts).enumerate() {
                 if let (Some(p), Some((x, y))) = (p, raw)
                     && inside_plot(*p, plot)
-                    && let Some(label) = point_label(chart, j, *y, &s.number_format, &s.name, Some(&x_format.format(*x, None)), None)
+                    && let Some(label) = point_label(chart, i, j, *y, &s.number_format, &s.name, Some(&x_format.format(*x, None)), None)
                 {
                     let (dx, dy, align, valign) = match label.position {
                         Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),

@@ -85,6 +85,17 @@ pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element", id)), element));
 }
 
+/// Forgets the transient element state when the selection moves to another chart or workbook.
+/// Chart ids are workbook-local, so a chart with the same id in another workbook must not inherit
+/// the previous element (and its Delete target) from the egui context.
+pub(crate) fn clear_element(ctx: &egui::Context, id: u32) {
+    ctx.data_mut(|d| {
+        d.remove::<ChartElement>(egui::Id::unique(("chart_element", id)));
+        d.remove::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", id)));
+        d.remove::<()>(egui::Id::unique(("chart_series_deleted", id)));
+    });
+}
+
 /// The colours series `i` is drawn with: its palette colour plus any explicit formatting overrides.
 fn series_colors(chart: &gridcraft_engine::model::Chart, data: &gridcraft_chart::ChartData, i: usize) -> Vec<[u8; 4]> {
     let mut colors = data.series.get(i).map(|s| vec![s.color]).unwrap_or_default();

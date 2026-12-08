@@ -69,6 +69,27 @@ fn fill_style(hex: &str) -> String {
     format!("<c:spPr>{}</c:spPr>", rgba(hex))
 }
 
+/// A native fill written for a gridcraft override must not become the series' own colour: the
+/// extension records the base so clearing the override restores it.
+#[test]
+fn a_classic_fill_override_keeps_the_series_base_colour() {
+    let mut ch = chart(ChartKind::ColumnClustered);
+    let red = [0xC8, 0x00, 0x00, 0xFF];
+    ch.format.series.insert(0, ChartSeriesFormat { fill_color: Some(red), ..Default::default() });
+    let xml = write(&ch);
+    assert!(xml.contains("C80000"), "the override is written natively: {xml}");
+
+    let back = read(&xml);
+    let style = &back.format.series[&0];
+    assert_eq!(style.fill_color, Some(red));
+    assert!(style.base_fill_color.is_some(), "the base is recorded beside the override");
+    assert_ne!(back.series[0].color, Some(gridcraft_model::Color::rgb(red[0], red[1], red[2])), "the native fill is not the base");
+
+    let mut cleared = back;
+    cleared.format.series.get_mut(&0).unwrap().fill_color = None;
+    let cleared_xml = write(&cleared);
+    assert!(!cleared_xml.contains("C80000"), "clearing the override removes the red fill: {cleared_xml}");
+}
 #[test]
 fn point_fill_line_width_and_marker_round_trip() {
     let mut ch = chart(ChartKind::LineMarkers);

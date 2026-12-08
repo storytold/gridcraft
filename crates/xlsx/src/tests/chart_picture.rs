@@ -206,27 +206,50 @@ fn two_charts_sharing_bytes_write_distinct_media_parts() {
     assert_eq!(pictures[0].data.to_vec(), png());
     assert_eq!(pictures[1].data.to_vec(), png());
 }
+
+/// A label-specific colour overrides the role's picture in the XML. The picture must stay in the
+/// recoverable extension: marking it "written" from a `txPr` that was never emitted loses it.
+#[test]
+fn a_role_picture_overridden_by_a_label_colour_survives_a_reopen() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { picture: Some(picture()), ..Default::default() });
+    ch.format.data_label_options =
+        Some(gridcraft_model::ChartDataLabels { text: ChartTextFormat { color: Some([1, 2, 3, 255]), ..Default::default() }, ..Default::default() });
+    let bytes = write_xlsx(&workbook(vec![ch])).unwrap();
+    let xml = text(&bytes, "xl/charts/chart1.xml");
+    assert!(!xml.contains("<a:blipFill"), "the overridden picture is not written natively: {xml}");
+    assert!(xml.contains("\"picture\""), "the role picture is kept in the extension: {xml}");
+
+    let back = read_xlsx(&bytes).unwrap().0;
+    let stored = back.sheets[0].charts[0].format.text["data_labels"].picture.clone().expect("role picture read back");
+    assert_eq!(stored.data.to_vec(), png());
+}
 #[test]
 fn picture_on_a_hidden_legend_survives_a_reopen() {
     let mut ch = chart();
     ch.legend = LegendPos::None;
     ch.format.legend.picture = Some(picture());
+    // The visible chart area shares the exact same payload: a hash-only `written` set would
+    // mistake its relationship for the hidden legend's and drop the legend's fallback.
+    ch.format.chart_area.picture = Some(picture());
     let bytes = write_xlsx(&workbook(vec![ch.clone()])).unwrap();
     let xml = text(&bytes, "xl/charts/chart1.xml");
     assert!(!xml.contains("<c:legend"), "a hidden legend has no native fill: {xml}");
     assert!(xml.contains("\"picture\""), "its picture stays in the extension: {xml}");
 
     let back = read_xlsx(&bytes).unwrap().0;
-    let stored = back.sheets[0].charts[0].format.legend.picture.clone().expect("legend picture read back");
+    let saved = &back.sheets[0].charts[0].format;
+    let stored = saved.legend.picture.clone().expect("legend picture read back");
     assert_eq!(stored.data.to_vec(), png());
+    assert_eq!(saved.chart_area.picture.as_ref().map(|p| p.data.to_vec()), Some(png()));
 
     // Once the legend is shown, the native relationship owns the bytes again.
     let mut shown = back.sheets[0].charts[0].clone();
     shown.legend = LegendPos::Bottom;
     let shown_bytes = write_xlsx(&workbook(vec![shown])).unwrap();
-    let shown_xml = text(&shown_bytes, "xl/charts/chart1.xml");
     assert!(shown_xml.contains("<c:legend"), "the legend is written: {shown_xml}");
-    assert!(!shown_xml.contains("\"picture\""), "the picture is not duplicated: {shown_xml}");
+    assert!(!shown_xml.contains("\"picture\""), "both locations are now native: {shown_xml}");
 }
 #[test]
 fn stock_picture_keeps_the_stock_line_and_marker_defaults() {

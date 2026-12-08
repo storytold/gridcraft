@@ -49,9 +49,7 @@ fn a_repeated_delete_does_not_remove_the_series_that_shifted_into_place() {
     use super::interact::delete_selected_object;
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
-    session
-        .execute("range.setValues", json!({"range":"A1","values":[["Quarter","North","South","West"],["Q1",10,30,5],["Q2",30,10,15]]}))
-        .unwrap();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Quarter","North","South","West"],["Q1",10,30,5],["Q2",30,10,15]]})).unwrap();
     session.execute("selection.set", json!({"range":"A1:D3"})).unwrap();
     let result = session.execute("insert.chart", json!({"range":"A1:D3","type":"line"})).unwrap();
     let id = result["chart"].as_u64().unwrap() as u32;

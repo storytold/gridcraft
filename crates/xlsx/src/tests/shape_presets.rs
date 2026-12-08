@@ -84,11 +84,44 @@ fn legacy_kinds_keep_their_written_tokens_and_read_back() {
 
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     let read = &back.sheets[0].shapes;
-    let presets = [ShapePreset::Rect, ShapePreset::RoundRect, ShapePreset::Ellipse, ShapePreset::Triangle, ShapePreset::Line, ShapePreset::Line];
+    // A written legacy Arrow has the same `line` geometry as a Line but also carries a tailEnd;
+    // it comes back without the preset so the legacy arrowheaded painter is used.
+    let presets = [
+        Some(ShapePreset::Rect),
+        Some(ShapePreset::RoundRect),
+        Some(ShapePreset::Ellipse),
+        Some(ShapePreset::Triangle),
+        Some(ShapePreset::Line),
+        None,
+    ];
     for ((got, (kind, _)), want) in read.iter().zip(kinds).zip(presets) {
         assert_eq!(got.kind, kind);
-        assert_eq!(got.preset, Some(want));
+        assert_eq!(got.preset, want);
     }
+}
+
+/// A straight connector with a real line ending must not lose its head to the preset path, while
+/// an explicitly disabled ending keeps its connector geometry.
+#[test]
+fn imported_connectors_keep_their_line_endings() {
+    let connector = |end: &str| {
+        format!(
+            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="Connector 1"/><xdr:cNvSpPr/></xdr:nvSpPr>
+<xdr:spPr><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln><a:tailEnd type="{end}"/></a:ln></xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>
+</xdr:wsDr>"#
+        )
+    };
+    let arrowed = read_drawing(&connector("triangle"));
+    let s = &arrowed.sheets[0].shapes[0];
+    assert_eq!(s.kind, ShapeKind::Arrow, "the imported connector keeps its arrow");
+    assert_eq!(s.preset, None, "preset geometry would draw only the shaft");
+
+    let plain = read_drawing(&connector("none"));
+    let s = &plain.sheets[0].shapes[0];
+    assert_eq!(s.kind, ShapeKind::Line);
+    assert_eq!(s.preset, Some(ShapePreset::StraightConnector1), "without an ending the connector geometry is safe");
 }
 
 #[test]

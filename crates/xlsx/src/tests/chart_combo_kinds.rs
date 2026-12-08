@@ -537,6 +537,35 @@ fn combo_formatting_comes_from_the_primary_axes() {
     assert_eq!(ch.format.horizontal_gridline.color, Some([0, 255, 0, 255]), "the left axis gridline is horizontal by position");
 }
 
+/// A horizontal bar chart's value axis is drawn at the bottom: its limits and units belong to
+/// `format.x_axis`, which is the scale the renderer uses horizontally. The category axis on the
+/// left keeps its text role, but its scale is `format.y_axis`. This also holds without `axPos`.
+#[test]
+fn horizontal_bar_axis_options_follow_the_drawn_position() {
+    let read = |axes: &str| {
+        let plot = format!(
+            "<c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>{axes}",
+            ser(0)
+        );
+        let xml = format!(
+            "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
+             xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:plotArea>{plot}</c:plotArea></c:chart></c:chartSpace>"
+        );
+        read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0
+    };
+    let axes = "<c:catAx><c:axId val=\"1\"/><c:axPos val=\"l\"/><c:scaling><c:max val=\"12\"/></c:scaling></c:catAx>\
+                <c:valAx><c:axId val=\"2\"/><c:axPos val=\"b\"/><c:scaling><c:max val=\"50\"/></c:scaling></c:valAx>";
+    let ch = read(axes);
+    assert_eq!(ch.format.x_axis.maximum, Some(50.0), "the bottom value axis drives the horizontal scale");
+    assert_eq!(ch.format.y_axis.maximum, Some(12.0), "the left category axis keeps its own scale");
+
+    let no_position = "<c:catAx><c:axId val=\"1\"/><c:scaling><c:max val=\"12\"/></c:scaling></c:catAx>\
+                       <c:valAx><c:axId val=\"2\"/><c:scaling><c:max val=\"50\"/></c:scaling></c:valAx>";
+    let ch = read(no_position);
+    assert_eq!(ch.format.x_axis.maximum, Some(50.0), "bar direction supplies the missing axPos");
+    assert_eq!(ch.format.y_axis.maximum, Some(12.0));
+}
+
 #[test]
 fn chart_combo_horizontal_bars_keep_titles_on_category_and_value_axes_after_save() {
     let title = |text: &str| format!("<c:title><c:tx><c:rich><a:p><a:r><a:t>{text}</a:t></a:r></a:p></c:rich></c:tx></c:title>");

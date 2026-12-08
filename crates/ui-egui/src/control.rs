@@ -215,6 +215,7 @@ fn select_object(app: &mut SheetApp, p: &Json) -> Outcome {
     use gridcraft_engine::model::{ObjKind, ObjRef};
     let Some(id) = p.get("id").and_then(Json::as_u64) else {
         app.selected_object = None;
+        app.note_selected_object();
         return ok(Json::Null);
     };
     let Some(sh) = app.session.active().and_then(|d| d.wb.active()) else { return err("no document") };
@@ -228,6 +229,7 @@ fn select_object(app: &mut SheetApp, p: &Json) -> Outcome {
         crate::chartview::object_rect(&geo, sh, o).map(|r| geo.mirror_rect(r))
     });
     app.selected_object = Some(o);
+    app.note_selected_object();
     ok(json!({"selected": o, "rect": rect.map(|r| [r.left(), r.top(), r.width(), r.height()])}))
 }
 

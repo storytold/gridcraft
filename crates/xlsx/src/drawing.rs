@@ -338,11 +338,13 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         return Some(shape);
     }
     let prst_name = sp.child("prstGeom").and_then(|g| g.attr("prst"));
-    let preset = prst_name.and_then(preset_from_xml_name);
     let prst = prst_name.unwrap_or("rect");
-    let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
     let ln = sp.child("ln");
     let arrow = ln.is_some_and(|l| l.child("tailEnd").or_else(|| l.child("headEnd")).is_some_and(|t| t.attr("type").is_some_and(|v| v != "none")));
+    // A legacy line/connector with a real line ending keeps the legacy Arrow kind: the preset
+    // path draws only the shaft, so assigning it would silently drop the imported arrowhead.
+    let preset = if arrow && matches!(prst_name, Some("line" | "straightConnector1")) { None } else { prst_name.and_then(preset_from_xml_name) };
+    let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
     // WordArt: our marker, a text body with the non-warping text warp `textNoShape`, on a rectangle
     // that is a text box (as the writer saves it) or has no fill and no outline of its own (as
     // WordArt usually comes). `textNoShape` is the standard "no warp" value, so on an ordinary

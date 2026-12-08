@@ -110,6 +110,7 @@ pub(crate) struct PointLabel<'a> {
 /// the point deletes its label or every shown part is empty, so nothing is drawn.
 pub(crate) fn point_label<'a>(
     chart: &'a Chart,
+    series_index: usize,
     index: usize,
     value: f64,
     series_number_format: &str,
@@ -118,7 +119,15 @@ pub(crate) fn point_label<'a>(
     percentage: Option<f64>,
 ) -> Option<PointLabel<'a>> {
     let options = chart.format.data_label_options.as_ref();
-    let point = options.and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i)));
+    // A series-local point override wins over the group's entry for that point: deleting point 0
+    // in one series must not hide it in another. The group still supplies every other default.
+    let point = chart
+        .format
+        .series
+        .get(&series_index)
+        .and_then(|style| style.data_labels.as_ref())
+        .and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i)))
+        .or_else(|| options.and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i))));
     if point.is_some_and(|p| p.delete) {
         return None;
     }
@@ -644,10 +653,19 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
 /// series ranges it was drawn between.
 fn owned(ctx: Ctx, w: f32, h: f32) -> Drawing {
     let (prims, kept) = finalize_mapped(ctx.out, w, h);
-    let owners = kept
-        .iter()
-        .map(|&before| ctx.series_ranges.iter().find(|&&(from, to, _)| before >= from && before < to).map(|&(_, _, series)| series))
-        .collect();
+    // The ranges are recorded in paint order and never overlap. Walk them once: rescanning every
+    // range for every kept primitive makes a 20,000-category stock chart (40,000 ranges) do
+    // hundreds of millions of comparisons. `kept` holds pre-filter indices, so dropped primitives
+    // cannot shift the cursor onto the wrong owner.
+    let mut ranges = ctx.series_ranges.into_iter();
+    let mut next = ranges.next();
+    let mut owners = Vec::with_capacity(kept.len());
+    for &before in &kept {
+        while next.is_some_and(|(_, to, _)| to <= before) {
+            next = ranges.next();
+        }
+        owners.push(next.filter(|(from, to, _)| *from <= before && before < *to).map(|(_, _, series)| series));
+    }
     Drawing { prims, owners }
 }
 

@@ -77,3 +77,62 @@ fn explicit_cell_font_target_stays_a_cell_command_when_chart_is_selected() {
     assert_ne!(serde_json::to_value(&sheet.cells).unwrap(), before_cells);
     assert_eq!(sheet.charts[0].format, before_format);
 }
+
+/// A chart id is workbook-local: selecting the same id in another workbook through the Selection
+/// Pane must not bring the first workbook's element (and its Delete target) along.
+#[test]
+fn selecting_a_chart_with_the_same_id_in_another_workbook_clears_the_element() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell":"A1", "input":"1"})).unwrap();
+    let id = session.execute("insert.chart", json!({"range":"A1", "type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    chartview::select_element(&ctx, id, chartview::ChartElement::Title);
+    app.select_object_id(Some(id));
+    assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::Title);
+
+    app.session.new_workbook();
+    app.follow_active_window();
+    app.session.execute("cell.set", json!({"cell":"A1", "input":"2"})).unwrap();
+    let other = app.session.execute("insert.chart", json!({"range":"A1", "type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    assert_eq!(other, id, "chart ids restart in a new workbook");
+    app.select_object_id(Some(other));
+    assert_eq!(chartview::selected_element(&ctx, other), chartview::ChartElement::ChartArea, "the other workbook has no stale title");
+}
+
+/// A font command addressed to another window must use that window's object selection, not the
+/// chart selected in the window that happened to be in front when the request arrived.
+#[test]
+fn a_targeted_font_command_uses_the_target_windows_selection() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell":"A1", "input":"1"})).unwrap();
+    let id = session.execute("insert.chart", json!({"range":"A1", "type":"column", "title":"Sales"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    chartview::select_element(&ctx, id, chartview::ChartElement::Title);
+    app.select_object_id(Some(id));
+    let first = app.session.active_window().unwrap();
+    app.run("view.newWindow", json!({})).unwrap();
+    let second = app.session.active_window().unwrap();
+    assert_ne!(first, second);
+    assert!(app.selected_object.is_none(), "the new window has no chart selected");
+
+    app.run("window.activate", json!({"window": first})).unwrap();
+    assert_eq!(app.selected_chart(), Some(id));
+    chartview::select_element(&ctx, id, chartview::ChartElement::Title);
+    let format = app.session.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+    let cells = serde_json::to_value(&app.session.active().unwrap().wb.active().unwrap().cells).unwrap();
+    app.run("home.bold", json!({"window": second, "on": true})).unwrap();
+
+    assert_eq!(app.session.active_window(), Some(second), "the addressed window is active");
+    assert_eq!(app.session.active().unwrap().wb.active().unwrap().charts[0].format, format, "the first window's chart was not edited");
+    assert_ne!(
+        serde_json::to_value(&app.session.active().unwrap().wb.active().unwrap().cells).unwrap(),
+        cells,
+        "the command reached the target window's cell"
+    );
+}

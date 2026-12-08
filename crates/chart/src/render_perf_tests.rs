@@ -377,3 +377,29 @@ fn squarify_matches_reference() {
         }
     }
 }
+
+/// Ownership lookup must advance through the ordered ranges instead of rescanning all of them
+/// for every primitive: a stock chart with tens of thousands of categories emits that many ranges.
+/// A dropped primitive and a gap between ranges both have to leave the cursor on the right owner.
+#[test]
+fn owners_are_resolved_with_one_pass_over_the_ranges() {
+    let format = gridcraft_model::ChartFormat::default();
+    let mut out: Vec<Prim> = Vec::new();
+    // Dropped by `finalize_mapped`: it must not shift the pre-filter indices the ranges use.
+    out.push(Prim::Line { pts: vec![[f32::NAN, 0.0], [1.0, 1.0]], color: [1, 2, 3, 255], width: 1.0, dash: false });
+    let mut series_ranges = Vec::new();
+    for i in 0..2_000usize {
+        if i % 2 == 0 {
+            series_ranges.push((out.len(), out.len() + 1, i));
+        }
+        out.push(Prim::Rect { x: i as f32 * 2.0, y: 0.0, w: 1.0, h: 1.0, fill: Some([1, 2, 3, 255]), stroke: None, radius: 0.0 });
+    }
+    let ctx = Ctx { out, m: &ApproxMeasure, format: &format, size: [4_000.0, 10.0], plot: None, pattern_ranges: Vec::new(), series_ranges };
+    let drawing = owned(ctx, 4_000.0, 10.0);
+    assert_eq!(drawing.prims.len(), 2_000, "only the non-finite line is dropped");
+    assert_eq!(drawing.owners.len(), drawing.prims.len());
+    for (i, owner) in drawing.owners.iter().enumerate() {
+        let expected = if i % 2 == 0 { Some(i) } else { None };
+        assert_eq!(*owner, expected, "primitive {i} after the dropped one and the gaps");
+    }
+}

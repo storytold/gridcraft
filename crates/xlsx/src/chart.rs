@@ -704,7 +704,7 @@ pub(crate) fn from_dml_chart(
     }
     let mut drawn = Vec::with_capacity(series.len());
     let mut caches = Vec::new();
-    let series: Vec<Series> = series
+    let mut series: Vec<Series> = series
         .into_iter()
         .map(|(s, k, _, cache)| {
             drawn.push(k);
@@ -731,7 +731,7 @@ pub(crate) fn from_dml_chart(
         None => dc.title,
     };
     let format = match (root, plot) {
-        (Some(root), Some(plot)) => read_format(root, plot, &series, pictures, &primary_axes, primary_kind),
+        (Some(root), Some(plot)) => read_format(root, plot, &mut series, pictures, &primary_axes, primary_kind),
         _ => Default::default(),
     };
     let mut ch = Chart {
@@ -802,7 +802,7 @@ pub(crate) fn read_chart_media(root: &El, budget: &mut ChartReadBudget, pictures
 fn read_format(
     root: &El,
     plot: &El,
-    series: &[Series],
+    series: &mut [Series],
     pictures: PictureLookup<'_>,
     primary: &[&str],
     primary_kind: ChartKind,
@@ -818,10 +818,11 @@ fn read_format(
     });
     read_legend_overlay(&mut format, root);
     merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
-    read_data_label_options(&mut format, plot, pictures);
+    read_data_label_options(&mut format, plot, series, pictures);
     let axis_ids: Vec<(&El, Option<&str>)> =
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| (a, a.child_val("axId"))).collect();
     let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    let horizontal_bars = matches!(primary_kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
     let role_is_x = |a: &El| {
         if scatter_axes {
             a.name == "valAx" && matches!(a.child_val("axPos"), Some("b" | "t"))
@@ -830,13 +831,22 @@ fn read_format(
         }
     };
     let primary_axis = |a: &&(&El, Option<&str>)| a.1.is_some_and(|id| primary.contains(&id));
-    for x in [true, false] {
+    for role_x in [true, false] {
         let Some((axis, _)) =
-            axis_ids.iter().find(|a| role_is_x(a.0) == x && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| role_is_x(a.0) == x))
+            axis_ids.iter().find(|a| role_is_x(a.0) == role_x && primary_axis(a)).or_else(|| axis_ids.iter().find(|a| role_is_x(a.0) == role_x))
         else {
             continue;
         };
-        read_axis_options(&mut format, axis, x, pictures);
+        // Axis options (limits, units, number format, line) are read by where the axis is drawn:
+        // the renderer's X scale is horizontal even when that is a horizontal bar's value axis.
+        // Titles and text roles above keep the category/value mapping.
+        // Without `axPos`, the chart kind supplies the usual drawing position.
+        let bottom = match axis.child_val("axPos") {
+            Some(pos) => matches!(pos, "b" | "t"),
+            None if horizontal_bars => !role_x,
+            None => role_x,
+        };
+        read_axis_options(&mut format, axis, bottom, pictures);
     }
     // Gridline stroke orientation follows where the axis is drawn, not its formatting role:
     // a horizontal bar chart's category axis is on the left and its value axis at the bottom.
@@ -1049,6 +1059,15 @@ fn read_format(
             if let Some(custom) = custom {
                 merge_stored_series(&mut spec, custom, ser, bar_area);
             }
+            // The native solid is a fill override when the extension recorded one. Restore the
+            // series' own colour from that record so clearing the override can reach it again.
+            if series_fill.is_some()
+                && let Some(base) = custom.and_then(|style| style.base_fill_color)
+            {
+                if let Some(s) = series.get_mut(index) {
+                    s.color = (base != Color::Auto).then_some(base);
+                }
+            }
             spec.points = read_series_points(ser, custom);
             if spec != gridcraft_model::ChartSeriesFormat::default() {
                 format.series.insert(index, spec);
@@ -1157,9 +1176,8 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
 }
 
 /// Reads chart-group data-label options into the format. Only a `dLbls` that shows labels
-/// speaks for the group options; per-point overrides are read from the chart group and from
-/// each series. A disabled group leaves the extension's stored options untouched.
-fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>) {
+/// speaks for the group options; point overrides from a series `dLbls` stay with that series.
+fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, series: &mut [Series], pictures: PictureLookup<'_>) {
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
     // can be the visible one when an earlier chart group deletes or hides its labels.
@@ -1170,10 +1188,31 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
             read_point_labels(&mut points, dl, pictures);
         }
     }
-    for series in groups.iter().flat_map(|g| g.children.iter()).filter(|e| e.name == "ser") {
-        if let Some(dl) = series.child("dLbls") {
-            read_point_labels(&mut points, dl, pictures);
+    // `c:ser/c:dLbls` belongs to one series. Keying all of its points by index in the group map
+    // would make a deleted point in series A delete the same point in series B.
+    let xml_series: Vec<&El> = groups.iter().flat_map(|g| g.kids("ser")).collect();
+    let orders: Option<Vec<u32>> = xml_series
+        .iter()
+        .map(|ser| ser.child_val("order").and_then(|v| v.parse::<u32>().ok()))
+        .collect::<Option<_>>()
+        .filter(|_| xml_series.len() == series.len());
+    let model_index = |ordinal: usize| match &orders {
+        Some(orders) => {
+            let key = orders[ordinal];
+            orders.iter().enumerate().filter(|(j, k)| **k < key || (**k == key && *j < ordinal)).count()
         }
+        None => ordinal,
+    };
+    for (ordinal, ser) in xml_series.iter().enumerate() {
+        let Some(dl) = ser.child("dLbls") else { continue };
+        let mut series_points = std::collections::BTreeMap::new();
+        read_point_labels(&mut series_points, dl, pictures);
+        if series_points.is_empty() {
+            continue;
+        }
+        let index = model_index(ordinal);
+        let style = format.series.entry(index).or_default();
+        style.data_labels.get_or_insert_with(Default::default).points.extend(series_points);
     }
     if group.is_none() && points.is_empty() {
         return;
@@ -1321,6 +1360,8 @@ fn merge_stored_series(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &g
             || p.child("pattFill").is_some()
             || p.child("blipFill").is_some()
     });
+    // The base colour is an extension-only record: keep it through a native-fill overlay.
+    spec.base_fill_color = custom.base_fill_color;
     if !native_fill {
         spec.fill_color = custom.fill_color;
         spec.gradient = custom.gradient.clone();
@@ -2089,8 +2130,12 @@ pub(crate) trait PictureSink {
     /// Writes the picture's media part (when needed) and returns the relationship id that
     /// `a:blip@r:embed` references; `None` writes no picture fill at all.
     fn embed(&mut self, picture: &ChartPictureFill) -> Option<String>;
+    /// The formatting location the picture was written for, so an extension fallback can tell
+    /// which element actually owns the native relationship.
+    fn embed_at(&mut self, _location: &str, picture: &ChartPictureFill) -> Option<String> {
+        self.embed(picture)
+    }
 }
-
 /// The sink for XML written outside a package (chartex): no media, no relationships.
 pub(crate) struct NoPicture;
 
@@ -2155,14 +2200,18 @@ impl PictureSink for ChartMedia<'_> {
 /// element was omitted can be kept in the extension as a fallback.
 struct TrackingSink<'a> {
     inner: &'a mut dyn PictureSink,
-    written: std::collections::HashSet<[u8; 32]>,
+    written: std::collections::HashSet<(String, [u8; 32])>,
 }
 
 impl PictureSink for TrackingSink<'_> {
     fn embed(&mut self, picture: &ChartPictureFill) -> Option<String> {
+        self.embed_at("", picture)
+    }
+
+    fn embed_at(&mut self, location: &str, picture: &ChartPictureFill) -> Option<String> {
         let rid = self.inner.embed(picture);
         if rid.is_some() {
-            self.written.insert(sha2::Sha256::digest(&*picture.data).into());
+            self.written.insert((location.to_string(), sha2::Sha256::digest(&*picture.data).into()));
         }
         rid
     }
@@ -2229,12 +2278,16 @@ pub(crate) fn surface_xml(style: &gridcraft_model::ChartSurface, prefix: &str) -
 }
 
 pub(crate) fn surface_xml_with(style: &gridcraft_model::ChartSurface, prefix: &str, sink: &mut dyn PictureSink) -> String {
+    surface_xml_at(style, prefix, "", sink)
+}
+
+pub(crate) fn surface_xml_at(style: &gridcraft_model::ChartSurface, prefix: &str, location: &str, sink: &mut dyn PictureSink) -> String {
     if *style == Default::default() {
         return String::new();
     }
     let mut s = format!("<{prefix}:spPr>");
     if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
-        && let Some(rid) = sink.embed(&picture)
+        && let Some(rid) = sink.embed_at(location, &picture)
     {
         s.push_str(&blip_fill_xml(&picture, &rid));
     } else if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
@@ -2421,30 +2474,30 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
 /// `written` is the set of picture payloads a native relationship was emitted for. Fills absent
 /// from it (a hidden legend, an undrawn element) stay in the extension as a fallback; `None`
 /// means no native output exists and every picture is stripped.
-fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashSet<[u8; 32]>>) {
-    let clear = |picture: &mut Option<ChartPictureFill>| {
+fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashSet<(String, [u8; 32])>>) {
+    let clear = |location: &str, picture: &mut Option<ChartPictureFill>| {
         if picture.as_ref().is_some_and(|picture| {
             written.is_none()
                 || written.is_some_and(|written| {
                     let hash: [u8; 32] = sha2::Sha256::digest(&*picture.data).into();
-                    written.contains(&hash)
+                    written.contains(&(location.to_string(), hash))
                 })
         }) {
             *picture = None;
         }
     };
-    for surface in [&mut format.chart_area, &mut format.plot_area, &mut format.legend] {
-        clear(&mut surface.picture);
-    }
+    clear("chart_area", &mut format.chart_area.picture);
+    clear("plot_area", &mut format.plot_area.picture);
+    clear("legend", &mut format.legend.picture);
     if let Some(options) = &mut format.data_label_options {
-        clear(&mut options.fill.picture);
-        clear(&mut options.text.picture);
+        clear("data_label_fill", &mut options.fill.picture);
+        clear("data_label_text", &mut options.text.picture);
     }
-    for style in format.text.values_mut() {
-        clear(&mut style.picture);
+    for (role, style) in format.text.iter_mut() {
+        clear(&format!("text:{role}"), &mut style.picture);
     }
-    for style in format.series.values_mut() {
-        clear(&mut style.picture);
+    for (index, style) in format.series.iter_mut() {
+        clear(&format!("series:{index}"), &mut style.picture);
     }
 }
 
@@ -2465,7 +2518,11 @@ pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &s
 
 /// As [`format_extension`], but keeps pictures whose native output was omitted as an extension
 /// fallback, so a hidden element's fill survives a save/reopen cycle.
-pub(crate) fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashSet<[u8; 32]>) -> String {
+pub(crate) fn format_extension_native(
+    format: &gridcraft_model::ChartFormat,
+    prefix: &str,
+    written: &std::collections::HashSet<(String, [u8; 32])>,
+) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, Some(written));
     extension_xml(&stored, prefix)
@@ -2504,7 +2561,7 @@ mod native_merge_tests {
         let plot =
             crate::xml::parse(b"<plotArea><catAx><axPos val=\"b\"/><scaling><orientation val=\"minMax\"/></scaling></catAx></plotArea>").unwrap();
 
-        let loaded = read_format(&root, &plot, &[], None, &[], ChartKind::ColumnClustered);
+        let loaded = read_format(&root, &plot, &mut [], None, &[], ChartKind::ColumnClustered);
 
         assert_eq!(loaded.x_axis, custom.x_axis);
     }
@@ -2517,7 +2574,7 @@ mod native_merge_tests {
         )
         .unwrap();
 
-        let loaded = read_format(&root, &plot, &[], None, &[], ChartKind::ColumnClustered);
+        let loaded = read_format(&root, &plot, &mut [], None, &[], ChartKind::ColumnClustered);
 
         assert_eq!(loaded.x_axis.minimum, None);
         assert_eq!(loaded.x_axis.maximum, None);
@@ -2563,9 +2620,9 @@ mod native_merge_tests {
             b"<plotArea><barChart><barDir val=\"col\"/><grouping val=\"clustered\"/><ser><idx val=\"0\"/><order val=\"0\"/><spPr><ln w=\"inf\"/></spPr><marker><symbol val=\"circle\"/><size val=\"73\"/><spPr><ln w=\"266700\"/></spPr></marker></ser><gapWidth val=\"NaN\"/><overlap val=\"500\"/></barChart></plotArea>",
         )
         .unwrap();
-        let series = [Series::default()];
+        let mut series = [Series::default()];
 
-        let loaded = read_format(&root, &plot, &series, None, &[], ChartKind::ColumnClustered);
+        let loaded = read_format(&root, &plot, &mut series, None, &[], ChartKind::ColumnClustered);
 
         assert_eq!(loaded.gap_width, None);
         assert_eq!(loaded.overlap, None);
@@ -3234,6 +3291,20 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
             }
         }
     }
+    // Series-owned label overrides go in this series' own `c:dLbls`, not the chart group's:
+    // the group's point indices are shared by every series and cannot express a scoped delete.
+    if let Some(labels) = stored.and_then(|style| style.data_labels.as_ref())
+        && !labels.points.is_empty()
+    {
+        let mut dl = String::from("<c:dLbls>");
+        for (index, label) in &labels.points {
+            if *label != gridcraft_model::ChartPointLabels::default() {
+                dl.push_str(&point_labels_xml(*index, label, sink));
+            }
+        }
+        dl.push_str("</c:dLbls>");
+        x.push_str(&dl);
+    }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
     if !matches!(g, G::Pie | G::Doughnut | G::Radar) {
@@ -3331,18 +3402,26 @@ pub(crate) fn text_txpr(style: Option<&gridcraft_model::ChartTextFormat>, prefix
 }
 
 pub(crate) fn text_txpr_with(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str, sink: &mut dyn PictureSink) -> String {
+    text_txpr_at(style, prefix, "", sink)
+}
+
+pub(crate) fn text_txpr_at(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str, location: &str, sink: &mut dyn PictureSink) -> String {
     let Some(style) = style else { return String::new() };
     if !text_has_props(style) {
         return String::new();
     }
     format!(
         "<{prefix}:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>{}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></{prefix}:txPr>",
-        text_rpr(style, "defRPr", sink)
+        text_rpr_at(style, "defRPr", location, sink)
     )
 }
 
 /// An `a:rPr`/`a:defRPr` with only the properties the role sets, in schema order.
 fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn PictureSink) -> String {
+    text_rpr_at(style, tag, "", sink)
+}
+
+fn text_rpr_at(style: &gridcraft_model::ChartTextFormat, tag: &str, location: &str, sink: &mut dyn PictureSink) -> String {
     let mut attrs = String::new();
     if let Some(size) = style.size.filter(|size| size.is_finite()) {
         let _ = write!(attrs, " sz=\"{}\"", (size * 100.0).round() as i64);
@@ -3358,7 +3437,7 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
     }
     let mut inner = String::new();
     if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
-        && let Some(rid) = sink.embed(&picture)
+        && let Some(rid) = sink.embed_at(location, &picture)
     {
         inner.push_str(&blip_fill_xml(&picture, &rid));
     } else if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
@@ -3427,7 +3506,14 @@ fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink:
 fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
     let show = ch.data_labels;
     let options = ch.format.data_label_options.as_ref().filter(|_| show);
-    let role_txpr = text_txpr_with(ch.format.text.get("data_labels"), "c", sink);
+    // Build the effective text once. Serializing the role first would register its picture with
+    // the sink even when the options' text overrides that picture with a colour: the XML would
+    // carry no picture but the extension would claim the payload was written natively.
+    let mut text = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+    if let Some(options) = options {
+        merge_text_props(&mut text, &options.text);
+    }
+    let role_txpr = if text_has_props(&text) { text_txpr_with(Some(&text), "c", sink) } else { String::new() };
     let mut s = String::from("<c:dLbls>");
     match options {
         Some(options) => {
@@ -3441,15 +3527,9 @@ fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
                 let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
             s.push_str(&surface_xml_with(&options.fill, "c", sink));
-            // The renderer merges the option text over the role property by property; the writer
-            // must emit that merged result, or a role-only bold/size/colour never reaches Excel.
-            let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
-            merge_text_props(&mut merged, &options.text);
-            if text_has_props(&merged) {
-                s.push_str(&text_txpr_with(Some(&merged), "c", sink));
-            } else {
-                s.push_str(&role_txpr);
-            }
+            // The effective text was serialized once above, so the sink only sees the picture
+            // that actually appears in the XML.
+            s.push_str(&role_txpr);
             if let Some(position) = options.position.as_deref().and_then(label_position_to_xml) {
                 let _ = write!(s, "<c:dLblPos val=\"{position}\"/>");
             }
@@ -3824,7 +3904,7 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
             u8::from(t.show_keys)
         );
     }
-    s.push_str(&surface_xml_with(&ch.format.plot_area, "c", &mut sink));
+    s.push_str(&surface_xml_at(&ch.format.plot_area, "c", "plot_area", &mut sink));
     s.push_str("</c:plotArea>");
     let pos = match ch.legend {
         LegendPos::None => None,
@@ -3838,18 +3918,43 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
             s,
             "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"{}\"/>{}{}</c:legend>",
             u8::from(ch.format.legend_overlay),
-            surface_xml_with(&ch.format.legend, "c", &mut sink),
-            text_txpr_with(ch.format.text.get("legend"), "c", &mut sink)
+            surface_xml_at(&ch.format.legend, "c", "legend", &mut sink),
+            text_txpr_at(ch.format.text.get("legend"), "c", "legend", &mut sink)
         );
     }
     s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
     let mut chart_area = ch.format.chart_area.clone();
     chart_area.border_width = chart_area.border_width.or(ch.format.border_width);
-    s.push_str(&surface_xml_with(&chart_area, "c", &mut sink));
-    s.push_str(&text_txpr_with(ch.format.text.get("chart"), "c", &mut sink));
-    s.push_str(&format_extension_native(&ch.format, "c", &sink.written));
+    s.push_str(&surface_xml_at(&chart_area, "c", "chart_area", &mut sink));
+    s.push_str(&text_txpr_at(ch.format.text.get("chart"), "c", "chart", &mut sink));
+    s.push_str(&format_extension_native(&stored_series_format(ch), "c", &sink.written));
     s.push_str("</c:chartSpace>");
     s
+}
+
+/// Records each series' own colour beside a fill override, as the ChartEx writer does. On reopen
+/// the native solid cannot be told apart from the series colour without this extension record.
+fn stored_series_format(ch: &Chart) -> gridcraft_model::ChartFormat {
+    let mut format = ch.format.clone();
+    for (i, series) in ch.series.iter().enumerate() {
+        if let Some(style) = format.series.get_mut(&i)
+            && style.base_fill_color.is_none()
+            && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some())
+        {
+            style.base_fill_color = Some(series.color.unwrap_or_default());
+        }
+        // Native `c:ser/c:dLbls` now carries the series' point overrides; don't keep a second
+        // copy in the extension that would hide a later native edit.
+        if let Some(style) = format.series.get_mut(&i)
+            && let Some(labels) = style.data_labels.as_mut()
+        {
+            labels.points.clear();
+            if labels.is_default() {
+                style.data_labels = None;
+            }
+        }
+    }
+    format
 }
 
 #[cfg(test)]

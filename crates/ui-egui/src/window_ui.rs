@@ -24,6 +24,8 @@ pub struct WindowUi {
     name_box: Option<String>,
     keytips: keytips::KeyTips,
     selected_object: Option<gridcraft_engine::model::ObjRef>,
+    /// The workbook and object the chart-element selection belongs to (chart ids are local).
+    selected_object_scope: Option<(u64, gridcraft_engine::model::ObjRef)>,
     tab_run: Option<(u64, usize, u32, CellRef)>,
     open_switch_windows: bool,
     /// The ribbon tab this window shows. A contextual tab depends on this window's selection, so
@@ -68,6 +70,7 @@ impl SheetApp {
             name_box,
             keytips,
             selected_object,
+            selected_object_scope,
             tab_run,
             open_switch_windows,
             ribbon_tab,
@@ -86,6 +89,7 @@ impl SheetApp {
         std::mem::swap(&mut self.keytips, keytips);
         std::mem::swap(&mut self.selected_object, selected_object);
         std::mem::swap(&mut self.tab_run, tab_run);
+        std::mem::swap(&mut self.selected_object_scope, selected_object_scope);
         std::mem::swap(&mut self.open_switch_windows, open_switch_windows);
         std::mem::swap(&mut self.ui.ribbon_tab, ribbon_tab);
         std::mem::swap(&mut self.session.mode, mode);
@@ -130,6 +134,11 @@ impl SheetApp {
         }
         if let Some(mut incoming) = active.and_then(|w| self.parked.remove(&w)) {
             self.swap_window_ui(&mut incoming);
+        }
+        // Element selection is egui-context state, not per-window state: a window switching back
+        // to a chart with the same id must not inherit another window's element or Delete target.
+        if let (Some(ctx), Some(id)) = (&self.chart_context, self.selected_chart()) {
+            crate::chartview::clear_element(ctx, id);
         }
         self.ui_window = active;
         let session = &self.session;

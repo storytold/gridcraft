@@ -210,9 +210,17 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 })
                 .map(|surface| gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width })
                 .unwrap_or_else(|| format.horizontal_gridline.clone());
+            // Use the same XML-to-model mapping as the data reader: a hidden non-Pareto series is
+            // skipped there, so its fill must not land on the visible series at that model index.
+            // Hidden Pareto columns are appended to the model, so keep their fills too.
             let native_series: Vec<&El> = plot
                 .path(&["plotAreaRegion"])
-                .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
+                .map(|region| {
+                    region
+                        .kids("series")
+                        .filter(|s| s.attr("layoutId") != Some("paretoLine") && (!hidden_true(s) || kind == ChartKind::Pareto))
+                        .collect()
+                })
                 .unwrap_or_default();
             for (i, native_series) in native_series.into_iter().enumerate() {
                 let Some(sp) = native_series.child("spPr") else { continue };
@@ -652,7 +660,9 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         }
         s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
     }
-    s.push_str(&crate::chart::format_extension(&stored_format(ch), "cx"));
+    // Chartex has no picture-fill relationship in this writer: keep every picture in the
+    // recoverable extension instead of silently dropping an edit the Format pane accepted.
+    s.push_str(&crate::chart::format_extension_native(&stored_format(ch), "cx", &std::collections::HashSet::new()));
     s.push_str("</cx:chartSpace>");
     s
 }

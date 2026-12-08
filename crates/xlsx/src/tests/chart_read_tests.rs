@@ -220,6 +220,27 @@ fn series_names_with_quotes_survive_a_save() {
     assert_eq!(shown(back.series[0].name.as_deref()).as_deref(), Some("Sales \"East\""));
 }
 
+/// The Format pane accepts a picture on a ChartEx chart area; until the writer can embed one it
+/// must stay in the extension rather than disappearing after a save.
+#[test]
+fn chartex_pictures_survive_a_save_without_native_embedding() {
+    let mut c = Chart {
+        kind: ChartKind::BoxWhisker,
+        series: vec![gridcraft_model::Series { values: "{1,2,3}".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+    data.extend((0..512).map(|_| 0u8));
+    c.format.chart_area.picture =
+        Some(gridcraft_model::ChartPictureFill { data: Arc::new(data.clone()), mime: "image/png".into(), ..Default::default() });
+    let mut names = Vec::new();
+    let xml = crate::chartex::write_chartex(&Workbook::new(), 0, &c, &mut names);
+    assert!(xml.contains("\"picture\""), "the picture stays in the extension: {xml}");
+    let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    let saved = back.format.chart_area.picture.expect("chart-area picture read back");
+    assert_eq!(saved.data.to_vec(), data);
+}
+
 #[test]
 fn literal_series_keep_their_points_without_a_valid_pt_count() {
     // Not valid by the schema, but readable: the points present set the count, and points
