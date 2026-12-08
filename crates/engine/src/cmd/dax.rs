@@ -934,6 +934,17 @@ fn commit(s: &mut Session, cmd: &str, model: DataModel) -> Result<Json> {
     store_model(s, cmd, model)?;
     status(s, &Json::Null)
 }
+fn commit_explicit(s: &mut Session, cmd: &str, model: DataModel, measures: &[String]) -> Result<Json> {
+    store_model_explicit(s, cmd, model, measures)?;
+    status(s, &Json::Null)
+}
+
+/// [`store_model`] with explicit measure writes recorded even when the value stayed the same.
+fn store_model_explicit(s: &mut Session, cmd: &str, mut model: DataModel, measures: &[String]) -> Result<()> {
+    model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
+    s.set_dax_model_explicit(Some(model), measures);
+    Ok(())
+}
 
 /// [`commit`] without the status reply, for a command that also stores metadata and builds the
 /// status after both are in place.
@@ -1107,7 +1118,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     if p.get("format").is_some() {
         model.measures[index].format = format_param(p, CMD)?;
     }
-    commit(s, CMD, model)
+    commit_explicit(s, CMD, model, &[old_name])
 }
 
 /// `dataModel.deleteMeasure`: removes a measure, refusing while another measure's formula still
@@ -2376,6 +2387,24 @@ mod tests {
         assert!(s.execute("dataModel.deleteMeasure", json!({"name":"Derived"})).is_ok());
         assert!(s.execute("dataModel.updateMeasure", json!({"name":"Base","new_name":"Renamed"})).is_ok());
         assert!(s.execute("dataModel.deleteMeasure", json!({"name":"Renamed"})).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn an_unchanged_measure_assignment_is_still_its_own_write() {
+        let (path, dir) = fixture("unchanged-measure-write");
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let original = measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["formula"].clone();
+
+        let first = s.group_begin("First").expect("group A");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "1"})).expect("A sets 1");
+        let second = s.group_begin("Second").expect("group B");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "1"})).expect("B sets 1 again");
+
+        s.group_rollback(second).expect("roll back B");
+        s.group_rollback(first).expect("roll back A");
+        assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["formula"], original, "both writes went back");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

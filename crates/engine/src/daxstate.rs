@@ -113,6 +113,11 @@ impl Change {
     fn new(key: Key, before: Entity, after: Entity, at: usize) -> Change {
         Change { key, before, after, at, write: 0, previous: 0 }
     }
+    /// Whether this change already records the named measure, so an explicit assignment is not
+    /// stamped twice.
+    pub(crate) fn is_measure(&self, name: &str) -> bool {
+        matches!(&self.key, Key::Measure(existing) if existing.eq_ignore_ascii_case(name))
+    }
 }
 
 /// Which write each entity of the session's data-model state holds.
@@ -189,6 +194,7 @@ pub(crate) fn model_changes(before: &Option<DataModel>, after: Option<&DataModel
                 return out;
             }
             model_entities(before, after, &mut out);
+
             // A change no entity explains (tables or measures re-ordered by a load) is the whole
             // model's.
             if out.is_empty() {
@@ -198,6 +204,15 @@ pub(crate) fn model_changes(before: &Option<DataModel>, after: Option<&DataModel
         _ => out.push(Change::new(Key::Model, Entity::Model(before.clone()), Entity::Model(after.cloned()), 0)),
     }
     out
+}
+
+/// Records an explicitly assigned measure even when its value did not change: the write's identity
+/// is what lets a later rollback put back the right value (CodeRabbit, #3412).
+pub(crate) fn explicit_measure_change(before: &Option<DataModel>, after: &DataModel, name: &str) -> Option<Change> {
+    let at = before.as_ref()?.measure_index(name)?;
+    let before_measure = before.as_ref()?.measures.get(at).cloned();
+    let after_measure = after.measure_index(name).and_then(|index| after.measures.get(index).cloned());
+    Some(Change::new(Key::Measure(name.to_ascii_lowercase()), Entity::Measure(before_measure), Entity::Measure(after_measure), at))
 }
 
 /// Appends one change per table, column type, measure and relationship the two models differ in.

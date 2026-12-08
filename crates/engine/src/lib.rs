@@ -1036,6 +1036,22 @@ impl Session {
         let changes = daxstate::model_changes(&before, self.dax_model.as_ref());
         self.record_dax(changes);
     }
+    /// Replaces the model with an explicit assignment to `measures` recorded even when the value
+    /// did not change, so a group rollback can restore the right write (CodeRabbit, #3412).
+    pub fn set_dax_model_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, measures: &[String]) {
+        let before = std::mem::replace(&mut self.dax_model, model);
+        let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
+        if let Some(after) = self.dax_model.as_ref() {
+            for name in measures {
+                if !changes.iter().any(|change| change.is_measure(name))
+                    && let Some(change) = daxstate::explicit_measure_change(&before, after, name)
+                {
+                    changes.push(change);
+                }
+            }
+        }
+        self.record_dax(changes);
+    }
 
     /// Replaces the model metadata, recording the change as [`Session::set_dax_model`] does.
     pub fn set_dax_metadata(&mut self, metadata: gridcraft_dax::model::ModelMetadata) {
