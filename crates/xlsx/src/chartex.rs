@@ -54,12 +54,12 @@ fn chartex_text(tx: &El) -> Option<String> {
         if let Some(f) = d.child("f") {
             return Some(crate::chart::chart_ref_from_file(&f.text));
         }
-        return d.child("v").map(|v| v.text.clone());
+        return d.child("v").map(|v| crate::chart::literal_name_from_file(v.text.clone()));
     }
     let rich = tx.child("rich")?;
     let paras: Vec<String> = rich.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect()).collect();
     let s = paras.join("\n");
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() { None } else { Some(crate::chart::literal_name_from_file(s)) }
 }
 
 pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&El>) -> Option<Chart> {
@@ -118,7 +118,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 .and_then(|el| el.child("tx"))
                 .and_then(chartex_text)
                 .or_else(|| s.refs.name.as_deref().map(crate::chart::chart_ref_from_file))
-                .or_else(|| (!s.name.is_empty()).then_some(s.name));
+                .or_else(|| (!s.name.is_empty()).then(|| crate::chart::literal_name_from_file(s.name)));
             let categories = cat.or_else(|| s.refs.categories.as_deref().map(|f| crate::fmla::from_file(&crate::chart::chart_ref_from_file(f))));
             let values =
                 val.or_else(|| s.refs.values.as_deref().map(|f| crate::fmla::from_file(&crate::chart::chart_ref_from_file(f)))).unwrap_or_default();

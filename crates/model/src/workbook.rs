@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gridcraft_core::DateSystem;
-use gridcraft_formula::Expr;
+use gridcraft_core::{DateSystem, RangeRef};
+use gridcraft_formula::{BinOp, Expr, SheetSel};
 use serde::{Deserialize, Serialize};
 
 use crate::cell::Formula;
@@ -445,6 +445,18 @@ fn rewrite_text(t: &mut String, f: &dyn Fn(Expr) -> Expr) -> bool {
     rewrite_with(t, f, gridcraft_formula::parse)
 }
 
+/// A parsed name reference, allowing parentheses but excluding quoted labels.
+fn reference_name(formula: &str) -> Option<String> {
+    let mut expr = gridcraft_formula::parse(formula.trim()).ok()?;
+    loop {
+        match expr {
+            Expr::Paren(inner) => expr = *inner,
+            Expr::Name(name) => return Some(name),
+            _ => return None,
+        }
+    }
+}
+
 impl Workbook {
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
@@ -468,7 +480,7 @@ impl Workbook {
             rewrite_with(&mut n.formula, &|e| f(host, e), gridcraft_formula::parse_name);
         }
         // A series name is read by the chart as a reference when it starts with `=`, names a
-        // sheet (`!`) or is a defined name its sheet sees; anything else (a word, a table's
+        // sheet (`!`) or is a defined name (possibly parenthesized) its sheet sees; anything else (a word, a table's
         // name, `Q1`) is a label and is left as written.
         let names: Vec<(String, Option<usize>)> = self.names.iter().map(|n| (n.name.to_lowercase(), n.scope)).collect();
         // A PivotTable source that is a table's name alone reads the table before any defined
@@ -477,7 +489,12 @@ impl Workbook {
         let table_source = |t: &str| tables.contains(&t.trim().trim_start_matches('=').trim().to_lowercase());
         let label = |t: &str, si: usize| {
             let t = t.trim();
-            let defined = || names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == t.to_lowercase());
+            let defined = || {
+                reference_name(t).is_some_and(|name| {
+                    let name = name.to_lowercase();
+                    names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == name)
+                })
+            };
             !t.starts_with('=') && !t.contains('!') && !defined()
         };
         for (si, shared) in self.sheets.iter_mut().enumerate() {
@@ -704,6 +721,72 @@ impl Workbook {
             .iter()
             .find(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name))
             .or_else(|| self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name)))
+    }
+    /// A formula that is a defined-name reference, allowing enclosing parentheses: its
+    /// explicitly qualified sheet (if any), bare name, and definition visible there. An
+    /// unknown name has no definition; other expressions and missing sheets return `None`.
+    pub fn name_reference(&self, sheet: usize, formula: &str) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
+        let name = reference_name(formula)?;
+        let (at, bare, definition) = self.parsed_name_reference(sheet, &name)?;
+        Some((at, bare.to_string(), definition))
+    }
+
+    /// Resolve the spelling of a parsed name. Workbook qualification bypasses sheet shadowing.
+    pub fn parsed_name_reference<'a>(&self, sheet: usize, name: &'a str) -> Option<(Option<usize>, &'a str, Option<&DefinedName>)> {
+        if let Some(bare) = name.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            let definition = self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(bare));
+            return Some((None, bare, definition));
+        }
+        // The parser has unquoted the sheet; preserve spaces and embedded `!`.
+        match name.rsplit_once('!') {
+            Some((qualifier, bare)) => {
+                let at = self.sheet_index(qualifier)?;
+                Some((Some(at), bare, self.name(bare, at)))
+            }
+            None => Some((None, name, self.name(name, sheet))),
+        }
+    }
+
+    /// The same-workbook areas of a reference-valued formula, in union order. Follows names
+    /// using the evaluator's A1 context: local definitions use their scope sheet, workbook
+    /// definitions the caller's sheet. Other expressions, missing sheets/names, cycles and
+    /// expansions beyond eight nested names or 64 name uses return `None`.
+    pub fn reference_areas(&self, sheet: usize, formula: &str) -> Option<Vec<(usize, RangeRef)>> {
+        const MAX_NAME_DEPTH: u8 = 8;
+        const MAX_NAMES_FOLLOWED: usize = 64;
+        let mut names_left = MAX_NAMES_FOLLOWED;
+        let mut pending = vec![(sheet, gridcraft_formula::parse(formula.trim()).ok()?, 0u8)];
+        let mut areas = Vec::new();
+        while let Some((home, e, depth)) = pending.pop() {
+            match e {
+                Expr::Ref(r) => {
+                    let si = match &r.sheet {
+                        SheetSel::Current => home,
+                        SheetSel::Named(n) => self.sheet_index(n)?,
+                        SheetSel::Span(..) => return None,
+                    };
+                    self.sheet(si)?;
+                    areas.push((si, r.range()));
+                }
+                Expr::Paren(x) => pending.push((home, *x, depth)),
+                Expr::Binary(BinOp::Union, a, b) => {
+                    pending.push((home, *b, depth));
+                    pending.push((home, *a, depth));
+                }
+                Expr::Name(n) => {
+                    if depth >= MAX_NAME_DEPTH || names_left == 0 {
+                        return None;
+                    }
+                    names_left -= 1;
+                    let (_, _, def) = self.parsed_name_reference(home, &n)?;
+                    let def = def?;
+                    let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
+                    pending.push((def.scope.unwrap_or(home), expr, depth + 1));
+                }
+                _ => return None,
+            }
+        }
+        Some(areas)
     }
     /// Spells calls of LAMBDA names the way the names are defined (`Double(4)`, where the
     /// parser gives `DOUBLE(4)`: it upper-cases function names, as built-in ones are shown).
@@ -965,6 +1048,17 @@ mod tests {
         assert!(wb.check_sheet_name("a/b", None).is_err());
         assert!(wb.check_sheet_name(&"x".repeat(32), None).is_err());
         assert!(wb.check_sheet_name("Budget 2026", None).is_ok());
+    }
+
+    #[test]
+    fn repeatedly_used_reference_names_have_one_expansion_budget() {
+        let mut wb = Workbook::new();
+        for i in 0..=6 {
+            let formula = if i == 0 { "$A$1".into() } else { format!("Block{},Block{}", i - 1, i - 1) };
+            wb.names.push(DefinedName { name: format!("Block{i}"), scope: None, formula, comment: String::new(), hidden: false });
+        }
+        assert!(wb.reference_areas(0, "Block5").is_some(), "a bounded union of repeated names resolves");
+        assert!(wb.reference_areas(0, "Block6").is_none(), "sibling branches share the expansion budget");
     }
 
     #[test]

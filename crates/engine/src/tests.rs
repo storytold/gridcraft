@@ -196,6 +196,123 @@ fn renaming_a_name_onto_a_let_local_is_refused() {
     assert_eq!(s.doc().unwrap().wb.sheets[0].validations[0].f1.trim_start_matches('='), "LET(Total, 1, Rate*Total)>0");
 }
 
+#[test]
+fn moving_a_defined_name_keeps_references_on_the_same_definition() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Rate Data"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Notes", "refersTo": "=2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "scope": "Sheet1", "refersTo": "=17"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Rate"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let cases = [
+        ("A1", "=Rate", 9.0),
+        ("A2", "=[0]!Rate", 9.0),
+        ("A3", "=LET(Rate,3,Rate)", 3.0),
+        ("A4", "=LET(NextRate,5,Rate+NextRate)", 14.0),
+        ("A5", "=NextRate", 17.0),
+    ];
+    for (cell, formula, _) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": formula})).unwrap();
+    }
+
+    s.execute("formulas.defineName", json!({"name": "Rate", "oldName": "Rate", "scope": "Rate Data", "refersTo": "=9"})).unwrap();
+    for (cell, _, value) in cases {
+        assert_eq!(v(&s, cell), Value::number(value), "{cell} after the workbook-to-sheet move");
+    }
+
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "oldScope": "Rate Data", "refersTo": "=9"})).unwrap();
+    for (cell, _, value) in cases {
+        assert_eq!(v(&s, cell), Value::number(value), "{cell} after the sheet-to-workbook move and rename");
+    }
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(2.0));
+}
+
+#[test]
+fn renaming_a_workbook_name_keeps_its_binding_when_the_destination_is_shadowed() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "scope": "Sheet1", "refersTo": "=17"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Alias", "refersTo": "=Rate"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Sheet1!Rate"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let cases = [("A1", "=Rate", 9.0), ("A2", "=Sheet1!Rate", 9.0), ("A3", "=[0]!Rate", 9.0), ("A4", "=Alias", 9.0), ("A5", "=NextRate", 17.0)];
+    for (cell, input, _) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "refersTo": "=9"})).unwrap();
+
+    for (cell, _, expected) in cases {
+        assert_eq!(v(&s, cell), Value::number(expected), "{cell}");
+    }
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0), "a sheet qualifier can also be used from another sheet");
+}
+
+#[test]
+fn moving_a_sheet_name_to_the_workbook_keeps_bare_references_unqualified_unless_shadowed() {
+    let mut s = s();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Sheet1", "refersTo": "=9"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Rate"})).unwrap();
+    let formula =
+        |s: &Session, at: &str| s.doc().unwrap().wb.sheets[0].cell(CellRef::parse(at).unwrap()).and_then(|c| c.formula.clone()).unwrap().text.clone();
+
+    s.execute("formulas.defineName", json!({"name": "Rate", "oldName": "Rate", "oldScope": "Sheet1", "scope": "Workbook", "refersTo": "=9"}))
+        .unwrap();
+    assert_eq!(formula(&s, "A1"), "Rate");
+    assert_eq!(v(&s, "A1"), Value::number(9.0));
+}
+
+#[test]
+fn renaming_a_name_with_a_caller_dependent_alias_is_refused() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Notes", "refersTo": "=2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Alias", "refersTo": "=Rate"})).unwrap();
+    for (sheet, expected) in [("Notes", 2.0), ("Sheet1", 9.0)] {
+        s.execute("sheet.activate", json!({"sheet": sheet})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "=Alias"})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::number(expected));
+    }
+
+    let before = s.doc().unwrap().wb.clone();
+    for scope in ["Workbook", "Sheet1"] {
+        let result = s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "scope": scope, "refersTo": "=9"}));
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Alias") && error.contains("different definitions on different sheets"), "{error}");
+        assert_eq!(*s.doc().unwrap().wb, *before);
+    }
+
+    s.execute("formulas.defineName", json!({"name": "Alias", "oldName": "Alias", "refersTo": "=[0]!Rate"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "scope": "Sheet1", "refersTo": "=9"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0), "an explicit alias can follow the moved name");
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=Rate"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0));
+    assert_eq!(v(&s, "B1"), Value::number(2.0), "the sheet-local name is still intact");
+}
+
+#[test]
+fn a_sheet_name_with_one_definition_can_be_renamed_through_a_workbook_alias() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "TaxRate", "scope": "Sheet1", "refersTo": "=3"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Gross", "refersTo": "=TaxRate*2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Gross"})).unwrap();
+    let before = v(&s, "A1");
+
+    s.execute("formulas.defineName", json!({"name": "NewRate", "oldName": "TaxRate", "oldScope": "Sheet1", "scope": "Sheet1", "refersTo": "=3"}))
+        .unwrap();
+
+    assert_eq!(v(&s, "A1"), before);
+}
+
 /// A sheet-level name's unqualified references are read on its sheet, so they move with edits
 /// there, and stay put for edits on other sheets.
 #[test]
@@ -491,6 +608,52 @@ fn an_incomplete_formula_is_refused_with_an_error_about_what_was_typed() {
     // Missing closing parentheses are still added.
     s.execute("cell.set", json!({"cell": "A1", "input": "=SUM(1,(2+3"})).unwrap();
     assert_eq!(v(&s, "A1"), Value::Number(6.0));
+}
+
+#[test]
+fn csv_save_keeps_imported_trailing_fields_until_columns_are_deleted() {
+    const SOURCE: &str = "First;Second;\r\nOriginal;keep;\r\n";
+    let mut s = s();
+    s.execute("file.open", json!({"name": "source.csv", "base64": crate::io::base64_encode(SOURCE.as_bytes())})).unwrap();
+    let save = |s: &mut Session, format| {
+        let reply = s.execute("file.saveBytes", json!({"format": format})).unwrap();
+        String::from_utf8(crate::io::base64_decode(reply["base64"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    s.execute("cell.set", json!({"cell": "A2", "input": "EDITADO"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;keep;\r\n");
+    assert_eq!(save(&mut s, "tsv"), "First\tSecond\r\nEDITADO\tkeep\r\n");
+
+    s.execute("cell.set", json!({"cell": "D2", "input": "wide"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;;\r\nEDITADO;keep;;wide\r\n");
+    s.execute("edit.clearContents", json!({"range": "D2"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;keep;\r\n");
+    s.execute("edit.clearContents", json!({"range": "B2"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;;\r\n");
+
+    s.execute("home.insertColumns", json!({"cols": "B:B"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;;Second;\r\nEDITADO;;;\r\n");
+    s.execute("home.deleteColumns", json!({"cols": "B:B,D:D"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second\r\nEDITADO;\r\n");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;;Second;\r\nEDITADO;;;\r\n");
+}
+
+#[test]
+fn csv_save_keeps_empty_trailing_fields_when_the_first_value_is_entered() {
+    use crate::io::{base64_decode, base64_encode};
+
+    for (source, min_columns, expected) in [(";;\r\n", 3, "x;;\r\n"), ("\r\n", 0, "x\r\n"), ("", 0, "x\r\n")] {
+        let mut s = s();
+        s.execute("file.open", json!({"name": "source.csv", "base64": base64_encode(source.as_bytes())})).unwrap();
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert!(sheet.used_range().is_none(), "{source:?}");
+        assert_eq!(sheet.csv_min_columns, min_columns, "{source:?}");
+        let empty = s.execute("file.saveBytes", json!({"format": "csv"})).unwrap();
+        assert_eq!(empty["bytes"], json!(0), "{source:?}");
+        s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        let saved = s.execute("file.saveBytes", json!({"format": "csv"})).unwrap();
+        assert_eq!(base64_decode(saved["base64"].as_str().unwrap()).unwrap(), expected.as_bytes(), "{source:?}");
+    }
 }
 
 #[test]
@@ -4114,6 +4277,51 @@ fn chart_data(s: &mut Session) {
 }
 
 #[test]
+fn new_charts_paint_theme_colors_and_keep_explicit_series_colors_after_saving() {
+    use gridcraft_chart::{ApproxMeasure, Prim, Rgba, render, resolve, series_color};
+    use gridcraft_model::{Chart, Color, Workbook};
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Month", "Plan", "Actual"], ["Jan", 4, 7], ["Feb", 6, 3]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:C3"})).unwrap();
+
+    let assert_fills = |wb: &Workbook, chart: &Chart, expected: [Rgba; 2]| {
+        let data = resolve(wb, wb.active_sheet(), chart);
+        assert_eq!(data.series.iter().map(|s| s.color).collect::<Vec<_>>(), expected);
+        let prims = render(chart, &data, 400.0, 300.0, &ApproxMeasure);
+        for color in expected {
+            assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == color)), "{color:?} was not painted");
+        }
+    };
+
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    let theme_colors = [series_color(&wb.theme, 0), series_color(&wb.theme, 1)];
+    assert_ne!(theme_colors[0], theme_colors[1]);
+    assert_fills(wb, chart, theme_colors);
+
+    // An explicitly selected grayscale style must still keep its own palette.
+    let mut grayscale = chart.clone();
+    grayscale.style = 1;
+    let gray = resolve(wb, wb.active_sheet(), &grayscale);
+    assert!(gray.series.iter().all(|s| s.color[0] == s.color[1] && s.color[1] == s.color[2]));
+
+    let custom = "#B12769";
+    let expected = [[0xB1, 0x27, 0x69, 0xFF], theme_colors[1]];
+    s.execute("chart.formatSelection", json!({"series": 0, "color": custom})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].color, Color::from_hex(custom));
+    assert_fills(wb, chart, expected);
+
+    reopen(&mut s);
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].color, Color::from_hex(custom));
+    assert_fills(wb, chart, expected);
+}
+
+#[test]
 fn every_chart_kind_survives_xlsx() {
     use gridcraft_model::ChartKind;
     let kinds = [
@@ -5614,6 +5822,74 @@ fn line_sizes_and_freeze_panes_take_a_sheet() {
 }
 
 #[test]
+fn xlsx_roundtrip_keeps_unedited_column_widths_and_writes_resizes() {
+    use std::io::{Cursor, Read, Write};
+
+    let worksheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetFormatPr defaultRowHeight="15" defaultColWidth="9"/>
+        <cols>
+            <col min="1" max="6" width="8.36328125" customWidth="1"/>
+            <col min="7" max="7" width="9.26953125" customWidth="1"/>
+            <col min="8" max="8" width="8.3671875" customWidth="1"/>
+            <col min="9" max="9" width="8.36328125" customWidth="1"/>
+        </cols>
+        <sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData>
+    </worksheet>"#;
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    let seed = gridcraft_xlsx::write_xlsx(&gridcraft_model::Workbook::new()).unwrap();
+    let mut originals = zip::ZipArchive::new(Cursor::new(seed)).unwrap();
+    let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..originals.len() {
+        let mut part = originals.by_index(index).unwrap();
+        let name = part.name().unwrap().into_owned();
+        package.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        if name == SHEET {
+            package.write_all(worksheet.as_bytes()).unwrap();
+        } else {
+            std::io::copy(&mut part, &mut package).unwrap();
+        }
+    }
+    let input = package.finish().unwrap().into_inner();
+    let mut s = s();
+    s.execute("file.open", json!({"name": "widths.xlsx", "base64": crate::io::base64_encode(&input)})).unwrap();
+
+    let saved_sheet = |s: &mut Session| {
+        let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        archive.by_name(SHEET).unwrap().read_to_string(&mut xml).unwrap();
+        xml
+    };
+    let assert_col = |xml: &str, first, last, width| {
+        let tag = format!(r#"<col min="{first}" max="{last}" width="{width}" customWidth="1""#);
+        assert!(xml.contains(&tag), "{tag} is missing from {xml}");
+    };
+    let original = saved_sheet(&mut s);
+    assert!(original.contains(r#"defaultColWidth="9""#), "{original}");
+    assert_col(&original, 1, 6, "8.36328125");
+    assert_col(&original, 7, 7, "9.26953125");
+    assert_col(&original, 8, 8, "8.3671875");
+    assert_col(&original, 9, 9, "8.36328125");
+
+    s.execute("home.columnWidth", json!({"cols": "C:C", "width": 100})).unwrap();
+    let resized = saved_sheet(&mut s);
+    assert_col(&resized, 1, 2, "8.36328125");
+    assert_col(&resized, 3, 3, "14.28125");
+    assert_col(&resized, 4, 6, "8.36328125");
+    assert_col(&resized, 7, 7, "9.26953125");
+    assert!(resized.contains(r#"defaultColWidth="9""#), "{resized}");
+
+    // Even an explicit width edit to the displayed pixel width replaces the imported number.
+    s.execute("home.columnWidth", json!({"cols": "H:H", "width": 59})).unwrap();
+    s.execute("home.defaultWidth", json!({"width": 63})).unwrap();
+    let edited = saved_sheet(&mut s);
+    assert!(edited.contains(r#"defaultColWidth="9.00390625""#), "{edited}");
+    assert_col(&edited, 8, 8, "8.421875");
+    assert_col(&edited, 9, 9, "8.36328125");
+}
+
+#[test]
 fn row_height_and_column_width_take_pixels_or_excel_units() {
     // `height` and `width` are pixels at 96 dpi (the model's unit); `points` and `chars` are
     // Excel's units, those of its Row Height and Column Width dialogs. A row is saved in points.
@@ -6535,6 +6811,87 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
     // Only the merge on a row showing (row 4) came along, packed to the row it landed in (row 3).
     assert!(sh.merges.contains(&gridcraft_core::RangeRef::new(CellRef::new(2, 8), CellRef::new(2, 9))));
     assert_eq!(sh.merges.iter().filter(|m| m.start.col >= 7).count(), 1);
+}
+
+#[test]
+fn imported_pivot_chart_names_follow_edits_after_a_save() {
+    use std::io::{Cursor, Read, Write};
+
+    use gridcraft_model::DefinedName;
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[null, "Sales"], ["a", 1], ["b", 2]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let chart = &mut wb.sheet_mut(0).unwrap().charts[0];
+    chart.pivot = Some("Sheet1!PivotTable1".into());
+    let series = &chart.series[0];
+    let refs = [(series.name.clone().unwrap(), "Title"), (series.categories.clone().unwrap(), "Labels"), (series.values.clone(), "MyValues")];
+    let mut literal = series.clone();
+    literal.name = Some("\"(Title)\"".into());
+    chart.series.push(literal);
+    for (formula, name) in &refs {
+        wb.names.push(DefinedName { name: (*name).into(), scope: None, formula: formula.clone(), comment: String::new(), hidden: false });
+    }
+    // A sheet-local name must not hide an explicitly workbook-scoped reference.
+    wb.names.push(DefinedName { name: "Title".into(), scope: Some(0), formula: "$A$2".into(), comment: String::new(), hidden: false });
+    // Original fixture: write our own cell-reference caches, then change just c:f to names.
+    // This keeps the import witness independent of named-cache emission on save. A title
+    // name wrapped in parentheses must stay live while it is plotted and saved too.
+    let bytes = gridcraft_xlsx::write_xlsx(wb).unwrap();
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut part = input.by_index(i).unwrap();
+        if part.name().unwrap() == "xl/charts/chart1.xml" {
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            for (formula, name) in &refs {
+                let from = format!("<c:f>{formula}</c:f>");
+                assert!(xml.contains(&from));
+                let to = if *name == "Title" { format!("<c:f>([0]!{name})</c:f>") } else { format!("<c:f>[0]!{name}</c:f>") };
+                xml = xml.replace(&from, &to);
+            }
+            output.start_file(part.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
+            output.write_all(xml.as_bytes()).unwrap();
+        } else {
+            output.raw_copy_file(part).unwrap();
+        }
+    }
+    let bytes = output.finish().unwrap().into_inner();
+    s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let resolved = |s: &Session| {
+        let wb = &s.doc().unwrap().wb;
+        gridcraft_chart::resolve(wb, 0, &wb.sheet(0).unwrap().charts[0])
+    };
+    let before = resolved(&s);
+    assert_eq!(before.series[1].name, "(Title)");
+    s.execute("range.setValues", json!({"range": "A1", "values": [[null, "Updated"], ["changed", 7]]})).unwrap();
+    let after = resolved(&s);
+    assert_ne!(after.series[0].values, before.series[0].values);
+    assert_ne!(after.categories, before.categories);
+    assert_ne!(after.series[0].name, before.series[0].name);
+    assert_eq!(after.series[1].name, before.series[1].name, "the explicitly literal title stays literal");
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    s.execute("file.open", json!({"name": "saved-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
+    assert_eq!(resolved(&s), after);
+    // Reopen the original import so the rename check explicitly starts with its
+    // parenthesized title, independently of whether a save preserves or regenerates XML.
+    s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts[0].series[0].name.as_deref(), Some("([0]!Title)"));
+    s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "Title", "refersTo": refs[0].0})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "Renamed"})).unwrap();
+    let renamed = resolved(&s);
+    assert_eq!(renamed.series[0].name, "Renamed", "the renamed title still reads its cell");
+    assert_eq!(renamed.series[1].name, before.series[1].name, "renaming a name leaves the quoted title literal");
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    s.execute("file.open", json!({"name": "renamed-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
+    assert_eq!(resolved(&s), renamed);
+    s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "RenamedTitle", "scope": "Sheet1", "refersTo": refs[0].0})).unwrap();
+    assert_eq!(resolved(&s), renamed, "moving the workbook name to the chart sheet preserves the binding");
+    s.execute("formulas.defineName", json!({"name": "WorkbookTitle", "oldName": "RenamedTitle", "oldScope": "Sheet1", "refersTo": refs[0].0}))
+        .unwrap();
+    assert_eq!(resolved(&s), renamed, "moving and renaming the sheet name preserves the binding");
 }
 
 #[test]
@@ -8090,9 +8447,9 @@ fn reference_edits_reach_conditional_formats_and_validation() {
     let mut s = s();
     s.execute("home.insertSheet", json!({"name": "Lists"})).unwrap();
     s.execute("range.setValues", json!({"range": "Lists!A1:A3", "values": [["a"], ["b"], ["c"]]})).unwrap();
-    s.execute("sheet.activate", json!({"sheet": 1})).ok();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
     let sheet1 = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
-    s.execute("sheet.activate", json!({"sheet": sheet1})).ok();
+    s.execute("sheet.activate", json!({"sheet": sheet1})).unwrap();
     s.execute("formulas.defineName", json!({"name": "Opts", "refersTo": "=Lists!$A$1:$A$3"})).unwrap();
     s.execute("data.validation", json!({"range": "Sheet1!B1:B5", "type": "list", "formula1": "=Opts"})).unwrap();
     s.execute("data.validation", json!({"range": "Sheet1!E1:E5", "type": "list", "formula1": "=Lists!$A$1:$A$3"})).unwrap();
@@ -8221,7 +8578,7 @@ fn rules_moved_whole_or_left_in_place_keep_their_formulas() {
             .collect()
     };
     let rule = |s: &mut Session, range: &str, f: &str| {
-        s.execute("home.clearRules", json!({"whole": true})).ok();
+        s.execute("home.clearRules", json!({"whole": true})).unwrap();
         s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "expression", "formula": f}, "style": {"fill": "#FFC7CE"}}))
             .unwrap();
     };
@@ -8247,7 +8604,7 @@ fn rules_moved_whole_or_left_in_place_keep_their_formulas() {
     s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
     let one = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
     let two = s.doc().unwrap().wb.sheet_index("Two").unwrap();
-    s.execute("sheet.activate", json!({"sheet": one})).ok();
+    s.execute("sheet.activate", json!({"sheet": one})).unwrap();
     s.execute(
         "home.conditionalFormat",
         json!({"range": "Sheet1!A2:A4", "rule": {"type": "expression", "formula": "=B2>0"}, "style": {"fill": "#FFC7CE"}}),

@@ -1,5 +1,7 @@
 //! Formulas tab: AutoSum, Insert Function, names, auditing, calculation.
 
+use std::collections::{HashMap, HashSet};
+
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{CalcMode, Cell, DefinedName, Workbook};
 use serde_json::{Value as Json, json};
@@ -412,8 +414,8 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some((old_name, old_scope)) = &old {
             // Formulas are renamed while the old name is still defined, so a chart series named
             // by it is still read as a reference.
-            if !old_name.eq_ignore_ascii_case(&name) {
-                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name)?;
+            if !old_name.eq_ignore_ascii_case(&name) || *old_scope != scope {
+                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name, scope)?;
             }
             cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
         }
@@ -424,30 +426,99 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// References to a renamed name follow it: every one the workbook holds
-/// ([`gridcraft_model::Workbook::rewrite_references`]) and Python cells' `xl()` references, on
-/// the sheets where `old` resolves to the renamed name (its own sheet for a sheet-scoped name;
-/// every sheet without a same-named sheet-level name for a workbook-level one).
-fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_scope: Option<usize>, new: &str) -> Result<()> {
-    let shadowed: Vec<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
+/// Rewrite references that resolve to the edited name, including chart references visited by
+/// [`gridcraft_model::Workbook::rewrite_references`] and Python cells' `xl()` references.
+fn rename_name_in_formulas(
+    wb: &mut gridcraft_model::Workbook,
+    old: &str,
+    old_scope: Option<usize>,
+    new: &str,
+    new_scope: Option<usize>,
+) -> Result<()> {
+    let shadowed: HashSet<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
+    // The edited definition itself goes away, so it hides nothing.
+    let new_shadowed: HashSet<usize> = wb
+        .names
+        .iter()
+        .filter(|n| n.name.eq_ignore_ascii_case(new) && !(n.scope == old_scope && n.name.eq_ignore_ascii_case(old)))
+        .filter_map(|n| n.scope)
+        .collect();
     let applies = |sheet: usize| match old_scope {
         Some(s) => s == sheet,
         None => !shadowed.contains(&sheet),
     };
-    // Set when an occurrence would be captured by a LET or LAMBDA local of the new name.
+    let affected_callers = (0..wb.sheets.len()).filter(|&sheet| applies(sheet)).count();
+    // Without another definition, no other sheet reads a bare `old` as something else.
+    let other_definition = wb.names.iter().any(|n| n.scope != old_scope && n.name.eq_ignore_ascii_case(old));
+    let rename_in_workbook_names = affected_callers > 0 && (affected_callers == wb.sheets.len() || !other_definition);
+    let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
     let captured = std::cell::Cell::new(false);
-    let rename = |e: gridcraft_formula::Expr| {
-        let mut bound = Vec::new();
-        rename_free_name(e, old, new, &mut bound, &captured, 0)
+    if affected_callers > 0 && !rename_in_workbook_names {
+        // A workbook name is evaluated on its calling sheet. Reject an edit if binding
+        // its bare references to one definition would change what other callers see.
+        let probe = NameRename { old, new, bare: true, old_qualifier: &|_| false, scope_qualifier: Some(workbook), qualify_workbook: &|_| true };
+        for name in wb.names.iter().filter(|n| n.scope.is_none() && !(old_scope.is_none() && n.name.eq_ignore_ascii_case(old))) {
+            if let Ok(expr) = gridcraft_formula::parse_name(&name.formula)
+                && rename_free_name(expr.clone(), &probe, &mut Vec::new(), &captured, 0) != expr
+            {
+                return Err(EngineError::Other(format!(
+                    "The name {old} can't be changed: workbook name {} uses it without a qualifier and it refers to different definitions on different sheets. \
+                     Qualify that reference first.",
+                    name.name
+                )));
+            }
+        }
+    }
+
+    let sheet_of: HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
+    let sheet_index = |name: &str| sheet_of.get(&name.to_ascii_lowercase()).copied();
+    let old_qualifier = |qualifier: &str| {
+        if qualifier == workbook { old_scope.is_none() } else { sheet_index(qualifier).is_some_and(applies) }
     };
-    // Every reference held where the renamed name is the one meant: on its sheet (or, for a
-    // workbook name, every sheet without one of its own), and in workbook names.
-    wb.rewrite_references(&|host, e| if host.sheet.is_none_or(applies) { rename(e) } else { e });
+    let scope_qualifier = (old_scope != new_scope).then(|| new_scope.and_then(|i| wb.sheet(i)).map_or(workbook, |s| &s.name).to_string());
+    let workbook_destination_is_shadowed =
+        |host: Option<usize>| new_scope.is_none() && host.map_or(!new_shadowed.is_empty(), |i| new_shadowed.contains(&i));
+    // PivotTable sources accept bare names, including aliases. Check what the source resolver
+    // actually follows before writing a qualifier or a name that would instead resolve to a table.
+    let destination_is_table = wb.table(new).is_some();
+    if wb.table(old).is_none() && (scope_qualifier.is_some() || workbook_destination_is_shadowed(None) || destination_is_table) {
+        for (i, sheet) in wb.sheets.iter().enumerate().filter(|(i, _)| applies(*i)) {
+            for pivot in &sheet.pivots {
+                let mut host = Some(i);
+                let mut disconnects = false;
+                let resolution = crate::pivot::resolve_source_with_names(wb, &pivot.source, i, |definition| {
+                    if definition.scope == old_scope && definition.name.eq_ignore_ascii_case(old) {
+                        disconnects |= scope_qualifier.is_some() || workbook_destination_is_shadowed(host) || destination_is_table;
+                    }
+                    host = definition.scope;
+                });
+                // Keep the direct-source check, but don't reject an edit just because an
+                // already broken alias chain happened to visit this definition.
+                let direct = pivot.source.trim().trim_start_matches('=').trim().eq_ignore_ascii_case(old);
+                if disconnects && (direct || resolution.is_ok()) {
+                    return Err(EngineError::Other(format!("The name {old} can't be changed without changing the source of {}.", pivot.name)));
+                }
+            }
+        }
+    }
+    let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
+        let qualify_workbook = |qualifier: Option<&str>| match qualifier {
+            Some(qualifier) => sheet_index(qualifier).is_some_and(|i| workbook_destination_is_shadowed(Some(i))),
+            None => workbook_destination_is_shadowed(sheet),
+        };
+        let names = NameRename {
+            old,
+            new,
+            bare: sheet.map_or(rename_in_workbook_names, applies),
+            old_qualifier: &old_qualifier,
+            scope_qualifier: scope_qualifier.as_deref(),
+            qualify_workbook: &qualify_workbook,
+        };
+        rename_free_name(e, &names, &mut Vec::new(), &captured, 0)
+    };
+    wb.rewrite_references(&|host, e| rename(host.sheet, e));
     // Python cells' `xl("…")` references too.
-    let sheet_of: std::collections::HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
-    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| {
-        if sheet_of.get(&host.to_ascii_lowercase()).copied().is_none_or(applies) { rename(e) } else { e }
-    })?;
+    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| rename(sheet_index(host), e))?;
     if captured.get() {
         return Err(EngineError::Other(format!(
             "The name can't be changed to {new}: a LET or LAMBDA in a formula that uses it already has a local name {new}."
@@ -456,14 +527,32 @@ fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_sc
     Ok(())
 }
 
-/// `e` with every free occurrence of the name `old` renamed to `new`. A LET or LAMBDA local is not
-/// the defined name, so its own occurrences (of `old`) are left alone, and a free occurrence
-/// inside the scope of a local named `new` would be captured by it: that sets `captured`. `bound`
-/// holds the locals in scope. Nesting deeper than any formula the parser accepts is left as it is.
+struct NameRename<'a> {
+    old: &'a str,
+    new: &'a str,
+    bare: bool,
+    old_qualifier: &'a dyn Fn(&str) -> bool,
+    scope_qualifier: Option<&'a str>,
+    qualify_workbook: &'a dyn Fn(Option<&str>) -> bool,
+}
+
+impl NameRename<'_> {
+    fn replacement_qualifier(&self, qualifier: Option<&str>) -> Option<&str> {
+        let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
+        match self.scope_qualifier {
+            // A bare reference needs the workbook qualifier only where a sheet name would hide the destination.
+            Some(scope) if qualifier.is_none() && scope == workbook => (self.qualify_workbook)(None).then_some(workbook),
+            Some(scope) => Some(scope),
+            None => (self.qualify_workbook)(qualifier).then_some(workbook),
+        }
+    }
+}
+
+/// Rename each free occurrence of the edited name, preserving LET and LAMBDA locals and
+/// detecting capture by a local of the new name. Nesting deeper than the parser accepts is left alone.
 fn rename_free_name(
     e: gridcraft_formula::Expr,
-    old: &str,
-    new: &str,
+    names: &NameRename<'_>,
     bound: &mut Vec<String>,
     captured: &std::cell::Cell<bool>,
     depth: usize,
@@ -473,14 +562,25 @@ fn rename_free_name(
     if depth > MAX_DEPTH {
         return e;
     }
-    let is_bound = |bound: &[String], n: &str| bound.iter().any(|b| b.eq_ignore_ascii_case(n));
-    let walk = |e: Expr, bound: &mut Vec<String>| rename_free_name(e, old, new, bound, captured, depth + 1);
+    let is_bound = |bound: &[String], n: &str| bound.iter().any(|b| gridcraft_formula::same_name(b, n));
+    let walk = |e: Expr, bound: &mut Vec<String>| rename_free_name(e, names, bound, captured, depth + 1);
     match e {
-        Expr::Name(n) if n.eq_ignore_ascii_case(old) && !is_bound(bound, &n) => {
-            if is_bound(bound, new) {
-                captured.set(true);
+        Expr::Name(n) => {
+            if let Some((qualifier, bare)) = n.rsplit_once('!') {
+                if bare.eq_ignore_ascii_case(names.old) && (names.old_qualifier)(qualifier) {
+                    let qualifier = names.replacement_qualifier(Some(qualifier)).unwrap_or(qualifier);
+                    return Expr::Name(format!("{qualifier}!{}", names.new));
+                }
+            } else if names.bare && n.eq_ignore_ascii_case(names.old) && !is_bound(bound, &n) {
+                if let Some(qualifier) = names.replacement_qualifier(None) {
+                    return Expr::Name(format!("{qualifier}!{}", names.new));
+                }
+                if is_bound(bound, names.new) {
+                    captured.set(true);
+                }
+                return Expr::Name(names.new.to_string());
             }
-            Expr::Name(new.to_string())
+            Expr::Name(n)
         }
         Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
             let saved = bound.len();
@@ -1057,7 +1157,7 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         // values change as soon as it is switched on or off.
         let precision_changed = c.precision_as_displayed != before.precision_as_displayed;
         if mode == Some(CalcMode::Automatic) || (iteration_changed && c.mode != CalcMode::Manual) || precision_changed {
-            cx.structural = true;
+            cx.recalc_all = true;
         }
         Ok(json!({
             "mode": format!("{:?}", c.mode),
@@ -1072,6 +1172,42 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculation_options_preserve_numeric_table_headers() {
+        for (mode, precision, params) in [
+            (CalcMode::Automatic, false, json!({"mode": "automatic"})),
+            (CalcMode::Manual, false, json!({"mode": "automatic"})),
+            (CalcMode::Automatic, false, json!({"iterative": true})),
+            (CalcMode::Manual, false, json!({"precisionAsDisplayed": true})),
+            (CalcMode::Manual, true, json!({"precisionAsDisplayed": false})),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("range.setValues", json!({"range": "A1", "values": [["Price", "Qty"], [7, 1]]})).unwrap();
+            s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+            s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(Table1[Price])"})).unwrap();
+
+            let header = CellRef::new(0, 0);
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            wb.calc.mode = mode;
+            wb.calc.precision_as_displayed = precision;
+            let sheet = wb.sheet_mut(0).unwrap();
+            // A workbook can import a numeric cell with a different table column name.
+            sheet.set_value(header, Value::Number(123.0));
+            sheet.set_value(CellRef::new(1, 0), Value::Number(9.0));
+            assert_eq!(sheet.value(CellRef::new(0, 3)), Value::Number(7.0));
+
+            s.execute("formulas.calculationOptions", params.clone()).unwrap();
+
+            let sheet = s.doc().unwrap().wb.sheet(0).unwrap();
+            assert_eq!(sheet.value(header), Value::Number(123.0), "{params}");
+            assert_eq!(sheet.tables[0].columns[0].name, "Price", "{params}");
+            let result = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+            assert_eq!(result["formula"], "=SUM(Table1[Price])", "{params}");
+            assert_eq!(result["value"], json!(9.0), "{params}");
+        }
+    }
 
     #[test]
     fn names_with_relative_references() {
