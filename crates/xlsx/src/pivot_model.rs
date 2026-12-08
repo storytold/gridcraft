@@ -786,23 +786,22 @@ fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
     UNKNOWN_ITEM
 }
 
-/// One `<i>` per report row/column per value, each with one `<x>` per field. Flattening the
-/// fields into one item each, omitting the report's subtotal rows or leaving every column item
-/// on data field 0 makes Excel reject or misrender a multi-field/multi-value PivotTable.
+/// One `<i>` per physical report row/column item, each with one `<x>` per field and, when several
+/// values share the axis, the `i` of the data field that column renders. The renderer already
+/// expands member/measure pairs into physical columns, so an item must not be expanded again.
 fn axis_item_cache(
     tag: &str,
     field_indices: &[usize],
     fields: &[CacheField],
     members: &[Vec<ModelPivotScalar>],
     labels: &[Vec<Option<String>>],
+    data_fields: Option<&[usize]>,
     grand_totals: bool,
     subtotals: bool,
-    value_count: usize,
 ) -> String {
     if field_indices.is_empty() {
         return String::new();
     }
-    let value_count = value_count.max(1);
     let known: Vec<Vec<String>> = (0..field_indices.len())
         .map(|field| {
             let list = members
@@ -830,8 +829,7 @@ fn axis_item_cache(
         out.push_str("</i>");
         *count += 1;
     };
-    let data_fields = |value: usize| (value_count > 1).then_some(value);
-    for row in labels {
+    for (position, row) in labels.iter().enumerate() {
         let first = row.first().and_then(Option::as_deref).unwrap_or("");
         let grand = first.eq_ignore_ascii_case("Grand Total");
         let indexes: Vec<u32> = (0..field_indices.len())
@@ -844,13 +842,13 @@ fn axis_item_cache(
                 member_index(list.unwrap_or(&[]), row.get(field).and_then(Option::as_deref))
             })
             .collect();
+        let data_field = data_fields.and_then(|fields| fields.get(position).copied());
         if grand {
             grand_written = true;
-            for value in 0..value_count {
-                push(Some("grand"), &vec![0u32; field_indices.len()], data_fields(value), &mut out, &mut count);
-            }
+            push(Some("grand"), &vec![0u32; field_indices.len()], data_field, &mut out, &mut count);
         } else {
-            // A known member named "Total Energy" is data, not a subtotal; only a label that no
+            // A known member of this field named "Total Energy" is data, not a subtotal; only a
+            // label no shared item names and that ends in "Total" is a generated subtotal row.
             let named = row.iter().enumerate().any(|(field, label)| {
                 label.as_deref().is_some_and(|label| known.get(field).is_some_and(|members| members.iter().any(|member| member == label)))
             });
@@ -862,14 +860,22 @@ fn axis_item_cache(
                         label == "total" || label.ends_with(" total")
                     })
                 });
-            for value in 0..value_count {
-                push(if subtotal { Some("default") } else { None }, &indexes, data_fields(value), &mut out, &mut count);
-            }
+            push(if subtotal { Some("default") } else { None }, &indexes, data_field, &mut out, &mut count);
         }
     }
     if grand_totals && !grand_written {
-        for value in 0..value_count {
-            push(Some("grand"), &vec![0u32; field_indices.len()], data_fields(value), &mut out, &mut count);
+        let zeros = vec![0u32; field_indices.len()];
+        match data_fields {
+            Some(fields) => {
+                let mut seen = Vec::new();
+                for field in fields {
+                    if !seen.contains(field) {
+                        seen.push(*field);
+                        push(Some("grand"), &zeros, Some(*field), &mut out, &mut count);
+                    }
+                }
+            }
+            None => push(Some("grand"), &zeros, None, &mut out, &mut count),
         }
     }
     format!("<{tag} count=\"{count}\">{out}</{tag}>")
@@ -1032,17 +1038,20 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
         out
     };
     s.push_str(&axis_xml("rowFields", &row_x, false));
-    s.push_str(&axis_item_cache("rowItems", &row_x, &fields, &spec.row_members, &row_labels, spec.grand_totals, spec.row_subtotals, 1));
+    s.push_str(&axis_item_cache("rowItems", &row_x, &fields, &spec.row_members, &row_labels, None, spec.grand_totals, spec.row_subtotals));
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
+    // The renderer lays headers out as one physical column per member/measure pair: the data field
+    // cycles through the values in that order, and each column gets exactly one item.
+    let column_data_fields: Vec<usize> = if values_on_columns { (0..col_labels.len()).map(|i| i % spec.values.len()).collect() } else { Vec::new() };
     s.push_str(&axis_item_cache(
         "colItems",
         &col_x,
         &fields,
         &spec.column_members,
         &col_labels,
+        Some(&column_data_fields),
         spec.grand_totals,
         spec.column_subtotals,
-        if values_on_columns { spec.values.len() } else { 1 },
     ));
 
     if !spec.filters.is_empty() {
@@ -1531,7 +1540,7 @@ pub fn attach_model_pivot(
     let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
     let connection_id = ensure_connections(&mut staged, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;
-    let (cache_part, _table_part) = match &reused {
+    let (cache_part, table_part) = match &reused {
         Some((table_part, cache_part, _)) => (cache_part.clone(), table_part.clone()),
         None => (
             fresh_part_name(&staged, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
@@ -1546,13 +1555,9 @@ pub fn attach_model_pivot(
         drop_stale_pivot(wb, table_part);
     }
     let p = preserved(wb);
-    let (cache_part, table_part) = match reused {
-        Some((table_part, cache_part, _)) => (cache_part, table_part),
-        None => (
-            fresh_part_name(p, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
-            fresh_part_name(p, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
-        ),
-    };
+    // Use the names allocated on the staged state: allocating again after the stale cleanup would
+    // pick a different free part and leave the staged `<pivotCaches>` entry pointing elsewhere
+    // (CodeRabbit, #3422 follow-up).
     match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&cache_part)) {
         Some(part) => {
             part.content_type = CT_PIVOT_CACHE_DEF.to_string();

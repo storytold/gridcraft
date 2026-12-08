@@ -1368,13 +1368,25 @@ fn multiple_values_name_their_data_field_on_column_items() {
         number_format: None,
     });
     spec.values.push(ModelPivotValue { measure: "Total Quantity".into(), caption: "Quantity".into(), number_format: None });
-    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let report = vec![
+        vec![
+            Value::text("Region"),
+            Value::text("Hardware Amount"),
+            Value::text("Hardware Quantity"),
+            Value::text("Software Amount"),
+            Value::text("Software Quantity"),
+            Value::text("Grand Total Amount"),
+            Value::text("Grand Total Quantity"),
+        ],
+        vec![Value::text("East"), Value::number(10.0), Value::number(2.0), Value::number(20.0), Value::number(3.0), Value::number(30.0), Value::number(5.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).unwrap();
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
     let body = table.split("<colItems count=\"").nth(1).unwrap();
     let count: usize = body.split('>').next().unwrap().trim_end_matches('"').parse().unwrap();
-    assert_eq!(count, 6, "three column headers, each for two values: {table}");
-    assert!(body.contains("<i i=\"0\">") && body.contains("<i i=\"1\">"), "each item names its data field: {body}");
-    assert!(body.contains("<i t=\"grand\" i=\"1\">"), "grand-total items name their data field too: {body}");
+    assert_eq!(count, 8, "six physical columns plus a grand item per value: {table}");
+    assert!(body.contains("<i i=\"0\">") && body.contains("<i i=\"1\">"), "each column names its data field: {body}");
+    assert!(body.contains("<i t=\"grand\" i=\"1\">"), "grand-total columns name their data field too: {body}");
 }
 
 #[test]
