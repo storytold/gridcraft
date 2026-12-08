@@ -314,14 +314,25 @@ fn gradient_axis(g: &GradientFill) -> Option<GradientAxis> {
 fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], mirror: bool) -> Vec<f64> {
     let band = 1.0 / tiles as f64;
     let mut samples: Vec<f64> = (0..tiles).map(|i| (i as f64 + 0.5) * band).collect();
+    // The stops are chosen in unmirrored coordinates, so an RTL sheet picks the same bands as an
+    // LTR one: a mirrored knot can land a hair closer to a tile centre than its unmirrored twin
+    // and would be dropped, losing the stop's own colour.
+    let mut stops: Vec<f64> = Vec::new();
     for stop in knots {
-        // Colours are sampled mirrored on RTL sheets, so the stop's band must move with them:
-        // placing the sample at the unmirrored position would paint `1 - position` there.
-        let knot = if mirror { 1.0 - stop.position } else { stop.position };
-        if knot > 0.0 && knot < 1.0 && samples.iter().all(|s| (s - knot).abs() >= band * 0.5) {
-            samples.push(knot);
+        let knot = stop.position;
+        if knot > 0.0 && knot < 1.0 && samples.iter().chain(stops.iter()).all(|s| (s - knot).abs() >= band * 0.5) {
+            stops.push(knot);
         }
     }
+    // Colours are sampled mirrored on RTL sheets, so the stop's band must move with them:
+    // placing the sample at the unmirrored position would paint `1 - position` there. The tile
+    // centres are symmetric, so they stay where they are.
+    if mirror {
+        for stop in &mut stops {
+            *stop = 1.0 - *stop;
+        }
+    }
+    samples.extend(stops);
     samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     samples
 }
