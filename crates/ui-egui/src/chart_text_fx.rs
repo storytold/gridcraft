@@ -127,19 +127,24 @@ impl Mask {
     fn rgba(&self, color: Color32, shadow: Option<(&Mask, Color32, u8)>) -> ColorImage {
         let mut pixels = Vec::with_capacity(self.w * self.h);
         for (i, cov) in self.alpha.iter().enumerate() {
-            // `ChartShadow.alpha` is a 0–100 percentage; zero opacity leaves the text untouched.
+            // `ChartShadow.alpha` is a 0–100 percentage; the colour's own alpha is respected too,
+            // so a transparent configured shadow never darkens the text.
             let (shadow, shadow_color) = match shadow {
-                Some((mask, color, alpha)) => (mask.alpha[i].min(1.0) * (alpha as f32 / 100.0).clamp(0.0, 1.0), color),
+                Some((mask, color, alpha)) => (
+                    mask.alpha[i].min(1.0) * (alpha as f32 / 100.0).clamp(0.0, 1.0) * (color.a() as f32 / 255.0),
+                    color,
+                ),
                 None => (0.0, color),
             };
-            let (r, g, b, a) = if shadow > 0.0 {
-                // Inner shadow over the text: shadow colour where the mask is cut, text elsewhere.
-                let text = (cov * (1.0 - shadow) * (color.a() as f32 / 255.0)).clamp(0.0, 1.0);
-                let shadow_a = shadow * (color.a() as f32 / 255.0);
-                let alpha = (text + shadow_a * (1.0 - text)).clamp(0.0, 1.0);
-                (shadow_color.r(), shadow_color.g(), shadow_color.b(), (alpha * 255.0).round() as u8)
+            let s = shadow.clamp(0.0, 1.0);
+            // The layer stays opaque where the glyph is covered; the shadow is a colour mix,
+            // never a translucent black copy of the text.
+            let mix = |text: u8, shade: u8| (shade as f32 * s + text as f32 * (1.0 - s)).round() as u8;
+            let a = (cov.clamp(0.0, 1.0) * color.a() as f32).round() as u8;
+            let (r, g, b) = if s > 0.0 {
+                (mix(color.r(), shadow_color.r()), mix(color.g(), shadow_color.g()), mix(color.b(), shadow_color.b()))
             } else {
-                (color.r(), color.g(), color.b(), (cov.clamp(0.0, 1.0) * color.a() as f32).round() as u8)
+                (color.r(), color.g(), color.b())
             };
             pixels.push(Color32::from_rgba_unmultiplied(r, g, b, a));
         }
@@ -496,8 +501,11 @@ mod tests {
         assert_eq!(image.pixels[0], text, "zero shadow opacity leaves text unchanged");
         let image = mask.rgba(text, Some((&shadow, ink, 50)));
         let pixel = image.pixels[0];
-        assert_eq!((pixel.r(), pixel.g(), pixel.b()), (0, 0, 0), "the shadow colour is used at any opacity");
-        assert!(pixel.a() > 0 && pixel.a() < 255, "half opacity partially covers the text: {pixel:?}");
+        assert_eq!(pixel.a(), 255, "the blend stays opaque");
+        assert!(pixel.r() > 0 && pixel.r() < 255, "half shadow retains some red: {pixel:?}");
+        let transparent = Color32::from_rgba_unmultiplied(0, 0, 0, 0);
+        let image = mask.rgba(text, Some((&shadow, transparent, 100)));
+        assert_eq!(image.pixels[0], text, "a transparent configured shadow leaves text unchanged");
     }
 
     #[test]
