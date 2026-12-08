@@ -2473,7 +2473,7 @@ fn line_breaks_grow_a_row_only_when_the_cell_wraps() {
 fn wrapped_values_only_grow_rows_when_displayed_as_text() {
     let mut wb = gridcraft_model::Workbook::new();
     let wrap = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| s.align.wrap = true);
-    let date = wb.styles.derive(wrap, |s| s.num_fmt = "mm/dd/yyyy".into());
+    let date = wb.styles.derive(wrap, |s| s.num_fmt = gridcraft_model::NumFmt::new("mm/dd/yyyy"));
     let sh = wb.sheet_mut(0).unwrap();
     sh.cols.entry(0).or_default().set_size(Some(75.0));
     sh.set_value(CellRef::new(0, 0), Value::number(46_363.0));
