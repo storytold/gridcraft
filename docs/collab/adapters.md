@@ -78,6 +78,25 @@ Limits of this increment: the room is an in-process conformance double, not the 
 not assign versions or dedupe replayed sets, which stay behind the session trait. Role changes take
 effect through `grant`/`revoke` only, as ADR-0008 requires a new token.
 
+## Increment 4 in this branch: commit `.xlsx` and reconnect
+
+| piece | what it does |
+|---|---|
+| `Commit` | the saved workbook bytes plus the session `version` and `SheetKey` order. The cabinet stores only `bytes`; the envelope keeps the rest, because the model has no stable sheet id and the file handed over must stay a plain `.xlsx`. |
+| `Replica::commit` | writes the current workbook through the app's own `gridcraft_xlsx::write_xlsx`, so styles, formulas, tables and the rest go through the normal save path. |
+| `Replica::from_commit` | reads a snapshot back, restores the keys and version, recalculates the caches and starts with empty history — a fresh join. |
+| `Replica::reconnect` | replays the ordered sets after the held version. A set at or below it is a replay and changes nothing, the first gap stops with `VersionGap`, and the replica keeps its own undo history because it is the same client. |
+
+Scale in increment 4: a commit round-trips values, a formula, a merge and an added sheet's key; a
+reconnecting replica applies only the missed sets and tolerates a full replay; a gap leaves it where
+it was; a snapshot plus its tail reaches the author's values; and a reconnect keeps the client's own
+undo step usable.
+
+Limits: the commit carries the modelled workbook, so the `Sheet::preserved` and sheet-file-id limit
+of increment 2 still applies to a saved file; the version and key order travel outside the file; an
+external file change still belongs to the cabinet's `409` path, not to this crate; the reconnect
+tail is whatever the relay keeps, and compaction is its concern.
+
 ## Contract surfaces this adapter must meet
 
 1. **Session.** Ordered submission with opaque scope locks; `crdt.*` passthrough. `ChangeSet` is
@@ -88,9 +107,9 @@ effect through `grant`/`revoke` only, as ADR-0008 requires a new token.
    presence carries.
 3. **Text.** `Texts` behind the engine; `craft-crdt` only through the differential oracle. This
    crate has no text path, so it neither replaces nor duplicates `Texts`.
-4. **Commit and roles.** Save stays the app's `.xlsx` path. `Room::submit` is the authoritative
-   role check; the transport's JWT, lease and revocation belong to the contract, and commit
-   round-trip is a later increment.
+4. **Commit and roles.** Save stays the app's `.xlsx` path; `Replica::commit`/`from_commit` are the
+   file seam and `Room::submit` is the authoritative role check. The transport's JWT, lease,
+   revocation and snapshot compaction belong to the contract.
 
 Anything that needs a new contract surface is an issue on `craft-libs`, not a local fork.
 
@@ -109,5 +128,5 @@ Anything that needs a new contract surface is an issue on `craft-libs`, not a lo
 
 1. Contracts land in `craft-libs`; add the session trait and pin one revision (house rule 10).
 2. Per-user history moves into the session; the room's version assignment and replay dedupe join it.
-3. Commit `.xlsx` round-trip and reconnect catch-up against the same conformance set, including the
-   floating-object, PivotTable and Python rewrites listed as increment-2 limits.
+3. Close the increment-2 rewrite limits (floating objects, PivotTables, Python `xl(...)`,
+   `Sheet::preserved`) using the engine's command path or a shared helper.

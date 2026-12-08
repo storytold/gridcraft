@@ -565,3 +565,93 @@ fn a_rename_after_undo_rewrites_the_restored_formula() {
     assert_eq!(text(&ann), Some("Data!A1*2".into()));
     assert_eq!(text(&bob), Some("Data!A1*2".into()));
 }
+
+#[test]
+fn a_commit_round_trips_values_formulas_merges_and_sheet_keys() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "42"), cell(0, "B1", "=A1*2")]);
+    commit(&mut ann, &mut bob, vec![Op::Merge { sheet: key(0), range: address("C1:D1") }]);
+    commit(&mut ann, &mut bob, vec![Op::AddSheet { key: key(7), name: "Data".into() }]);
+
+    let saved = ann.commit().expect("the workbook saves as .xlsx");
+    assert_eq!(saved.version, 3);
+    assert_eq!(saved.keys, vec![key(0), key(7)]);
+
+    let joiner = Replica::from_commit("cat", Role::Editor, saved).expect("the snapshot opens");
+    assert_eq!(joiner.version(), 3);
+    assert_eq!(joiner.sheet_key("Data"), Some(key(7)), "sheet keys travel beside the file");
+    assert_eq!(joiner.value(key(0), "A1"), Some(Value::Number(42.0)));
+    assert_eq!(joiner.value(key(0), "B1"), Some(Value::Number(84.0)), "the formula recalculates");
+    assert_eq!(joiner.workbook().sheet(0).map(|sheet| sheet.merges.clone()), Some(vec![address("C1:D1")]));
+}
+
+#[test]
+fn a_reconnecting_replica_applies_only_the_missed_sets() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    let c1 = ann.author(vec![cell(0, "A1", "1")]).expect("v1");
+    bob.apply_remote(&c1).expect("v1");
+    let c2 = ann.author(vec![cell(0, "A2", "2")]).expect("v2");
+    let c3 = ann.author(vec![cell(0, "A3", "3")]).expect("v3");
+
+    let applied = bob.reconnect(&[c2.clone(), c3.clone()]).expect("catch up");
+    assert_eq!(applied.iter().map(|applied| applied.version).collect::<Vec<_>>(), vec![2, 3]);
+    assert_eq!(bob.version(), 3);
+    assert_eq!(bob.value(key(0), "A3"), Some(Value::Number(3.0)));
+
+    let replay = bob.reconnect(&[c1, c2, c3]).expect("a replay is safe");
+    assert!(replay.iter().all(|applied| applied.duplicate));
+    assert_eq!(bob.version(), 3, "a replay never advances the version");
+    assert_eq!(bob.value(key(0), "A1"), Some(Value::Number(1.0)));
+}
+
+#[test]
+fn a_reconnect_stops_at_a_version_gap() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    let c1 = ann.author(vec![cell(0, "A1", "1")]).expect("v1");
+    bob.apply_remote(&c1).expect("v1");
+    let _c2 = ann.author(vec![cell(0, "A2", "2")]).expect("v2 is lost");
+    let c3 = ann.author(vec![cell(0, "A3", "3")]).expect("v3");
+
+    assert_eq!(bob.reconnect(&[c3]), Err(ApplyError::VersionGap { current: 1, got: 3 }));
+    assert_eq!(bob.version(), 1, "a gap leaves the replica where it was");
+    assert_eq!(bob.value(key(0), "A3"), Some(Value::Empty));
+}
+
+#[test]
+fn a_snapshot_and_its_tail_reach_the_same_document() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "5")]);
+    let snapshot = ann.commit().expect("the snapshot saves");
+    let c2 = ann.author(vec![cell(0, "B1", "=A1*3")]).expect("v2");
+    bob.apply_remote(&c2).expect("bob catches up before writing");
+    let c3 = bob.author(vec![cell(0, "C1", "shared"), cell(0, "D1", "4")]).expect("v3");
+    ann.apply_remote(&c3).expect("ann receives v3");
+
+    let mut restored = Replica::from_commit("cat", Role::Editor, snapshot).expect("the snapshot opens");
+    restored.reconnect(&[c2, c3]).expect("the tail applies");
+    assert_eq!(restored.version(), 3);
+    assert_eq!(restored.sheet_keys(), ann.sheet_keys());
+    for (sheet, a1) in [(key(0), "A1"), (key(0), "B1"), (key(0), "C1"), (key(0), "D1")] {
+        assert_eq!(restored.value(sheet, a1), ann.value(sheet, a1), "{a1}");
+    }
+}
+
+#[test]
+fn a_reconnect_keeps_the_replicas_own_history() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1")]);
+    let own = bob.author(vec![cell(0, "B1", "2")]).expect("bob writes");
+    ann.apply_remote(&own).expect("ann receives");
+    let missed = ann.author(vec![cell(0, "C1", "3")]).expect("ann writes while bob is away");
+    bob.reconnect(&[missed]).expect("bob catches up");
+
+    let undo = bob.undo().expect("the local step survives the reconnect");
+    assert_eq!(undo.origin, Origin::Undo);
+    assert_eq!(bob.value(key(0), "B1"), Some(Value::Empty));
+    assert_eq!(bob.value(key(0), "C1"), Some(Value::Number(3.0)));
+}

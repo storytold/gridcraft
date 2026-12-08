@@ -7,15 +7,15 @@
 //! on who applied it. Sheets are addressed by a session-stable [`SheetKey`], not by name or
 //! index, and a rename therefore cannot retarget a concurrent edit.
 //!
-//! This is the third increment: cell writes, merges and unmerges, sheet rename/add/delete/move,
-//! row/column insertion and deletion, plus ephemeral presence and the relay's authoritative role
-//! check. A structural set is undoable through a document image: the engine cannot invert a
-//! deleted row cell by cell, so a structural step records the workbook before and after it and
-//! restores the image only while the document still holds exactly the state that step produced.
-//! Presence never enters the document, and a viewer is refused by [`Room::submit`] even when it
-//! bypasses the local gate in [`Replica::author`]. The transport stays behind the `craft-libs`
-//! session trait; until those contracts land this is a preliminary surface, not a pin (see
-//! `docs/collab/adapters.md`).
+//! This is the fourth increment: cell writes, merges and unmerges, sheet rename/add/delete/move,
+//! row/column insertion and deletion, ephemeral presence and the relay's authoritative role check,
+//! plus a `.xlsx` commit and reconnect catch-up. A structural set is undoable through a document
+//! image: the engine cannot invert a deleted row cell by cell, so a structural step records the
+//! workbook before and after it and restores the image only while the document still holds exactly
+//! the state that step produced. Presence never enters the document, and a viewer is refused by
+//! [`Room::submit`] even when it bypasses the local gate in [`Replica::author`]. The transport stays
+//! behind the `craft-libs` session trait; until those contracts land this is a preliminary surface,
+//! not a pin (see `docs/collab/adapters.md`).
 //!
 //! Every change set is applied to a copy of the workbook and committed only if all of its
 //! operations succeed, so a rejected set leaves the document untouched. Formula results are
@@ -394,6 +394,31 @@ pub struct Applied {
     pub duplicate: bool,
 }
 
+/// A saved `.xlsx` plus the session metadata that belongs beside it.
+///
+/// The cabinet stores only [`Commit::bytes`]; the version and the [`SheetKey`] order travel with
+/// the file in the session envelope, so a peer that joins from a snapshot can keep addressing the
+/// same sheets and replay only the sets after [`Commit::version`]. The key order cannot live inside
+/// the workbook: the model has no stable sheet id, and a `.xlsx` handed to the cabinet must stay a
+/// plain workbook.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub version: u64,
+    pub keys: Vec<SheetKey>,
+    pub bytes: Vec<u8>,
+}
+
+/// Why a commit could not be written or read back.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CommitError {
+    #[error("the workbook could not be written as .xlsx: {0}")]
+    Write(String),
+    #[error("the .xlsx snapshot could not be read: {0}")]
+    Read(String),
+    #[error("the snapshot has {sheets} sheets but the session has {keys} keys")]
+    KeyCount { sheets: usize, keys: usize },
+}
+
 /// Why a change set cannot be applied.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ApplyError {
@@ -650,6 +675,23 @@ impl Replica {
         Replica::new(actor, role, Workbook::new())
     }
 
+    /// Join from a compacted snapshot: read the workbook back, keep the session's sheet keys and
+    /// version, and recalculate so the caches match the formulas. A joiner starts without local
+    /// history; a client that reconnects while holding its own replica uses [`Replica::reconnect`]
+    /// instead and keeps the history it has.
+    pub fn from_commit(actor: impl Into<String>, role: Role, commit: Commit) -> Result<Replica, CommitError> {
+        let (mut wb, _) = gridcraft_xlsx::read_xlsx(&commit.bytes).map_err(|error| CommitError::Read(error.to_string()))?;
+        if commit.keys.len() != wb.sheets.len() {
+            return Err(CommitError::KeyCount { sheets: wb.sheets.len(), keys: commit.keys.len() });
+        }
+        let mut calc = Calc::default();
+        calc.recalc_all(&mut wb);
+        let mut doc = Document::new(wb);
+        doc.keys = commit.keys;
+        doc.version = commit.version;
+        Ok(Replica { actor: actor.into(), role, doc, undo: Vec::new(), redo: Vec::new() })
+    }
+
     pub fn actor(&self) -> &str {
         &self.actor
     }
@@ -670,12 +712,24 @@ impl Replica {
         self.doc.version()
     }
 
+    /// Save the current document as a `.xlsx` commit, with the session version and key order that
+    /// the caller keeps beside the bytes. The cabinet receives only [`Commit::bytes`].
+    pub fn commit(&self) -> Result<Commit, CommitError> {
+        let bytes = gridcraft_xlsx::write_xlsx(&self.doc.wb).map_err(|error| CommitError::Write(error.to_string()))?;
+        Ok(Commit { version: self.doc.version(), keys: self.doc.keys.clone(), bytes })
+    }
+
     pub fn value(&self, sheet: SheetKey, a1: &str) -> Option<Value> {
         self.doc.value(sheet, a1)
     }
 
     pub fn sheet_name(&self, sheet: SheetKey) -> Option<&str> {
         self.doc.sheet_name(sheet)
+    }
+
+    /// The session's sheet-key order, as a commit or a peer sees it.
+    pub fn sheet_keys(&self) -> &[SheetKey] {
+        self.doc.sheet_keys()
     }
 
     pub fn sheet_key(&self, name: &str) -> Option<SheetKey> {
@@ -756,6 +810,20 @@ impl Replica {
                     }
                 }
             }
+        }
+        Ok(applied)
+    }
+
+    /// Catch up after a reconnect: apply the ordered sets the room kept, in order.
+    ///
+    /// A set at or below the held version is a replay and changes nothing; the first gap stops the
+    /// catch-up with [`ApplyError::VersionGap`], so the client never fills a hole by guessing. The
+    /// local history survives, because this is the same replica, not a fresh join — a structural
+    /// tail still clears it under the rules of [`Replica::apply_remote`].
+    pub fn reconnect(&mut self, tail: &[ChangeSet]) -> Result<Vec<Applied>, ApplyError> {
+        let mut applied = Vec::with_capacity(tail.len());
+        for change in tail {
+            applied.push(self.apply_remote(change)?);
         }
         Ok(applied)
     }
