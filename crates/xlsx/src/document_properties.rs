@@ -11,7 +11,7 @@ use crate::package::normalize;
 use crate::write::{Out, Rels};
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties";
-const CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.custom-properties+xml";
+pub(super) const CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.custom-properties+xml";
 const PART: &str = "docProps/custom.xml";
 
 fn valid_xml(data: &[u8]) -> bool {
@@ -36,36 +36,42 @@ fn valid_xml(data: &[u8]) -> bool {
     }
     const NAMES: craft_xml::Canonical<'static> =
         craft_xml::Canonical::new(&[("custom", "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties")]);
-    craft_xml::Options::canonical(&NAMES)
-        .strict()
-        .with_limits(craft_xml::Limits {
+    let options = craft_xml::Options {
+        doctype: craft_xml::Doctype::Reject,
+        ..craft_xml::Options::canonical(&NAMES).strict().with_limits(craft_xml::Limits {
             max_input: MAX_CUSTOM_PROPERTIES_BYTES,
             max_depth: crate::xml::MAX_DEPTH,
             max_elements: crate::xml::MAX_XML_NODES,
             ..Default::default()
         })
-        .parse(data)
-        .is_ok_and(|root| root.name == "custom:Properties")
+    };
+    options.parse(data).is_ok_and(|root| root.name == "custom:Properties")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PropertyRoots {
+    Unknown,
+    IncompleteWithEvidence,
+    Complete(usize),
 }
 
 /// Evidence gathered while reading the original package; retained relationships alone have
 /// already lost malformed records and cannot establish that a property part was a leaf.
-#[derive(Default)]
 pub struct SourceProperties {
-    pub roots: Option<usize>,
+    pub roots: PropertyRoots,
     pub leaf: bool,
 }
 
 /// ECMA-376 Part 1, Custom File Properties Part: at most one internal part, with no outgoing
 /// relationships to standard parts. Only complete leaves can be promoted to native data.
 pub fn promote(wb: &mut Workbook, source: SourceProperties) {
-    // Absence must be proved from complete source metadata. Refuse native serialization before
+    // Only evidence of custom properties can block native save. Record that refusal before
     // inspecting storage: missing attributes, parts or dependencies can leave no graph at all.
-    if source.roots == Some(0) {
+    if matches!(source.roots, PropertyRoots::Unknown | PropertyRoots::Complete(0)) {
         return;
     }
     wb.props.custom_properties = Some(CustomProperties::XlsxOnly);
-    if source.roots != Some(1) || !source.leaf {
+    if source.roots != PropertyRoots::Complete(1) || !source.leaf {
         return;
     }
     let Some(p) = wb.preserved.as_deref() else { return };
@@ -112,7 +118,7 @@ pub fn promote(wb: &mut Workbook, source: SourceProperties) {
 pub fn prepare_write(wb: &Workbook, out: &mut Out) -> Result<(), IoError> {
     if let Some(CustomProperties::Xml(data)) = &wb.props.custom_properties {
         if data.len() > MAX_CUSTOM_PROPERTIES_BYTES {
-            return Err(IoError::TooLarge("custom document properties exceed 64 MB".into()));
+            return Err(IoError::TooLarge("custom document properties exceed 64 MiB".into()));
         }
         if !valid_xml(data) {
             return Err(IoError::Format("custom document properties are not a Properties XML part".into()));

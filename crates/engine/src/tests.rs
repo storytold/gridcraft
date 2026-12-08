@@ -6971,6 +6971,30 @@ fn whole_column_copy_of_a_filtered_range_leaves_the_hidden_rows_out() {
     }
 }
 
+#[test]
+fn file_properties_returns_only_builtin_fields_with_any_custom_properties() {
+    use gridcraft_model::CustomProperties;
+    use std::sync::Arc;
+
+    let xml = br#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"/>"#;
+    let cases = [("absent", None), ("promoted", Some(CustomProperties::Xml(Arc::from(&xml[..])))), ("XLSX-only", Some(CustomProperties::XlsxOnly))];
+    for (case, custom_properties) in cases {
+        let mut session = s();
+        Arc::make_mut(&mut session.doc_mut().unwrap().wb).props.custom_properties = custom_properties.clone();
+        let expected = json!({
+            "title": "Budget",
+            "subject": "Planning",
+            "author": "Author",
+            "company": "Company",
+            "keywords": "annual",
+            "description": "Annual budget",
+        });
+        assert_eq!(session.execute("file.properties", expected.clone()).unwrap(), expected, "{case}");
+        assert_eq!(session.execute("file.properties", json!({})).unwrap(), expected, "{case}");
+        assert_eq!(session.doc().unwrap().wb.props.custom_properties, custom_properties, "{case}");
+    }
+}
+
 /// Open a workbook by path, and `CELL("filename")` names the file it came from, as Excel does;
 /// Save As makes the new file the one it names. The sheet-name formula of #1489 depends on it.
 #[test]
