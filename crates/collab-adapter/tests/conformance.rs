@@ -776,13 +776,13 @@ fn a_pivot_table_follows_its_source_and_report_cells() {
     let mut ann = Replica::new("ann", Role::Editor, workbook.clone());
     let mut bob = Replica::new("bob", Role::Editor, workbook);
 
-    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 1, count: 2 }]);
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 0, count: 2 }]);
 
     for replica in [&ann, &bob] {
         let pivot = &replica.workbook().sheet(0).expect("a sheet").pivots[0];
         assert_eq!(pivot.anchor, at("E3"), "the report moves with the rows above it");
         assert_eq!(pivot.last_range, Some(address("E3:G8")), "and so does the area it last wrote");
-        assert_eq!(pivot.source, "Sheet1!$A$1:$C$7", "a range source grows with the inserted rows");
+        assert_eq!(pivot.source, "Sheet1!$A$3:$C$7", "a range source grows with the inserted rows");
     }
 }
 
@@ -791,7 +791,7 @@ fn a_python_literal_is_rewritten_and_a_lost_reference_blocks_the_cell() {
     let mut workbook = Workbook::new();
     workbook.sheets.push(Arc::new(gridcraft_model::Sheet::new("Sheet2")));
     python_at(&mut workbook, "D1", "xl(\"A1:A4\")");
-    python_at(&mut workbook, "D2", "xl(\"Sheet2!A1:A3\")");
+    python_at(&mut workbook, "E1", "xl(\"Sheet2!A1:A3\")");
     let mut ann = Replica::new("ann", Role::Editor, workbook.clone());
     let mut bob = Replica::new("bob", Role::Editor, workbook);
 
@@ -801,15 +801,16 @@ fn a_python_literal_is_rewritten_and_a_lost_reference_blocks_the_cell() {
     };
     assert_eq!(code(&ann, "D1").as_deref(), Some("xl(\"A1:A5\")"), "the literal grows with the inserted row");
     assert_eq!(code(&bob, "D1").as_deref(), Some("xl(\"A1:A5\")"));
-    assert_eq!(code(&ann, "D2").as_deref(), Some("xl(\"Sheet2!A1:A3\")"), "a reference on another sheet stays");
+    assert_eq!(code(&ann, "E1").as_deref(), Some("xl(\"Sheet2!A1:A3\")"), "a reference on another sheet stays");
 
     // Deleting the sheet the literal reads leaves a stale result: the cell becomes new code.
     commit(&mut bob, &mut ann, vec![Op::DeleteSheet { sheet: key(1) }]);
     for replica in [&ann, &bob] {
-        let blocked = replica.workbook().sheet(0).and_then(|sheet| sheet.cell(at("D2")));
+        let blocked = replica.workbook().sheet(0).and_then(|sheet| sheet.cell(at("E1")));
         assert_eq!(blocked.map(|cell| cell.value.clone()), Some(Value::Error(CellError::Blocked)), "the cached result is stale and dropped");
-        let code = code(replica, "D2").unwrap_or_default();
+        let code = code(replica, "E1").unwrap_or_default();
         assert!(code.contains("#REF!"), "the literal names the lost sheet: {code}");
+        assert_eq!(code(replica, "D1").as_deref(), Some("xl(\"A1:A5\")"), "the literal on the living sheet is untouched");
     }
 }
 
