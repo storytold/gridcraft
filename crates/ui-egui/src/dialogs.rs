@@ -78,6 +78,8 @@ pub struct Dialog {
     picture_inbox: Option<crate::Inbox>,
     /// The workbook and sheet that a dialog with a fixed target was opened on.
     view_target: Option<(u64, usize)>,
+    /// Create from Selection's original workbook and worksheet identity.
+    name_selection_target: Option<(u64, u64)>,
     /// The dialog this one was opened from (Name Manager › New…): it comes back when this closes.
     back: Option<Box<Dialog>>,
     /// Open Hyperlink: the address the prompt shows, which OK opens. Private, unlike `values`, so
@@ -119,18 +121,31 @@ impl Dialog {
         &self.name
     }
 
+    fn name_selection_edge_counts(&self) -> (u32, u32) {
+        let count = |edges: [&str; 2]| edges.into_iter().filter(|key| self.values.get(*key).and_then(Json::as_bool) == Some(true)).count() as u32;
+        (count(["top", "bottom"]), count(["left", "right"]))
+    }
+
     fn has_name_selection_edge(&self) -> bool {
-        ["top", "left", "bottom", "right"].into_iter().any(|key| self.values.get(key).and_then(Json::as_bool) == Some(true))
+        self.name_selection_edge_counts() != (0, 0)
     }
 
     pub(crate) fn validate_name_selection(&self, app: &SheetApp) -> Result<(), String> {
-        if self.name == "createFromSelection" {
-            if self.view_target != app.view_key() {
-                return Err("Return to the original worksheet to create names, or cancel and choose another range.".into());
-            }
-            if !self.has_name_selection_edge() {
-                return Err("Select an edge to create names.".into());
-            }
+        if self.name != "createFromSelection" {
+            return Ok(());
+        }
+        if self.name_selection_target.is_none() || self.name_selection_target != app.sheet_key() {
+            return Err("Return to the original worksheet to create names, or cancel and choose another range.".into());
+        }
+        let (rows, cols) = self.name_selection_edge_counts();
+        if (rows, cols) == (0, 0) {
+            return Err("Select an edge to create names.".into());
+        }
+        let Some(range) = self.values.get("range").and_then(Json::as_str).and_then(RangeRef::parse) else {
+            return Err("Select a valid range to create names.".into());
+        };
+        if range.height() <= rows || range.width() <= cols {
+            return Err("Choose label edges that leave at least one data cell.".into());
         }
         Ok(())
     }
@@ -267,6 +282,7 @@ impl Dialog {
             focus_first_field: true,
             picture_inbox: None,
             view_target: None,
+            name_selection_target: None,
             back: None,
             link: None,
             save: None,
@@ -294,6 +310,7 @@ impl Dialog {
             focus_first_field: false,
             picture_inbox: None,
             view_target: None,
+            name_selection_target: None,
             back: None,
             link: None,
             save: None,
@@ -1321,6 +1338,43 @@ mod tests {
         let dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
         assert_eq!(dialog.values["top"], true);
         assert_eq!(dialog.values["left"], false);
+    }
+
+    #[test]
+    fn create_names_dialog_rejects_edges_that_consume_the_range() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        for (range, edge, valid_edge) in [("A1:B1", "bottom", "left"), ("A1:A2", "right", "top")] {
+            app.run("selection.set", json!({"range": range})).unwrap();
+            let mut dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+            dialog.set_value("top", json!(false));
+            dialog.set_value(edge, json!(true));
+            assert_eq!(dialog.validate_name_selection(&app).unwrap_err(), "Choose label edges that leave at least one data cell.");
+            dialog.set_value(edge, json!(false));
+            dialog.set_value(valid_edge, json!(true));
+            dialog.validate_name_selection(&app).unwrap();
+        }
+    }
+
+    #[test]
+    fn create_names_dialog_cannot_target_a_replacement_worksheet_at_the_same_index() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        session.execute("home.insertSheet", json!({"name": "Replacement"})).unwrap();
+        session.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        let dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+        let opening_view = app.view_key();
+        dialog.validate_name_selection(&app).unwrap();
+        app.session.execute("home.deleteSheet", json!({"sheet": 0})).unwrap();
+        assert_eq!(app.view_key(), opening_view, "the replacement worksheet occupies the same tab");
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().name, "Replacement");
+        assert_eq!(
+            dialog.validate_name_selection(&app).unwrap_err(),
+            "Return to the original worksheet to create names, or cancel and choose another range."
+        );
     }
 
     #[test]

@@ -26,7 +26,7 @@ pub(super) fn open_create_from_selection(app: &SheetApp) -> Option<Dialog> {
         ],
         json!({"range": range.a1(), "top": !left, "left": left, "bottom": false, "right": false}),
     );
-    dialog.view_target = app.view_key();
+    dialog.name_selection_target = app.sheet_key();
     Some(dialog)
 }
 
