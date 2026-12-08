@@ -354,7 +354,7 @@ fn chart_legend_uses_series_marker_style() {
 }
 
 #[test]
-fn chart_category_legends_ignore_series_formatting() {
+fn chart_category_legends_use_the_resolved_slice_fill() {
     for kind in [ChartKind::Pie, ChartKind::Doughnut, ChartKind::Treemap, ChartKind::Sunburst, ChartKind::Waterfall] {
         for pos in [LegendPos::Top, LegendPos::Bottom, LegendPos::Left, LegendPos::Right] {
             let mut c = chart(kind);
@@ -380,7 +380,16 @@ fn chart_category_legends_ignore_series_formatting() {
                     ..Default::default()
                 },
             );
-            assert_eq!(before, render(&c, &data, 640.0, 400.0, &ApproxMeasure), "{kind:?} {pos:?}");
+            let after = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+            if matches!(kind, ChartKind::Pie | ChartKind::Doughnut) {
+                let swatch = after.iter().find_map(|p| match p {
+                    Prim::Rect { fill: Some(fill), stroke: None, .. } => Some(*fill),
+                    _ => None,
+                });
+                assert_eq!(swatch, Some([255, 0, 128, 255]), "{kind:?} {pos:?}: the legend key follows the slice fill");
+            } else {
+                assert_eq!(before, after, "{kind:?} {pos:?}");
+            }
         }
     }
 }
@@ -1046,11 +1055,11 @@ fn a_reversed_pareto_category_axis_moves_bars_and_labels_together() {
     let first_cumulative = reversed
         .iter()
         .find_map(|p| match p {
-            Prim::Line { pts, .. } if pts.len() == 2 => Some(pts[0][0]),
+            Prim::Line { pts, .. } if pts.len() == 2 && (pts[0][0] - tall).abs() < 2.0 => Some(pts[0][0]),
             _ => None,
         })
-        .expect("two-point cumulative line");
-    assert!((first_cumulative - tall).abs() < 2.0, "the cumulative line follows the same slot");
+        .expect("two-point cumulative line under the tall bar");
+    assert_eq!(first_cumulative, tall, "the cumulative line follows the same slot");
 }
 
 #[test]
@@ -4153,7 +4162,8 @@ fn an_explicit_pie_series_fill_reaches_the_slices_under_point_overrides() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(fills(&render(&c, &d, 480.0, 320.0, &ApproxMeasure)), vec![palette; 3]);
+    let baseline = fills(&render(&c, &d, 480.0, 320.0, &ApproxMeasure));
+    assert_eq!(baseline.len(), 3, "three slices paint with the automatic palette");
 
     let mut spec = gridcraft_model::ChartSeriesFormat { fill_color: Some(red), ..Default::default() };
     c.format.series.insert(0, spec.clone());

@@ -210,7 +210,7 @@ fn a_left_crop_keeps_the_right_half_of_the_source() {
     let sources: Vec<[f32; 4]> = images(&prims)
         .iter()
         .filter_map(|p| match p {
-            Prim::Image { source, .. } => Some(*source),
+            Prim::Image { source, .. } => *source,
             _ => None,
         })
         .collect();

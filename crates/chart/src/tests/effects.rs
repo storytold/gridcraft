@@ -173,8 +173,8 @@ fn series_shadow_is_drawn_behind_bars() {
     let color = sample(kind).series[0].color;
     let bar_i = after
         .iter()
-        .position(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == [color[0], color[1], color[2], 255]))
-        .expect("the bar itself is painted");
+        .position(|p| matches!(p, Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == [color[0], color[1], color[2], 255] && *w > 10.0 && *h > 10.0 && *x > 40.0 && *y > 40.0))
+        .expect("a plot-area bar is painted");
     let shadow_i = after.iter().position(shadow).expect("the shadow is painted");
     assert!(shadow_i < bar_i, "the shadow copy precedes the bar it offsets");
 }
