@@ -60,13 +60,13 @@ pub fn legend_entries(chart: &Chart, data: &ChartData) -> Vec<(String, Rgba, Swa
 
 /// [`legend_entries`] with interface strings supplied by the UI.
 pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels<'_>) -> Vec<(String, Rgba, Swatch)> {
-    legend_entries_capped(chart, data, labels, usize::MAX)
+    legend_entries_capped(chart, data, labels, None)
 }
 
-/// [`legend_entries_with`] for a caller that draws at most `cap` entries (see [`legend_capacity`]):
-/// a pie-family legend lists one entry per point, up to 100,000, so it builds only `cap` of them.
+/// [`legend_entries_with`] for a caller that draws at most what fits in `area` (see [`legend_capacity`]):
+/// a pie-family legend lists one entry per point, up to 100,000, so it builds only those that can fit.
 /// Other charts list at most one entry per series and trendline.
-pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &ChartLabels<'_>, cap: usize) -> Vec<(String, Rgba, Swatch)> {
+pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &ChartLabels<'_>, area: Option<Bx>) -> Vec<(String, Rgba, Swatch)> {
     if chart.legend == LegendPos::None {
         return vec![];
     }
@@ -74,7 +74,8 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
         // Pie, doughnut (Excel's default `varyColors=1`, so every ring repeats the category colours
         // and the legend names categories rather than series), treemap and sunburst.
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
-            let n = first_len(data).min(points_per_series(data.series.len())).min(cap);
+            let n = first_len(data).min(points_per_series(data.series.len()));
+            let n = area.map_or(n, |area| legend_capacity(chart.legend, area, n));
             (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(data, j), Swatch::Box)).collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
@@ -139,20 +140,29 @@ fn legend_metrics() -> (f32, f32, f32, f32, f32) {
     (LABEL_SIZE, LABEL_SIZE * 1.6, LABEL_SIZE * 0.8, 4.0, LABEL_SIZE * 1.3)
 }
 
-/// Most entries `draw_legend` can draw in `area` at `pos`, whatever their text: as many rows as
-/// fit, and in a top or bottom legend as many entries per row as the narrowest entry (a box
-/// swatch and no text) leaves room for.
-pub(super) fn legend_capacity(pos: LegendPos, area: Bx) -> usize {
+/// Upper bound on how many of `entries` can be drawn in `area`, whatever their text.
+pub(super) fn legend_capacity(pos: LegendPos, area: Bx, entries: usize) -> usize {
+    if entries == 0 || !area.ok() {
+        return 0;
+    }
     let (_, row_h, s, gap, spacing) = legend_metrics();
     match pos {
         LegendPos::None => 0,
         LegendPos::Top | LegendPos::Bottom => {
             let rows = ((area.h * 0.3 / row_h).floor() as usize).max(1);
-            // The small slack covers the rounding of the running sum `draw_legend` fits rows with.
-            let per_row = (((area.w + spacing) / (swatch_w(Swatch::Box, s) + gap + spacing) + 1e-3).floor() as usize).max(1);
-            rows.saturating_mul(per_row)
+            // Repeat draw_legend's f32 packing with the narrowest entry (a box and empty label).
+            // Stop once all available entries fit, even on very wide charts.
+            let mut width = (swatch_w(Swatch::Box, s) + gap).min(area.w);
+            let step = spacing + width;
+            let needed_per_row = entries.div_ceil(rows);
+            let mut per_row = 1;
+            while per_row < needed_per_row && width + step <= area.w {
+                width += step;
+                per_row += 1;
+            }
+            rows.saturating_mul(per_row).min(entries)
         }
-        LegendPos::Left | LegendPos::Right => ((area.h / row_h).floor() as usize).max(1),
+        LegendPos::Left | LegendPos::Right => ((area.h / row_h).floor() as usize).max(1).min(entries),
     }
 }
 

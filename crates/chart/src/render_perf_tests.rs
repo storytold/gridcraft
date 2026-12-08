@@ -192,12 +192,12 @@ fn legend_capacity_is_never_below_the_entries_drawn() {
     let entries = legend_entries(5_000, &|_| String::new());
     let boxes: Vec<_> = entries.iter().map(|e| (e.0.clone(), e.1, Swatch::Box)).collect();
     for pos in [LegendPos::Top, LegendPos::Bottom, LegendPos::Left, LegendPos::Right] {
-        for (w, h) in [(40.0, 30.0), (200.0, 120.0), (640.0, 400.0), (1500.0, 900.0)] {
+        for (w, h) in [(40.0, 30.0), (200.0, 120.0), (640.0, 400.0), (1500.0, 900.0), (7_888.777, 40.0)] {
             let area = Bx { x: 0.0, y: 0.0, w, h };
             let mut ctx = Ctx { out: vec![], m: &ApproxMeasure };
             let _ = draw_legend(&mut ctx, &boxes, pos, area);
             let drawn = ctx.out.iter().filter(|p| matches!(p, Prim::Rect { .. })).count();
-            let cap = legend_capacity(pos, area);
+            let cap = legend_capacity(pos, area, boxes.len());
             assert!(drawn >= 1 && drawn <= cap, "{pos:?} {w}x{h}: {drawn} drawn, capacity {cap}");
         }
     }

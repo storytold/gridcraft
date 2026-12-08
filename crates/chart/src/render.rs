@@ -24,7 +24,7 @@ use frame::{Bx, axis_titles, chart_title};
 pub(crate) use kinds::UNMERGED;
 use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
 pub use legend::{ChartLabels, Swatch, legend_entries, legend_entries_with};
-use legend::{draw_legend, legend_capacity, legend_entries_capped};
+use legend::{draw_legend, legend_entries_capped};
 pub use trend::supports_trendline;
 
 pub(crate) const TEXT: Rgba = [0x59, 0x59, 0x59, 0xFF];
@@ -238,7 +238,7 @@ pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &d
         area.y += used;
         area.h -= used;
     }
-    let entries = legend_entries_capped(chart, &data, labels, legend_capacity(chart.legend, area));
+    let entries = legend_entries_capped(chart, &data, labels, Some(area));
     if !entries.is_empty() && area.ok() {
         area = draw_legend(&mut ctx, &entries, chart.legend, area);
     }
