@@ -140,11 +140,13 @@ branch that edits them conflicts at merge time; carrying it on `#5230` would bre
 is the source and the semantic patch
 `20261208/gridcraft-5230-increment5-on-main.patch` is the main-side starting point.
 
-Four conformance cases build one document with a formula, a merge, a table, a chart and a Python
-`xl(…)` literal, run the command and the matching change set on two copies, and compare the
-workbooks. The one known difference is line-format inheritance: the engine gives a new line the
-format of the line above (Excel's "Format Same As Above"), the adapter does not, so the cases leave
-unformatted lines around the edit. Carrying that rule into the model is part of the follow-up.
+Four conformance cases build one document with a formula, a merge, a chart and a Python `xl(…)`
+literal (the row cases also carry a table), run the command and the matching change set on two
+copies, and compare the workbooks. Two engine-side behaviours stay outside the rule and outside the
+cases: line-format inheritance (a new line takes the format of the line above, which the adapter
+does not do, and the cases insert at the top to avoid it) and a table's header-cell sync after a
+column edit (`tables::sync_headers`, which the cases avoid by running column edits without a table).
+Carrying both into the model is part of the follow-up.
 
 ## Contract surfaces this adapter must meet
 

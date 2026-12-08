@@ -180,8 +180,10 @@ The Insert/Delete command path now calls the rule `crates/collab-adapter` alread
 `home.insertRows`/`insertColumns`, `home.deleteRows`/`deleteColumns`, Insert/Delete Cells and a
 cut-move call `Sheet::shift_features`, `Table::shift_columns`, `range_after` and
 `Workbook::rewrite_refs`; the engine's copies of the same code are gone. Four conformance cases
-build one workbook (a formula, a merge, a table, a chart, a Python `xl(…)` literal), run the command
-and the matching `Op::InsertLines`/`Op::DeleteLines` on two copies, and compare the result.
+build one workbook (a formula, a merge, a chart and a Python `xl(…)` literal; the row cases add a table),
+run the command and the matching `Op::InsertLines`/`Op::DeleteLines` on two copies, and compare the
+result. Two engine-side behaviours are outside the rule and the cases: line-format inheritance and
+a table's header-cell sync after a column edit.
 
 The port is on `fork:engine/adapter-increment6` (fork PR `copoka/gridcraft#9`), not on `#5230`:
 upstream `main` rewrote the two engine files in place, so a branch editing them conflicts at merge
