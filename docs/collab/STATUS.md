@@ -61,3 +61,33 @@ rename, picture restore, reversed range). Gate: `cargo xtask ci` on `gate/adapte
 through the fork's CI (fork PR #3), because `agents` still refuses the key; run 47953187161
 passed all 10 steps with the 16 adapter tests, and the docs-only commit that carries this text
 does not change code.
+
+## 38. Increment 2: structural lines and sheets, and the undo image — head `39b7304d` (2026-12-08, 04:25Z)
+
+`crates/collab-adapter` now carries the structural half of the adapter on the same PR #5230
+(`collab/adapter-increment1`, base `640fbf22`, head `39b7304d`; 641 lines of code and tests, 68 of docs):
+
+- `Op::InsertLines` / `Op::DeleteLines` for rows and columns: cells shift, and every formula,
+  legacy array range, defined name and sparkline source that refers into the sheet is rewritten
+  through `gridcraft_formula::adjust`; line formats, merges, conditional formats, validations,
+  table ranges, autofilter, notes, links, cell pictures and the print area move with the lines.
+- `Op::DeleteSheet` and `Op::MoveSheet` with the app's rules: references to a deleted sheet become
+  `#REF!`, its scoped names go and later scopes shift; a move remaps the `SheetKey` order and the
+  names' scopes, and a delete refuses to leave no visible sheet.
+- `DocumentImage` (workbook plus key order) and the reserved `Op::RestoreStructure`: a structural
+  edit records the image before and after it, and undo/redo apply an image only while the document
+  still equals the recorded side. A peer's later write therefore gives
+  `EditError::StructureChanged` instead of being overwritten; a remote structural set clears the
+  receiver's history as before.
+
+Nine conformance cases cover row insert, row delete, column insert, sheet delete, sheet move,
+structural undo and redo on two replicas, a refused undo after a peer write, a wire round trip of
+a structural set and its image, and the last-sheet refusal; the crate has 25 tests.
+
+Gate: fork PR `copoka/gridcraft#4` (`gate/adapter-increment2`, `dc76a617` = `39b7304d` plus the
+old-base lint fix) passed all ten steps of `cargo xtask ci` — run 47990709653, 25 adapter tests.
+`agents` still refuses the key (`Permission denied`, no `~/.ssh/id_craft_build`, password path
+refused too). Limits recorded in
+`adapters.md`: floating objects and PivotTables are not shifted, a table does not grow its column
+list on whole-column insert, Python `xl(...)` literals are not rewritten, and an image applied over
+the wire does not carry `Sheet::preserved` or a sheet's file id.
