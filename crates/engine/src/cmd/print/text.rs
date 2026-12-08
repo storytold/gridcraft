@@ -280,6 +280,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let pad = PAD_PX * b.k;
     let indent = st.align.indent as f32 * 9.0 * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
+    let upright_avail = (h - 2.0 * pad).max(0.0);
     let code = st.num_fmt.as_str();
     let formatted = format_for_print(&v, code, wb);
     let mut color = formatted.color.and_then(gridcraft_numfmt::FormatColor::rgb).or_else(|| rgb_of(st.font.color, wb)).unwrap_or([0, 0, 0]);
@@ -288,13 +289,16 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap && crate::display::cell_can_wrap(wb, sh, c, &v);
+    let rot = st.align.rotation;
+    let upright_number = rot.abs() == 90 && is_num && !sh.show_formulas;
+    let fit_width = if upright_number { upright_avail } else { avail };
     let mut text = if sh.show_formulas {
         crate::display::cell_text(wb, sh, c)
     } else if code == "General"
         && let Value::Number(n) = v
     {
         let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
-        let max_chars = (avail / digit).floor().max(1.0) as usize;
+        let max_chars = (fit_width / digit).floor().max(1.0) as usize;
         gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
     } else {
         // The look's code, which a conditional format can override (#1163), formatted once above.
@@ -308,22 +312,21 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-    if st.align.shrink && !wrap && tw > avail && tw > 0.0 {
-        size = (size * avail / tw).max(1.0);
+    if st.align.shrink && !wrap && tw > fit_width && tw > 0.0 {
+        size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
-    if is_num && !wrap && tw > avail + 0.01 && !sh.show_formulas {
+    if is_num && !wrap && tw > fit_width + 0.01 && !sh.show_formulas {
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
-        text = "#".repeat(((avail / hash).floor().max(1.0) as usize).min(255));
+        text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
-    let rot = st.align.rotation;
     let rotated = rot != 0 && rot != 255;
     // Rotated text wraps along its own direction: upright (±90°) text to the row height.
     let lines: Vec<TextLine> = match (wrap, rotated) {
         (true, false) => wrap_lines(&text, font, size, avail.max(size), direction),
-        (true, true) if rot.abs() == 90 => wrap_lines(&text, font, size, (h - 2.0 * pad).max(size), direction),
+        (true, true) if rot.abs() == 90 => wrap_lines(&text, font, size, upright_avail.max(size), direction),
         (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction }],
         (false, _) => vec![TextLine { text, direction }],
     };
@@ -371,6 +374,9 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             let i = i as f32;
             let (ox, oy) = if deg > 0.0 {
                 (x + pad + extents.map_or(size * 0.8, |e| e.0) * deg.to_radians().sin() + i * line_h, y + h - pad)
+            } else if upright_number {
+                // At -90° glyph ascent extends sideways. Start at the top pad of the fitted span.
+                (x + pad, y + pad)
             } else {
                 (x + pad + (last - i) * line_h, y + pad + extents.map_or(size * 0.8, |e| e.0))
             };
