@@ -214,7 +214,9 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
         pick_picture_async: Some(Box::new(move |inbox| {
             let ctx = picture_ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let Some(file) = rfd::AsyncFileDialog::new().add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().await else {
+                let Some(file) =
+                    rfd::AsyncFileDialog::new().add_filter("Pictures (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"]).pick_file().await
+                else {
                     return;
                 };
                 let bytes = file.read().await;

@@ -147,10 +147,18 @@ pub(super) fn model_panel(app: &SheetApp, ui: &mut egui::Ui, _d: &mut Dialog, co
                 for file in &manifest.files {
                     ui.monospace(format!("  {}", file.name));
                 }
+                ui.label(
+                    egui::RichText::new(format!("{} {} (revision {})", lang.tr("Get the files from:"), manifest.source_url, manifest.revision))
+                        .small(),
+                );
             }
             let gguf = manifest.files.first().map(|f| f.name.clone()).unwrap_or_default();
             let projector = manifest.files.get(1).map(|f| f.name.clone()).unwrap_or_default();
-            let command = format!("llama-server -m \"{dir}/{gguf}\" --mmproj \"{dir}/{projector}\" --host 127.0.0.1 --port 8080");
+            let command = format!(
+                "llama-server -m {} --mmproj {} --host 127.0.0.1 --port 8080",
+                shell_quote(&format!("{dir}/{gguf}")),
+                shell_quote(&format!("{dir}/{projector}"))
+            );
             ui.add_space(6.0);
             ui.label(lang.tr("Start the loopback server with:"));
             ui.add(egui::Label::new(egui::RichText::new(&command).monospace()).wrap());
@@ -185,4 +193,21 @@ pub(super) fn model_panel(app: &SheetApp, ui: &mut egui::Ui, _d: &mut Dialog, co
 
 fn bytes_label(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+/// Quote one argument for a POSIX shell: literal `$`, spaces and quotes in a model folder must
+/// reach llama-server unchanged when the person pastes the copied command.
+fn shell_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_quote;
+
+    #[test]
+    fn model_paths_are_quoted_for_the_shell() {
+        assert_eq!(shell_quote("/home/a $model/file.gguf"), "'/home/a $model/file.gguf'");
+        assert_eq!(shell_quote("/home/a'b/file.gguf"), "'/home/a'\\''b/file.gguf'");
+    }
 }

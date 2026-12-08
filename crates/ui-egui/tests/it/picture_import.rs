@@ -78,3 +78,34 @@ fn a_failed_import_keeps_the_open_preview_edits() {
     let dialog = h.state().dialog.as_ref().expect("the open preview is kept");
     assert_eq!(dialog.values["rows"], json!([["Edited", "Qty"]]));
 }
+
+#[test]
+fn a_preview_refuses_to_switch_sheets_under_its_destination() {
+    let mut h = blank_harness(4);
+    h.state_mut().run("home.insertSheet", json!({"name": "Other"})).expect("sheet");
+    h.state_mut().open_dialog("fromPicture", json!({"rows": [["Item"]], "at": "A1"}));
+    h.run_steps(4);
+    let error = h.state_mut().run("sheet.activate", json!({"sheet": "Other"})).expect_err("sheet change");
+    assert!(error.contains("From Picture preview"), "{error}");
+    assert!(h.state().dialog.is_some(), "the preview stays open");
+}
+
+#[test]
+fn the_web_picker_finishes_the_import_on_a_later_frame() {
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("png");
+    let services = Services {
+        pick_picture_async: Some(Box::new(move |inbox| {
+            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(("table.png".into(), bytes.clone()));
+        })),
+        ..Default::default()
+    };
+    let mut h = services_harness(services, 4);
+    let error = h.state_mut().run("data.fromPicture", json!({"source": "file"})).expect_err("picker in flight");
+    assert!(error.contains("Choose a picture file"), "{error}");
+    h.run_steps(4);
+    let message = h.state().message.as_ref().map(|(_, text)| text.as_str()).unwrap_or_default();
+    assert!(message.contains("vision model"), "the async picker reached recognition: {message}");
+}

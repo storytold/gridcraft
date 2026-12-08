@@ -81,6 +81,8 @@ sha2 = { version = "0.11", default-features = false }
 # Verifying SHA-1 iterated protection hashes (`crates/model/src/password.rs`).
 sha1 = { version = "0.11", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# The desktop recognizer transport disables environment proxies for loopback-only requests.
+ureq = "3"
 
 # equations: RaTeX (MIT) lays LaTeX out as positioned glyphs, rules and paths. Exact pins: it is
 # young (0.1.x), and the gate recorded in docs/decisions.md vetted this release.

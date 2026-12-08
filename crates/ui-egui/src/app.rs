@@ -37,6 +37,7 @@ impl SheetApp {
             editor: None,
             text_box_editor: None,
             dialog: None,
+            pending_picture: None,
             backstage: None,
             message: None,
             toast: None,
@@ -163,6 +164,7 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        self.poll_picture_picker();
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);

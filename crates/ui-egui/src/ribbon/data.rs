@@ -18,7 +18,8 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     });
     let fp = big_button(ui, Icon::Picture, "From\nPicture", "Read a table from a picture or the clipboard", false);
     control_keytip(app, ui, &fp, "data.fromPicture");
-    egui::Popup::menu(&fp).show(|ui| {
+    let picture_keyed = keytip_table::opens_menu(app.keytips.prefix().unwrap_or_default(), "data.fromPicture");
+    egui::Popup::menu(&fp).open_memory(popup_command(picture_keyed, fp.clicked())).show(|ui| {
         menu_items(
             app,
             ui,

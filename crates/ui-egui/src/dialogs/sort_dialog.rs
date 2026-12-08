@@ -108,10 +108,19 @@ pub(super) fn restore_selection(app: &mut SheetApp, d: &mut Dialog) {
     }
 }
 
-/// The reason `id` is refused while Sort is open, if it is.
+/// The reason `id` is refused while Sort or the From Picture preview is open, if it is.
 pub(crate) fn refuse_sheet_change(app: &SheetApp, id: &str) -> Option<String> {
-    (app.dialog.as_ref().is_some_and(|d| d.name == "sort") && SHEET_COMMANDS.contains(&id))
-        .then(|| "Close the Sort dialog before switching or changing worksheets.".into())
+    let open = app.dialog.as_ref().map(|d| d.name.as_str());
+    if !SHEET_COMMANDS.contains(&id) {
+        return None;
+    }
+    match open {
+        Some("sort") => Some("Close the Sort dialog before switching or changing worksheets.".into()),
+        // The preview's destination belongs to the sheet it was opened on; switching underneath
+        // it would write the table into an unrelated sheet.
+        Some("fromPicture") => Some("Close the From Picture preview before switching or changing worksheets.".into()),
+        _ => None,
+    }
 }
 
 /// The grid ignores the mouse while Sort is open, so the selection cannot change under the dialog.

@@ -21,10 +21,7 @@ impl SheetApp {
                 return Err("The clipboard holds no picture.".into());
             };
             (super::clipboard::encode_png(&image)?, "image/png")
-        } else {
-            let Some(pick) = self.services.pick_picture.as_ref() else {
-                return Err("This build cannot open a picture file.".into());
-            };
+        } else if let Some(pick) = self.services.pick_picture.as_ref() {
             let Some(path) = pick() else { return Err("No picture was chosen.".into()) };
             let file = std::fs::File::open(&path).map_err(|error| format!("The picture could not be read: {error}"))?;
             let mut bytes = Vec::new();
@@ -32,14 +29,40 @@ impl SheetApp {
             if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_PICTURE_BYTES) {
                 return Err("Choose a picture smaller than 16 MiB.".into());
             }
-            let media_type = match image::guess_format(&bytes) {
-                Ok(image::ImageFormat::Png) => "image/png",
-                Ok(image::ImageFormat::Jpeg) => "image/jpeg",
-                Ok(image::ImageFormat::WebP) => "image/webp",
-                _ => return Err("Choose a PNG, JPEG or WebP picture.".into()),
-            };
+            let media_type = picture_media_type(&bytes)?;
             (bytes, media_type)
+        } else if let Some(start) = self.services.pick_picture_async.as_ref() {
+            // The web host can only pick through a frame-driven inbox. Start it here and let
+            // `poll_picture_picker` finish the import when the bytes arrive.
+            let inbox = crate::Inbox::default();
+            start(inbox.clone());
+            self.pending_picture = Some(inbox);
+            return Err("Choose a picture file to continue.".into());
+        } else {
+            return Err("This build cannot open a picture file.".into());
         };
+        self.recognize_picture(bytes, media_type)
+    }
+
+    /// Finish a picker whose bytes arrived on a later frame (the web host's async picker).
+    pub(super) fn poll_picture_picker(&mut self) {
+        let Some(inbox) = self.pending_picture.as_ref() else { return };
+        let arrived: Vec<(String, Vec<u8>)> = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if arrived.is_empty() {
+            return;
+        }
+        self.pending_picture = None;
+        let Some((_, bytes)) = arrived.into_iter().next() else { return };
+        match picture_media_type(&bytes).and_then(|media| self.recognize_picture(bytes, media)) {
+            Ok(()) => {}
+            Err(error) => self.alert(error),
+        }
+    }
+
+    fn recognize_picture(&mut self, bytes: Vec<u8>, media_type: &'static str) -> Result<(), String> {
+        if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_PICTURE_BYTES) {
+            return Err("Choose a picture smaller than 16 MiB.".into());
+        }
         let preview = self.run("data.fromPicture", json!({"base64": gridcraft_engine::io::base64_encode(&bytes), "mime": media_type}))?;
         self.show_picture_dialog(preview)
     }
@@ -52,5 +75,14 @@ impl SheetApp {
         } else {
             self.pick_picture(false)
         }
+    }
+}
+
+fn picture_media_type(bytes: &[u8]) -> Result<&'static str, String> {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => Ok("image/png"),
+        Ok(image::ImageFormat::Jpeg) => Ok("image/jpeg"),
+        Ok(image::ImageFormat::WebP) => Ok("image/webp"),
+        _ => Err("Choose a PNG, JPEG or WebP picture.".into()),
     }
 }

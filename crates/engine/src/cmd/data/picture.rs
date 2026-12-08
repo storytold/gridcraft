@@ -29,7 +29,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "From Picture",
             ["Data", "Get & Transform Data"],
             None,
-            "{path? | base64?, mime?, at?} → {rows: [[text]], header, columns, at}; no workbook change. No image: opens the picker",
+            "{path | base64, mime?, at?} → {rows: [[text]], header, columns, at, sheet}; reads no workbook. A direct call without an image returns an error; the UI menu acquires a picture",
             has_doc,
             from_picture
         ),
@@ -50,7 +50,7 @@ fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let bytes = if let Some(base64) = str_param(p, "base64") {
         io::base64_decode(base64).ok_or_else(|| bad(CMD, "the image is not valid base64"))?
     } else if let Some(path) = str_param(p, "path") {
-        io::read_file(path)?
+        io::read_file_limited(path, MAX_PICTURE_BYTES as u64)?
     } else {
         // Menu-style invocation (the ribbon) passes `source` and the UI asks for the picture;
         // a direct command call without image bytes must not open a picker for automation.
@@ -82,12 +82,14 @@ fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
         recognizer.recognize(VisionTask::Table, &bytes, &media_type).map_err(|error| EngineError::Other(format!("From Picture: {error}")))?;
     let table = parse_table(&answer).map_err(|error| bad(CMD, error))?;
     let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
+    let sheet = s.doc()?.wb.active().map(|sh| sh.name.clone()).unwrap_or_default();
     Ok(json!({
         "rows": table.rows,
         "header": table.header,
         "columns": table.width,
         "rowCount": table.rows.len(),
         "at": at.a1(),
+        "sheet": sheet,
         "model": recognizer.model_hint(),
     }))
 }
@@ -230,7 +232,14 @@ fn number_text(text: &str) -> bool {
     if body.starts_with('0') && body.len() > 1 && !body.starts_with("0.") {
         return false;
     }
-    body.parse::<f64>().is_ok_and(|number| number.is_finite())
+    // f64 holds integers exactly only to 2^53 (~15 digits): a longer digit-only identifier
+    // would silently change its last digits, so keep it text as a picture-import policy.
+    if body.len() > 15 && !body.contains('.') && !body.contains('e') && !body.contains('E') {
+        return false;
+    }
+    // Parse the original text: stripping '-' would accept repeated signs such as `--3`,
+    // which insertion stores as text while header inference would count it as a number.
+    text.parse::<f64>().is_ok_and(|number| number.is_finite())
 }
 
 fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
@@ -262,7 +271,7 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let header = p.get("header").and_then(Json::as_bool).unwrap_or(false);
     let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
-    let sheet = s.doc()?.wb.active_sheet();
+    let sheet = crate::cmd::target_sheet(s, p)?;
     let end = at.offset(rows.len() as i64 - 1, width as i64 - 1).ok_or_else(|| bad(CMD, "the table does not fit on the sheet from that cell"))?;
     let mut inserted = 0u64;
     // A protected sheet may allow content edits but not formatting: keep the values, drop only
@@ -273,8 +282,12 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
             for ci in 0..width {
                 let Some(address) = at.offset(ri as i64, ci as i64) else { continue };
                 let text = row.get(ci).map(String::as_str).unwrap_or("");
+                if text.encode_utf16().count() > gridcraft_core::MAX_CELL_CHARS as usize {
+                    return Err(bad(CMD, format!("a cell holds more than {} characters", gridcraft_core::MAX_CELL_CHARS)));
+                }
                 if text.is_empty() {
-                    cx.sheet_mut(sheet)?.remove_cell(address);
+                    // Clearing a preview cell removes its value, not the destination's style.
+                    cx.sheet_mut(sheet)?.set_value(address, Value::Empty);
                     cx.touch(sheet, address);
                     inserted += 1;
                     continue;
@@ -466,5 +479,64 @@ mod tests {
         let error = s.execute("data.fromPicture", json!({})).expect_err("empty command");
         assert!(error.to_string().contains("base64"), "{error}");
         assert!(s.ui_requests.is_empty(), "only a menu invocation may open a dialog");
+    }
+
+    #[test]
+    fn a_blank_preview_cell_keeps_the_destination_style() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("range.setValues", json!({"range": "C2", "values": [["old"]]})).expect("seed");
+        s.execute("home.formatCells", json!({"range": "C2", "style": {"font": {"bold": true}}})).expect("style");
+        s.execute("data.insertPictureTable", json!({"rows": [["a", "", "b"]], "at": "B2"})).expect("insert");
+        let d = s.active().expect("doc");
+        let sh = d.wb.active().expect("sheet");
+        let at = CellRef::parse("C2").expect("cell");
+        assert_eq!(sh.value(at), Value::Empty);
+        assert!(d.wb.styles.get(sh.style_id(at)).font.bold, "the blank cell keeps its style");
+    }
+
+    #[test]
+    fn long_digit_identifiers_and_repeated_signs_stay_text() {
+        let mut s = session(Ok(r#"{"rows":[["9007199254740993","--3"]]}"#.into()));
+        let preview = s.execute("data.fromPicture", picture()).expect("preview");
+        assert_eq!(preview["header"], false, "--3 is not a number for header inference");
+        s.execute("data.insertPictureTable", json!({"rows": preview["rows"], "at": "A1"})).expect("insert");
+        let sh = s.active().expect("doc").wb.active().expect("sheet");
+        assert_eq!(sh.value(CellRef::parse("A1").expect("cell")).display(), "9007199254740993");
+        assert!(matches!(sh.value(CellRef::parse("A1").expect("cell")), Value::Text(_)), "the identifier keeps every digit");
+    }
+
+    #[test]
+    fn oversized_cell_text_is_refused_before_the_sheet_changes() {
+        let mut s = session(Ok(TABLE.into()));
+        let error = s
+            .execute("data.insertPictureTable", json!({"rows": [["x".repeat(gridcraft_core::MAX_CELL_CHARS as usize + 1)]]}))
+            .expect_err("oversized cell");
+        assert!(error.to_string().contains("characters"), "{error}");
+        assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty());
+    }
+
+    #[test]
+    fn insertion_honours_the_sheet_named_by_the_preview() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("home.insertSheet", json!({"name": "Target"})).expect("sheet");
+        s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "A1", "sheet": "Target"})).expect("insert");
+        let d = s.active().expect("doc");
+        let index = d.wb.sheet_index("Target").expect("index");
+        assert_eq!(d.wb.sheet(index).expect("sheet").value(CellRef::parse("A1").expect("cell")).display(), "x");
+    }
+
+    #[test]
+    fn an_oversized_picture_path_is_refused_without_a_full_read() {
+        let path = std::env::temp_dir().join(format!("gridcraft-picture-engine-{}.png", std::process::id()));
+        let file = std::fs::File::create(&path).expect("temp file");
+        file.set_len(MAX_PICTURE_BYTES as u64 + 1).expect("sparse file");
+        let error = s_path(&path).expect_err("too large");
+        assert!(error.to_string().contains("larger"), "{error}");
+        std::fs::remove_file(&path).expect("cleanup");
+    }
+
+    fn s_path(path: &std::path::Path) -> Result<Json> {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("data.fromPicture", json!({"path": path.to_string_lossy()}))
     }
 }

@@ -243,8 +243,10 @@ impl SheetApp {
                 // End any reference pick before recognition captures the destination, but keep
                 // the open preview if acquisition is cancelled or fails: its edits are unsaved.
                 let mut previous = self.dialog.take();
-                if let Some(dialog) = previous.as_mut() {
-                    let _ = dialog.end_pick(self);
+                let cleanup = previous.as_mut().and_then(|dialog| dialog.end_pick(self).err());
+                if let Some(error) = cleanup {
+                    self.dialog = previous;
+                    return Some(Err(format!("From Picture: {}", clean_error(&error))));
                 }
                 let picked = self.pick_picture(clipboard);
                 if self.dialog.is_none() {
