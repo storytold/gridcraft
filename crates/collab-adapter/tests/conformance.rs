@@ -2,7 +2,7 @@
 //! as an in-process room: the ordered change sets are the seam, so a test can deliver them
 //! directly. The names and the assertions are the branch's; only the transport is gone.
 
-use gridcraft_collab_adapter::{ApplyError, CellInput, ChangeSet, EditError, Op, Origin, Replica, Role, SheetKey};
+use gridcraft_collab_adapter::{ApplyError, Axis, CellInput, ChangeSet, EditError, Op, Origin, Replica, Role, SheetKey};
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{CellPicture, Workbook};
 use std::sync::Arc;
@@ -265,6 +265,156 @@ fn undo_restores_a_cell_picture_the_write_removed() {
     assert_eq!(ann.value(key(0), "A1"), Some(Value::Error(CellError::Value)), "the picture's fallback is back");
     assert_eq!(ann.workbook().sheet(0).and_then(|sheet| sheet.cell_pictures.get(&at("A1"))), Some(&picture));
     assert_eq!(bob.workbook().sheet(0).and_then(|sheet| sheet.cell_pictures.get(&at("A1"))), Some(&picture));
+}
+
+#[test]
+fn inserted_rows_shift_cells_and_references_on_both_replicas() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "7"), cell(0, "B2", "=A1*2")]);
+    assert_eq!(bob.value(key(0), "B2"), Some(Value::Number(14.0)));
+
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 0, count: 1 }]);
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.value(key(0), "A1"), Some(Value::Empty), "the inserted row is blank");
+        assert_eq!(replica.value(key(0), "A2"), Some(Value::Number(7.0)), "the content moved down");
+        assert_eq!(replica.value(key(0), "B3"), Some(Value::Number(14.0)), "the formula followed its cell and reference");
+    }
+    let formula = bob.workbook().sheet(0).and_then(|sheet| sheet.cell(at("B3"))).and_then(|cell| cell.formula.clone());
+    assert_eq!(formula.map(|formula| formula.text.clone()), Some("A2*2".into()));
+    assert_eq!(ann.version(), 2);
+    assert_eq!(bob.version(), 2);
+}
+
+#[test]
+fn deleted_rows_remove_content_and_shrink_references() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1"), cell(0, "A2", "2"), cell(0, "A3", "3"), cell(0, "B1", "=SUM(A1:A3)")]);
+    assert_eq!(bob.value(key(0), "B1"), Some(Value::Number(6.0)));
+
+    commit(&mut ann, &mut bob, vec![Op::DeleteLines { sheet: key(0), axis: Axis::Rows, at: 1, count: 1 }]);
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.value(key(0), "A2"), Some(Value::Number(3.0)), "the row below moved up");
+        assert_eq!(replica.value(key(0), "A3"), Some(Value::Empty));
+        assert_eq!(replica.value(key(0), "B1"), Some(Value::Number(4.0)), "the deleted row left the sum");
+    }
+    let formula = ann.workbook().sheet(0).and_then(|sheet| sheet.cell(at("B1"))).and_then(|cell| cell.formula.clone());
+    assert_eq!(formula.map(|formula| formula.text.clone()), Some("SUM(A1:A2)".into()));
+}
+
+#[test]
+fn inserted_columns_shift_cells_and_references_on_both_replicas() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1"), cell(0, "B1", "2"), cell(0, "C1", "=A1+B1")]);
+    commit(&mut ann, &mut bob, vec![Op::InsertLines { sheet: key(0), axis: Axis::Cols, at: 1, count: 1 }]);
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.value(key(0), "B1"), Some(Value::Empty));
+        assert_eq!(replica.value(key(0), "C1"), Some(Value::Number(2.0)));
+        assert_eq!(replica.value(key(0), "D1"), Some(Value::Number(3.0)));
+    }
+    let formula = bob.workbook().sheet(0).and_then(|sheet| sheet.cell(at("D1"))).and_then(|cell| cell.formula.clone());
+    assert_eq!(formula.map(|formula| formula.text.clone()), Some("A1+C1".into()));
+}
+
+#[test]
+fn a_deleted_sheet_leaves_a_reference_error_and_keeps_the_other_keys() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    let data = ann.next_sheet_key();
+    commit(&mut ann, &mut bob, vec![Op::AddSheet { key: data, name: "Data".into() }]);
+    commit(&mut ann, &mut bob, vec![cell(data.0, "A1", "5"), cell(0, "B1", "=Data!A1")]);
+    assert_eq!(bob.value(key(0), "B1"), Some(Value::Number(5.0)));
+
+    commit(&mut ann, &mut bob, vec![Op::DeleteSheet { sheet: data }]);
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.value(key(0), "B1"), Some(Value::Error(CellError::Ref)));
+        assert_eq!(replica.sheet_name(data), None);
+    }
+    assert_eq!(bob.sheet_key("Data"), None);
+    assert_eq!(bob.sheet_key("Sheet1"), Some(key(0)), "the remaining sheet keeps its key");
+    assert_eq!(bob.value(key(0), "B1"), Some(Value::Error(CellError::Ref)));
+}
+
+#[test]
+fn a_moved_sheet_keeps_its_key_and_its_references() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    let data = ann.next_sheet_key();
+    commit(&mut ann, &mut bob, vec![Op::AddSheet { key: data, name: "Data".into() }]);
+    commit(&mut ann, &mut bob, vec![cell(data.0, "A1", "5"), cell(0, "B1", "=Data!A1")]);
+
+    commit(&mut ann, &mut bob, vec![Op::MoveSheet { sheet: data, to: 0 }]);
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.document().sheet_key_at(0), Some(data));
+        assert_eq!(replica.sheet_key("Data"), Some(data), "the key, not the index, addresses the sheet");
+        assert_eq!(replica.value(key(0), "B1"), Some(Value::Number(5.0)), "a move does not rewrite references");
+    }
+}
+
+#[test]
+fn a_structural_undo_restores_the_deleted_row_on_every_replica() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1"), cell(0, "A2", "2")]);
+    commit(&mut ann, &mut bob, vec![Op::DeleteLines { sheet: key(0), axis: Axis::Rows, at: 0, count: 1 }]);
+    assert_eq!(bob.value(key(0), "A1"), Some(Value::Number(2.0)));
+
+    undo(&mut ann, &mut bob);
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.value(key(0), "A1"), Some(Value::Number(1.0)));
+        assert_eq!(replica.value(key(0), "A2"), Some(Value::Number(2.0)));
+    }
+
+    redo(&mut ann, &mut bob);
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.value(key(0), "A1"), Some(Value::Number(2.0)));
+        assert_eq!(replica.value(key(0), "A2"), Some(Value::Empty));
+    }
+}
+
+#[test]
+fn a_structural_undo_is_refused_after_a_peer_write() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1"), cell(0, "A2", "2")]);
+    commit(&mut ann, &mut bob, vec![Op::DeleteLines { sheet: key(0), axis: Axis::Rows, at: 0, count: 1 }]);
+    commit(&mut bob, &mut ann, vec![cell(0, "B1", "9")]);
+
+    assert_eq!(ann.undo(), Err(EditError::StructureChanged));
+    assert_eq!(ann.value(key(0), "A1"), Some(Value::Number(2.0)), "bob's document stays as it is");
+    assert_eq!(ann.value(key(0), "B1"), Some(Value::Number(9.0)));
+}
+
+#[test]
+fn a_structural_change_set_and_its_undo_survive_the_wire() {
+    let mut ann = Replica::blank("ann", Role::Editor);
+    let mut bob = Replica::blank("bob", Role::Editor);
+    commit(&mut ann, &mut bob, vec![cell(0, "A1", "1"), cell(0, "A2", "2")]);
+
+    let insert = ann.author(vec![Op::InsertLines { sheet: key(0), axis: Axis::Rows, at: 1, count: 1 }]).expect("insert");
+    let wire = serde_json::to_string(&insert).expect("serialise");
+    let received: ChangeSet = serde_json::from_str(&wire).expect("deserialise");
+    bob.apply_remote(&received).expect("the peer applies the structural set");
+
+    let undo = ann.undo().expect("undo the insert");
+    let wire = serde_json::to_string(&undo).expect("serialise the image");
+    let received: ChangeSet = serde_json::from_str(&wire).expect("deserialise the image");
+    bob.apply_remote(&received).expect("the peer applies the structural undo");
+    for replica in [&ann, &bob] {
+        assert_eq!(replica.value(key(0), "A1"), Some(Value::Number(1.0)));
+        assert_eq!(replica.value(key(0), "A2"), Some(Value::Number(2.0)));
+    }
+}
+
+#[test]
+fn the_last_visible_sheet_cannot_be_deleted() {
+    let mut bob = Replica::blank("bob", Role::Editor);
+    let delete = ChangeSet { version: 1, actor: "ann".into(), origin: Origin::Edit, ops: vec![Op::DeleteSheet { sheet: key(0) }] };
+    assert_eq!(bob.apply_remote(&delete), Err(ApplyError::LastSheet));
+    assert_eq!(bob.sheet_key("Sheet1"), Some(key(0)));
+    assert_eq!(bob.version(), 0);
 }
 
 #[test]

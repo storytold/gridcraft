@@ -7,10 +7,13 @@
 //! on who applied it. Sheets are addressed by a session-stable [`SheetKey`], not by name or
 //! index, and a rename therefore cannot retarget a concurrent edit.
 //!
-//! Only what the first increment needs is here: cell writes, merges and unmerges, sheet rename and
-//! add. Row/column insertion, sheet delete and move come with the next increments; presence,
-//! roles and the session traits arrive with the `craft-libs` contracts. Until those land this is a
-//! preliminary surface, not a pin (see `docs/collab/adapters.md`).
+//! This is the second increment: cell writes, merges and unmerges, sheet rename/add/delete/move and
+//! row/column insertion and deletion. A structural set is undoable through a document image: the
+//! engine cannot invert a deleted row cell by cell, so a structural step records the workbook
+//! before and after it and restores the image only while the document still holds exactly the
+//! state that step produced. Presence, roles and the session traits arrive with the `craft-libs`
+//! contracts; until those land this is a preliminary surface, not a pin (see
+//! `docs/collab/adapters.md`).
 //!
 //! Every change set is applied to a copy of the workbook and committed only if all of its
 //! operations succeed, so a rejected set leaves the document untouched. Formula results are
@@ -24,9 +27,10 @@ use std::sync::Arc;
 
 use gridcraft_calc::Calc;
 use gridcraft_core::parse::parse_input;
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::adjust;
-use gridcraft_model::{Cell, CellPicture, Formula, Sheet, Workbook};
+use gridcraft_formula::{Anchor, Expr, RefKind, Reference, SheetSel};
+use gridcraft_model::{Cell, CellPicture, Formula, Sheet, Visibility, Workbook};
 use serde::{Deserialize, Serialize};
 
 /// The largest merged area this increment will clear. Excel allows bigger areas, but clearing
@@ -69,10 +73,47 @@ pub enum CellInput {
     Blank,
 }
 
+/// The two line axes of a sheet. Kept local so the wire form does not depend on a formula crate
+/// type that has no serde representation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Axis {
+    Rows,
+    Cols,
+}
+
+impl Axis {
+    fn limit(self) -> u32 {
+        match self {
+            Axis::Rows => MAX_ROWS,
+            Axis::Cols => MAX_COLS,
+        }
+    }
+
+    fn adjust(self) -> adjust::Axis {
+        match self {
+            Axis::Rows => adjust::Axis::Rows,
+            Axis::Cols => adjust::Axis::Cols,
+        }
+    }
+}
+
+/// The workbook and sheet keys at one point of a document's history.
+///
+/// A structural edit is not invertible cell by cell (a deleted row's content is gone, and an
+/// insert rewrites references in other sheets), so undo stores the document image on both sides
+/// of the step. Applying an image replaces the workbook wholesale; [`Replica::undo`] accepts that
+/// only while the document still equals the step's `after` image, so a peer's later write is never
+/// silently overwritten.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DocumentImage {
+    pub workbook: Workbook,
+    pub keys: Vec<SheetKey>,
+}
+
 /// One operation in a change set.
 ///
-/// [`Op::RestoreCell`] is written by [`Replica::undo`] and [`Replica::redo`] only; a caller
-/// submitting one gets [`EditError::ReservedOp`].
+/// [`Op::RestoreCell`] and [`Op::RestoreStructure`] are written by [`Replica::undo`] and
+/// [`Replica::redo`] only; a caller submitting one gets [`EditError::ReservedOp`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Op {
     Cell {
@@ -96,6 +137,29 @@ pub enum Op {
         key: SheetKey,
         name: String,
     },
+    /// Insert `count` rows or columns before `at` (0-based).
+    InsertLines {
+        sheet: SheetKey,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    },
+    /// Delete `count` rows or columns starting at `at` (0-based).
+    DeleteLines {
+        sheet: SheetKey,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    },
+    /// Remove a sheet; references to it from other sheets become `#REF!`.
+    DeleteSheet {
+        sheet: SheetKey,
+    },
+    /// Move a sheet to `to` (0-based index in the order after removal, clamped to the last sheet).
+    MoveSheet {
+        sheet: SheetKey,
+        to: u32,
+    },
     RestoreCell {
         sheet: SheetKey,
         at: CellRef,
@@ -103,6 +167,18 @@ pub enum Op {
         #[serde(default)]
         picture: Option<Arc<CellPicture>>,
     },
+    /// Put a whole document image back; written by structural undo/redo only. Boxed because the
+    /// image is far larger than every other variant.
+    RestoreStructure {
+        image: Box<DocumentImage>,
+    },
+}
+
+impl Op {
+    /// Whether the set changes the document's shape rather than only cell content.
+    fn is_structural(&self) -> bool {
+        !matches!(self, Op::Cell { .. } | Op::RestoreCell { .. })
+    }
 }
 
 /// The ordered unit of collaboration.
@@ -152,6 +228,14 @@ pub enum ApplyError {
     InvalidCell(CellRef),
     #[error("range {0} is outside the sheet")]
     InvalidRange(RangeRef),
+    #[error("a line count must be at least one")]
+    EmptyLines,
+    #[error("inserting {count} lines at {at} would extend past the end of the sheet")]
+    LinesPastEnd { at: u32, count: u32 },
+    #[error("line {0} is outside the sheet")]
+    InvalidLine(u32),
+    #[error("a workbook must keep at least one visible sheet")]
+    LastSheet,
     #[error("version gap: the document is at {current}, the change set is {got}")]
     VersionGap { current: u64, got: u64 },
 }
@@ -167,6 +251,8 @@ pub enum EditError {
     NothingToRedo,
     #[error("cell {at} on sheet {sheet:?} changed on another replica")]
     CellChanged { sheet: SheetKey, at: CellRef },
+    #[error("the document changed after the structural edit, so its image no longer fits")]
+    StructureChanged,
     #[error("undo and redo operations are built by the replica, not by a caller")]
     ReservedOp,
     #[error(transparent)]
@@ -210,6 +296,11 @@ impl Document {
 
     pub fn sheet_name(&self, key: SheetKey) -> Option<&str> {
         self.wb.sheet(self.index(key)?).map(|sheet| sheet.name.as_str())
+    }
+
+    /// The document as it stands, for a structural history step.
+    pub fn image(&self) -> DocumentImage {
+        DocumentImage { workbook: self.wb.clone(), keys: self.keys.clone() }
     }
 
     /// A key for a newly added sheet. Only the author of the add chooses it; every replica receives
@@ -269,10 +360,31 @@ impl Document {
                     add_sheet(&mut wb, &mut keys, *key, name)?;
                     structural = true;
                 }
+                Op::InsertLines { sheet, axis, at, count } => {
+                    insert_lines(&mut wb, &keys, *sheet, *axis, *at, *count)?;
+                    structural = true;
+                }
+                Op::DeleteLines { sheet, axis, at, count } => {
+                    delete_lines(&mut wb, &keys, *sheet, *axis, *at, *count)?;
+                    structural = true;
+                }
+                Op::DeleteSheet { sheet } => {
+                    delete_sheet(&mut wb, &mut keys, *sheet)?;
+                    structural = true;
+                }
+                Op::MoveSheet { sheet, to } => {
+                    move_sheet(&mut wb, &mut keys, *sheet, *to)?;
+                    structural = true;
+                }
                 Op::RestoreCell { sheet, at, cell, picture } => {
                     let index = sheet_index(&keys, *sheet)?;
                     restore_cell(&mut wb, *sheet, index, *at, cell, picture)?;
                     changed.push((*sheet, *at));
+                }
+                Op::RestoreStructure { image } => {
+                    wb = image.workbook.clone();
+                    keys = image.keys.clone();
+                    structural = true;
                 }
             }
         }
@@ -295,11 +407,21 @@ pub struct Replica {
     redo: Vec<Step>,
 }
 
-/// The cell states one undoable change set touched. `before`/`after` are normalised (a formula
-/// keeps its text but not its parsed tree) so replicas compare equal after a wire round trip.
+/// One undoable step: either the cell states a content-only set touched, or the document images a
+/// structural set produced.
 #[derive(Clone, Debug)]
-struct Step {
-    states: Vec<CellState>,
+enum Step {
+    Cells(Vec<CellState>),
+    Structure { before: Box<DocumentImage>, after: Box<DocumentImage> },
+}
+
+impl Step {
+    fn cell_states(&mut self) -> Option<&mut Vec<CellState>> {
+        match self {
+            Step::Cells(states) => Some(states),
+            Step::Structure { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -381,13 +503,21 @@ impl Replica {
         if ops.iter().any(is_reserved) {
             return Err(EditError::ReservedOp);
         }
-        let undoable = !ops.is_empty() && ops.iter().all(|op| matches!(op, Op::Cell { .. }));
-        let before = if undoable { self.capture(&ops) } else { Vec::new() };
+        let structural = ops.iter().any(Op::is_structural);
+        let undoable = !ops.is_empty() && !structural;
+        let before = if structural { Some(self.doc.image()) } else { None };
+        let snapshots = if undoable { self.capture(&ops) } else { Vec::new() };
         let version = self.doc.version().saturating_add(1);
-        let applied = self.doc.apply_ops(version, &ops)?;
+        self.doc.apply_ops(version, &ops)?;
         self.redo.clear();
-        if undoable {
-            let states = before
+        if structural {
+            // A structural edit is recorded as an image pair: cells cannot express a deleted row,
+            // and references in other sheets have already been rewritten.
+            let before = before.unwrap_or_else(|| self.doc.image());
+            let after = self.doc.image();
+            self.undo.push(Step::Structure { before: Box::new(before), after: Box::new(after) });
+        } else if undoable {
+            let states = snapshots
                 .into_iter()
                 .map(|snapshot| CellState {
                     sheet: snapshot.sheet,
@@ -398,10 +528,7 @@ impl Replica {
                     peer_touched: false,
                 })
                 .collect();
-            self.undo.push(Step { states });
-        } else if applied.structural {
-            // Structural edits are not undoable in this increment; they start a new history.
-            self.undo.clear();
+            self.undo.push(Step::Cells(states));
         }
         Ok(ChangeSet { version, actor: self.actor.clone(), origin: Origin::Edit, ops })
     }
@@ -421,14 +548,16 @@ impl Replica {
         self.redo.clear();
         if applied.structural {
             // A remote rename retargets the references saved in history (a formula that named the
-            // old sheet would come back as `#REF!`), and a merge or unmerge clears cells a step
-            // holds. Like a local structural author, a remote structural set starts a new history.
+            // old sheet would come back as `#REF!`), and an insert or delete moves the cells a
+            // step holds. The local history no longer describes the document, so it starts over;
+            // a local structural step survives a peer's content write and is refused by its image
+            // if that write moved anything.
             self.undo.clear();
         } else if change.actor != self.actor {
             // Equal final content is not proof that nobody touched the cell: a peer may have
             // written it and written the actor's value back. Remember the touch in the step.
             for (sheet, at) in &applied.changed {
-                for state in self.undo.iter_mut().flat_map(|step| step.states.iter_mut()) {
+                for state in self.undo.iter_mut().flat_map(Step::cell_states).flatten() {
                     if state.sheet == *sheet && state.at == *at {
                         state.peer_touched = true;
                     }
@@ -438,9 +567,10 @@ impl Replica {
         Ok(applied)
     }
 
-    /// Undoes this actor's last cell write as a new ordered change set. Undo is refused when a
-    /// peer has written one of the cells since, so an undo never silently drops someone else's
-    /// edit. Structural edits are not undoable yet.
+    /// Undoes this actor's last step as a new ordered change set. A cell step is refused when a
+    /// peer has written one of its cells since; a structural step is refused unless the document
+    /// still equals the image the step produced, so an undo never silently drops someone else's
+    /// edit.
     pub fn undo(&mut self) -> Result<ChangeSet, EditError> {
         if self.role == Role::Viewer {
             return Err(EditError::Viewer);
@@ -448,26 +578,22 @@ impl Replica {
         let Some(mut step) = self.undo.pop() else {
             return Err(EditError::NothingToUndo);
         };
-        let conflict = step.states.iter().find_map(|state| {
-            let current = normalize(self.doc.cell(state.sheet, state.at).cloned());
-            (state.peer_touched || !same_content(&current, &state.after)).then_some((state.sheet, state.at))
-        });
-        if let Some((sheet, at)) = conflict {
-            self.undo.push(step);
-            return Err(EditError::CellChanged { sheet, at });
-        }
-        let ops: Vec<Op> = step
-            .states
-            .iter()
-            .map(|state| Op::RestoreCell { sheet: state.sheet, at: state.at, cell: state.before.clone(), picture: state.before_picture.clone() })
-            .collect();
+        let ops = match self.inverse(&step, true) {
+            Ok(ops) => ops,
+            Err(error) => {
+                self.undo.push(step);
+                return Err(error);
+            }
+        };
         let version = self.doc.version().saturating_add(1);
         match self.doc.apply_ops(version, &ops) {
             Ok(_) => {
-                // The restore is now the newest write of these cells; an older peer touch no
-                // longer says anything about the state redo would return to.
-                for state in &mut step.states {
-                    state.peer_touched = false;
+                if let Step::Cells(states) = &mut step {
+                    // The restore is now the newest write of these cells; an older peer touch no
+                    // longer says anything about the state redo would return to.
+                    for state in states {
+                        state.peer_touched = false;
+                    }
                 }
                 self.redo.push(step);
                 Ok(ChangeSet { version, actor: self.actor.clone(), origin: Origin::Undo, ops })
@@ -479,7 +605,7 @@ impl Replica {
         }
     }
 
-    /// Puts the last undone step back as a new ordered change set, under the same conflict rule.
+    /// Puts the last undone step back as a new ordered change set, under the same rules.
     pub fn redo(&mut self) -> Result<ChangeSet, EditError> {
         if self.role == Role::Viewer {
             return Err(EditError::Viewer);
@@ -487,21 +613,20 @@ impl Replica {
         let Some(mut step) = self.redo.pop() else {
             return Err(EditError::NothingToRedo);
         };
-        let conflict = step.states.iter().find_map(|state| {
-            let current = normalize(self.doc.cell(state.sheet, state.at).cloned());
-            (state.peer_touched || !same_content(&current, &state.before)).then_some((state.sheet, state.at))
-        });
-        if let Some((sheet, at)) = conflict {
-            self.redo.push(step);
-            return Err(EditError::CellChanged { sheet, at });
-        }
-        let ops: Vec<Op> =
-            step.states.iter().map(|state| Op::RestoreCell { sheet: state.sheet, at: state.at, cell: state.after.clone(), picture: None }).collect();
+        let ops = match self.inverse(&step, false) {
+            Ok(ops) => ops,
+            Err(error) => {
+                self.redo.push(step);
+                return Err(error);
+            }
+        };
         let version = self.doc.version().saturating_add(1);
         match self.doc.apply_ops(version, &ops) {
             Ok(_) => {
-                for state in &mut step.states {
-                    state.peer_touched = false;
+                if let Step::Cells(states) = &mut step {
+                    for state in states {
+                        state.peer_touched = false;
+                    }
                 }
                 self.undo.push(step);
                 Ok(ChangeSet { version, actor: self.actor.clone(), origin: Origin::Redo, ops })
@@ -509,6 +634,37 @@ impl Replica {
             Err(error) => {
                 self.redo.push(step);
                 Err(EditError::Apply(error))
+            }
+        }
+    }
+
+    /// The operations that take the document from one side of `step` to the other: `undo` targets
+    /// the recorded `before` state, redo the `after` one.
+    fn inverse(&self, step: &Step, undo: bool) -> Result<Vec<Op>, EditError> {
+        match step {
+            Step::Cells(states) => {
+                let mut ops = Vec::with_capacity(states.len());
+                for state in states {
+                    let current = normalize(self.doc.cell(state.sheet, state.at).cloned());
+                    let (expected, target) = if undo { (&state.after, &state.before) } else { (&state.before, &state.after) };
+                    if state.peer_touched || !same_content(&current, expected) {
+                        return Err(EditError::CellChanged { sheet: state.sheet, at: state.at });
+                    }
+                    ops.push(Op::RestoreCell {
+                        sheet: state.sheet,
+                        at: state.at,
+                        cell: target.clone(),
+                        picture: if undo { state.before_picture.clone() } else { None },
+                    });
+                }
+                Ok(ops)
+            }
+            Step::Structure { before, after } => {
+                let (expected, target) = if undo { (after, before) } else { (before, after) };
+                if &self.doc.image() != expected.as_ref() {
+                    return Err(EditError::StructureChanged);
+                }
+                Ok(vec![Op::RestoreStructure { image: Box::new(target.as_ref().clone()) }])
             }
         }
     }
@@ -532,7 +688,7 @@ impl Replica {
 }
 
 fn is_reserved(op: &Op) -> bool {
-    matches!(op, Op::RestoreCell { .. })
+    matches!(op, Op::RestoreCell { .. } | Op::RestoreStructure { .. })
 }
 
 fn normalize(cell: Option<Cell>) -> Option<Cell> {
@@ -719,4 +875,280 @@ fn add_sheet(wb: &mut Workbook, keys: &mut Vec<SheetKey>, key: SheetKey, name: &
     wb.sheets.push(Arc::new(Sheet::new(name)));
     keys.push(key);
     Ok(())
+}
+
+fn insert_lines(wb: &mut Workbook, keys: &[SheetKey], key: SheetKey, axis: Axis, at: u32, count: u32) -> Result<(), ApplyError> {
+    if wb.protected_structure {
+        return Err(ApplyError::ProtectedStructure);
+    }
+    if count == 0 {
+        return Err(ApplyError::EmptyLines);
+    }
+    let limit = axis.limit();
+    if at >= limit {
+        return Err(ApplyError::InvalidLine(at));
+    }
+    if at.checked_add(count).is_none_or(|end| end > limit) {
+        return Err(ApplyError::LinesPastEnd { at, count });
+    }
+    let index = sheet_index(keys, key)?;
+    let name = wb.sheet(index).ok_or(ApplyError::UnknownSheet(key))?.name.clone();
+    let sheet = wb.sheet_mut(index).ok_or(ApplyError::UnknownSheet(key))?;
+    match axis {
+        Axis::Rows => sheet.cells.shift_rows(at, i64::from(count)),
+        Axis::Cols => sheet.cells.shift_cols(at, i64::from(count)),
+    }
+    shift_lines(sheet, axis, at, count, true);
+    rewrite_refs(wb, &name, &adjust::Edit::Insert { axis: axis.adjust(), at, count });
+    Ok(())
+}
+
+fn delete_lines(wb: &mut Workbook, keys: &[SheetKey], key: SheetKey, axis: Axis, at: u32, count: u32) -> Result<(), ApplyError> {
+    if wb.protected_structure {
+        return Err(ApplyError::ProtectedStructure);
+    }
+    if count == 0 {
+        return Err(ApplyError::EmptyLines);
+    }
+    let limit = axis.limit();
+    if at >= limit {
+        return Err(ApplyError::InvalidLine(at));
+    }
+    // Deleting past the last line only removes up to the end of the sheet, as in the app.
+    let count = count.min(limit - at);
+    let index = sheet_index(keys, key)?;
+    let name = wb.sheet(index).ok_or(ApplyError::UnknownSheet(key))?.name.clone();
+    let sheet = wb.sheet_mut(index).ok_or(ApplyError::UnknownSheet(key))?;
+    let block = match axis {
+        Axis::Rows => RangeRef::rows(at, at.saturating_add(count - 1)),
+        Axis::Cols => RangeRef::cols(at, at.saturating_add(count - 1)),
+    };
+    sheet.take_cells(block);
+    match axis {
+        Axis::Rows => sheet.cells.shift_rows(at.saturating_add(count), -i64::from(count)),
+        Axis::Cols => sheet.cells.shift_cols(at.saturating_add(count), -i64::from(count)),
+    }
+    shift_lines(sheet, axis, at, count, false);
+    rewrite_refs(wb, &name, &adjust::Edit::Delete { axis: axis.adjust(), at, count });
+    Ok(())
+}
+
+fn delete_sheet(wb: &mut Workbook, keys: &mut Vec<SheetKey>, key: SheetKey) -> Result<(), ApplyError> {
+    if wb.protected_structure {
+        return Err(ApplyError::ProtectedStructure);
+    }
+    let index = sheet_index(keys, key)?;
+    let name = wb.sheet(index).ok_or(ApplyError::UnknownSheet(key))?.name.clone();
+    let order: Vec<String> = wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
+    let visible = wb.sheets.iter().filter(|sheet| sheet.visibility == Visibility::Visible).count();
+    if visible <= 1 && wb.sheet(index).is_some_and(|sheet| sheet.visibility == Visibility::Visible) {
+        return Err(ApplyError::LastSheet);
+    }
+    wb.sheets.remove(index);
+    keys.remove(index);
+    for si in 0..wb.sheets.len() {
+        let formulas: Vec<(CellRef, Arc<Formula>)> = wb
+            .sheet(si)
+            .map(|sheet| sheet.cells.iter().filter_map(|(at, cell)| cell.formula.clone().map(|formula| (at, formula))).collect())
+            .unwrap_or_default();
+        let Some(sheet) = wb.sheet_mut(si) else { continue };
+        for (at, formula) in formulas {
+            let Some(expr) = formula.expr() else { continue };
+            let adjusted = adjust::delete_sheet(expr, &name, &order);
+            if gridcraft_formula::print(&adjusted) == formula.text {
+                continue;
+            }
+            let mut next = Formula::from_expr(adjusted);
+            next.array = formula.array;
+            next.dynamic = formula.dynamic;
+            if let Some(cell) = sheet.cells.get_mut(at) {
+                cell.formula = Some(Arc::new(next));
+            }
+        }
+    }
+    wb.names.retain(|defined| defined.scope != Some(index));
+    for defined in wb.names.iter_mut() {
+        if let Some(scope) = defined.scope.as_mut()
+            && *scope > index
+        {
+            *scope -= 1;
+        }
+        if let Ok(expr) = gridcraft_formula::parse_name(&defined.formula) {
+            defined.formula = gridcraft_formula::print(&adjust::delete_sheet(expr, &name, &order));
+        }
+    }
+    if wb.active_sheet() >= wb.sheets.len() || wb.active_sheet() > index {
+        wb.set_active_sheet(wb.active_sheet().saturating_sub(1).min(wb.sheets.len().saturating_sub(1)));
+    }
+    Ok(())
+}
+
+fn move_sheet(wb: &mut Workbook, keys: &mut Vec<SheetKey>, key: SheetKey, to: u32) -> Result<(), ApplyError> {
+    if wb.protected_structure {
+        return Err(ApplyError::ProtectedStructure);
+    }
+    let index = sheet_index(keys, key)?;
+    let len = wb.sheets.len();
+    if len == 0 {
+        return Err(ApplyError::UnknownSheet(key));
+    }
+    let at = (to as usize).min(len - 1);
+    if at == index {
+        return Ok(());
+    }
+    let sheet = wb.sheets.remove(index);
+    keys.remove(index);
+    wb.sheets.insert(at, sheet);
+    keys.insert(at, key);
+    // Names scoped to a sheet follow it, as the app's Move Sheet does.
+    for defined in wb.names.iter_mut() {
+        if let Some(scope) = defined.scope.as_mut() {
+            *scope = match *scope {
+                x if x == index => at,
+                x if index < x && x <= at => x - 1,
+                x if at <= x && x < index => x + 1,
+                x => x,
+            };
+        }
+    }
+    wb.set_active_sheet(at);
+    Ok(())
+}
+
+/// Where a line lands after inserting or deleting `count` lines at `at`; `None` when the edit
+/// removes it.
+fn map_line(line: u32, at: u32, count: u32, insert: bool) -> Option<u32> {
+    if insert {
+        if line >= at { line.checked_add(count) } else { Some(line) }
+    } else if line < at {
+        Some(line)
+    } else if line >= at.saturating_add(count) {
+        Some(line - count)
+    } else {
+        None
+    }
+}
+
+/// Moves a range through a structural edit, or drops it when the edit removes it entirely.
+fn map_range(range: RangeRef, edit: &adjust::Edit) -> Option<RangeRef> {
+    let expr = Expr::Ref(Reference {
+        sheet: SheetSel::Current,
+        kind: RefKind::Range(
+            Anchor { row: range.start.row, col: range.start.col, row_abs: false, col_abs: false },
+            Anchor { row: range.end.row, col: range.end.col, row_abs: false, col_abs: false },
+        ),
+    });
+    match adjust::adjust(expr, "S", "S", edit) {
+        Expr::Ref(reference) => Some(reference.range()),
+        _ => None,
+    }
+}
+
+/// Shifts everything attached to a sheet's lines: row/column formats, merges, conditional formats,
+/// validations, tables, the autofilter, notes, links, cell pictures, sparkline anchors and the print
+/// area. Floating objects and PivotTables are not moved by this increment (see `adapters.md`).
+fn shift_lines(sheet: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
+    let limit = axis.limit();
+    let edit = if insert { adjust::Edit::Insert { axis: axis.adjust(), at, count } } else { adjust::Edit::Delete { axis: axis.adjust(), at, count } };
+    let map_cell = |cell: CellRef| -> Option<CellRef> {
+        match axis {
+            Axis::Rows => map_line(cell.row, at, count, insert).map(|row| CellRef::new(row, cell.col)),
+            Axis::Cols => map_line(cell.col, at, count, insert).map(|col| CellRef::new(cell.row, col)),
+        }
+    };
+    let lines = match axis {
+        Axis::Rows => &mut sheet.rows,
+        Axis::Cols => &mut sheet.cols,
+    };
+    let old = std::mem::take(lines);
+    for (line, info) in old {
+        if let Some(next) = map_line(line, at, count, insert)
+            && next < limit
+        {
+            lines.insert(next, info);
+        }
+    }
+    sheet.merges = sheet.merges.iter().filter_map(|range| map_range(*range, &edit)).filter(|range| !range.is_single()).collect();
+    for format in sheet.cond_formats.iter_mut() {
+        format.ranges = format.ranges.iter().filter_map(|range| map_range(*range, &edit)).collect();
+    }
+    sheet.cond_formats.retain(|format| !format.ranges.is_empty());
+    for range in sheet.edit_ranges.iter_mut() {
+        range.ranges = range.ranges.iter().filter_map(|range| map_range(*range, &edit)).collect();
+    }
+    sheet.edit_ranges.retain(|range| !range.ranges.is_empty());
+    for validation in sheet.validations.iter_mut() {
+        validation.ranges = validation.ranges.iter().filter_map(|range| map_range(*range, &edit)).collect();
+    }
+    sheet.validations.retain(|validation| !validation.ranges.is_empty());
+    for table in sheet.tables.iter_mut() {
+        table.range = map_range(table.range, &edit).unwrap_or_default();
+    }
+    sheet.tables.retain(|table| table.range != RangeRef::default() && !table.columns.is_empty());
+    if let Some(filter) = sheet.autofilter.as_mut() {
+        match map_range(filter.range, &edit) {
+            Some(range) => filter.range = range,
+            None => sheet.autofilter = None,
+        }
+    }
+    sheet.cell_pictures =
+        std::mem::take(&mut sheet.cell_pictures).into_iter().filter_map(|(cell, picture)| map_cell(cell).map(|cell| (cell, picture))).collect();
+    sheet.comments =
+        std::mem::take(&mut sheet.comments).into_iter().filter_map(|(cell, comment)| map_cell(cell).map(|cell| (cell, comment))).collect();
+    sheet.hyperlinks = std::mem::take(&mut sheet.hyperlinks).into_iter().filter_map(|(cell, link)| map_cell(cell).map(|cell| (cell, link))).collect();
+    for sparkline in sheet.sparklines.iter_mut() {
+        if let Some(cell) = map_cell(sparkline.cell) {
+            sparkline.cell = cell;
+        }
+    }
+    if let Some(area) = sheet.print.print_area {
+        sheet.print.print_area = map_range(area, &edit);
+    }
+}
+
+/// Rewrites every formula, legacy array range, defined name and sparkline source that refers into
+/// the edited sheet, as the app's Insert/Delete Rows and Columns commands do.
+fn rewrite_refs(wb: &mut Workbook, target: &str, edit: &adjust::Edit) {
+    let moves_arrays = matches!(edit, adjust::Edit::Insert { .. } | adjust::Edit::Delete { .. });
+    for si in 0..wb.sheets.len() {
+        let host = wb.sheets.get(si).map(|sheet| sheet.name.clone()).unwrap_or_default();
+        let formulas: Vec<(CellRef, Arc<Formula>)> = wb
+            .sheet(si)
+            .map(|sheet| sheet.cells.iter().filter_map(|(at, cell)| cell.formula.clone().map(|formula| (at, formula))).collect())
+            .unwrap_or_default();
+        let Some(sheet) = wb.sheet_mut(si) else { continue };
+        let on_target = moves_arrays && host.eq_ignore_ascii_case(target);
+        for (at, formula) in formulas {
+            let Some(expr) = formula.expr() else { continue };
+            let adjusted = adjust::adjust(expr, &host, target, edit);
+            let text = gridcraft_formula::print(&adjusted);
+            let array = match formula.array {
+                Some(range) if on_target => map_range(range, edit),
+                range => range,
+            };
+            if (text != formula.text || array != formula.array)
+                && let Some(cell) = sheet.cells.get_mut(at)
+            {
+                let mut next = Formula::from_expr(adjusted);
+                next.array = array;
+                next.dynamic = formula.dynamic;
+                cell.formula = Some(Arc::new(next));
+            }
+        }
+        let fix = |text: &str| -> String {
+            match gridcraft_formula::parse(text) {
+                Ok(expr) => gridcraft_formula::print(&adjust::adjust(expr, &host, target, edit)),
+                Err(_) => text.to_string(),
+            }
+        };
+        for sparkline in sheet.sparklines.iter_mut() {
+            sparkline.source = fix(&sparkline.source);
+        }
+    }
+    for defined in wb.names.iter_mut() {
+        if let Ok(expr) = gridcraft_formula::parse_name(&defined.formula) {
+            // Names are workbook-level: there is no host sheet for a current-sheet reference.
+            defined.formula = gridcraft_formula::print(&adjust::adjust(expr, "\0", target, edit));
+        }
+    }
 }
