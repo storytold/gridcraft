@@ -3,6 +3,7 @@
 
 use egui::text_selection::TextCursorState;
 use egui::{FontId, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, pos2, vec2};
+use gridcraft_engine::core::CellRef;
 use serde_json::json;
 
 use crate::SheetApp;
@@ -376,6 +377,18 @@ fn show_locked_formula(
         let press_elsewhere = i.pointer.any_pressed() && !(response.hovered() && i.pointer.button_pressed(button));
         press_elsewhere
             || i.events.iter().any(|event| match event {
+                egui::Event::Key {
+                    key:
+                        Key::AltLeft
+                        | Key::AltRight
+                        | Key::ControlLeft
+                        | Key::ControlRight
+                        | Key::ShiftLeft
+                        | Key::ShiftRight
+                        | Key::SuperLeft
+                        | Key::SuperRight,
+                    ..
+                } => false,
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     *key != Key::C || modifiers.alt || !(modifiers.ctrl || modifiers.command || modifiers.mac_cmd)
                 }
@@ -417,27 +430,39 @@ fn show_locked_formula(
     response
 }
 
+#[derive(Clone, Copy)]
+struct FormulaDragAnchor {
+    cell: (u64, u64, CellRef),
+    index: usize,
+}
+
 /// Hand a selection made on the formula display to the editor before keyboard editing.
 fn edit_dragged_formula_text(app: &mut SheetApp, layout: &egui::Layout, response: &egui::Response, galley: &egui::Galley) {
     let button = egui::PointerButton::Primary;
+    let started = response.drag_started_by(button);
+    let stopped = response.drag_stopped_by(button);
+    if !started && !stopped {
+        return;
+    }
+    let Some(d) = app.session.active() else { return };
+    let Some(sheet) = d.wb.active() else { return };
+    let active = d.selection.active;
+    let cell = (d.uid, sheet.uid.get(), active);
     let key = response.id.with("formula_drag_anchor");
     let origin = formula_display_origin(layout, response.rect, galley);
     let cursor = |pos: egui::Pos2| usize::from(galley.cursor_from_pos(pos - origin).index);
-    if response.drag_started_by(button)
-        && let Some(press) = response.ctx.input(|i| i.pointer.press_origin())
-    {
+    if started && let Some(press) = response.ctx.input(|i| i.pointer.press_origin()) {
         let press = response.ctx.layer_transform_from_global(response.layer_id).map_or(press, |transform| transform * press);
-        response.ctx.data_mut(|data| data.insert_temp(key, cursor(press)));
+        response.ctx.data_mut(|data| data.insert_temp(key, FormulaDragAnchor { cell, index: cursor(press) }));
     }
-    if response.drag_stopped_by(button)
-        && let Some(anchor) = response.ctx.data_mut(|data| data.remove_temp::<usize>(key))
+    if stopped
+        && let Some(anchor) = response.ctx.data_mut(|data| data.remove_temp::<FormulaDragAnchor>(key))
+        && anchor.cell == cell
         && let Some(end) = response.interact_pointer_pos()
     {
-        let Some(d) = app.session.active() else { return };
-        let Some(sheet) = d.wb.active() else { return };
-        let at = sheet.merge_at(d.selection.active).map_or(d.selection.active, |m| m.start);
+        let at = sheet.merge_at(active).map_or(active, |m| m.start);
         let legacy_array = sheet.cell(at).and_then(|c| c.formula.as_ref()).is_some_and(|f| f.array.is_some());
-        let Some((text, anchor, caret)) = displayed_selection(galley.text(), legacy_array, anchor, cursor(end)) else { return };
+        let Some((text, anchor, caret)) = displayed_selection(galley.text(), legacy_array, anchor.index, cursor(end)) else { return };
         app.begin_edit(None, true);
         if let Some(editor) = app.editor.as_mut().filter(|ed| ed.text == text) {
             editor.caret = caret;

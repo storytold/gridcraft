@@ -360,6 +360,10 @@ fn dragging_a_locked_formula_copies_its_selection_and_keeps_grid_focus() {
     let label = h.get_by_role_and_label(egui::Role::Label, locked).accesskit_node();
     assert_eq!(label.text_selection().unwrap().text(), "locked");
     h.check_accessibility();
+    h.input_mut().events.extend(key(Key::ControlLeft, Modifiers::CTRL));
+    h.step();
+    let label = h.get_by_role_and_label(egui::Role::Label, locked).accesskit_node();
+    assert_eq!(label.text_selection().unwrap().text(), "locked");
     h.input_mut().events.push(Event::Copy);
     h.step();
     let copied: Vec<_> = h
@@ -402,6 +406,29 @@ fn dragging_a_locked_formula_copies_its_selection_and_keeps_grid_focus() {
     h.input_mut().events.extend(key(Key::Delete, Modifiers::NONE));
     h.step();
     assert_eq!(h.state().editor.as_ref().unwrap().text, r#"=LEN(" text")"#);
+}
+
+#[test]
+fn releasing_a_formula_drag_after_navigation_keeps_the_new_cell_out_of_edit_mode() {
+    let mut session = blank();
+    let formula = r#"=LEN("some text")"#;
+    for cell in ["A1", "B1"] {
+        session.execute("cell.set", json!({"cell": cell, "input": formula})).unwrap();
+    }
+    let mut h = harness(session);
+    let start = formula_display_position(&h, formula, 6);
+    let end = formula_display_position(&h, formula, 14);
+    let button = egui::PointerButton::Primary;
+    h.input_mut().events.extend([Event::PointerMoved(start), Event::PointerButton { pos: start, button, pressed: true, modifiers: Modifiers::NONE }]);
+    h.run_steps(2);
+    h.input_mut().events.push(Event::PointerMoved(end));
+    h.run_steps(2);
+    h.input_mut().events.extend(key(Key::ArrowRight, Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(0, 1));
+    h.input_mut().events.push(Event::PointerButton { pos: end, button, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.state().editor.is_none());
 }
 
 #[test]
