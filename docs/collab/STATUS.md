@@ -92,30 +92,28 @@ refused too). Limits recorded in
 list on whole-column insert, Python `xl(...)` literals are not rewritten, and an image applied over
 the wire does not carry `Sheet::preserved` or a sheet's file id.
 
-## 39. Increment 3: presence and the relay role check — head `f57dcbd4` (2026-12-08, 06:10Z)
+## 39. Increments 3–4: presence, the relay role check, commit and reconnect — code head `173b1776` (2026-12-08, 06:40Z)
 
-`crates/collab-adapter` now carries the presence and role half of the adapter on the same PR #5230
-(`collab/adapter-increment1`, base `640fbf22`; head `f57dcbd4`: `9e0b635e` presence and roles,
-`d1aa7841` rename-after-undo regression, `f57dcbd4` an owned name on expiry):
+`crates/collab-adapter` now has the presence/role half and the file/reconnect half on PR #5230
+(`collab/adapter-increment1`, base `640fbf22`; code head `173b1776`, docs on top):
 
-- `PresenceKind` / `PresenceValue` are the sheet kinds RFC-0020 names: active sheet, cursor,
-  selection and viewport. `Presence` is latest-wins per peer and kind, hands a joining peer the
-  others' state, removes a peer on leave and expires it after a caller-supplied TTL tick. It has no
-  serde form and never enters a `ChangeSet`, a `DocumentImage` or the document version.
-- `Room` is the relay seam: roles and identities come from the session (JWT `sub` / `role`),
-  `submit` overwrites the author from the session, a viewer is refused with `ApplyError::Forbidden`
-  even when it bypasses `Replica::author`, `revoke` drops writes and presence, and a reserved
-  undo/redo op is refused at the relay.
-- Eight conformance cases plus a rename-after-undo regression: latest-wins per peer and kind,
-  presence leaves the document and version untouched, a viewer is visible but refused, a forged
-  author is ignored, revocation, join snapshot, TTL, a reserved op at the relay, and a restored
-  formula still following a rename on both replicas. The crate has 34 tests.
-- `adapters.md` records increment 3 and its limits (the room is an in-process conformance double;
-  it does not assign versions or dedupe replays) and moves commit/reconnect to the next increment.
+- Presence: `PresenceKind` / `PresenceValue` (active sheet, cursor, selection, viewport), latest-wins
+  per peer and kind, snapshot on join, leave and TTL; no serde form, never in a `ChangeSet`,
+  `DocumentImage` or the version.
+- `Room`: roles and identities come from the session, `submit` assigns the author from the session,
+  a viewer gets `ApplyError::Forbidden` even past `Replica::author`, `revoke` drops writes and
+  presence, and a reserved undo/redo op is refused at the relay.
+- Commit: `Commit` is the `.xlsx` bytes plus the session version and `SheetKey` order; `commit` uses
+  the app writer, `from_commit` restores keys and version and recalculates, and `reconnect` applies
+  only the tail, treats older sets as replays, stops at the first gap and keeps local history.
+- Nine conformance cases plus a rename-after-undo regression cover presence, roles, a round trip
+  with a formula/merge/added key, tail-only catch-up, replay, a gap, snapshot plus tail, and a kept
+  undo step. The crate has 39 tests.
 
-Gate: fork PR `copoka/gridcraft#5` (`gate/adapter-increment3`, `44f08ff4` = `f57dcbd4` plus the
-old-base lint fix), run 47998301020: all ten steps of `cargo xtask ci` passed, 34 adapter tests. `agents` still refuses the key
-(`Permission denied`, no `~/.ssh/id_craft_build`, password path refused), so the fork CI is the gate.
+Gate: fork PRs `copoka/gridcraft#5` and `#6` (`gate/adapter-increment3` `44f08ff4`, run
+47998301020; `gate/adapter-increment4` `47522954`, run 48002365845): all ten steps of `cargo xtask
+ci`, 39 adapter tests. `agents` still refuses the key (`Permission denied`, no
+`~/.ssh/id_craft_build`, password path refused), so the fork CI is the gate.
 
-Next: commit `.xlsx` round-trip and reconnect catch-up, plus the increment-2 rewrite limits
-(floating objects, PivotTables, Python `xl(...)`, `Sheet::preserved`).
+Next: the increment-2 rewrite limits (floating objects, PivotTables, Python `xl(...)`,
+`Sheet::preserved`), then the session contracts.
