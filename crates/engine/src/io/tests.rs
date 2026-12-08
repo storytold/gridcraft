@@ -469,6 +469,38 @@ fn html_import_keeps_tables_after_svg_titles_and_non_html_rcdata_names() {
 }
 
 #[test]
+fn html_import_respects_svg_breakout_before_html_rcdata() {
+    let example = "<table><tr><td>EXAMPLE</td></tr></table>";
+    let table = r#"<table><tr><td>REAL</td><td x:num="42">shown text</td></tr></table>"#;
+    let expected = vec![vec![
+        crate::clip_html::HtmlCell { text: "REAL".into(), ..Default::default() },
+        crate::clip_html::HtmlCell { text: "shown text".into(), num: Some(42.0), ..Default::default() },
+    ]];
+    for prefix in [
+        format!("<svg><p><title>{example}</title>"),
+        format!("<svg><g><DIV><textarea>{example}</textarea></DIV>"),
+        format!("<svg></p><textarea>{example}</textarea>"),
+        format!("<svg></br><title>{example}</title>"),
+        format!("<svg><font COLOR><title>{example}</title></font>"),
+        format!("<svg><font face='serif'><textarea>{example}</textarea></font>"),
+        format!("<svg><font size=3><title>{example}</title></font>"),
+        format!("<svg><foreignObject><svg><p><textarea>{example}</textarea></p></foreignObject><title /></svg>"),
+        "<svg><font class='color=red' data-color='red'><title /></font></svg>".into(),
+        "<svg><font style\u{a0}color><title /></font></svg>".into(),
+        "<svg><g><title /></g></svg>".into(),
+    ] {
+        let fragment = format!("{prefix}{table}");
+        assert_eq!(crate::clip_html::table_cells(&fragment, 2, 2), expected, "fragment {prefix:?}");
+
+        let html = format!("<!doctype html><html><body>{fragment}</body></html>");
+        let (workbook, _) = open_bytes("report.html", html.as_bytes()).unwrap();
+        let sheet = workbook.sheet(0).unwrap();
+        assert_eq!(sheet.value(CellRef::new(0, 0)), gridcraft_core::Value::text("REAL"), "file {prefix:?}");
+        assert_eq!(sheet.value(CellRef::new(0, 1)), gridcraft_core::Value::number(42.0), "file {prefix:?}");
+    }
+}
+
+#[test]
 fn csv_named_history_does_not_get_the_reserved_sheet_name() {
     for file in ["History.csv", "hIsToRy.csv", "history.tsv"] {
         let (wb, _) = open_bytes(file, b"1\n").unwrap();

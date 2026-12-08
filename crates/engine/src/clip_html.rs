@@ -218,19 +218,35 @@ enum SvgScope {
     Title,
 }
 
+/// The WHATWG foreign-content tokens that are reprocessed in HTML.
+fn leaves_svg(name: &str, attrs: &str, closing: bool) -> bool {
+    if closing {
+        return matches!(name, "br" | "p");
+    }
+    match name {
+        "font" => {
+            find_attr(attrs, |key| ["color", "face", "size"].iter().any(|name| key.eq_ignore_ascii_case(name)), |c| c.is_ascii_whitespace()).is_some()
+        }
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em" | "embed" | "h1" | "h2" | "h3" | "h4"
+        | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small"
+        | "span" | "strong" | "strike" | "sub" | "sup" | "table" | "tt" | "u" | "ul" | "var" => true,
+        _ => false,
+    }
+}
+
 fn update_svg_scope(scopes: &mut Vec<SvgScope>, name: &str, attrs: &str, closing: bool, in_svg: bool) {
+    if in_svg && leaves_svg(name, attrs, closing) {
+        // An HTML integration point, if present, encloses the reprocessed token.
+        while scopes.last() == Some(&SvgScope::Svg) {
+            scopes.pop();
+        }
+        return;
+    }
     let scope = match name {
         "svg" => SvgScope::Svg,
         "foreignobject" => SvgScope::ForeignObject,
         "desc" => SvgScope::Desc,
         "title" => SvgScope::Title,
-        "table" if in_svg && !closing => {
-            // A table start tag leaves foreign content before being handled as HTML.
-            while scopes.last() == Some(&SvgScope::Svg) {
-                scopes.pop();
-            }
-            return;
-        }
         _ => return,
     };
     if closing {
@@ -334,18 +350,23 @@ fn find_ci(hay: &str, needle: &str) -> Option<usize> {
 /// The value of attribute `name` in a tag's attribute text (quoted or bare). A bare attribute
 /// without `=` has no value.
 fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    find_attr(attrs, |key| key.eq_ignore_ascii_case(name), char::is_whitespace).flatten()
+}
+
+/// Finds a matching attribute, including one without a value.
+fn find_attr(attrs: &str, matches_key: impl Fn(&str) -> bool, space: fn(char) -> bool) -> Option<Option<&str>> {
     let mut s = attrs;
     loop {
-        s = s.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        s = s.trim_start_matches(|c: char| space(c) || c == '/');
         if s.is_empty() {
             return None;
         }
-        let key_end = s.find(|c: char| c.is_whitespace() || c == '=' || c == '/').unwrap_or(s.len());
+        let key_end = s.find(|c: char| space(c) || c == '=' || c == '/').unwrap_or(s.len());
         let key = s.get(..key_end).unwrap_or_default();
-        s = s.get(key_end..).unwrap_or_default().trim_start();
+        s = s.get(key_end..).unwrap_or_default().trim_start_matches(space);
         let mut value = None;
         if let Some(after) = s.strip_prefix('=') {
-            let after = after.trim_start();
+            let after = after.trim_start_matches(space);
             let (v, next) = match after.chars().next() {
                 Some(q @ ('"' | '\'')) => {
                     let inner = after.get(1..).unwrap_or_default();
@@ -353,15 +374,15 @@ fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
                     (inner.get(..end).unwrap_or_default(), inner.get(end + 1..).unwrap_or_default())
                 }
                 _ => {
-                    let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                    let end = after.find(space).unwrap_or(after.len());
                     (after.get(..end).unwrap_or_default(), after.get(end..).unwrap_or_default())
                 }
             };
             value = Some(v);
             s = next;
         }
-        if key.eq_ignore_ascii_case(name) {
-            return value;
+        if matches_key(key) {
+            return Some(value);
         }
         if key.is_empty() && value.is_none() {
             // Stray character (e.g. a lone '='): skip it so the loop always advances.
