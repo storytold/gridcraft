@@ -229,6 +229,19 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
     // The outer RESIZE_BAND of the window (top and right here) belongs to edge resizing even where
     // the buttons sit, so the top-right corner can be grabbed like the rest of the border.
     let in_edge = |p: egui::Pos2| !maximized && (p.x >= screen.max.x - RESIZE_BAND || p.y <= screen.min.y + RESIZE_BAND);
+    // A press that starts in the band resizes wherever it is released. egui forgets where a press
+    // began once the button is up, so keep it here.
+    let press_id = egui::Id::unique("gc_window_press_on_edge");
+    let pressed_now = ctx.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(in_edge(*pos)),
+            _ => None,
+        })
+    });
+    if let Some(on_edge) = pressed_now {
+        ctx.data_mut(|d| d.insert_temp(press_id, on_edge));
+    }
+    let press_on_edge = ctx.data(|d| d.get_temp::<bool>(press_id)).unwrap_or(false);
     egui::Area::new(egui::Id::unique("gc_window_controls")).order(egui::Order::Foreground).fixed_pos(controls.min).show(ctx, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         ui.horizontal(|ui| {
@@ -276,7 +289,10 @@ pub fn window_frame(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.painter().line_segment([m + egui::vec2(5.0, -5.0), m - egui::vec2(5.0, -5.0)], stroke);
                     }
                 }
-                if resp.on_hover_text(label).clicked() && !on_edge {
+                // No tooltip where the pointer resizes: it would name an action a press won't take.
+                let resp = if on_edge { resp } else { resp.on_hover_text(label) };
+                // Keyboard and accessibility activation are not pointer clicks and always count.
+                if resp.clicked() && !(press_on_edge && resp.clicked_by(egui::PointerButton::Primary)) {
                     match kind {
                         "minimize" => app.run_or_alert("ui.window.minimize", json!({})),
                         "maximize" => app.run_or_alert("ui.window.maximize", json!({"on": !maximized})),
@@ -426,6 +442,21 @@ mod title_bar_tests {
         let edge = click(egui::pos2(WINDOW.x - 1.0, 20.0));
         assert!(edge.contains(&egui::ViewportCommand::BeginResize(egui::ResizeDirection::East)), "{edge:?}");
         assert!(!edge.contains(&egui::ViewportCommand::Close), "{edge:?}");
+    }
+
+    #[test]
+    fn a_press_on_the_edge_released_inside_the_close_button_does_not_close() {
+        let (mut app, ctx) = frameless_window();
+        let (edge, inside) = (egui::pos2(WINDOW.x - 3.0, 20.0), egui::pos2(WINDOW.x - 7.0, 20.0));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut commands = Vec::new();
+        // A quick drag inward: press, move and release all reach the same frame.
+        let quick = vec![button(edge, true), egui::Event::PointerMoved(inside), button(inside, false)];
+        for events in [vec![egui::Event::PointerMoved(edge)], vec![], quick, vec![]] {
+            let frame = window_frame_with(&mut app, &ctx, events);
+            commands.extend(frame.viewport_output.into_values().flat_map(|v| v.commands));
+        }
+        assert!(!commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
     }
 
     /// Lay out a title in a real egui frame, checking baselines and returning (text, width, dot width).
