@@ -190,10 +190,7 @@ impl Writes {
                     .history
                     .iter()
                     .filter(|(id, later)| {
-                        **id > change.write
-                            && later.key != change.key
-                            && self.current.get(&later.key) == Some(id)
-                            && !self.permanent.contains(id)
+                        **id > change.write && later.key != change.key && self.current.get(&later.key) == Some(id) && !self.permanent.contains(id)
                     })
                     .max_by_key(|(id, _)| **id)
                     .map(|(id, _)| *id);

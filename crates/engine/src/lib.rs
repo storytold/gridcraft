@@ -1110,7 +1110,6 @@ impl Session {
         self.record_dax(changes);
     }
 
-
     /// Hands data-model changes to the innermost undo group open on the active document, where the
     /// command that made them is running. With no group open they are nobody's to take back.
     /// When the active document has no open group, a `grouped` closure that outlived its own

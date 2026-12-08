@@ -1406,7 +1406,8 @@ fn sort_table(s: &mut Session, p: &Json) -> Result<Json> {
         (table, column)
     };
     s.edit_dax_view(|view| {
-        view.tables.entry(table.to_ascii_lowercase()).or_default().sort = Some(TableSort { column, by_table: None, by_column: None, by_key_column: None, descending });
+        view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
+            Some(TableSort { column, by_table: None, by_column: None, by_key_column: None, descending });
     });
     Ok(view_state_json(&s.dax_view, &table))
 }

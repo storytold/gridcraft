@@ -1576,10 +1576,7 @@ fn stage_model_pivot(
     // already keeps under this name instead of accumulating a second definition and cache.
     let existing = existing_pivot(wb, &spec.name);
     if let Some(ExistingPivot::Conflict { table_part }) = &existing {
-        return Err(IoError::Format(format!(
-            "a PivotTable named `{}` already belongs to another source ({table_part})",
-            spec.name
-        )));
+        return Err(IoError::Format(format!("a PivotTable named `{}` already belongs to another source ({table_part})", spec.name)));
     }
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         drop_stale_pivot(wb, table_part);
