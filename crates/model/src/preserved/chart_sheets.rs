@@ -151,18 +151,28 @@ fn chart_sheet_rel(rel: &PreservedRel) -> bool {
         .contains(&rel.rel_type.as_str())
 }
 
+fn sheet_name_valid(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= 31 && !name.chars().any(|c| c.is_control() || matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']'))
+}
+
+fn sheet_bytes(sheet: &PreservedSheet) -> usize {
+    sheet.name.len().saturating_add(sheet.rel_id.len())
+}
+
 impl ChartSheets {
     fn validate(&self) -> Result<(), &'static str> {
+        self.validate_with_budget(MAX_PRESERVED_BYTES)
+    }
+
+    fn validate_with_budget(&self, byte_limit: usize) -> Result<(), &'static str> {
         if self.sheets.len() > MAX_PRESERVED_PARTS || self.parts.len() > MAX_PRESERVED_PARTS || !rels_valid(&self.rels) {
             return Err("invalid chart-sheet roots or limits");
         }
         let mut bytes = rel_bytes(&self.rels);
         let mut names = HashSet::new();
         for sheet in &self.sheets {
-            bytes = bytes.saturating_add(sheet.name.len()).saturating_add(sheet.rel_id.len());
-            if sheet.name.is_empty()
-                || sheet.name.chars().count() > 31
-                || sheet.name.chars().any(|c| c.is_control() || matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']'))
+            bytes = bytes.saturating_add(sheet_bytes(sheet));
+            if !sheet_name_valid(&sheet.name)
                 || !names.insert(sheet.name.to_ascii_lowercase())
                 || !self.rels.iter().any(|r| r.id == sheet.rel_id && chart_sheet_rel(r))
             {
@@ -177,7 +187,7 @@ impl ChartSheets {
             bytes = bytes.saturating_add(part.byte_len());
             let name = key(&part.name).ok_or("invalid chart-sheet package path")?;
             if part.data.len() > MAX_PRESERVED_PART_BYTES
-                || bytes > MAX_PRESERVED_BYTES
+                || bytes > byte_limit
                 || part.content_type.is_empty()
                 || part.content_type.chars().any(char::is_control)
                 || !rels_valid(&part.rels)
@@ -215,28 +225,129 @@ impl ChartSheets {
     }
 }
 
-fn select(preserved: &Preserved) -> Result<ChartSheets, &'static str> {
-    let rels: Vec<PreservedRel> = preserved.rels.iter().filter(|r| preserved.sheets.iter().any(|s| s.rel_id == r.id)).cloned().collect();
-    let by_name: HashMap<String, &PreservedPart> = preserved.parts.iter().map(|p| (p.name.to_ascii_lowercase(), p)).collect();
-    let mut queue: VecDeque<String> = rels.iter().filter(|r| !r.external).map(|r| r.target.to_ascii_lowercase()).collect();
-    let mut seen = HashSet::new();
-    while let Some(name) = queue.pop_front() {
-        if !seen.insert(name.clone()) {
+struct ChartSource<'a> {
+    roots: HashMap<&'a str, Option<&'a PreservedRel>>,
+    parts: HashMap<String, Option<(usize, &'a PreservedPart)>>,
+}
+
+impl<'a> ChartSource<'a> {
+    fn new(preserved: &'a Preserved) -> Self {
+        let mut roots = HashMap::new();
+        for rel in &preserved.rels {
+            roots.entry(rel.id.as_str()).and_modify(|slot| *slot = None).or_insert(Some(rel));
+        }
+        let mut parts = HashMap::new();
+        for (i, part) in preserved.parts.iter().enumerate() {
+            parts.entry(part.name.to_ascii_lowercase()).and_modify(|slot| *slot = None).or_insert(Some((i, part)));
+        }
+        Self { roots, parts }
+    }
+
+    fn select(&self, sheets: &[PreservedSheet], byte_limit: usize) -> Result<ChartSheets, &'static str> {
+        if sheets.len() > MAX_PRESERVED_PARTS {
+            return Err("too many chart sheets");
+        }
+        let mut ids = HashSet::new();
+        let mut rels = Vec::new();
+        let mut queue = VecDeque::new();
+        for sheet in sheets {
+            if !ids.insert(sheet.rel_id.as_str()) {
+                continue;
+            }
+            let rel = self.roots.get(sheet.rel_id.as_str()).and_then(|r| *r).ok_or("missing or ambiguous chart-sheet relationship")?;
+            if !chart_sheet_rel(rel) {
+                return Err("invalid chart-sheet relationship");
+            }
+            queue.push_back(rel.target.to_ascii_lowercase());
+            rels.push(rel.clone());
+        }
+        let mut seen = HashSet::new();
+        let mut parts = Vec::new();
+        while let Some(name) = queue.pop_front() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let (i, part) = self.parts.get(&name).and_then(|p| *p).ok_or("missing or ambiguous retained chart-sheet part")?;
+            if !part.dxfs.is_empty() || !part.num_fmts.is_empty() {
+                return Err("chart-sheet part requires unsupported style remapping");
+            }
+            queue.extend(part.rels.iter().filter(|r| !r.external).map(|r| r.target.to_ascii_lowercase()));
+            parts.push((
+                i,
+                Part { name: part.name.clone(), content_type: part.content_type.clone(), data: part.data.clone(), rels: part.rels.clone() },
+            ));
+        }
+        parts.sort_unstable_by_key(|(i, _)| *i);
+        let charts = ChartSheets { sheets: sheets.to_vec(), rels, parts: parts.into_iter().map(|(_, part)| part).collect() };
+        charts.validate_with_budget(byte_limit)?;
+        Ok(charts)
+    }
+}
+
+/// Keep valid chart sheets in source order, counting shared parts once. This projection never
+/// modifies the original workbook, so a subsequent XLSX save can still use the imported graphs.
+fn select(preserved: &Preserved, byte_limit: usize) -> (ChartSheets, Vec<&PreservedSheet>) {
+    let source = ChartSource::new(preserved);
+    if let Ok(charts) = source.select(&preserved.sheets, byte_limit) {
+        return (charts, vec![]);
+    }
+
+    let mut selected = ChartSheets { sheets: vec![], rels: vec![], parts: vec![] };
+    let mut names = HashSet::new();
+    let mut roots = HashSet::new();
+    let mut parts = HashSet::new();
+    let mut bytes = 0usize;
+    let mut omitted = Vec::new();
+    for sheet in &preserved.sheets {
+        let name = sheet.name.to_ascii_lowercase();
+        let next = bytes.saturating_add(sheet_bytes(sheet));
+        if !sheet_name_valid(&sheet.name) || names.contains(&name) || selected.sheets.len() == MAX_PRESERVED_PARTS || next > byte_limit {
+            omitted.push(sheet);
             continue;
         }
-        let part = by_name.get(&name).ok_or("missing retained chart-sheet part")?;
-        queue.extend(part.rels.iter().filter(|r| !r.external).map(|r| r.target.to_ascii_lowercase()));
-    }
-    let mut parts = Vec::new();
-    for p in preserved.parts.iter().filter(|p| seen.contains(&p.name.to_ascii_lowercase())) {
-        if !p.dxfs.is_empty() || !p.num_fmts.is_empty() {
-            return Err("chart-sheet part requires unsupported style remapping");
+        if roots.contains(&sheet.rel_id) {
+            // An accepted root already owns all the parts of this chart.
+            names.insert(name);
+            selected.sheets.push(sheet.clone());
+            bytes = next;
+            continue;
         }
-        parts.push(Part { name: p.name.clone(), content_type: p.content_type.clone(), data: p.data.clone(), rels: p.rels.clone() });
+
+        let Ok(chart) = source.select(std::slice::from_ref(sheet), byte_limit) else {
+            omitted.push(sheet);
+            continue;
+        };
+        let new_parts: Vec<_> = chart.parts.into_iter().filter(|p| !parts.contains(&p.name.to_ascii_lowercase())).collect();
+        let chart_bytes = new_parts.iter().fold(rel_bytes(&chart.rels), |n, part| n.saturating_add(part.byte_len()));
+        if selected.rels.len() == MAX_RELS
+            || selected.parts.len().saturating_add(new_parts.len()) > MAX_PRESERVED_PARTS
+            || next.saturating_add(chart_bytes) > byte_limit
+        {
+            omitted.push(sheet);
+            continue;
+        }
+
+        bytes = next.saturating_add(chart_bytes);
+        names.insert(name);
+        roots.insert(sheet.rel_id.clone());
+        selected.sheets.push(sheet.clone());
+        selected.rels.extend(chart.rels);
+        for part in new_parts {
+            parts.insert(part.name.to_ascii_lowercase());
+            selected.parts.push(part);
+        }
     }
-    let charts = ChartSheets { sheets: preserved.sheets.clone(), rels, parts };
-    charts.validate()?;
-    Ok(charts)
+    // Every added graph passed native validation; adding it preserved name and id
+    // uniqueness, shared part identity and the combined limits.
+    debug_assert!(selected.validate_with_budget(byte_limit).is_ok());
+    (selected, omitted)
+}
+
+impl Preserved {
+    /// Chart sheets that the native workbook format will omit. XLSX keeps its original graphs.
+    pub fn native_chart_sheet_omissions(&self) -> Vec<&PreservedSheet> {
+        if self.sheets.is_empty() { vec![] } else { select(self, MAX_PRESERVED_BYTES).1 }
+    }
 }
 
 pub(crate) fn is_empty(preserved: &Option<Arc<Preserved>>) -> bool {
@@ -244,10 +355,9 @@ pub(crate) fn is_empty(preserved: &Option<Arc<Preserved>>) -> bool {
 }
 
 pub(crate) fn serialize<S: Serializer>(preserved: &Option<Arc<Preserved>>, serializer: S) -> Result<S::Ok, S::Error> {
-    match preserved {
-        Some(p) => select(p).map_err(serde::ser::Error::custom)?.serialize(serializer),
-        None => serializer.serialize_none(),
-    }
+    let Some(preserved) = preserved else { return serializer.serialize_none() };
+    let (charts, _) = select(preserved, MAX_PRESERVED_BYTES);
+    if charts.sheets.is_empty() { serializer.serialize_none() } else { charts.serialize(serializer) }
 }
 
 pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Arc<Preserved>>, D::Error> {
@@ -350,6 +460,35 @@ mod tests {
         preserved.parts.push(PreservedPart { name: "docProps/custom.xml".into(), data: Arc::from(&b"<private/>"[..]), ..Default::default() });
         let saved = serde_json::to_value(&external)?;
         assert!(saved["chart_sheets"]["parts"].as_array().ok_or("parts")?.iter().all(|p| p["name"] != "docProps/custom.xml"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_chart_save_budget_omits_only_the_charts_that_do_not_fit() -> Result<(), Box<dyn std::error::Error>> {
+        let mut native = serde_json::to_value(Workbook::new())?;
+        native["chart_sheets"] = native_graph();
+        let mut book: Workbook = serde_json::from_value(native)?;
+        let preserved = Arc::make_mut(book.preserved.as_mut().ok_or("missing chart sheet")?);
+        let first = preserved.sheets.first().ok_or("missing first chart sheet")?.clone();
+        let root = preserved.rels.first().ok_or("missing chart root")?.clone();
+        let root_part = preserved.parts.iter().find(|p| p.name == root.target).ok_or("missing chart part")?;
+        let second_part = "xl/chartsheets/sheet2.xml".to_owned();
+        preserved.parts.push(PreservedPart { name: second_part.clone(), ..root_part.clone() });
+        preserved.rels.push(PreservedRel { id: "second".into(), target: second_part, ..root });
+        preserved.sheets.push(PreservedSheet { name: "Second".into(), rel_id: "second".into(), ..first.clone() });
+        preserved.sheets.push(PreservedSheet { name: "Shared".into(), ..first.clone() });
+
+        let small = ChartSource::new(preserved).select(std::slice::from_ref(&first), MAX_PRESERVED_BYTES)?;
+        let budget = rel_bytes(&small.rels)
+            + small.parts.iter().map(Part::byte_len).sum::<usize>()
+            + sheet_bytes(&first)
+            + sheet_bytes(preserved.sheets.last().ok_or("missing shared chart")?);
+        let (kept, dropped) = select(preserved, budget);
+        kept.validate_with_budget(budget)?;
+        assert_eq!(dropped.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Second"]);
+        assert_eq!(kept.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), [first.name.as_str(), "Shared"]);
+        assert_eq!(kept.parts.len(), small.parts.len(), "shared parts count once");
+        assert_eq!(preserved.sheets.len(), 3, "the save did not edit the workbook");
         Ok(())
     }
 
