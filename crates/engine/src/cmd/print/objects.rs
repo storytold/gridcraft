@@ -201,16 +201,27 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         }
     }
     pg.restore();
-    // Floating shapes are not clipped to the print block: Excel lets a WordArt's projected card
-    // and text run past the last used column instead of cutting them at the block edge.
-    pg.save();
-    pg.clip_rect(0.0, 0.0, pg.width(), pg.height());
+    // Only a projected 3-D card may leave the print block; ordinary floating shapes stay inside
+    // the body so they cannot paint over repeated title rows or the top margin.
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
         if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             continue;
         }
         let (x, y, w, h) = place(r);
+        let projected_card = shp
+            .format
+            .three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+        pg.save();
+        if projected_card {
+            pg.clip_rect(0.0, 0.0, pg.width(), pg.height());
+        } else {
+            pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
+        }
         if shp.kind == ShapeKind::Equation {
             let ink = rgb_of(shp.line, wb).unwrap_or([0, 0, 0]);
             match shp.math.get(&shp.text) {
@@ -228,11 +239,12 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                     pg.restore();
                 }
             }
+            pg.restore();
             continue;
         }
         draw_shape(pg, wb, shp, b, (x, y, w, h));
+        pg.restore();
     }
-    pg.restore();
     pg.save();
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     for (chi, ch) in sh.charts.iter().enumerate() {
@@ -324,7 +336,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
     // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
     // applied to the card outline here; the shared extruder has no projection of its own.
-    let text_box_frame = shp.format.tx_box.unwrap_or(shp.kind == ShapeKind::TextBox);
+    let text_box_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
     let card =
         shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
     let mut card_front = None;
