@@ -1059,6 +1059,7 @@ pub(super) const DIALOGS: &[(&str, &str)] = &[
     ),
     ("(protected)", "(保護)"),
     ("Cells to optimize", "最適化するセル"),
+    ("Blank cell with stored formatting.", "書式が保存された空セル。"),
     ("No performance issues found.", "パフォーマンスの問題は見つかりませんでした。"),
     ("Showing the first {shown} of {total} cells.", "最初の {shown} / {total} セルを表示しています。"),
     ("Optimized {count} cells.", "{count} 個のセルを最適化しました。"),

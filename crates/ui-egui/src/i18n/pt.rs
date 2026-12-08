@@ -1053,6 +1053,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "(protected)" => "(protegida)",
         "Cells to optimize" => "Células a otimizar",
+        "Blank cell with stored formatting." => "Célula em branco com formatação armazenada.",
         "No performance issues found." => "Nenhum problema de desempenho encontrado.",
         "Showing the first {shown} of {total} cells." => "Mostrando as primeiras {shown} de {total} células.",
         "Optimized {count} cells." => "{count} células otimizadas.",

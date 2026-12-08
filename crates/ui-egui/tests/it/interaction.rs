@@ -920,6 +920,28 @@ fn check_performance_dialog_labels_come_from_the_translation_catalog() {
     assert!(h.query_by_label("Nenhum problema de desempenho encontrado.").is_some());
 }
 
+/// The engine reports a cell's reason in English; the interface translates it, so the row reads in
+/// the user's language instead of leaking the engine's wording.
+#[test]
+fn check_performance_translates_the_reason_a_cell_is_optimized_for() {
+    for (language, translated) in [
+        ("en", "Blank cell with stored formatting."),
+        ("pt", "Célula em branco com formatação armazenada."),
+        ("ja", "書式が保存された空セル。"),
+    ] {
+        let mut s = blank();
+        s.execute("home.bold", json!({"range": "B2"})).unwrap();
+        let mut h = harness(s);
+        h.state_mut().run("app.language.set", json!({"language": language})).unwrap();
+        h.state_mut().open_dialog("checkPerformance", json!({}));
+        h.run_steps(2);
+        assert!(h.query_by_label(translated).is_some(), "{language}: the cell's reason is shown in the user's language");
+        if language != "en" {
+            assert!(h.query_by_label("Blank cell with stored formatting.").is_none(), "{language}: the English reason is gone");
+        }
+    }
+}
+
 #[test]
 fn check_performance_optimize_all_clears_unused_formatting_and_refreshes() {
     let mut s = blank();

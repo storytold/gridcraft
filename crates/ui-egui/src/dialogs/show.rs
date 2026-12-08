@@ -741,7 +741,9 @@ fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open
                         // A sheet name may contain a newline; keep every row one line tall so the
                         // fixed row height `show_rows` uses cannot clip or jump.
                         let sheet_label = format!("{}!{at}", sheet.replace(['\n', '\r'], " "));
-                        let reason = cell.get("reason").and_then(Json::as_str);
+                        // The engine reports the reason in English; the interface translates it, so
+                        // the row reads in the user's language.
+                        let reason = cell.get("reason").and_then(Json::as_str).map(|text| lang.tr(text).to_string());
                         // This row does not wrap and its scroll area scrolls only vertically, so a
                         // long sheet name or reason must not push Go To past the pane's right edge,
                         // where it can no longer be clicked. Go To keeps its full width and the two
@@ -750,7 +752,7 @@ fn check_performance(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open
                         // Two item spacings: one between each pair of the row's three widgets.
                         let room = (ui.available_width() - go_to_width - 2.0 * ui.spacing().item_spacing.x).max(0.0);
                         let name_width = text_width(ui, &sheet_label, egui::TextStyle::Body);
-                        let reason_width = reason.map_or(0.0, |text| text_width(ui, text, egui::TextStyle::Small));
+                        let reason_width = reason.as_ref().map_or(0.0, |text| text_width(ui, text, egui::TextStyle::Small));
                         let (name_width, reason_width) = match name_width + reason_width {
                             natural if natural <= room => (name_width, reason_width),
                             natural => (room * name_width / natural, room * reason_width / natural),
