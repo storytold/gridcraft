@@ -686,6 +686,38 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
 }
 
 #[test]
+fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx() {
+    let mut session = blank();
+    session.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 3]]})).unwrap();
+    for (cell, font) in [("A1", json!({"shadow": true, "extend": true})), ("B1", json!({"condense": true}))] {
+        session.execute("home.formatCells", json!({"range": cell, "style": {"font": font}})).unwrap();
+    }
+    let original = gridcraft_xlsx::write_xlsx(&session.active().unwrap().wb).unwrap();
+    let mut h = harness(blank());
+    h.state_mut().run("file.open", json!({"name": "font-effects.xlsx", "base64": gridcraft_engine::io::base64_encode(&original)})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "A1:B1"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    h.get_by_label("0.00").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    let book = &h.state().session.active().unwrap().wb;
+    let updated = gridcraft_xlsx::write_xlsx(book).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&updated).unwrap();
+    for book in [book.as_ref(), &reopened] {
+        let sheet = book.active().unwrap();
+        for (col, expected) in [(0, (true, false, true)), (1, (false, true, false))] {
+            let style = book.styles.get(sheet.style_id(CellRef::new(0, col)));
+            assert_eq!(style.num_fmt.as_str(), "0.00");
+            assert_eq!((style.font.shadow, style.font.condense, style.font.extend), expected, "column {col}");
+        }
+    }
+}
+
+#[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
     // had just opened).
