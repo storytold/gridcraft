@@ -425,7 +425,17 @@ fn locked_formula_copy_follows_programmatic_cell_and_sheet_changes() {
         session.execute("selection.set", json!({"sheet": 0, "cell": "A1"})).unwrap();
 
         let mut h = harness(session);
-        let original_sheet = h.state().session.active().unwrap().wb.active().unwrap().uid;
+        let wb = &h.state().session.active().unwrap().wb;
+        let original_sheet = wb.active().unwrap().uid.get();
+        let expected_sheet = if replace_sheet_at_index {
+            let other = wb.sheet(1).unwrap();
+            assert_eq!(other.name, "Other");
+            let uid = other.uid.get();
+            assert_ne!(uid, original_sheet);
+            uid
+        } else {
+            original_sheet
+        };
         let anchor = formula.find("locked").unwrap();
         let start = formula_display_position(&h, formula, anchor);
         let end = formula_display_position(&h, formula, anchor + "locked".len());
@@ -440,8 +450,7 @@ fn locked_formula_copy_follows_programmatic_cell_and_sheet_changes() {
         h.state_mut().run("selection.set", json!({"cell": target})).unwrap();
         let doc = h.state().session.active().unwrap();
         assert_eq!(doc.wb.active_sheet(), 0);
-        let target_sheet = doc.wb.active().unwrap().uid;
-        assert_eq!(target_sheet != original_sheet, replace_sheet_at_index);
+        assert_eq!(doc.wb.active().unwrap().uid.get(), expected_sheet);
         assert_eq!(doc.selection.active, CellRef::parse(target).unwrap());
 
         // Copy is the first input event after the commands. Neither an outside click nor a
@@ -452,7 +461,8 @@ fn locked_formula_copy_follows_programmatic_cell_and_sheet_changes() {
         assert!(!label.has_text_selection());
         let clipboard = h.state().session.clipboard.as_ref().expect("Copy goes to the grid");
         assert_eq!(clipboard.selected.a1(), target);
-        assert_eq!(clipboard.wb.sheet(clipboard.sheet).unwrap().uid, target_sheet);
+        assert_eq!(clipboard.wb.sheet(clipboard.sheet).unwrap().uid.get(), expected_sheet);
+        assert_eq!(clipboard.text, "11\n");
         assert!(h.output().platform_output.commands.contains(&egui::OutputCommand::CopyText(clipboard.text.clone())));
     }
 }
