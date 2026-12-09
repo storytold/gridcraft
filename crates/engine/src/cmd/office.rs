@@ -213,10 +213,15 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
     // covers them), and if one fails the workbook goes back to how it was.
     let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.sheet_selections.clone(), d.undo.len(), d.redo.clone()));
     let journal_len = s.journal.len();
+    // The outer `office.sync` entry is pushed by `execute`; the child commands must not evict
+    // older history before the batch knows whether it will be committed.
+    let paused_before = s.journal_paused;
+    s.journal_paused += 1;
     let (results, failure) = match run_actions(s, addin, office.permissions, &actions) {
         Ok(r) => (r, None),
         Err(e) => (Vec::new(), Some(e)),
     };
+    s.journal_paused = paused_before;
     s.journal.truncate(journal_len);
     if let Some((uid, wb, sel, selections, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)

@@ -594,3 +594,29 @@ fn a_failed_sync_keeps_the_redo_stack() {
     assert_eq!(s.active().unwrap().redo.len(), redo, "a rejected batch must not clear Redo");
     assert!(gridcraft_plugin::unload(&id));
 }
+
+#[test]
+fn a_failed_office_batch_does_not_evict_journal_history() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000b", "ReadWriteDocument");
+    let mut s = session();
+    s.journal = (0..crate::JOURNAL_MAX_ENTRIES - 2)
+        .map(|i| (format!("older{i}"), json!({})))
+        .collect();
+    let first = s.journal[0].0.clone();
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": range("Sheet1", "A1"), "prop": "values", "value": [[1]]},
+            {"op": "set", "path": range("Sheet1", "A2"), "prop": "values", "value": [[2]]},
+            {"op": "set", "path": range("Sheet1", "A3"), "prop": "values", "value": [[3]]},
+            {"op": "set", "path": range("Sheet1", "A4"), "prop": "values", "value": [[4]]},
+            {"op": "set", "path": range("Nowhere", "A1"), "prop": "values", "value": [[9]]},
+        ]),
+    );
+    assert!(out.get("error").is_some(), "{out}");
+    assert_eq!(s.journal.len(), crate::JOURNAL_MAX_ENTRIES - 1, "only the outer sync entry is kept");
+    assert_eq!(s.journal[0].0, first, "old journal entries survived the rejected batch");
+    assert!(gridcraft_plugin::unload(&id));
+}
