@@ -137,28 +137,25 @@ pub(crate) struct Writes {
     deferred: HashMap<u64, Vec<Change>>,
 }
 
+/// The table name shared by table, column-type and column-metadata keys; view toggles have none.
+fn table_of(key: &Key) -> Option<&str> {
+    match key {
+        Key::Table(t) | Key::ColumnType(t, _) | Key::ColumnMeta(t, _) => Some(t),
+        _ => None,
+    }
+}
+
 /// Whether two keys refer to overlapping model entities, so a rollback of one may have to wait
 /// for a write to the other. View toggles and unrelated entities do not overlap.
 fn overlaps(a: &Key, b: &Key) -> bool {
     if matches!(a, Key::Model | Key::Metadata) || matches!(b, Key::Model | Key::Metadata) {
         return true;
     }
-    match a {
-        Key::Table(t) => {
-            matches!(b, Key::Table(x) if x == t)
-                || matches!(b, Key::ColumnType(x, _) if x == t)
-                || matches!(b, Key::TableDate(x) if x == t)
-                || matches!(b, Key::ColumnMeta(x, _) if x == t)
-        }
-        Key::ColumnType(t, _) => {
-            matches!(b, Key::Table(x) if x == t) || matches!(b, Key::ColumnType(x, _) if x == t) || matches!(b, Key::ColumnMeta(x, _) if x == t)
-        }
-        Key::Measure(m) => matches!(b, Key::Measure(x) if x == m),
-        Key::Relationship(r) => matches!(b, Key::Relationship(x) if x == r),
-        Key::TableDate(t) => matches!(b, Key::Table(x) if x == t) || matches!(b, Key::TableDate(x) if x == t),
-        Key::ColumnMeta(t, _) => {
-            matches!(b, Key::Table(x) if x == t) || matches!(b, Key::ColumnType(x, _) if x == t) || matches!(b, Key::ColumnMeta(x, _) if x == t)
-        }
+    if let (Some(x), Some(y)) = (table_of(a), table_of(b)) {
+        return x == y;
+    }
+    match (a, b) {
+        (Key::Table(x), Key::TableDate(y)) | (Key::TableDate(x), Key::Table(y)) | (Key::TableDate(x), Key::TableDate(y)) => x == y,
         _ => a == b,
     }
 }
