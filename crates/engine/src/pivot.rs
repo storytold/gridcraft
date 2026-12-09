@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text};
 use gridcraft_model::{
-    BorderLine, BorderStyle, Cell, Chart, Color, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc,
-    PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
+    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -114,6 +114,16 @@ pub fn range_text(sheet_name: &str, r: RangeRef) -> String {
 /// Resolves source text (range, table name or defined name) to (sheet, range including header).
 pub fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<(usize, RangeRef), String> {
     gridcraft_model::pivot_source::resolve(wb, text, default_sheet)
+}
+
+/// Resolves a source and visits the names followed along the supported alias chain.
+pub(crate) fn resolve_source_with_names(
+    wb: &Workbook,
+    text: &str,
+    default_sheet: usize,
+    visit: impl FnMut(&DefinedName),
+) -> Result<(usize, RangeRef), String> {
+    gridcraft_model::pivot_source::resolve_with_names(wb, text, default_sheet, visit)
 }
 
 /// Reads the source list.
@@ -518,7 +528,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     }
     for (col, wpt) in widths {
         if wpt > shm.col_width(col) && !shm.is_col_hidden(col) {
-            shm.cols.entry(col).or_default().size = Some(wpt);
+            shm.cols.entry(col).or_default().set_size(Some(wpt));
         }
     }
     if let Some(p) = shm.pivots.get_mut(idx) {

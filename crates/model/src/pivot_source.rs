@@ -8,7 +8,7 @@ use gridcraft_core::date::{DateSystem, datetime_from_serial};
 use gridcraft_core::{CellRef, RangeRef, Value, split_sheet};
 use gridcraft_numfmt::{MAX_FORMAT_CODE_CHARS, NumberFormat, format_value};
 
-use crate::{PivotDateGroup, Workbook};
+use crate::{DefinedName, PivotDateGroup, Workbook};
 
 const INVALID: &str = "The reference isn't valid.";
 
@@ -47,10 +47,26 @@ fn parse_code(code: &str) -> NumberFormat {
 /// a range (whole columns or rows cut to the sheet's used range; one without a sheet is on
 /// `default_sheet`), or a defined name holding either, followed a few levels deep.
 pub fn resolve(wb: &Workbook, text: &str, default_sheet: usize) -> Result<(usize, RangeRef), String> {
-    resolve_inner(wb, text, default_sheet, 0)
+    resolve_with_names(wb, text, default_sheet, |_| {})
 }
 
-fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Result<(usize, RangeRef), String> {
+/// [`resolve`], visiting each defined name it follows along the alias chain, in order.
+pub fn resolve_with_names(
+    wb: &Workbook,
+    text: &str,
+    default_sheet: usize,
+    mut visit: impl FnMut(&DefinedName),
+) -> Result<(usize, RangeRef), String> {
+    resolve_inner(wb, text, default_sheet, 0, &mut visit)
+}
+
+fn resolve_inner(
+    wb: &Workbook,
+    text: &str,
+    default_sheet: usize,
+    depth: u32,
+    visit: &mut impl FnMut(&DefinedName),
+) -> Result<(usize, RangeRef), String> {
     let t = text.trim().trim_start_matches('=').trim();
     if t.is_empty() || depth > 4 {
         return Err(INVALID.into());
@@ -82,8 +98,8 @@ fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) ->
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
     {
-        let f = n.formula.clone();
-        return resolve_inner(wb, &f, default_sheet, depth + 1);
+        visit(n);
+        return resolve_inner(wb, &n.formula, default_sheet, depth + 1, visit);
     }
     Err(INVALID.into())
 }
