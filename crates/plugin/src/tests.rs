@@ -816,3 +816,78 @@ fn connection_generations_are_unique_across_reinstalls() {
     let second = crate::next_connection_generation();
     assert!(second > first, "a replacement must not reuse a stale connection's generation");
 }
+
+fn write_manifest(dir: &std::path::Path, id: &str, function: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let m = json!({"id": id, "name": id, "run": {"command": "true"}, "functions": [{"name": function}]});
+    std::fs::write(dir.join("plugin.json"), m.to_string()).unwrap();
+}
+
+#[test]
+fn autoload_honours_saved_disabled_state_before_conflicts() {
+    let root = std::env::temp_dir().join(format!("gc-autoload-{}", std::process::id()));
+    let a = root.join("a");
+    let b = root.join("b");
+    write_manifest(&a, "t.auto.aaa", "AUTO.F");
+    write_manifest(&b, "t.auto.zzz", "AUTO.F");
+    crate::unload("t.auto.aaa");
+    crate::unload("t.auto.zzz");
+    let result = crate::autoload_disabled(&[a, b], &["t.auto.aaa".to_string()]);
+    assert!(result.iter().all(|(_, r)| r.is_ok()), "{result:?}");
+    assert_eq!(crate::get("t.auto.aaa").unwrap().status(), "off");
+    assert!(gridcraft_calc::is_known_function("AUTO.F"), "the enabled add-in still registers its function");
+    crate::unload("t.auto.aaa");
+    crate::unload("t.auto.zzz");
+}
+
+#[test]
+fn a_blocked_owner_still_reserves_its_function_names() {
+    crate::unload("t.owner.a");
+    crate::unload("t.owner.b");
+    let a = Manifest::parse(
+        &json!({"id": "t.owner.a", "name": "A", "run": {"command": "true"}, "functions": [{"name": "OWNER.F"}],
+            "requires": {"addins": [{"id": "t.owner.missing"}]}}).to_string(),
+    )
+    .unwrap();
+    let b = Manifest::parse(
+        &json!({"id": "t.owner.b", "name": "B", "run": {"command": "true"}, "functions": [{"name": "OWNER.F"}]}).to_string(),
+    )
+    .unwrap();
+    crate::install(a, std::env::temp_dir()).unwrap();
+    assert_eq!(crate::get("t.owner.a").unwrap().state(), "blocked");
+    let err = match crate::install(b, std::env::temp_dir()) {
+        Ok(_) => panic!("a blocked owner must still reserve its function"),
+        Err(e) => e,
+    };
+    assert!(err.contains("plugin t.owner.a"), "{err}");
+    crate::unload("t.owner.a");
+    crate::unload("t.owner.b");
+}
+
+#[test]
+fn blocking_a_failed_addin_keeps_its_permanent_failure() {
+    crate::unload("t.failed.keep");
+    let m = Manifest::parse(
+        &json!({"id": "t.failed.keep", "name": "F", "run": {"command": "true"}, "functions": [{"name": "FAILED.KEEP"}]}).to_string(),
+    )
+    .unwrap();
+    crate::install(m, std::env::temp_dir()).unwrap();
+    let p = crate::get("t.failed.keep").unwrap();
+    for _ in 0..3 {
+        p.count_failure("too many failures");
+    }
+    assert!(p.failed());
+    crate::set_enabled("t.failed.keep", false).unwrap();
+    assert!(p.failed(), "blocking must not reset the failure flag");
+    crate::set_enabled("t.failed.keep", true).unwrap();
+    assert!(!p.failed(), "turning the failed add-in back on still gives it a fresh start");
+    crate::unload("t.failed.keep");
+}
+
+#[test]
+fn request_deadlines_include_time_spent_before_acquisition() {
+    let started = std::time::Instant::now() - std::time::Duration::from_millis(12);
+    assert!(crate::remaining_timeout(started, std::time::Duration::from_millis(10)).is_none());
+    let started = std::time::Instant::now() - std::time::Duration::from_millis(4);
+    assert!(crate::remaining_timeout(started, std::time::Duration::from_millis(10)).is_some());
+}

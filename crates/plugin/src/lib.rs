@@ -565,6 +565,8 @@ impl Plugin {
 
     /// [`Plugin::request`], answering the plugin's `host/…` requests with `host` meanwhile.
     fn request_with(&self, method: &str, params: Json, timeout: Duration, host: &mut HostHandler<'_>) -> Result<Json, String> {
+        // The deadline starts here, before a blocked or busy connection can delay acquisition.
+        let started = std::time::Instant::now();
         // A host request of this plugin's (a macro writing cells) can recalculate a formula that
         // calls the plugin again: that waits for nobody, it fails (the cell shows #VALUE!).
         if BUSY.with(|b| b.borrow().contains(&self.manifest.id)) {
@@ -574,7 +576,7 @@ impl Plugin {
         self.start_requirements()?;
         let was_failed = self.failed();
         BUSY.with(|b| b.borrow_mut().push(self.manifest.id.clone()));
-        let r = self.request_inner(method, params, timeout, host);
+        let r = self.request_inner(method, params, timeout, started, host);
         BUSY.with(|b| {
             let mut b = b.borrow_mut();
             if let Some(i) = b.iter().rposition(|x| *x == self.manifest.id) {
@@ -588,9 +590,12 @@ impl Plugin {
         r
     }
 
-    fn request_inner(&self, method: &str, params: Json, timeout: Duration, host: &mut HostHandler<'_>) -> Result<Json, String> {
+    fn request_inner(&self, method: &str, params: Json, timeout: Duration, started: std::time::Instant, host: &mut HostHandler<'_>) -> Result<Json, String> {
+        let expired = || format!("{method} took longer than {} ms", timeout.as_millis());
+        let _ = remaining_timeout(started, timeout).ok_or_else(expired)?;
         let running = self.connection()?;
-        let result = lock(&running.conn).request_with(method, params, timeout, host);
+        let left = remaining_timeout(started, timeout).ok_or_else(expired)?;
+        let result = lock(&running.conn).request_with(method, params, left, host);
         self.finish_request(&running, result)
     }
 
@@ -935,12 +940,21 @@ impl Plugin {
         let old = {
             let mut guard = lock(&self.state);
             *lock(&self.notifier) = None;
+            // Blocking a failed add-in stops its process but must not erase the permanent failure:
+            // only turning the add-in itself back on gives it a fresh start.
+            if matches!(guard.0, State::Failed(_)) {
+                return;
+            }
             std::mem::replace(&mut guard.0, State::Idle)
         };
         if let State::Running(r) = old {
             shutdown_running(&r);
         }
     }
+}
+
+pub(crate) fn remaining_timeout(started: std::time::Instant, timeout: Duration) -> Option<Duration> {
+    timeout.checked_sub(started.elapsed()).filter(|left| !left.is_zero())
 }
 
 /// Stops a running process: an in-flight request gives up at once instead of waiting for its
@@ -1042,9 +1056,9 @@ pub fn install(manifest: Manifest, dir: PathBuf) -> Result<Arc<Plugin>, String> 
     let previous = get(&manifest.id);
     for f in &manifest.functions {
         let ours = previous.as_ref().is_some_and(|p| p.manifest.functions.iter().any(|g| g.name == f.name));
-        if !ours && gridcraft_calc::is_known_function(&f.name) {
-            let owner = list().into_iter().find(|p| p.manifest.functions.iter().any(|g| g.name == f.name));
-            return Err(match owner {
+        let taken = list().into_iter().find(|p| p.manifest.id != manifest.id && p.enabled() && p.manifest.functions.iter().any(|g| g.name == f.name));
+        if !ours && (gridcraft_calc::is_known_function(&f.name) || taken.is_some()) {
+            return Err(match taken {
                 Some(p) => format!("function {} is already provided by plugin {}", f.name, p.manifest.id),
                 None => format!("function {} is a built-in function", f.name),
             });
@@ -1354,10 +1368,22 @@ pub fn discover(extra: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Loads every plugin [`discover`] finds; failures are returned (and logged), not fatal.
 pub fn autoload(extra: &[PathBuf]) -> Vec<(PathBuf, Result<String, String>)> {
+    autoload_disabled(extra, &[])
+}
+
+/// [`autoload`] with the add-ins the user turned off before this process started: they load, but
+/// their functions are unregistered before the next add-in is considered.
+pub fn autoload_disabled(extra: &[PathBuf], disabled: &[String]) -> Vec<(PathBuf, Result<String, String>)> {
     discover(extra)
         .into_iter()
         .map(|dir| {
-            let r = load(&dir).map(|p| p.manifest.id.clone());
+            let r = load(&dir).map(|p| {
+                let id = p.manifest.id.clone();
+                if disabled.iter().any(|d| d.eq_ignore_ascii_case(&id)) {
+                    let _ = set_enabled(&id, false);
+                }
+                id
+            });
             if let Err(e) = &r {
                 log::warn!("plugin {}: {e}", dir.display());
             }

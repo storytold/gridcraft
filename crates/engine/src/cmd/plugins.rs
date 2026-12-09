@@ -162,8 +162,15 @@ pub fn install_fetched(
     fetch: &mut Fetcher<'_>,
 ) -> Result<Json> {
     check_conflicts(id, &fetched.manifest, force)?;
-    let dir = fetched.unpack(root).map_err(|e| bad(id, e))?;
-    let mut info = load_from(s, id, &dir)?;
+    let (dir, old) = fetched.unpack_keep_old(root).map_err(|e| bad(id, e))?;
+    let mut info = match load_from(s, id, &dir) {
+        Ok(info) => info,
+        Err(e) => {
+            gridcraft_plugin::install::restore_old(&dir, old.as_deref());
+            return Err(e);
+        }
+    };
+    gridcraft_plugin::install::commit_old(old);
     let plugin = fetched.manifest.id.clone();
     info["release"] = json!(fetched.release);
     if with_requirements {
@@ -210,8 +217,12 @@ pub fn install_requirements(s: &mut Session, plugin: &str, root: &std::path::Pat
                     return Err(format!("{} {} from github.com/{github} isn't in {}", m.name, got.version, range));
                 }
                 check_conflicts(ID, got, force).map_err(|e| e.to_string())?;
-                let dir = fetched.unpack(root)?;
-                load_from(s, ID, &dir).map_err(|e| e.to_string())?;
+                let (dir, old) = fetched.unpack_keep_old(root)?;
+                if let Err(e) = load_from(s, ID, &dir) {
+                    gridcraft_plugin::install::restore_old(&dir, old.as_deref());
+                    return Err(e.to_string());
+                }
+                gridcraft_plugin::install::commit_old(old);
                 Ok(json!({"id": m.id, "name": got.name, "version": got.version, "release": fetched.release}))
             })();
             match outcome {

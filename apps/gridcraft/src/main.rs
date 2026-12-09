@@ -220,6 +220,20 @@ fn load_prefs(app: &mut SheetApp) {
     }
 }
 
+/// Turned-off add-ins are known before the app exists: honour them during autoload so a disabled
+/// add-in cannot claim a function name before the add-in that replaced it loads.
+fn saved_disabled_plugins() -> Vec<String> {
+    if !prefs_enabled() {
+        return Vec::new();
+    }
+    let Some(dir) = config_dir() else { return Vec::new() };
+    std::fs::read(dir.join("prefs.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<gridcraft_engine::Prefs>(&b).ok())
+        .map(|p| p.disabled_plugins)
+        .unwrap_or_default()
+}
+
 fn save_prefs(app: &SheetApp) {
     if !prefs_enabled() {
         return;
@@ -603,7 +617,7 @@ fn main() -> eframe::Result<()> {
         // Where File › Options › Add-ins installs plugins from GitHub.
         gridcraft_engine::plugin::install::set_install_dir(Some(dir.join("plugins")));
     }
-    for (dir, r) in gridcraft_engine::plugin::autoload(&plugin_dirs) {
+    for (dir, r) in gridcraft_engine::plugin::autoload_disabled(&plugin_dirs, &saved_disabled_plugins()) {
         match r {
             Ok(id) => log::info!("plugin {id} from {}", dir.display()),
             Err(e) => log::warn!("plugin {}: {e}", dir.display()),

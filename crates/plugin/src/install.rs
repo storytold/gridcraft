@@ -200,9 +200,9 @@ pub fn zip_manifest(zip_bytes: &[u8]) -> Result<Manifest, String> {
     open_zip(zip_bytes).map(|(_, m, _)| m)
 }
 
-/// Unpacks the plugin in a zip into `root/<id>/` and returns that folder. The plugin is the
-/// shallowest folder holding `plugin.json` (a GitHub source zip wraps everything in one folder).
-pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
+/// Unpacks the plugin in a zip into `root/<id>/`, leaving any replaced installation in a backup
+/// folder. The caller restores the backup if loading the new files fails.
+pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
     let (mut zip, manifest, prefix) = open_zip(zip_bytes)?;
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let staging = root.join(format!(".installing-{}-{}", manifest.id, std::process::id()));
@@ -245,19 +245,46 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
-    // Swap it in for an earlier install of the same plugin.
+    // Swap it in for an earlier install of the same plugin, but keep the old files until the
+    // caller says the replacement loaded.
     let target = root.join(&manifest.id);
-    let old = root.join(format!(".replaced-{}-{}", manifest.id, std::process::id()));
+    let backup = root.join(format!(".replaced-{}-{}", manifest.id, std::process::id()));
+    let _ = std::fs::remove_dir_all(&backup);
     if target.exists() {
-        std::fs::rename(&target, &old).map_err(|e| format!("{}: {e}", target.display()))?;
+        std::fs::rename(&target, &backup).map_err(|e| format!("{}: {e}", target.display()))?;
     }
     if let Err(e) = std::fs::rename(&staging, &target) {
-        let _ = std::fs::rename(&old, &target);
+        if backup.exists() {
+            let _ = std::fs::rename(&backup, &target);
+        }
         let _ = std::fs::remove_dir_all(&staging);
         return Err(format!("{}: {e}", target.display()));
     }
-    let _ = std::fs::remove_dir_all(&old);
-    Ok(target)
+    Ok((target, backup.exists().then_some(backup)))
+}
+
+/// Unpacks into `root/<id>/` and discards the replaced installation immediately.
+pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
+    let (dir, old) = unpack_keep_old(zip_bytes, root)?;
+    if let Some(old) = old {
+        let _ = std::fs::remove_dir_all(old);
+    }
+    Ok(dir)
+}
+
+/// Restores a replaced installation after its replacement failed to load.
+pub fn restore_old(target: &Path, old: Option<&Path>) {
+    let _ = std::fs::remove_dir_all(target);
+    if let Some(old) = old {
+        let _ = std::fs::rename(old, target);
+    }
+}
+
+/// Disposes of a backup once the replacement has loaded.
+pub fn commit_old(old: Option<PathBuf>) {
+    if let Some(old) = old {
+        let _ = std::fs::remove_dir_all(old);
+    }
 }
 
 /// Where an installed plugin came from (its `.craft-source.json`), if it was installed.
@@ -286,6 +313,13 @@ impl Fetched {
         let dir = unpack(&self.bytes, root)?;
         let _ = std::fs::write(dir.join(SOURCE_FILE), serde_json::to_vec_pretty(&self.source).unwrap_or_default());
         Ok(dir)
+    }
+
+    /// [`Fetched::unpack`] with the replaced installation kept until the caller commits it.
+    pub fn unpack_keep_old(&self, root: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let (dir, old) = unpack_keep_old(&self.bytes, root)?;
+        let _ = std::fs::write(dir.join(SOURCE_FILE), serde_json::to_vec_pretty(&self.source).unwrap_or_default());
+        Ok((dir, old))
     }
 }
 
@@ -416,4 +450,34 @@ fn get_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
         return Err(format!("the download is larger than {} MiB", MAX_DOWNLOAD >> 20));
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn zip_manifest_bytes(id: &str) -> Vec<u8> {
+        let text = json!({"id": id, "name": id, "run": {"command": "true"}}).to_string();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        out.start_file("plugin.json", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(text.as_bytes()).unwrap();
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_replaced_install_can_be_restored_after_a_failed_load() {
+        let root = std::env::temp_dir().join(format!("gc-install-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("t.backup");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("old.txt"), "old").unwrap();
+        let (dir, old) = unpack_keep_old(&zip_manifest_bytes("t.backup"), &root).unwrap();
+        assert!(old.is_some(), "the old files stay until the replacement loads");
+        assert!(dir.join("plugin.json").exists());
+        restore_old(&dir, old.as_deref());
+        assert_eq!(std::fs::read_to_string(target.join("old.txt")).unwrap(), "old");
+        commit_old(old);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
