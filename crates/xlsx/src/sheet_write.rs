@@ -325,6 +325,12 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
             (None, vec![sel])
         }
     };
+    use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};
+    let saved_zoom = |mode| {
+        let remembered = sheet.view_zooms.get(mode);
+        let zoom = if mode == sheet.view && (remembered.is_some() || (mode == Normal && sheet.zoom != 100)) { Some(sheet.zoom) } else { remembered };
+        zoom.filter(|z| (10..=400).contains(z)).map(u32::from)
+    };
     CraftSheetView {
         tab_selected: selected.then_some(true),
         show_grid_lines: (!sheet.show_gridlines).then_some(false),
@@ -335,7 +341,9 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         right_to_left: sheet.right_to_left.then_some(true),
         view: (sheet.view != gridcraft_model::SheetViewMode::Normal).then(|| sheet.view.as_str().to_string()),
         zoom_scale: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
-        zoom_scale_normal: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
+        zoom_scale_normal: saved_zoom(Normal),
+        zoom_scale_page_layout_view: saved_zoom(PageLayout),
+        zoom_scale_sheet_layout_view: saved_zoom(PageBreakPreview),
         top_left_cell: (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
         workbook_view_id: Some(0),
         pane,
