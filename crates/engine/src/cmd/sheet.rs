@@ -1,5 +1,6 @@
 //! Worksheets and structure: insert/delete rows, columns and cells; sheet tabs.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
@@ -32,11 +33,15 @@ pub fn specs() -> Vec<CommandSpec> {
             p,
             Axis::Cols
         )),
-        cmd!("home.deleteRows", "Delete Sheet Rows", ["Home", "Cells", "Delete"], Some("Cmd+-"), "{rows?}", has_doc, |s, p| delete_lines(
-            s,
-            p,
-            Axis::Rows
-        )),
+        cmd!(
+            "home.deleteRows",
+            "Delete Sheet Rows",
+            ["Home", "Cells", "Delete"],
+            Some("Cmd+-"),
+            "{rows?}: rows an active filter hides are left in place",
+            has_doc,
+            |s, p| delete_lines(s, p, Axis::Rows)
+        ),
         cmd!("home.deleteColumns", "Delete Sheet Columns", ["Home", "Cells", "Delete"], None, "{cols?}", has_doc, |s, p| delete_lines(
             s,
             p,
@@ -354,11 +359,47 @@ fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
             _ => merged.push((a, b)),
         }
     }
+    // Deleting sheet rows leaves the rows an active filter hides where they are, so clearing the
+    // filter brings them back. The Clear commands already work this way; whole-line deletion did not.
+    if axis == Axis::Rows && !merged.is_empty() {
+        let sheet = target_sheet(s, p)?;
+        if let Some(sh) = s.doc()?.wb.sheet(sheet) {
+            let mut hidden = BTreeSet::new();
+            for &(first, last) in &merged {
+                hidden.extend(super::edit::filtered_rows(sh, RangeRef::new(CellRef::new(first, 0), CellRef::new(last, MAX_COLS - 1))));
+            }
+            if !hidden.is_empty() {
+                merged = visible_lines(&merged, &hidden);
+            }
+        }
+    }
     Ok(merged.into_iter().rev().map(|(a, b)| (a, b - a + 1)).collect())
+}
+
+/// The runs of `spans` that `hidden` leaves visible, in ascending order.
+fn visible_lines(spans: &[(u32, u32)], hidden: &BTreeSet<u32>) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for &(first, last) in spans {
+        let mut start = first;
+        for &row in hidden.range(first..=last) {
+            if row > start {
+                out.push((start, row - 1));
+            }
+            start = row.saturating_add(1);
+        }
+        if start <= last {
+            out.push((start, last));
+        }
+    }
+    out
 }
 
 fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
     let areas = delete_areas(s, p, axis)?;
+    // Every row of the selection is hidden by the filter: there is nothing to delete.
+    if areas.is_empty() {
+        return Ok(Json::Null);
+    }
     for &(at, count) in &areas {
         check_lines_protection(s, p, axis, at, count, false)?;
     }
