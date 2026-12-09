@@ -1843,7 +1843,12 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
         target.gradient = None;
         target.pattern = None;
     }
-    if native.has_caps { target.caps = native.caps; } else { target.caps |= native.caps; }
+    if native.has_caps {
+        target.caps = native.caps;
+        target.has_caps = true;
+    } else {
+        target.caps |= native.caps;
+    }
     if !native.effects.is_default() {
         target.effects = native.effects.clone();
     }
@@ -2592,6 +2597,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             || style.bold.is_some()
             || style.italic.is_some()
             || style.caps
+            || style.has_caps
     });
 }
 
