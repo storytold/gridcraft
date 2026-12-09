@@ -871,7 +871,16 @@ impl Session {
                 }
             }
             if self.journal_paused == 0 {
-                let journal_params = if id == "dataModel.load" { serde_json::json!({}) } else { cmd::journal_params(&params) };
+                let journal_params = if id == "dataModel.load" {
+                    let mut redacted = params.clone();
+                    if let Some(entry) = redacted.as_object_mut() {
+                        entry.remove("json");
+                        entry.remove("model");
+                    }
+                    redacted
+                } else {
+                    cmd::journal_params(&params)
+                };
                 self.push_journal(id, journal_params);
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }

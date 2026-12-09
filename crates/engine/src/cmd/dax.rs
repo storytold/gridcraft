@@ -764,10 +764,35 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     status(s, &Json::Null)
 }
 
+/// Evaluates one implicit measure from its formula, with the same reply shape as the explicit path.
+fn implicit_result(model: &DataModel, evaluator: &Evaluator<'_>, implicit: &ImplicitMeasure) -> Result<Json> {
+    let expr = parse_expression(&implicit.formula).map_err(|error| EngineError::Other(error.to_string()))?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| EngineError::Other(error.to_string()))?;
+    let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
+    Ok(json!({
+        "value": value_json(&value),
+        "display": display_scalar(&value, None),
+        "implicit": true,
+        "aggregate": implicit.aggregate,
+        "formula": implicit.formula,
+    }))
+}
+
 fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
     let evaluator = Evaluator::new(model).map_err(|error| EngineError::Other(error.to_string()))?;
     if let Some(measure) = p.get("measure").and_then(Json::as_str) {
+        let selector = p.get("table").and_then(Json::as_str).zip(p.get("column").and_then(Json::as_str));
+        // A selected implicit measure carries its table and column. Resolve that entry before an
+        // explicit measure with the same caption; caption-only requests keep explicit precedence.
+        if s.dax_view.show_implicit_measures
+            && let Some((table, column)) = selector
+            && let Some(implicit) = implicit_measure_list(model, &s.dax_metadata).into_iter().find(|entry| {
+                entry.name.eq_ignore_ascii_case(measure) && entry.table.eq_ignore_ascii_case(table) && entry.column.eq_ignore_ascii_case(column)
+            })
+        {
+            return implicit_result(model, &evaluator, &implicit);
+        }
         if let Some(index) = model.measure_index(measure) {
             let value =
                 evaluator.evaluate_measure(&model.measures[index].name, Default::default()).map_err(|error| EngineError::Other(error.to_string()))?;
@@ -778,29 +803,20 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
                 "format": format,
             }));
         }
-        // Implicit measures are not stored, so an explicit measure of the same name always wins.
         if s.dax_view.show_implicit_measures {
-            let selector = p.get("table").and_then(Json::as_str).zip(p.get("column").and_then(Json::as_str));
             let matches: Vec<_> =
                 implicit_measure_list(model, &s.dax_metadata).into_iter().filter(|entry| entry.name.eq_ignore_ascii_case(measure)).collect();
-            let implicit = if let Some((table, column)) = selector {
-                matches.into_iter().find(|entry| entry.table.eq_ignore_ascii_case(table) && entry.column.eq_ignore_ascii_case(column))
+            let implicit = if selector.is_some() {
+                None
             } else if matches.len() == 1 {
                 matches.into_iter().next()
-            } else {
+            } else if !matches.is_empty() {
                 return Err(EngineError::Other(format!("ambiguous implicit measure `{measure}`; pass its table and column")));
+            } else {
+                None
             };
             if let Some(implicit) = implicit {
-                let expr = parse_expression(&implicit.formula).map_err(|error| EngineError::Other(error.to_string()))?;
-                let bound = Binder::new(model).bind_expression(&expr).map_err(|error| EngineError::Other(error.to_string()))?;
-                let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
-                return Ok(json!({
-                    "value": value_json(&value),
-                    "display": display_scalar(&value, None),
-                    "implicit": true,
-                    "aggregate": implicit.aggregate,
-                    "formula": implicit.formula,
-                }));
+                return implicit_result(model, &evaluator, &implicit);
             }
         }
         return Err(EngineError::Other(format!("unknown measure `{measure}`")));
@@ -886,10 +902,30 @@ fn edit_model(s: &Session, cmd: &str) -> Result<DataModel> {
 }
 
 /// Rejects an edit whose formulas parse but cannot bind. `Evaluator::new` binds every stored
-/// measure, so a dangling column would otherwise poison later unrelated evaluations. Repair and
-/// deletion commands deliberately skip this check so an already-broken model can be fixed.
-fn validate_evaluable(model: &DataModel, cmd: &str, name: &str) -> Result<()> {
-    Evaluator::new(model).map(|_| ()).map_err(|error| bad(cmd, format!("measure `{name}` would make the model unevaluable: {error}")))
+/// Every stored measure is bound before evaluation, but a model that already has broken measures
+/// must still allow one of them to be repaired.
+fn unbindable_measures(model: &DataModel) -> BTreeSet<String> {
+    let binder = Binder::new(model);
+    if binder.dependency_graph().is_err() {
+        return BTreeSet::from(["*cycle*".to_string()]);
+    }
+    model
+        .measures
+        .iter()
+        .filter(|measure| measure.expr.as_ref().is_none_or(|expr| binder.bind_expression(expr).is_err()))
+        .map(|measure| measure.name.to_ascii_lowercase())
+        .collect()
+}
+
+/// Rejects an edit that introduces a broken formula, but allows repairing one broken measure in a
+/// model that already has others: the pre-existing failures stay exactly as they were.
+fn validate_evaluable(before: &BTreeSet<String>, after: &DataModel, cmd: &str, name: &str) -> Result<()> {
+    let broken = unbindable_measures(after);
+    if broken.is_subset(before) {
+        return Ok(());
+    }
+    let added = broken.difference(before).next().map_or("model", String::as_str);
+    Err(bad(cmd, format!("measure `{name}` would make the model unevaluable: `{added}` does not bind")))
 }
 
 /// A required, non-blank string parameter, trimmed.
@@ -1010,8 +1046,9 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
         None => None,
     };
     let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{name}`: {error}")))?;
+    let before = unbindable_measures(&model);
     model.measures.push(Measure { name: name.to_string(), formula: formula.to_string(), table, format: measure_format(p, CMD)?, expr: Some(expr) });
-    validate_evaluable(&model, CMD, name)?;
+    validate_evaluable(&before, &model, CMD, name)?;
     commit(s, CMD, model)
 }
 
@@ -1019,6 +1056,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.updateMeasure";
     let name = required_str(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
+    let before = unbindable_measures(&model);
     let index = measure_or_error(&model, CMD, name)?;
     let old_name = model.measures[index].name.clone();
     if p.get("new_name").is_some() {
@@ -1039,7 +1077,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
         let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{}`: {error}", model.measures[index].name)))?;
         model.measures[index].formula = formula.to_string();
         model.measures[index].expr = Some(expr);
-        validate_evaluable(&model, CMD, &model.measures[index].name)?;
+        validate_evaluable(&before, &model, CMD, &model.measures[index].name)?;
     }
     if p.get("format").is_some() {
         model.measures[index].format = measure_format(p, CMD)?;
@@ -1532,13 +1570,39 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(bad(CMD, format!("unmark `{table}` as a date table (dataModel.unmarkDateTable) before changing `{column}` away from DateTime")));
     }
-    for (row, values) in model.tables[table_index].rows.iter().enumerate() {
-        let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
-        if !target.accepts(&value) {
+    for (row, values) in model.tables[table_index].rows.iter_mut().enumerate() {
+        let old = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
+        let previous = old.clone();
+        if !target.accepts(&old) {
             return Err(bad(
                 CMD,
-                format!("row {} of `{table}[{column}]` holds `{}`, which is not a valid {}", row + 1, scalar_text(&value), target.name()),
+                format!("row {} of `{table}[{column}]` holds `{}`, which is not a valid {}", row + 1, scalar_text(&old), target.name()),
             ));
+        }
+        let converted = match target {
+            ModelType::Boolean => match old {
+                Scalar::Integer(0) => Scalar::Boolean(false),
+                Scalar::Integer(1) => Scalar::Boolean(true),
+                Scalar::Decimal(0.0) => Scalar::Boolean(false),
+                Scalar::Decimal(1.0) => Scalar::Boolean(true),
+                other => other,
+            },
+            ModelType::Int64 => match old {
+                Scalar::Boolean(flag) => Scalar::Integer(i64::from(flag)),
+                other => other,
+            },
+            ModelType::Double | ModelType::Decimal => match old {
+                Scalar::Boolean(flag) => Scalar::Decimal(if flag { 1.0 } else { 0.0 }),
+                other => other,
+            },
+            ModelType::Currency => match old {
+                Scalar::Boolean(flag) => Scalar::Currency(if flag { 10_000 } else { 0 }),
+                other => other,
+            },
+            _ => old,
+        };
+        if converted != previous {
+            values[column_index] = converted;
         }
     }
     model.tables[table_index].columns[column_index].data_type = Some(target.name().to_string());
@@ -2125,6 +2189,76 @@ mod tests {
         assert!(error.to_string().contains("can't read or write files"), "{error}");
         drop(sandbox);
         s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("a direct native load still works");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A selected implicit entry beats an explicit measure with the same caption; caption-only
+    /// requests still prefer the explicit measure.
+    #[test]
+    fn a_selected_implicit_measure_beats_an_explicit_caption() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Sum of Amount","formula":"99","table":"Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setShowImplicitMeasures", json!({"show": true})).expect("show implicit measures");
+        let selected =
+            s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount", "table": "Sales", "column": "Amount"})).expect("selected implicit");
+        assert_eq!(selected["value"], 10.0, "{selected}");
+        assert_eq!(selected["implicit"], true);
+        let caption = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("explicit caption");
+        assert_eq!(caption["value"], 99.0, "{caption}");
+    }
+
+    /// One broken measure can be repaired while an unrelated broken one stays as it was.
+    #[test]
+    fn one_broken_measure_can_be_repaired_at_a_time() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"First","formula":"SUM(Missing[One])","table":"Sales"},
+                {"name":"Second","formula":"SUM(Missing[Two])","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.updateMeasure", json!({"name": "First", "formula": "1"})).expect("repair first");
+        let status = s.execute("dataModel.status", json!({})).expect("status");
+        assert_eq!(measure(&status, "First")["formula"], "1");
+        assert_eq!(measure(&status, "Second")["formula"], "SUM(Missing[Two])");
+        s.execute("dataModel.updateMeasure", json!({"name": "Second", "formula": "1"})).expect("repair second");
+        assert_eq!(s.execute("dataModel.evaluate", json!({"formula": "1"})).expect("evaluation")["value"], 1.0);
+    }
+
+    /// Changing a declaration alone is not a type change: stored values must follow it.
+    #[test]
+    fn changing_a_column_type_converts_its_stored_values() {
+        let json = r#"{
+            "tables": [{"name":"Flags","columns":[{"name":"Flag","data_type":"Int64"}],"rows":[[0],[1]]}],
+            "relationships": [],"measures": []
+        }"#;
+        let (path, dir) = write_model("type-conversion", json);
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Flags", "column": "Flag", "data_type": "Boolean"})).expect("convert");
+        let view = s.execute("dataModel.view", json!({"table": "Flags"})).expect("view");
+        assert_eq!(view["text_rows"], json!([["FALSE"], ["TRUE"]]), "{view}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Redaction applies to inline payloads only; a path-only entry stays replayable.
+    #[test]
+    fn a_path_only_load_keeps_its_path_in_the_journal() {
+        let (path, dir) = fixture("journal-path");
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let (id, params) = s.journal.last().expect("journaled load");
+        assert_eq!(id, "dataModel.load");
+        assert_eq!(params["path"], json!(path.to_string_lossy()), "{params}");
+        assert!(params.get("json").is_none() && params.get("model").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

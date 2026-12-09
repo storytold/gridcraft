@@ -131,7 +131,7 @@ pub fn convert(name: &str, start: &RecordingStart, steps: &[RecordedStep], ran: 
     for (index, st) in steps.iter().enumerate().filter(|(_, st)| st.doc == start.doc) {
         let id = st.id.as_str();
         // Model loads carry the model's rows inline; a saved macro must not embed them.
-        if id == "dataModel.load" {
+        if id.starts_with("dataModel.") {
             skipped.push(id.to_string());
             continue;
         }
@@ -147,7 +147,7 @@ pub fn convert(name: &str, start: &RecordingStart, steps: &[RecordedStep], ran: 
             match ran.get(&index) {
                 Some(steps) => {
                     for (cid, params) in steps {
-                        if cid == "dataModel.load" {
+                        if cid.starts_with("dataModel.") {
                             skipped.push(cid.clone());
                             continue;
                         }

@@ -2570,9 +2570,11 @@ fn a_macro_cannot_load_a_model_file_without_file_permission() {
     s.execute("macro.record", json!({"relative": false})).unwrap();
     s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
     set(&mut s, "A1", "after");
+    // A model edit recorded after a load cannot replay against a different session model.
+    s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).unwrap();
     s.execute("macro.record", json!({"stop": true, "name": "Recorded"})).unwrap();
     let saved = recorded(&mut s, "Recorded");
-    assert!(saved.iter().all(|step| !step.contains("dataModel.load")), "{saved:?}");
+    assert!(saved.iter().all(|step| !step.contains("dataModel.")), "{saved:?}");
     assert!(saved.iter().all(|step| !step.contains("Amount")), "{saved:?}");
     assert!(s.journal.iter().any(|(id, params)| id == "dataModel.load" && *params == json!({})), "no inline rows in the journal");
     let _ = std::fs::remove_dir_all(dir);

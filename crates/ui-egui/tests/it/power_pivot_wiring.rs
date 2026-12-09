@@ -345,6 +345,6 @@ fn a_typed_model_path_stays_a_path_on_a_native_host() {
 
     assert!(click(&mut h, "Load"), "the dialog's Load runs dataModel.load");
     let error = values(&h)["error"].as_str().unwrap_or_default().to_string();
-    assert!(error.contains("can't read"), "the path is read from disk, not parsed as JSON: {error}");
+    assert!(error.contains("model.jsonx"), "the path is read from disk, not parsed as JSON: {error}");
     assert!(!error.contains("invalid model JSON"), "{error}");
 }

@@ -1221,10 +1221,12 @@ fn power_pivot_file_menu(_app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
             ui.vertical(|ui| {
                 ui.set_width(250.0);
                 if ui.add(egui::Button::new(tr(ui, "Open Model…")).min_size(vec2(230.0, 26.0))).clicked() {
+                    d.model_inbox = None;
                     d.values.insert("overlay".into(), json!("openModel"));
                     d.values.insert("error".into(), json!(""));
                 }
                 if ui.add(egui::Button::new(tr(ui, "Existing Connections")).min_size(vec2(230.0, 26.0))).clicked() {
+                    d.model_inbox = None;
                     d.values.insert("overlay".into(), json!("existingConnections"));
                     d.values.insert("error".into(), json!(""));
                 }
@@ -1727,22 +1729,47 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
     }
 }
 
+/// Keeps the selected measure's identity across a status refresh. An index alone can silently
+/// select a different measure after another command edits the model behind this window.
+fn power_pivot_reconcile_measure(old: &Json, new: &Json, d: &mut Dialog) {
+    let selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
+    if selected < 0 {
+        return;
+    }
+    let name = old
+        .get("measures")
+        .and_then(Json::as_array)
+        .and_then(|measures| measures.get(selected as usize))
+        .and_then(|measure| measure.get("name"))
+        .and_then(Json::as_str)
+        .map(str::to_string);
+    let measures = new.get("measures").and_then(Json::as_array);
+    let index = name
+        .as_deref()
+        .and_then(|name| measures.and_then(|measures| measures.iter().position(|m| m.get("name").and_then(Json::as_str) == Some(name))));
+    if let Some(index) = index {
+        let format = measures.and_then(|measures| measures.get(index)).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("");
+        d.values.insert("measureIndex".into(), json!(index as i64));
+        d.values.insert("formatInput".into(), json!(format));
+    } else {
+        d.values.insert("measureIndex".into(), json!(-1));
+        d.values.insert("formula".into(), json!(""));
+        d.values.insert("formatInput".into(), json!(""));
+        d.values.insert("resultKind".into(), json!(""));
+        d.values.insert("resultText".into(), json!(""));
+    }
+}
+
 fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
     match app.session.run("dataModel.status", json!({})) {
         Ok(model) => {
+            let previous = d.values.get("model").cloned().unwrap_or(Json::Null);
             d.values.insert("model".into(), model.clone());
             d.values.insert("error".into(), json!(""));
             let view = model.get("view").cloned().unwrap_or(Json::Null);
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
             d.values.insert("showImplicit".into(), view.get("show_implicit_measures").cloned().unwrap_or(json!(false)));
-            let measures = model.get("measures").and_then(Json::as_array).map_or(0, Vec::len) as i64;
-            let selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
-            if selected >= measures {
-                d.values.insert("measureIndex".into(), json!(-1));
-                d.values.insert("formula".into(), json!(""));
-                d.values.insert("resultKind".into(), json!(""));
-                d.values.insert("resultText".into(), json!(""));
-            }
+            power_pivot_reconcile_measure(&previous, &model, d);
             let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
             power_pivot_select_table(app, d, index);
         }
