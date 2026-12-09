@@ -30,7 +30,7 @@ mod view;
 use automate::automate;
 use contextual::{chart_design, table_design};
 pub(crate) use controls::{ComboResult, editable_combo};
-use controls::{act, keytip};
+use controls::{act, keytip, keytip_named};
 use data::data;
 use developer::developer;
 use formulas::formulas;
@@ -140,8 +140,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 // In a narrow window the row is scrolled, so a clipped tab's badge would be
                 // clipped with it. Paint all the tab letters inside the visible row instead.
                 if overflowed {
-                    for (sequence, at) in tab_keytip_badges(&keytip_tabs, tab_row) {
-                        keytip(app, ui, sequence, at);
+                    for (sequence, tab, at) in tab_keytip_badges(&keytip_tabs, tab_row) {
+                        keytip_named(app, ui, sequence, tab, at);
                     }
                 }
             });
@@ -405,16 +405,17 @@ fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
 }
 /// Badge centres for a scrolled tab row: one per tab with a keytip, in tab order, inside the row's
 /// visible area. A tab clipped out of the row keeps its letter discoverable this way.
-pub(crate) fn tab_keytip_badges(tabs: &[&str], visible: Rect) -> Vec<(&'static str, egui::Pos2)> {
-    tabs.iter()
-        .filter_map(|tab| keytip_table::tab_sequence(tab))
-        .enumerate()
-        .map(|(i, sequence)| (sequence, pos2(visible.left() + 12.0 + i as f32 * 22.0, visible.bottom() - 1.0)))
-        .collect()
+pub(crate) fn tab_keytip_badges<'a>(tabs: &[&'a str], visible: Rect) -> Vec<(&'static str, &'a str, egui::Pos2)> {
+    let mut out = Vec::new();
+    for (i, tab) in tabs.iter().enumerate() {
+        if let Some(sequence) = keytip_table::tab_sequence(tab) {
+            out.push((sequence, *tab, pos2(visible.left() + 12.0 + i as f32 * 42.0, visible.bottom() - 1.0)));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
-
 mod tooltip_tests {
     /// The #3563 follow-up: in a 600 px window the tab row scrolls, so the badges for tabs
     /// clipped out of it have to be laid out inside the visible row to stay discoverable.
@@ -426,10 +427,10 @@ mod tooltip_tests {
         let badges = tab_keytip_badges(&tabs, visible);
         let with_sequence = tabs.iter().filter(|tab| super::keytip_table::tab_sequence(tab).is_some()).count();
         assert_eq!(badges.len(), with_sequence, "every tab with a keytip has a badge");
-        let sequences: Vec<_> = badges.iter().map(|(sequence, _)| *sequence).collect();
+        let sequences: Vec<_> = badges.iter().map(|(sequence, _, _)| *sequence).collect();
         assert!(sequences.contains(&"F") && sequences.contains(&"H"), "File and Home stay discoverable: {sequences:?}");
-        for (sequence, at) in badges {
-            assert!(visible.contains(at), "{sequence}'s badge at {at:?} is outside the visible row");
+        for (sequence, tab, at) in badges {
+            assert!(visible.contains(at), "{sequence} {tab}'s badge at {at:?} is outside the visible row");
         }
     }
     /// A ribbon tooltip names its control only; `widgets::tooltip_shortcut` adds the shortcut of
