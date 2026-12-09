@@ -2660,11 +2660,11 @@ const MAX_WILDCARD_WORK: usize = 2_000_000;
 /// wildcards: `?` matches one character, `*` matches any run and `~` escapes the following
 /// wildcard. A single left-to-right pass per pattern token keeps the earliest possible start for
 /// every prefix, so a nonmatching repetitive pattern is not retried from every text offset.
-fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Option<usize> {
+fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Result<Option<usize>, EvalError> {
     let haystack: Vec<char> = text.chars().collect();
     let pattern: Vec<char> = pattern.chars().collect();
     if start > haystack.len() {
-        return None;
+        return Ok(None);
     }
     // `best[j]` is the smallest start of a prefix match ending at text position `j`.
     let mut best: Vec<Option<usize>> = (0..=haystack.len()).map(|position| (position >= start).then_some(position)).collect();
@@ -2672,7 +2672,7 @@ fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Option<usi
     let mut work = 0usize;
     let mut p = 0usize;
     while p < pattern.len() {
-        next.fill(None);
+        next[start..].fill(None);
         match pattern[p] {
             '*' => {
                 let mut earliest = None;
@@ -2706,11 +2706,11 @@ fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Option<usi
             }
         }
         if work > MAX_WILDCARD_WORK {
-            return None;
+            return Err(EvalError::new("SEARCH wildcard match exceeded its work budget"));
         }
         std::mem::swap(&mut best, &mut next);
     }
-    best.into_iter().flatten().min()
+    Ok(best.into_iter().flatten().min())
 }
 
 /// Case-insensitive equality of one character, matching `SEARCH`'s collation.
@@ -2793,7 +2793,7 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
             let insensitive = name.eq_ignore_ascii_case("SEARCH");
             // `SEARCH` interprets `?`/`*` wildcards and `~` escapes; `FIND` stays literal.
             let position = if insensitive && needle.chars().any(|c| matches!(c, '*' | '?' | '~')) {
-                wildcard_text_position(&haystack, &needle, start)
+                wildcard_text_position(&haystack, &needle, start)?
             } else {
                 find_text(&haystack, &needle, start, insensitive)
             };

@@ -452,14 +452,13 @@ fn parse_window<'a>(name: &str, exprs: &'a [BoundExpr], rank: bool) -> Result<Wi
                 // a later positional such as the `Reset` literal must not be evaluated as one.
                 if spec.relation.is_none() && spec.relation_keyword.is_none() {
                     spec.relation = Some(expr);
-                } else if let Some(value) = reset_literal(expr) {
-                    // The reset needs a visual parent hierarchy, which the evaluator does not
-                    // model: a reset of zero asks for none and is accepted.
-                    if value != 0.0 {
-                        return Err(EvalError::new(format!("{name} cannot reset the rank to {value}: no visual hierarchy is available")));
-                    }
+                } else if reset_literal(expr) == Some(0.0) {
+                    // A reset of zero asks for none and is accepted.
+                } else {
+                    // Any other Reset needs a visual parent hierarchy, which this evaluator
+                    // does not model. Reject it instead of silently returning a rank.
+                    return Err(EvalError::new(format!("{name} cannot reset the rank: no visual hierarchy is available")));
                 }
-                // Later positional arguments (Reset) do not affect an in-memory table.
             }
         }
     }

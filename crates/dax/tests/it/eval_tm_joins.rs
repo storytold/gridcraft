@@ -272,6 +272,15 @@ mod inner {
     }
 
     #[test]
+    fn generate_series_indexed_value_has_no_intermediate_overflow() {
+        // `index * increment` alone overflows at index 2; the fused multiply-add keeps the
+        // finite endpoint and all three rows.
+        let wide = table("GENERATESERIES ( -1e308, 1e308, 1e308 )");
+        assert_eq!(wide.rows.len(), 3);
+        assert_eq!(wide.rows[2], vec![Scalar::Decimal(1.0e308)]);
+    }
+
+    #[test]
     fn generate_series_handles_subnormal_increment_and_indexed_precision() {
         // Dividing each endpoint by 1e-309 overflows to inf - inf; the distance is zero.
         let single = table("GENERATESERIES ( 1, 1, 1e-309 )");

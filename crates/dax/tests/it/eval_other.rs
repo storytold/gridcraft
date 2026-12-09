@@ -261,13 +261,29 @@ mod inner {
 
     #[test]
     fn wildcard_search_has_a_bounded_work_budget() {
-        // A 600-character near miss over 5,000 characters used to retry every suffix; the DP
-        // lookup stops at its work cap and returns the NotFoundValue instead.
-        let pattern = format!("\"{}b\"", "a".repeat(600));
+        // A near miss containing a wildcard retriggers the DP matcher for every token; it now
+        // reports budget exhaustion instead of pretending the text was not found.
+        let pattern = format!("\"{}b?\"", "a".repeat(600));
         let text = format!("\"{}\"", "a".repeat(5000));
-        assert_eq!(eval(&format!("SEARCH({pattern}, {text}, 1, -1)")), Ok(Scalar::Integer(-1)));
+        let message = eval(&format!("SEARCH({pattern}, {text}, 1, -1)")).expect_err("budget exhaustion");
+        assert!(message.contains("budget"), "{message}");
+        // Even with a match at position 1, 201 retries over 10,000 characters exhaust the cap.
+        let message = eval("SEARCH(REPT(\"?\", 201), REPT(\"a\", 10000), 1, -1)").expect_err("budget exhaustion");
+        assert!(message.contains("budget"), "{message}");
+        // A suffix-only buffer clear keeps the match at position 32767 within budget.
+        assert_eq!(eval("SEARCH(REPT(\"*\", 32767), REPT(\"a\", 32767), 32767, -1)"), Ok(Scalar::Integer(32767)));
         // Matches inside the budget still report the first character position.
         assert_eq!(eval("SEARCH(\"a*b\", \"xxayb\", 1)"), Ok(Scalar::Integer(3)));
+    }
+
+    #[test]
+    fn rank_rejects_unsupported_reset_expressions() {
+        // A computed expression in the Reset slot is not a literal zero and cannot be honored.
+        let message = eval("RANK(Sales, ORDERBY(Sales[Amount]), 1 + 0)").expect_err("unsupported reset");
+        assert!(message.contains("reset"), "{message}");
+        assert!(eval("RANK(Sales, ORDERBY(Sales[Amount]), 1)").is_err());
+        let plain = scalar("SUMX(Sales, RANK(Sales, ORDERBY(Sales[Amount])))");
+        assert_eq!(scalar("SUMX(Sales, RANK(Sales, ORDERBY(Sales[Amount]), 0))"), plain);
     }
 
     #[test]

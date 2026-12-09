@@ -104,6 +104,13 @@ mod inner {
     }
 
     #[test]
+    fn blank_path_still_validates_the_type_argument() {
+        assert!(eval("PATHITEMREVERSE(BLANK(), 1, 2)").is_err());
+        assert_eq!(value("IFERROR(PATHITEMREVERSE(BLANK(), 1, 2), 99)"), Scalar::Integer(99));
+        assert_eq!(value("PATHITEMREVERSE(BLANK(), 1, \"INTEGER\")"), Scalar::Blank);
+    }
+
+    #[test]
     fn out_of_range_positions_are_blank() {
         assert_eq!(value("PATHITEMREVERSE(\"123|456|789|764\", 5)"), Scalar::Blank);
         assert_eq!(value("PATHITEMREVERSE(\"123|456|789|764\", 100)"), Scalar::Blank);

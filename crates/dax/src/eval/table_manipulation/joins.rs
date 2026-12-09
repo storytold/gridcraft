@@ -228,7 +228,7 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     for index in 0..count {
         // Compute each candidate from its index: repeated addition accumulates error, and
         // `GENERATESERIES(0, 1000, 0.1)` would otherwise drop its endpoint at 10,000 steps.
-        let mut v = start + (index as f64) * increment;
+        let mut v = increment.mul_add(index as f64, start);
         // The sequence stops at `End`: a step whose value is `End` up to binary rounding
         // (`1.2 + 3 * 0.4` is `2.4000000000000004`) is the endpoint itself, and anything further
         // is past it.
