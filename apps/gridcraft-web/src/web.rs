@@ -173,6 +173,12 @@ impl eframe::App for WebShell {
         }
         self.app.logic(ctx);
         self.app.close_path(ctx);
+        if let Some(bridge) = &mut self.bridge {
+            bridge.sync(&mut self.app);
+        }
+        if let Some(live) = &mut self.live {
+            live.frame(&mut self.app);
+        }
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         let changed = self.prefs.changed(&self.app);
         if !changed.is_empty() {
@@ -197,12 +203,7 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
-        if let Some(bridge) = &self.bridge {
-            bridge.sync(&mut self.app);
-        }
-        if let Some(live) = &mut self.live {
-            live.frame(&mut self.app);
-        }
+
     }
 }
 

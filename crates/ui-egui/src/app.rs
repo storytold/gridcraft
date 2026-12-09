@@ -167,7 +167,9 @@ impl SheetApp {
         // Screenshot results, deadlines and geometry validation belong to `logic`; `ui` only
         // issues the capture command (after every widget, so a command cannot be missed).
         control::drain_screenshots(self, ctx);
-        control::poll(self, ctx);
+        // Collaboration polling must run on hidden logic-only ticks: peers expire after 30 s
+        // when a browser tab stops painting.
+        collab_ui::pump(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
@@ -240,7 +242,7 @@ impl SheetApp {
         text_box::before_ui(self, &ctx);
         plugin_ui::poll_install(self, &ctx);
         plugin_ui::poll_events(self, &ctx);
-        collab_ui::pump(self, &ctx);
+
         office_pane::pump(self);
         // Another window came forward without going through a command (which settles drafts
         // first): the draft goes into its own window instead of floating over this one. If its
