@@ -130,6 +130,11 @@ pub fn convert(name: &str, start: &RecordingStart, steps: &[RecordedStep], ran: 
     };
     for (index, st) in steps.iter().enumerate().filter(|(_, st)| st.doc == start.doc) {
         let id = st.id.as_str();
+        // Model loads carry the model's rows inline; a saved macro must not embed them.
+        if id == "dataModel.load" {
+            skipped.push(id.to_string());
+            continue;
+        }
         // Another macro's steps (when they stand on their own, [`inline_steps`]) or an Automate
         // script's, as they ran: what the run kept with the recording. Without them the run is
         // left out; the macro or script as it stands now may not be what ran.

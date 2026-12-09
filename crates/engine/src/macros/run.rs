@@ -1066,8 +1066,10 @@ struct Saved {
     draw: (String, String, f32),
     comments_pane: bool,
     show_all_notes: bool,
+    dax_model: Option<gridcraft_dax::DataModel>,
+    dax_view: Option<crate::cmd::dax::ModelView>,
+    dax_metadata: Option<gridcraft_dax::model::ModelMetadata>,
 }
-
 impl Saved {
     /// Takes the state and stops journaling until [`Saved::restore`].
     fn take(s: &mut Session, doc: u64) -> Saved {
@@ -1094,6 +1096,9 @@ impl Saved {
             draw: (s.draw_tool.clone(), s.draw_color.clone(), s.draw_width),
             comments_pane: s.comments_pane,
             show_all_notes: s.show_all_notes,
+            dax_model: s.dax_model.clone(),
+            dax_view: Some(s.dax_view.clone()),
+            dax_metadata: Some(s.dax_metadata.clone()),
         };
         s.journal_paused = s.journal_paused.saturating_add(1);
         saved
@@ -1120,6 +1125,13 @@ impl Saved {
         s.truncate_journal(self.journal);
         s.recording = self.recording;
         s.journal_paused = s.journal_paused.saturating_sub(1);
+        s.dax_model = self.dax_model;
+        if let Some(view) = self.dax_view {
+            s.dax_view = view;
+        }
+        if let Some(metadata) = self.dax_metadata {
+            s.dax_metadata = metadata;
+        }
         s.ui_requests.truncate(self.ui_requests);
         s.format_painter = self.format_painter;
         s.last_find = self.last_find;

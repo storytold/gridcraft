@@ -2514,3 +2514,66 @@ fn a_step_that_deletes_a_form_control_after_a_partial_footprint_is_caught() {
     s.execute("macro.run", json!({"name": "Drop", "inputs": "A1", "overwrite": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().controls.is_empty());
 }
+
+const MODEL_WITH_MEASURE: &str = r#"{
+    "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],
+    "relationships": [],
+    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+}"#;
+
+#[test]
+fn a_check_leaves_the_loaded_data_model_as_it_was() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let before = s.execute("dataModel.status", json!({})).unwrap();
+    // The first step changes the model; the second fails, as a later step of a real macro might.
+    put(
+        &mut s,
+        json!({"name": "Drop", "steps": [
+            {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}},
+            {"command": "dataModel.evaluate", "params": {"formula": "SUM(Missing[Amount])"}}
+        ]}),
+    );
+    let check = s.execute("macro.check", json!({"name": "Drop"})).unwrap();
+    assert!(check["footprint"]["error"].is_object(), "{check}");
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "a preview changes no model");
+
+    // The same steps in a real run do change the model: this is not a preview.
+    put(&mut s, json!({"name": "Drop", "steps": [{"command": "dataModel.deleteMeasure", "params": {"name": "Total"}}]}));
+    s.execute("macro.run", json!({"name": "Drop"})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"], json!([]));
+}
+
+#[test]
+fn a_macro_cannot_load_a_model_file_without_file_permission() {
+    let mut s = s();
+    let dir = std::env::temp_dir().join(format!("gc-macro-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("model.json");
+    std::fs::write(&path, MODEL_WITH_MEASURE).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let step = json!({"command": "dataModel.load", "params": {"path": path}});
+    put(&mut s, json!({"name": "Load", "steps": [step.clone()]}));
+    let error = s.execute("macro.run", json!({"name": "Load"})).unwrap_err().to_string();
+    assert!(error.contains("Step 1 (dataModel.load) reads a file. Add dataModel.load to the macro's permissions"), "{error}");
+    let check = s.execute("macro.check", json!({"name": "Load"})).unwrap();
+    assert!(check["errors"][0].as_str().unwrap().contains("reads a file"), "{check}");
+    assert!(check.get("footprint").is_none(), "nothing was dry-run");
+
+    put(&mut s, json!({"name": "Load", "steps": [step], "permissions": ["dataModel.load"]}));
+    let Err(EngineError::Approve(question)) = s.execute("macro.run", json!({"name": "Load"})) else { panic!("approval required") };
+    assert!(question.contains("dataModel.load, which reads a file"), "{question}");
+    s.execute("macro.run", json!({"name": "Load", "approve": true})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["tables"][0]["name"], json!("Sales"), "an approved native load still works");
+
+    // Inline JSON needs no file permission; the model rows are not kept in a recording.
+    s.execute("macro.record", json!({"relative": false})).unwrap();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    set(&mut s, "A1", "after");
+    s.execute("macro.record", json!({"stop": true, "name": "Recorded"})).unwrap();
+    let saved = recorded(&mut s, "Recorded");
+    assert!(saved.iter().all(|step| !step.contains("dataModel.load")), "{saved:?}");
+    assert!(saved.iter().all(|step| !step.contains("Amount")), "{saved:?}");
+    assert!(s.journal.iter().any(|(id, params)| id == "dataModel.load" && *params == json!({})), "no inline rows in the journal");
+    let _ = std::fs::remove_dir_all(dir);
+}

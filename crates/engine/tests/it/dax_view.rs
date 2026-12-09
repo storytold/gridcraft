@@ -204,3 +204,25 @@ fn view_commands_reject_unknown_tables_columns_and_bad_values() {
     assert!(empty.commands().iter().any(|command| command.id == "dataModel.sortTable" && !command.enabled));
     assert!(s.commands().iter().any(|command| command.id == "dataModel.view" && command.enabled));
 }
+
+/// Find can report a row past the grid's first page. The view query pages around an explicit
+/// anchor so the caller can display and scroll to the row it selected.
+#[test]
+fn a_view_can_page_to_a_row_beyond_the_first_page() {
+    let rows: Vec<Json> = (0..5100).map(|n| json!([n])).collect();
+    let model = json!({
+        "tables": [{"name":"Big","columns":[{"name":"N"}],"rows":rows}],
+        "relationships": [],"measures": []
+    });
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model.to_string()})).expect("load");
+    let first = rows_of(&mut s, json!({"table": "Big"}));
+    assert_eq!(row_numbers(&first).first(), Some(&0));
+    assert!(row_numbers(&first).len() < 5100, "the view only returns one page");
+
+    let paged = rows_of(&mut s, json!({"table": "Big", "row": 4900}));
+    let numbers = row_numbers(&paged);
+    assert!(numbers.contains(&4900), "the selected row is in the returned page: {numbers:?}");
+    assert!(numbers.first().unwrap() > &0, "the page was actually moved");
+    assert!(numbers.len() <= 5000, "the page stays bounded");
+}
