@@ -446,12 +446,28 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     // A table can't hold merged cells (Excel removes the table on open): the
                     // cells are pasted there unmerged.
                     placed.retain(|nm| !sh.tables.iter().any(|t| t.range.intersects(nm)));
-                    sh.merges.retain(|x| !placed.iter().any(|nm| x.intersects(nm)));
+                    let mut removed: Option<CellRef> = None;
+                    sh.merges.retain(|x| {
+                        let keep = !placed.iter().any(|nm| x.intersects(nm));
+                        if !keep {
+                            removed = Some(removed.map_or(x.end, |e| CellRef::new(e.row.max(x.end.row), e.col.max(x.end.col))));
+                        }
+                        keep
+                    });
                     sh.merges.extend(placed.iter().copied());
                     // A merged cell blocks a dynamic array's spill, so an array whose spill the new
                     // merges cover is evaluated again (formatting a merge does the same). Without
                     // this the stale spilled values keep showing under the merge.
                     touched.extend(sh.spill_ranges.iter().filter(|(_, r)| placed.iter().any(|m| m.intersects(r))).map(|(a, _)| *a));
+                    // A replaced merge may have blocked a spill: as in Unmerge, the blocked formula
+                    // anchors that could reach it are evaluated again.
+                    if let Some(end) = removed {
+                        let blocked = sh
+                            .cells
+                            .iter_range(RangeRef::new(CellRef::new(0, 0), end))
+                            .filter(|(_, x)| (x.formula.is_some() || x.py.is_some()) && x.value == Value::Error(gridcraft_core::CellError::Spill));
+                        touched.extend(blocked.map(|(c, _)| c));
+                    }
                 }
                 for a in touched {
                     cx.touch(dest_sheet, a);

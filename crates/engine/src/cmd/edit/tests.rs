@@ -1098,3 +1098,19 @@ fn paste_special_merge_blocks_the_spill_it_covers() {
     assert_eq!(val(&mut s, "D2"), json!(null), "the spilled values under the merge are gone");
     assert_eq!(val(&mut s, "D3"), json!(null));
 }
+
+#[test]
+fn paste_special_merge_replacing_a_blocking_merge_unblocks_the_spill() {
+    let val = |s: &mut Session, c: &str| s.execute("cell.get", json!({"cell": c})).unwrap()["value"].clone();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SEQUENCE(3)"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D3:E3"})).unwrap();
+    assert_eq!(val(&mut s, "D1"), json!({"error": "#SPILL!"}), "the merge blocks the spill");
+    // The pasted E3:E4 merge replaces D3:E3 and leaves the spill's cells free.
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true, "at": "E3"})).unwrap();
+    assert_ne!(val(&mut s, "D1"), json!({"error": "#SPILL!"}), "the spill is no longer blocked");
+    assert_eq!(val(&mut s, "D3"), json!(3.0));
+}
