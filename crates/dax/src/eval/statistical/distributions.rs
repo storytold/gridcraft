@@ -135,21 +135,26 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     if x < lo || x > hi {
         return Err(domain("BETA.DIST", "X must lie between A and B"));
     }
-    let z = (x - lo) / (hi - lo);
+    // `hi - lo` can overflow even when both bounds and the result are representable. Halving
+    // every endpoint keeps the width finite; density is then divided by that half-width twice.
+    let wide = !(hi - lo).is_finite();
+    let scale = if wide { hi * 0.5 - lo * 0.5 } else { hi - lo };
+    let z = if wide { (x * 0.5 - lo * 0.5) / scale } else { (x - lo) / scale };
+    let density = |value: f64| if wide { value / scale / 2.0 } else { value / scale };
     let value = if cumulative {
         reg_inc_beta(z, alpha, beta)
     } else if z <= 0.0 {
         if alpha < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at A"));
         }
-        if alpha > 1.0 { 0.0 } else { (-ln_beta(alpha, beta)).exp() / (hi - lo) }
+        if alpha > 1.0 { 0.0 } else { density((-ln_beta(alpha, beta)).exp()) }
     } else if z >= 1.0 {
         if beta < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at B"));
         }
-        if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta)).exp() / (hi - lo) }
+        if beta > 1.0 { 0.0 } else { density((-ln_beta(alpha, beta)).exp()) }
     } else {
-        ((alpha - 1.0) * z.ln() + (beta - 1.0) * (1.0 - z).ln() - ln_beta(alpha, beta)).exp() / (hi - lo)
+        density(((alpha - 1.0) * z.ln() + (beta - 1.0) * (1.0 - z).ln() - ln_beta(alpha, beta)).exp())
     };
     decimal("BETA.DIST", value)
 }
@@ -180,7 +185,8 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         z
     };
-    decimal("BETA.INV", lo + z * (hi - lo))
+    // `lo + z * (hi - lo)` overflows for wide finite bounds; the convex form stays representable.
+    decimal("BETA.INV", lo * (1.0 - z) + hi * z)
 }
 
 fn chisq_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {

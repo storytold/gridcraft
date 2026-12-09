@@ -483,25 +483,24 @@ impl SortOrder {
             None => Err(EvalError::new(format!("{name} Order must be 0, 1, ASC or DESC"))),
         }
     }
-
-    fn better(self, candidate: f64, reference: f64) -> bool {
-        match self {
-            SortOrder::Ascending => candidate < reference,
-            SortOrder::Descending => candidate > reference,
-        }
-    }
 }
 
-fn rank_of(value: f64, values: &[f64], order: SortOrder, dense: bool) -> i64 {
+/// Ranks against exact scalar values. Integer and Currency keep their raw representation: the
+/// `f64` route would make adjacent large values indistinguishable. BLANK is already mapped to
+/// zero by the numeric RANKX caller.
+fn rank_of(value: &Scalar, values: &[Scalar], order: SortOrder, dense: bool) -> i64 {
+    let better = |candidate: &Scalar| {
+        let Some(ordering) = candidate.compare(value) else { return false };
+        match order {
+            SortOrder::Ascending => ordering == Ordering::Less,
+            SortOrder::Descending => ordering == Ordering::Greater,
+        }
+    };
     if dense {
-        // Count distinct better values in an ordered set: the `Vec::contains` scan was quadratic,
-        // and `RANKX(..., Dense)` runs once per row in the usual calculated-column pattern.
-        let better: std::collections::BTreeSet<u64> =
-            values.iter().filter(|candidate| order.better(**candidate, value)).map(|candidate| (*candidate + 0.0).to_bits()).collect();
-        1 + better.len() as i64
+        let distinct: std::collections::BTreeSet<ScalarKey> = values.iter().filter(|candidate| better(candidate)).map(ScalarKey::from).collect();
+        1 + distinct.len() as i64
     } else {
-        let count = values.iter().filter(|candidate| order.better(**candidate, value)).count();
-        1 + count as i64
+        1 + values.iter().filter(|candidate| better(candidate)).count() as i64
     }
 }
 
@@ -518,15 +517,14 @@ fn rank_eq(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     if value.is_blank() {
         return Ok(Scalar::Blank);
     }
-    let Some(value_number) = value.to_number().filter(|number| number.is_finite()) else {
+    if value.to_number().filter(|number| number.is_finite()).is_none() {
         return Err(EvalError::new("RANK.EQ value must be numeric"));
-    };
+    }
     let column = column_values(ev, column_expr, ctx, name)?;
-    let numbers = numeric_values(&column);
-    if !numbers.contains(&value_number) {
+    if !column.iter().any(|candidate| value.strict_eq(candidate)) {
         return Ok(Scalar::Blank);
     }
-    Ok(Scalar::Integer(rank_of(value_number, &numbers, order, false)))
+    Ok(Scalar::Integer(rank_of(&value, &column, order, false)))
 }
 
 fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -589,12 +587,13 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         };
         return Ok(Scalar::Integer(rank));
     }
-    let number = value.to_number().unwrap_or(0.0);
-    let numbers: Vec<f64> = values.iter().filter_map(|value| StatValue::from_scalar(value).map(StatValue::number)).collect();
-    if !number.is_finite() {
+    // BLANK ranks as zero; the exact scalar path keeps large Integer/Currency values distinct.
+    let value = if value.is_blank() { Scalar::Integer(0) } else { value };
+    let values: Vec<Scalar> = values.into_iter().map(|candidate| if candidate.is_blank() { Scalar::Integer(0) } else { candidate }).collect();
+    if !value.to_number().is_some_and(|number| number.is_finite()) {
         return Err(EvalError::new("RANKX value must be numeric"));
     }
-    Ok(Scalar::Integer(rank_of(number, &numbers, order, dense)))
+    Ok(Scalar::Integer(rank_of(&value, &values, order, dense)))
 }
 
 fn dense_ties(value: &Scalar) -> Result<bool, EvalError> {

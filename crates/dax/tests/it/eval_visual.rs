@@ -244,6 +244,20 @@ mod inner {
     }
 
     #[test]
+    fn moving_average_does_not_overflow_large_finite_values() {
+        let mut model = model();
+        model.tables[0].rows =
+            vec![vec![Scalar::String("Jan".into()), Scalar::Decimal(1.0e308)], vec![Scalar::String("Feb".into()), Scalar::Decimal(1.0e308)]];
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", MOVINGAVERAGE(Sales[Amount], 2))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("moving average");
+        assert_eq!(table.rows[0][2], Scalar::Decimal(1.0e308));
+        assert_eq!(table.rows[1][2], Scalar::Decimal(1.0e308));
+    }
+
+    #[test]
     fn moving_average_can_exclude_the_current_row() {
         // Previous two rows only: none, [10], [10, 20].
         assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, FALSE)"), vec![None, Some(10.0), Some(15.0)]);

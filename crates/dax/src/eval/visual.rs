@@ -444,7 +444,14 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     };
     let start = end.saturating_add(1).saturating_sub(window_size);
     let values = window(ev, expr, ctx, &axis, start, end)?;
-    if values.is_empty() { Ok(Scalar::Blank) } else { Ok(Scalar::Decimal(values.iter().sum::<f64>() / values.len() as f64)) }
+    // Halve each observation before summing: two finite 1e308 values have a finite mean, but
+    // their sum overflows. Blank rows are already excluded by `window`.
+    if values.is_empty() {
+        Ok(Scalar::Blank)
+    } else {
+        let divisor = values.len() as f64;
+        Ok(Scalar::Decimal(values.into_iter().map(|value| value / divisor).sum()))
+    }
 }
 
 /// `COLLAPSE`, `COLLAPSEALL`, `EXPAND`, `EXPANDALL`: layout hints that keep the current axis.

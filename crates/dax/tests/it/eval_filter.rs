@@ -974,6 +974,14 @@ mod inner {
     }
 
     #[test]
+    fn filtered_grouped_table_resolves_qualified_columns() {
+        // The summary has column origins but no table-wide lineage; the row frame must still
+        // expose Sales[Region] to the qualified predicate.
+        assert_eq!(eval("COUNTROWS(FILTER(SUMMARIZECOLUMNS(Sales[Region]), Sales[Region] = \"East\"))"), Ok(Scalar::Integer(1)));
+        assert_eq!(eval("COUNTROWS(FILTER(SUMMARIZECOLUMNS(Sales[Region]), [Region] = \"East\"))"), Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
     fn offset_matches_the_current_row_under_the_text_collation() {
         // The model collation ignores case, so the "east" row finds its own position in the relation
         // instead of failing to match "East".

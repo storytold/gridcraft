@@ -194,6 +194,11 @@ mod inner {
         assert_eq!(eval("MEDIANX(Sparse, Sparse[Value])"), Ok(Scalar::Decimal(1.0)));
     }
 
+    #[test]
+    fn medianx_reads_summary_columns_by_origin() {
+        assert_eq!(eval("MEDIANX(SUMMARIZE(Sales, Sales[Amount]), Sales[Amount])"), Ok(Scalar::Decimal(25.0)));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Percentiles
     // ---------------------------------------------------------------------------------------------
@@ -298,6 +303,28 @@ mod inner {
         // A value that is not in the column, or a BLANK value, returns BLANK.
         assert_eq!(eval("RANK.EQ(25, Sales[Amount])").expect("RANK.EQ missing"), Scalar::Blank);
         assert_eq!(eval("RANK.EQ(BLANK(), Sales[Amount])").expect("RANK.EQ blank"), Scalar::Blank);
+    }
+
+    #[test]
+    fn ranks_keep_exact_currency_identity() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Money".into(),
+                columns: vec![ModelColumn { name: "Amt".into(), data_type: Some("Currency".into()) }],
+                rows: vec![vec![Scalar::Currency(10_000_000_000_002_500)], vec![Scalar::Currency(10_000_000_000_002_501)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Money, \"R\", RANKX(Money, Money[Amt]))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let ranked = evaluator.evaluate_table(&bound).expect("ranks");
+        assert_eq!(ranked.column(ranked.column_index("R").expect("rank column")), vec![Scalar::Integer(2), Scalar::Integer(1)]);
+        let expr = parse_expression("MAXX(Money, RANK.EQ(Money[Amt], Money[Amt]))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        assert_eq!(evaluator.evaluate(&bound).expect("rank.eq"), Scalar::Integer(2));
     }
 
     // ---------------------------------------------------------------------------------------------

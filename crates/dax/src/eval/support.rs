@@ -97,12 +97,30 @@ pub(crate) fn frame_for_at(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar
 
 fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: Option<usize>, fingerprint: Option<u64>) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
-    let model_columns: Vec<Option<usize>> = match table.lineage {
-        Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
-        None => vec![None; names.len()],
-    };
+    // A grouped or projected table records where each output column came from even when it has no
+    // table-wide lineage. Use that identity first; only plain model tables fall back to a name
+    // lookup within their lineage.
+    let model_columns: Vec<Option<usize>> = table
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            table
+                .column_origin(index)
+                .map(|(_, model_column)| model_column)
+                .or_else(|| table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name)))
+        })
+        .collect();
+    // A single-source table can answer qualified references through that source. A table mixing
+    // origins from several model tables has no one lineage: its columns stay reachable by name
+    // but never masquerade as another table's model column.
+    let lineage = table.lineage.or_else(|| {
+        let mut origins = table.origins.iter().flatten().map(|(source, _)| *source);
+        let first = origins.next()?;
+        origins.all(|source| source == first).then_some(first)
+    });
     RowFrame {
-        lineage: table.lineage,
+        lineage,
         names,
         values: row.to_vec(),
         model_columns,

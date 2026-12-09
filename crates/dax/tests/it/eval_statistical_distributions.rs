@@ -129,6 +129,15 @@ mod inner {
     }
 
     #[test]
+    fn beta_bounds_scale_without_overflow() {
+        // Both endpoints are finite and far apart; the width must not overflow to infinity.
+        close(number("BETA.DIST(0, 1, 1, TRUE, -1e308, 1e308)"), 0.5);
+        close(number("BETA.INV(0.5, 1, 1, -1e308, 1e308)"), 0.0);
+        let density = number("BETA.DIST(0, 1, 1, FALSE, -1e308, 1e308)");
+        assert!(density.is_finite() && density > 0.0, "density {density}");
+    }
+
+    #[test]
     fn chi_squared_distribution_and_inverse() {
         close(number("CHISQ.DIST(2.5, 10, TRUE)"), 0.009_124_279_218_395_273);
         close(number("CHISQ.DIST(2.5, 10, FALSE)"), 0.014_572_387_535_613_511);
