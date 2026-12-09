@@ -872,7 +872,7 @@ impl Session {
             }
             if self.journal_paused == 0 {
                 let journal_params = if id == "dataModel.load" {
-                    let mut redacted = params.clone();
+                    let mut redacted = cmd::journal_params(&params);
                     if let Some(entry) = redacted.as_object_mut() {
                         entry.remove("json");
                         entry.remove("model");

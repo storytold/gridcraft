@@ -1605,6 +1605,10 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
             values[column_index] = converted;
         }
     }
+    // Converted values no longer match a filter on the old spelling; keep the grid truthful.
+    if let Some(state) = s.dax_view.tables.get_mut(&table.to_ascii_lowercase()) {
+        state.filters.retain(|filter| !filter.column.eq_ignore_ascii_case(&column));
+    }
     model.tables[table_index].columns[column_index].data_type = Some(target.name().to_string());
     commit(s, CMD, model)
 }
@@ -2243,9 +2247,11 @@ mod tests {
         let (path, dir) = write_model("type-conversion", json);
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.execute("dataModel.setFilter", json!({"table": "Flags", "column": "Flag", "values": ["0"]})).expect("filter");
         s.execute("dataModel.setColumnType", json!({"table": "Flags", "column": "Flag", "data_type": "Boolean"})).expect("convert");
         let view = s.execute("dataModel.view", json!({"table": "Flags"})).expect("view");
         assert_eq!(view["text_rows"], json!([["FALSE"], ["TRUE"]]), "{view}");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "a stale filter must not hide the converted rows");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2254,11 +2260,11 @@ mod tests {
     fn a_path_only_load_keeps_its_path_in_the_journal() {
         let (path, dir) = fixture("journal-path");
         let mut s = Session::new();
-        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy(), "password": "secret"})).expect("load");
         let (id, params) = s.journal.last().expect("journaled load");
         assert_eq!(id, "dataModel.load");
         assert_eq!(params["path"], json!(path.to_string_lossy()), "{params}");
-        assert!(params.get("json").is_none() && params.get("model").is_none());
+        assert!(params.get("json").is_none() && params.get("model").is_none() && params.get("password").is_none(), "{params}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
