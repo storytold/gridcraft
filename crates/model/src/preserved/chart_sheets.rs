@@ -165,10 +165,9 @@ fn chart_part_matches(rel_type: &str, name: &str, content_type: &str) -> bool {
         "chartColorStyle" => (in_charts, "application/vnd.ms-office.chartcolorstyle+xml"),
         "chartUserShapes" => (in_drawings || in_charts, "application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml"),
         "printerSettings" => (name.starts_with("xl/printersettings/"), "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"),
-        "themeOverride" => (
-            name.starts_with("xl/theme/") && name != "xl/theme/theme1.xml",
-            "application/vnd.openxmlformats-officedocument.themeOverride+xml",
-        ),
+        "themeOverride" => {
+            (name.starts_with("xl/theme/") && name != "xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.themeOverride+xml")
+        }
         "package" => (name.starts_with("xl/embeddings/"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         "image" => {
             let is_image = content_type.split_once('/').is_some_and(|(t, s)| t.eq_ignore_ascii_case("image") && !s.is_empty());
