@@ -218,14 +218,19 @@ fn select_current_array(s: &mut Session) -> Result<Json> {
     let d = s.doc()?;
     let sheet = d.wb.active().ok_or(EngineError::NoDocument)?;
     let active = d.selection.active;
-    // A legacy array's formula lives at its top-left cell, including when a covered cell is active.
-    // Inspect only stored cells that could own the range, without visiting every covered cell.
-    let possible_anchors = RangeRef::new(CellRef::default(), active);
+    // An overlapping formula can retain its declared range even when it failed to fill it.
+    // Follow the calculated spill owner when the active cell has no stored value of its own.
+    let anchor = if sheet.cell(active).is_some_and(|cell| cell.formula.is_some() || !cell.value.is_empty()) {
+        active
+    } else {
+        sheet.spill_anchor(active).unwrap_or(active)
+    };
     let range = sheet
-        .cells
-        .iter_range(possible_anchors)
-        .filter_map(|(_, cell)| cell.formula.as_ref()?.array)
-        .find(|range| range.contains(active))
+        .cell(anchor)
+        .and_then(|cell| cell.formula.as_ref()?.array)
+        .filter(|range| {
+            range.start == anchor && range.contains(active) && (range.start == range.end || sheet.spill_ranges.get(&anchor) == Some(range))
+        })
         .ok_or_else(|| EngineError::Other("No cells were found.".into()))?;
     selection_set(s, &json!({"range": range.a1(), "active": active.a1()}))
 }
