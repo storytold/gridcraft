@@ -287,6 +287,13 @@ mod inner {
     }
 
     #[test]
+    fn wildcard_literals_use_the_same_case_folding_as_plain_search() {
+        // `İ` folds to two units; both the literal and wildcard paths must start at character 1.
+        assert_eq!(eval("SEARCH(\"İ\", \"i\u{307}x\", 1, -1)"), Ok(Scalar::Integer(1)));
+        assert_eq!(eval("SEARCH(\"İ*\", \"i\u{307}x\", 1, -1)"), Ok(Scalar::Integer(1)));
+    }
+
+    #[test]
     fn rank_rejects_unsupported_reset_expressions() {
         // A computed expression in the Reset slot is not a literal zero and cannot be honored.
         let message = eval("RANK(Sales, ORDERBY(Sales[Amount]), 1 + 0)").expect_err("unsupported reset");

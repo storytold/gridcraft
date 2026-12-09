@@ -1826,7 +1826,9 @@ impl<'a> Evaluator<'a> {
             .rows
             .into_iter()
             .filter(|row| {
-                by_table.iter().all(|(target_table, positions)| {
+                // Each target table filters its own columns. A value absent from one target must
+                // not delete a restriction that another target can still apply.
+                by_table.iter().any(|(target_table, positions)| {
                     let tuple: Vec<ScalarKey> = positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect();
                     allowed.get(target_table).is_some_and(|keys| keys.contains(&tuple))
                 })
@@ -2733,53 +2735,93 @@ fn find_text(haystack: &str, needle: &str, start: usize, insensitive: bool) -> O
 /// into a quadratic retry storm; searches that finish inside the budget keep their exact result.
 const MAX_WILDCARD_WORK: usize = 2_000_000;
 
-/// Finds the earliest `pattern` match in `text` from character position `start` using Excel
-/// wildcards: `?` matches one character, `*` matches any run and `~` escapes the following
-/// wildcard. A single left-to-right pass per pattern token keeps the earliest possible start for
-/// every prefix, so a nonmatching repetitive pattern is not retried from every text offset.
+/// A wildcard pattern token: `*` any run, `?` one original character, or one folded literal unit.
+#[derive(Clone, Copy)]
+enum WildUnit {
+    Star,
+    AnyChar,
+    Literal(char),
+}
+
 fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Result<Option<usize>, EvalError> {
     let haystack: Vec<char> = text.chars().collect();
-    let pattern: Vec<char> = pattern.chars().collect();
     if start > haystack.len() {
         return Ok(None);
     }
-    // `best[j]` is the smallest start of a prefix match ending at text position `j`.
-    let mut best: Vec<Option<usize>> = (0..=haystack.len()).map(|position| (position >= start).then_some(position)).collect();
-    let mut next = vec![None; haystack.len() + 1];
-    let mut work = 0usize;
+    let mut units = Vec::new();
+    let pattern: Vec<char> = pattern.chars().collect();
     let mut p = 0usize;
     while p < pattern.len() {
-        next[start..].fill(None);
         match pattern[p] {
             '*' => {
-                let mut earliest = None;
-                for position in start..=haystack.len() {
-                    if let Some(from) = best[position] {
-                        earliest = Some(earliest.map_or(from, |known: usize| known.min(from)));
-                    }
-                    next[position] = earliest;
-                    work += 1;
-                }
+                units.push(WildUnit::Star);
+                p += 1;
+            }
+            '?' => {
+                units.push(WildUnit::AnyChar);
                 p += 1;
             }
             '~' if p + 1 < pattern.len() && matches!(pattern[p + 1], '*' | '?' | '~') => {
-                let literal = pattern[p + 1];
-                for position in start..haystack.len() {
-                    if fold_eq(haystack[position], literal) {
-                        next[position + 1] = best[position];
-                    }
-                    work += 1;
-                }
+                units.extend(pattern[p + 1].to_lowercase().map(WildUnit::Literal));
                 p += 2;
             }
-            token => {
-                for position in start..haystack.len() {
-                    if token == '?' || fold_eq(haystack[position], token) {
-                        next[position + 1] = best[position];
+            literal => {
+                // Folding can expand one character (`İ` -> `i` plus a combining dot); SEARCH's
+                // literal path compares those expanded units too.
+                units.extend(literal.to_lowercase().map(WildUnit::Literal));
+                p += 1;
+            }
+        }
+    }
+    // Folded text units carry the index of the original character they came from, so a wildcard
+    // match still reports a character position rather than a byte or fold-unit offset.
+    let folded: Vec<(usize, char)> = haystack.iter().enumerate().flat_map(|(index, c)| c.to_lowercase().map(move |lower| (index, lower))).collect();
+    let width = folded.len();
+    let group_end: Vec<usize> = (0..width)
+        .map(|index| {
+            let origin = folded[index].0;
+            let mut end = index + 1;
+            while end < width && folded[end].0 == origin {
+                end += 1;
+            }
+            end
+        })
+        .collect();
+    let lower = (0..width).find(|&index| folded[index].0 >= start).unwrap_or(width);
+    let mut best: Vec<Option<usize>> = (0..=width)
+        .map(|index| {
+            let origin = if index == width { haystack.len() } else { folded[index].0 };
+            (origin >= start).then_some(origin)
+        })
+        .collect();
+    let mut next = vec![None; width + 1];
+    let mut work = 0usize;
+    for unit in units {
+        next[lower..].fill(None);
+        match unit {
+            WildUnit::Star => {
+                let mut earliest = None;
+                for index in lower..=width {
+                    if let Some(from) = best[index] {
+                        earliest = Some(earliest.map_or(from, |known: usize| known.min(from)));
+                    }
+                    next[index] = earliest;
+                    work += 1;
+                }
+            }
+            WildUnit::AnyChar => {
+                for index in lower..width {
+                    next[group_end[index]] = best[index];
+                    work += 1;
+                }
+            }
+            WildUnit::Literal(literal) => {
+                for index in lower..width {
+                    if folded[index].1 == literal {
+                        next[index + 1] = best[index];
                     }
                     work += 1;
                 }
-                p += 1;
             }
         }
         if work > MAX_WILDCARD_WORK {
@@ -2788,11 +2830,6 @@ fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Result<Opt
         std::mem::swap(&mut best, &mut next);
     }
     Ok(best.into_iter().flatten().min())
-}
-
-/// Case-insensitive equality of one character, matching `SEARCH`'s collation.
-fn fold_eq(left: char, right: char) -> bool {
-    left.to_lowercase().eq(right.to_lowercase())
 }
 
 /// `CEILING`/`ISO.CEILING`: the closest multiple of `significance` at or above `value`.

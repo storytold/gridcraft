@@ -2005,4 +2005,34 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
         assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Integer(1));
     }
+
+    #[test]
+    fn a_filter_table_keeps_each_target_tables_restriction() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message)
+        };
+        let source = r#"TREATAS(ROW("X",1,"Y",99), A[K], B[K])"#;
+        assert_eq!(run(&format!("CALCULATE(COUNTROWS(A), {source})")).expect("direct"), Scalar::Integer(1));
+        assert_eq!(run(&format!("CALCULATE(COUNTROWS(A), FILTER({source}, TRUE()))")).expect("table filter"), Scalar::Integer(1));
+    }
 }
