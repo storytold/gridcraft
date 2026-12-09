@@ -176,23 +176,29 @@ pub fn title_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
 /// The pane's menu (beside its title): Export, Clear chat… and the Office note.
 pub fn menu(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let more = crate::widgets::icon_button(ui, Icon::More, t.text_dim, "Chat options", vec2(22.0, 22.0));
-    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Chat options"));
+    let lang = app.ui.language;
+    let options = lang.tr("Chat options").to_string();
+    let export_text = lang.tr("Export as Text").to_string();
+    let export_json = lang.tr("Export as JSON").to_string();
+    let clear = lang.tr("Clear chat…").to_string();
+    let note = lang.tr(OFFICE_NOTE).to_string();
+    let more = crate::widgets::icon_button(ui, Icon::More, t.text_dim, &options, vec2(22.0, 22.0));
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &options));
     egui::Popup::menu(&more).width(250.0).show(|ui| {
-        if ui.button("Export as Text").clicked() {
+        if ui.button(&export_text).clicked() {
             export(app, ui, "text");
         }
-        if ui.button("Export as JSON").clicked() {
+        if ui.button(&export_json).clicked() {
             export(app, ui, "json");
         }
         ui.separator();
         let any = app.session.active().is_some_and(|d| !d.wb.chat.messages.is_empty());
-        if ui.add_enabled(any, egui::Button::new("Clear chat…")).clicked() {
+        if ui.add_enabled(any, egui::Button::new(&clear)).clicked() {
             app.chat.confirm_clear = true;
             app.chat.confirm_clear_doc = app.session.active().map(|d| d.uid);
         }
         ui.separator();
-        ui.label(egui::RichText::new(OFFICE_NOTE).font(theme::ui_font(11.5)).color(t.text_dim));
+        ui.label(egui::RichText::new(note).font(theme::ui_font(11.5)).color(t.text_dim));
     });
 }
 
@@ -430,6 +436,13 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
                 );
                 at.map(|p| i.events.remove(p)).is_some()
             });
+        let lang = app.ui.language;
+        let hint = lang.tr("Write a message…").to_string();
+        let name = lang.tr("Chat message").to_string();
+        let enter_hint = lang.tr("Enter sends; Shift+Enter starts a new line").to_string();
+        let save = lang.tr("Save").to_string();
+        let send = lang.tr("Send").to_string();
+        let can = !app.chat_composer.draft.trim().is_empty();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let send_w = 54.0;
@@ -437,13 +450,12 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
                 .id(input_id)
                 .desired_rows(2)
                 .desired_width(ui.available_width() - send_w - 8.0)
-                .hint_text("Write a message…")
+                .hint_text(&hint)
                 .font(theme::ui_font(13.0));
             let resp = ui.add(edit);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Chat message"));
-            resp.on_hover_text("Enter sends; Shift+Enter starts a new line");
-            let label = if app.chat_composer.editing.is_some() { "Save" } else { "Send" };
-            let can = !app.chat_composer.draft.trim().is_empty();
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &name));
+            resp.on_hover_text(&enter_hint);
+            let label = if app.chat_composer.editing.is_some() { &save } else { &send };
             if ui.add_enabled(can, egui::Button::new(label).min_size(vec2(send_w, 26.0))).clicked() || enter {
                 submit(app);
                 ui.memory_mut(|m| m.request_focus(input_id));
@@ -451,14 +463,14 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
         });
         // Replying or editing.
         let banner = match (&app.chat_composer.editing, &app.chat_composer.reply_to) {
-            (Some(_), _) => Some("Editing your message".to_string()),
-            (None, Some(r)) => Some(format!("Replying to {}", c.get(r).map(|m| m.author.name.as_str()).unwrap_or("a message"))),
+            (Some(_), _) => Some(lang.tr("Editing your message").to_string()),
+            (None, Some(r)) => Some(format!("{} {}", lang.tr("Replying to"), c.get(r).map(|m| m.author.name.as_str()).unwrap_or(lang.tr("a message").as_ref()))),
             _ => None,
         };
         if let Some(b) = banner {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(b).font(theme::ui_font(11.5)).color(t.text_dim));
-                if crate::widgets::icon_button(ui, Icon::Close, t.text_dim, "Cancel", vec2(16.0, 16.0)).clicked() {
+                if crate::widgets::icon_button(ui, Icon::Close, t.text_dim, &lang.tr("Cancel"), vec2(16.0, 16.0)).clicked() {
                     if app.chat_composer.editing.take().is_some() {
                         app.chat_composer.draft.clear();
                     }
@@ -468,9 +480,9 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
         }
         let line = match typing.as_slice() {
             [] => String::new(),
-            [one] => format!("{one} is typing…"),
-            [a, b] => format!("{a} and {b} are typing…"),
-            _ => "Several people are typing…".into(),
+            [one] => format!("{} {}", one, lang.tr("is typing…")),
+            [a, _b] => format!("{} {} {}", a, lang.tr("and"), lang.tr("are typing…")),
+            _ => lang.tr("Several people are typing…").to_string(),
         };
         ui.label(egui::RichText::new(line).font(theme::ui_font(11.5)).italics().color(t.text_dim));
         ui.separator();
@@ -479,9 +491,9 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
             egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
                 if c.messages.is_empty() {
                     let hint = if app.session.active_room().is_some() {
-                        "No messages yet. Say hello to the people working on this workbook."
+                        lang.tr("No messages yet. Say hello to the people working on this workbook.").to_string()
                     } else {
-                        "No messages yet. Messages are kept in the workbook, for whoever opens it next."
+                        lang.tr("No messages yet. Messages are kept in the workbook, for whoever opens it next.").to_string()
                     };
                     ui.label(egui::RichText::new(hint).font(theme::ui_font(12.5)).italics().color(t.text_dim));
                 }
@@ -530,17 +542,22 @@ fn confirm_clear(app: &mut SheetApp, ui: &mut Ui) {
         app.chat.confirm_clear_doc = None;
         return;
     }
+    let lang = app.ui.language;
+    let title = lang.tr("Clear the chat").to_string();
+    let question = lang.tr(CLEAR_QUESTION).to_string();
+    let cancel = lang.tr("Cancel").to_string();
+    let clear = lang.tr("Clear chat").to_string();
     let modal = egui::Modal::new(egui::Id::unique("chat_clear")).show(ui.ctx(), |ui| {
         ui.set_width(320.0);
-        ui.label(egui::RichText::new("Clear the chat").font(theme::ui_bold(15.0)));
+        ui.label(egui::RichText::new(&title).font(theme::ui_bold(15.0)));
         ui.add_space(6.0);
-        ui.label(CLEAR_QUESTION);
+        ui.label(&question);
         ui.add_space(10.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("Cancel").clicked() {
+            if ui.button(&cancel).clicked() {
                 app.chat.confirm_clear = false;
             }
-            if ui.button("Clear chat").clicked() {
+            if ui.button(&clear).clicked() {
                 app.chat.confirm_clear = false;
                 app.run_or_alert("chat.clear", json!({}));
             }
