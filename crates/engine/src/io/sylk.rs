@@ -83,12 +83,13 @@ fn decode_sylk_escapes(s: &str, quoted: bool) -> Cow<'_, str> {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     let mut in_literal = false;
-    // Quotes not yet read: the parity of what is left decides whether a `"` after `\x1bN`
-    // inside an open literal is that literal's closing quote or the payload for `¢`.
-    let mut quotes_left = if quoted { s.matches('"').count() } else { 0 };
+    // Inside an open literal, decides whether each `"` after `\x1bN` is the payload for `¢`
+    // or that literal's closing quote (see `escaped_quote_payloads`).
+    let payloads = if quoted { escaped_quote_payloads(s) } else { Vec::new() };
+    let mut quote_event = 0usize;
     while let Some(ch) = chars.next() {
         if quoted && ch == '"' {
-            quotes_left = quotes_left.saturating_sub(1);
+            quote_event = quote_event.saturating_add(1);
         }
         if ch == '\x1b' && chars.peek() == Some(&'N') {
             chars.next();
@@ -97,8 +98,9 @@ fn decode_sylk_escapes(s: &str, quoted: bool) -> Cow<'_, str> {
                 out.push('N');
                 break;
             };
+            let this_event = quote_event;
             if quoted && code_ch == '"' {
-                quotes_left = quotes_left.saturating_sub(1);
+                quote_event = quote_event.saturating_add(1);
             }
             if !code_ch.is_ascii() || (code_ch as u8) < 0x20 {
                 out.push('\x1b');
@@ -106,10 +108,8 @@ fn decode_sylk_escapes(s: &str, quoted: bool) -> Cow<'_, str> {
                 out.push(code_ch);
                 continue;
             }
-            // Inside an open literal, a `"` is the literal's closing quote when an even number
-            // of quotes follow it, because those then pair up and the literal ends closed.
-            // Keep the incomplete escape and let that quote close the literal.
-            if quoted && in_literal && code_ch == '"' && quotes_left % 2 == 0 {
+            // Keep the incomplete escape and let the quote close the literal.
+            if quoted && in_literal && code_ch == '"' && !payloads.get(this_event).copied().unwrap_or(true) {
                 out.push('\x1b');
                 out.push('N');
                 out.push(code_ch);
@@ -150,6 +150,54 @@ fn decode_sylk_escapes(s: &str, quoted: bool) -> Cow<'_, str> {
         }
     }
     Cow::Owned(out)
+}
+
+/// For each quote in a formula or number format, in order, whether a `"` after `\x1bN` met
+/// inside an open literal is the payload for `¢` (`true`) or that literal's closing quote.
+///
+/// Picks the reading that leaves every literal closed, with the fewest `¢` escapes outside a
+/// literal, preferring the payload on a tie. Counting quotes alone can't tell `"a¢b¢c"` apart
+/// from two literals each ending in an incomplete escape.
+fn escaped_quote_payloads(s: &str) -> Vec<bool> {
+    // `true` marks a quote that follows `\x1bN`, read the same way as `decode_sylk_escapes`.
+    let mut escaped = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'N') {
+            chars.next();
+            if chars.next() == Some('"') {
+                escaped.push(true);
+            }
+        } else if ch == '"' {
+            escaped.push(false);
+        }
+    }
+    // cost[k][state]: fewest `¢` escapes outside a literal from quote `k` on, starting outside
+    // (0) or inside (1) a literal, ending outside; `None` when the literal can't end closed.
+    let mut cost = vec![[None::<u32>; 2]; escaped.len().saturating_add(1)];
+    if let Some(last) = cost.last_mut() {
+        *last = [Some(0), None];
+    }
+    let mut payload = vec![true; escaped.len()];
+    for k in (0..escaped.len()).rev() {
+        let (Some(&esc), Some(&next)) = (escaped.get(k), cost.get(k.saturating_add(1))) else {
+            continue;
+        };
+        let [next_out, next_in] = next;
+        let here = if esc {
+            let keep_open = next_in.is_some() && (next_out.is_none() || next_in <= next_out);
+            if let Some(p) = payload.get_mut(k) {
+                *p = keep_open || next_out.is_none();
+            }
+            [next_out.map(|c| c.saturating_add(1)), if keep_open { next_in } else { next_out }]
+        } else {
+            [next_in, next_out]
+        };
+        if let Some(slot) = cost.get_mut(k) {
+            *slot = here;
+        }
+    }
+    payload
 }
 
 /// Maps an ISO/IEC 6937 non-spacing diacritic byte (`0xC1..=0xCF`) to `(spacing, combining)`.

@@ -1132,6 +1132,8 @@ fn sylk_decodes_escape_n_accented_text() {
         C;Y8;X1;K1\r\n\
         C;Y9;X1;K1\r\n\
         C;Y10;X1;K0;E\"a\x1bN\"b\"\r\n\
+        C;Y11;X1;K0;E\"a\x1bN\"b\x1bN\"c\"\r\n\
+        C;Y12;X1;K0;E\"a\x1bN\"&\"b\x1bN\"\r\n\
         E\r\n";
     let (wb, warnings) = open_bytes("sample.slk", slk).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -1161,6 +1163,10 @@ fn sylk_decodes_escape_n_accented_text() {
     assert_eq!(fmt("A9"), "\"tail\x1bN\"0.00");
     // A quote that is the escape's payload keeps a formula's literal open and balanced.
     assert_eq!(sh.cell(CellRef::parse("A10").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a¢b\""));
+    // Two cent signs in one literal both decode.
+    assert_eq!(sh.cell(CellRef::parse("A11").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a¢b¢c\""));
+    // Two literals that each end in an incomplete escape stay two literals.
+    assert_eq!(sh.cell(CellRef::parse("A12").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a\x1bN\"&\"b\x1bN\""));
 }
 
 /// A FIFO with no writer would block an open forever: it is refused before it is opened.
