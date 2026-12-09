@@ -417,8 +417,11 @@ fn resolve_group_column(ev: &Evaluator<'_>, expr: &BoundExpr, input: Option<&Tab
     if let (BoundExpr::UnqualifiedColumn { name }, Some(input)) = (expr, input)
         && let Some(position) = input.column_index(name)
     {
-        // A model-layout input (or a projection of it) keeps the model column, so filters and the
-        // grouping scope still name it; only a genuinely derived column reads its input position.
+        // A recorded origin keeps the model column even without table-wide lineage; a materialized
+        // model table uses its lineage, and only a genuinely derived column reads its input position.
+        if let Some((table, column)) = input.column_origin(position) {
+            return Ok(ColumnRef { table, column, name: name.clone(), derived: None });
+        }
         if let Some(lineage) = input.lineage
             && let Some(model_column) = ev.model().column_index(lineage, name)
         {

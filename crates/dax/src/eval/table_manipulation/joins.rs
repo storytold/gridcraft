@@ -309,16 +309,25 @@ fn natural_join_columns(ev: &Evaluator<'_>, left: &TableValue, right: &TableValu
         let Some(right_index) = right.columns.iter().position(|candidate| candidate.name.eq_ignore_ascii_case(&left_column.name)) else {
             continue;
         };
-        match (left.lineage, right.lineage) {
-            (Some(a), Some(b)) if a == b => {}
-            // Two related model tables expose the same key column: the relationship is the
-            // expanded-table lineage the natural join compares.
-            (Some(a), Some(b)) if related_key_column(ev, a, b, &left_column.name) => {}
-            (Some(_), Some(_)) => {
-                return Err(EvalError::new(format!("natural join column `{}` has a different lineage on each side", left_column.name)));
+        // A recorded model origin identifies the column even when neither side has table-wide
+        // lineage (a summary or projection). Different origins are not one join key; an active
+        // relationship key remains the documented exception, as in the base-table path below.
+        if let (Some(left_origin), Some(right_origin)) = (left.column_origin(left_index), right.column_origin(right_index)) {
+            if left_origin != right_origin && !related_key_column(ev, left_origin.0, right_origin.0, &left_column.name) {
+                return Err(EvalError::new(format!("natural join column `{}` has a different lineage (origin) on each side", left_column.name)));
             }
-            (Some(_), None) | (None, Some(_)) => continue,
-            (None, None) => {}
+        } else {
+            match (left.lineage, right.lineage) {
+                (Some(a), Some(b)) if a == b => {}
+                // Two related model tables expose the same key column: the relationship is the
+                // expanded-table lineage the natural join compares.
+                (Some(a), Some(b)) if related_key_column(ev, a, b, &left_column.name) => {}
+                (Some(_), Some(_)) => {
+                    return Err(EvalError::new(format!("natural join column `{}` has a different lineage on each side", left_column.name)));
+                }
+                (Some(_), None) | (None, Some(_)) => continue,
+                (None, None) => {}
+            }
         }
         right_common[right_index] = true;
         common.push((left_index, right_index));
@@ -366,6 +375,8 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
     let right = ev.eval_table(right_expr, ctx)?;
     let (common, right_only) = natural_join_columns(ev, &left, &right)?;
 
+    let mut origins = left.origins.clone();
+    origins.extend(right_only.iter().map(|index| right.origins[*index]));
     let mut columns = left.columns.clone();
     columns.extend(right_only.iter().map(|index| right.columns[*index].clone()));
 
@@ -401,7 +412,7 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             return Err(EvalError::new("natural join result is too large"));
         }
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_origins(origins))
 }
 
 /// `NATURALJOINUSAGE(<Table>)` only has meaning as a value filter of `SUMMARIZECOLUMNS`, where it

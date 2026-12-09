@@ -170,6 +170,25 @@ mod inner {
     }
 
     #[test]
+    fn natural_join_rejects_keys_from_unrelated_summarized_tables() {
+        // Neither summary has table lineage, but their K columns have different model origins.
+        let message = error("NATURALINNERJOIN ( SUMMARIZECOLUMNS ( Sales[ProductKey] ), SUMMARIZECOLUMNS ( Product[ProductKey] ) )");
+        assert!(message.contains("different lineage"), "{message}");
+        // The same origin on both sides is still one join key.
+        let same = table("NATURALINNERJOIN ( SUMMARIZECOLUMNS ( Sales[ProductKey] ), SUMMARIZECOLUMNS ( Sales[ProductKey] ) )");
+        assert_eq!(same.column_origin(0), Some((0, 2)));
+        assert_eq!(same.rows.len(), 3);
+    }
+
+    #[test]
+    fn natural_join_keeps_origins_of_surviving_columns() {
+        let joined = table("NATURALINNERJOIN ( SUMMARIZECOLUMNS ( Sales[Region] ), SUMMARIZECOLUMNS ( Sales[Region] ) )");
+        assert_eq!(joined.column_origin(0), Some((0, 0)));
+        let grouped = table("GROUPBY ( NATURALINNERJOIN ( SUMMARIZECOLUMNS ( Sales[Region] ), SUMMARIZECOLUMNS ( Sales[Region] ) ), Sales[Region] )");
+        assert_eq!(grouped.rows.len(), 3);
+    }
+
+    #[test]
     fn natural_join_usage_returns_its_table() {
         assert_eq!(eval("COUNTROWS ( NATURALJOINUSAGE ( Product ) )"), Ok(Scalar::Integer(3)));
         let result = table("NATURALJOINUSAGE ( Product )");

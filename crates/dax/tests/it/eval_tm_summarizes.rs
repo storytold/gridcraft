@@ -423,6 +423,16 @@ mod inner {
     }
 
     #[test]
+    fn groupby_unqualified_column_keeps_the_input_origin() {
+        let grouped = eval_table("GROUPBY(SUMMARIZECOLUMNS(Sales[Region]), [Region], \"Rows\", COUNTROWS(CURRENTGROUP()))")
+            .expect("unqualified group over a summary");
+        assert_eq!(grouped.column_origin(grouped.column_index("Region").expect("Region column")), Some((0, 0)));
+        let outer =
+            eval_table("GROUPBY(GROUPBY(SUMMARIZECOLUMNS(Sales[Region]), [Region]), Sales[Region])").expect("qualified group over the derived group");
+        assert_eq!(outer.rows.len(), 4);
+    }
+
+    #[test]
     fn groupby_groups_a_summarized_result_by_its_source_column() {
         // The intermediate table keeps the source column names but no lineage; the documented pattern
         // groups it by the qualified source column.

@@ -351,6 +351,14 @@ mod inner {
     }
 
     #[test]
+    fn sample_keeps_source_column_origins() {
+        let sampled = eval_table("SAMPLE(2, SUMMARIZE(Sales, Sales[Amount]), 1)").expect("sampled summary");
+        assert_eq!(sampled.column_origin(0), Some((0, 1)));
+        let grouped = eval_table("GROUPBY(SAMPLE(2, SUMMARIZE(Sales, Sales[Amount]), 1), Sales[Amount])").expect("groupby sampled summary");
+        assert_eq!(grouped.rows.len(), 2);
+    }
+
+    #[test]
     fn sample_pairs_each_order_by_with_its_own_order() {
         // `SAMPLE(n, table, orderBy[, order[, orderBy[, order]]…])`: `1`/`0` apply to the order-by
         // expression just before them, so Region sorts ascending and Amount descending inside it.

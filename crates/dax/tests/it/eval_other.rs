@@ -253,6 +253,13 @@ mod inner {
     }
 
     #[test]
+    fn rank_default_keys_follow_relation_column_origins() {
+        // The summary's derived Region matches Sales[Region] by name but has no model origin, so it
+        // must not become a default key that the origin-aware row frame cannot read.
+        assert_eq!(eval("RANK(SKIP, SUMMARIZE(Sales, Sales[Amount], \"Region\", 1))"), Ok(Scalar::Blank));
+    }
+
+    #[test]
     fn rownumber_rejects_an_identity_that_matches_several_rows() {
         // Two identical rows cannot be told apart, and ROWNUMBER numbers rows individually: picking
         // the first match would silently number both rows 1. RANK keeps the tie, where both rows rank

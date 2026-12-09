@@ -584,7 +584,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
 
     let mut order = spec.order;
     if order.is_empty() {
-        order = default_order_keys(ev, &table, relation_table, &spec.partition);
+        order = default_order_keys(&table, relation_table, &spec.partition);
     }
 
     // Evaluate the key and partition values in each relation row's context.
@@ -763,24 +763,38 @@ fn default_relation<'a>(
 
 /// When `ORDERBY` is omitted, the relation is ordered by every model column that is not part of
 /// the partition (dax.guide documents this default for the `Relation` argument).
-fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
+fn default_order_keys<'a>(table: &TableValue, relation_table: usize, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
     let mut excluded = BTreeSet::new();
     for expr in partition {
         if let Some((table_index, column)) = column_reference(expr)
             && table_index == relation_table
         {
             excluded.insert(column);
+        } else if let BoundExpr::UnqualifiedColumn { name } = expr
+            && let Some(position) = table.column_index(name)
+            && let Some((source, column)) = table.column_origin(position)
+            && source == relation_table
+        {
+            excluded.insert(column);
         }
     }
     let mut seen = BTreeSet::new();
     let mut keys = Vec::new();
-    for column in &table.columns {
-        if let Some(index) = ev.model().column_index(relation_table, &column.name)
-            && !excluded.contains(&index)
-            && seen.insert(index)
-        {
-            keys.push(OrderKey { source: KeySource::Column(index), descending: false, blanks: None });
+    for (position, _column) in table.columns.iter().enumerate() {
+        // A relation column is named by its recorded model origin; a materialized model table,
+        // which carries lineage instead of per-column origins, uses its column position.
+        let Some(model_column) = table
+            .column_origin(position)
+            .filter(|(source, _)| *source == relation_table)
+            .map(|(_, column)| column)
+            .or_else(|| (table.lineage == Some(relation_table)).then_some(position))
+        else {
+            continue;
+        };
+        if excluded.contains(&model_column) || !seen.insert(model_column) {
+            continue;
         }
+        keys.push(OrderKey { source: KeySource::Column(model_column), descending: false, blanks: None });
     }
     keys
 }

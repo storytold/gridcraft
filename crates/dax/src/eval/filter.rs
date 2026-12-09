@@ -1283,7 +1283,13 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             [] => Ok(Scalar::Blank),
             _ => Err(EvalError::new(format!("{name} result column matches more than one row"))),
         },
-        expression => if visible_rows.is_empty() { Ok(Scalar::Blank) } else { eval_with(ev, expression, ctx, &filters) },
+        expression => {
+            if visible_rows.is_empty() {
+                Ok(Scalar::Blank)
+            } else {
+                eval_with(ev, expression, ctx, &filters)
+            }
+        }
     }
 }
 
@@ -1448,7 +1454,8 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
                 let BoundExpr::Literal(Literal::String(_)) = &args[index] else {
                     return Err(EvalError::new(format!("{name} needs string separators before its table expressions")));
                 };
-                let expression = args.get(index + 1).ok_or_else(|| EvalError::new(format!("{name} needs a table expression after each separator")))?;
+                let expression =
+                    args.get(index + 1).ok_or_else(|| EvalError::new(format!("{name} needs a table expression after each separator")))?;
                 scans.push(expression.clone());
                 index += 2;
             }
