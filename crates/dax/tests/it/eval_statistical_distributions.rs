@@ -153,6 +153,16 @@ mod inner {
     }
 
     #[test]
+    fn t_inverse_keeps_probabilities_close_to_the_median() {
+        // The probability literal is only a few ulps above 0.5, so a relative tolerance is the
+        // meaningful check for the near-median quantile.
+        let one = number("T.INV(0.500000000001, 1)");
+        let two = number("T.INV(0.500000000001, 2)");
+        assert!((one / 3.141_592_653_589_793e-12 - 1.0).abs() < 1.0e-4, "{one}");
+        assert!((two / 2.828_427_124_746_46e-12 - 1.0).abs() < 1.0e-4, "{two}");
+    }
+
+    #[test]
     fn chi_squared_distribution_and_inverse() {
         close(number("CHISQ.DIST(2.5, 10, TRUE)"), 0.009_124_279_218_395_273);
         close(number("CHISQ.DIST(2.5, 10, FALSE)"), 0.014_572_387_535_613_511);

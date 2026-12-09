@@ -221,6 +221,39 @@ fn boolean_arg(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, index:
     value.to_bool().ok_or_else(|| EvalError::new("expected a Boolean argument"))
 }
 
+/// Reject Reset clauses the flat visual axis cannot honor. Zero and `NONE` are documented no-ops;
+/// every other reset needs a column hierarchy the evaluator does not model.
+fn reject_reset(name: &str, args: &[BoundExpr], start: usize) -> Result<(), EvalError> {
+    for arg in args.iter().skip(start) {
+        match arg {
+            BoundExpr::Literal(Literal::Integer(value)) if *value != 0 => {
+                return Err(EvalError::new(format!("{name} cannot apply reset {value}: the flat axis has no column hierarchy")));
+            }
+            BoundExpr::Literal(Literal::Decimal(value)) if *value != 0.0 => {
+                return Err(EvalError::new(format!("{name} cannot apply reset {value}: the flat axis has no column hierarchy")));
+            }
+            BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word))
+                if matches!(word.to_ascii_uppercase().as_str(), "LOWESTPARENT" | "HIGHESTPARENT") =>
+            {
+                return Err(EvalError::new(format!("{name} cannot apply reset {word}: the flat axis has no column hierarchy")));
+            }
+            BoundExpr::Unary { op, expr } if matches!(op, UnaryOp::Neg | UnaryOp::Plus) => match &**expr {
+                BoundExpr::Literal(Literal::Integer(value)) if *value != 0 => {
+                    let sign = if matches!(op, UnaryOp::Neg) { "-" } else { "" };
+                    return Err(EvalError::new(format!("{name} cannot apply reset {sign}{value}: the flat axis has no column hierarchy")));
+                }
+                BoundExpr::Literal(Literal::Decimal(value)) if *value != 0.0 => {
+                    let sign = if matches!(op, UnaryOp::Neg) { "-" } else { "" };
+                    return Err(EvalError::new(format!("{name} cannot apply reset {sign}{value}: the flat axis has no column hierarchy")));
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// `FIRST`/`LAST`: the expression at the first or last row of the axis, in the order the
 /// `ORDERBY`-style arguments name when they are supplied (model order otherwise).
 fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -402,6 +435,7 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     charge(name, 1)?;
     let steps = positive_count(ev, args, ctx, 1, "Steps")?;
+    reject_reset(name, args, 2)?;
     let position = if name.eq_ignore_ascii_case("PREVIOUS") { axis.current.checked_sub(steps) } else { axis.current.checked_add(steps) };
     match position {
         Some(position) => eval_at(ev, expr, ctx, &axis, position),
@@ -413,6 +447,7 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
 fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let axis = axis(ev, ctx, "RUNNINGSUM", true)?;
     let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
+    reject_reset("RUNNINGSUM", args, 1)?;
     // The window is the axis prefix through the current row.
     charge("RUNNINGSUM", axis.current.saturating_add(1))?;
     let values = window(ev, expr, ctx, &axis, 0, axis.current)?;
@@ -426,6 +461,7 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     if args.len() < 2 {
         return Err(EvalError::new("MOVINGAVERAGE needs a window size"));
     }
+    reject_reset("MOVINGAVERAGE", args, 2)?;
     let window_size = positive_count(ev, args, ctx, 1, "WindowSize")?;
     let include_current = boolean_arg(ev, args, ctx, 2, true)?;
     // Charge the requested window before the axis exists, not the part of it the axis actually
@@ -477,6 +513,7 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     }
     let step = number.trunc().clamp(-(i64::MAX as f64), i64::MAX as f64) as i64;
     let include_current = boolean_arg(ev, args, ctx, 1, true)?;
+    reject_reset("RANGE", args, 2)?;
     let current = axis.current as i64;
     let (start, end) = if step < 0 {
         let end = if include_current { current } else { current.saturating_sub(1) };

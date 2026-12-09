@@ -349,12 +349,22 @@ mod inner {
         let moving = vec![Some(10.0), Some(15.0), Some(25.0)];
         assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, TRUE, ROWS)"), moving);
         assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, TRUE, ROWS, KEEP, DEFAULT, NONE)"), moving);
-        assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, TRUE, COLUMNS, KEEP, LAST, LOWESTPARENT)"), moving);
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", MOVINGAVERAGE(Sales[Amount], 2, TRUE, COLUMNS, KEEP, LAST, LOWESTPARENT))").is_err());
 
         assert_eq!(visual_column("PREVIOUS(Sales[Amount], 1, ROWS, KEEP, DEFAULT, NONE)"), vec![None, Some(10.0), Some(20.0)]);
         assert_eq!(visual_column("NEXT(Sales[Amount], 1, ROWS, KEEP, DEFAULT, NONE)"), vec![Some(20.0), Some(30.0), None]);
-        assert_eq!(visual_column("COUNTROWS(RANGE(-1, TRUE, ROWS, KEEP, DEFAULT, LOWESTPARENT))"), vec![Some(1.0), Some(2.0), Some(2.0)]);
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", COUNTROWS(RANGE(-1, TRUE, ROWS, KEEP, DEFAULT, LOWESTPARENT)))").is_err());
         assert_eq!(visual_column("COUNTROWS(RANGE(12, FALSE, ROWS, KEEP))"), vec![Some(2.0), Some(1.0), None]);
+    }
+
+    #[test]
+    fn visual_calculations_reject_unsupported_resets() {
+        let message =
+            eval_table("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, 1))").expect_err("nonzero running reset");
+        assert!(message.contains("reset"), "{message}");
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount], 1, 1))").is_err());
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", NEXT(Sales[Amount], 1, LOWESTPARENT))").is_err());
+        assert_eq!(visual_column("RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, 0)"), vec![Some(10.0), Some(30.0), Some(60.0)]);
     }
 
     #[test]

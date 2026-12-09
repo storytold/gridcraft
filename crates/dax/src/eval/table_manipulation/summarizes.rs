@@ -1077,7 +1077,7 @@ fn apply_filter_arg(
                         let position = positions[0];
                         let column = targets[position].1;
                         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                        filters.set(target_table, column, keys);
+                        filters.set_argument(inherited, target_table, column, keys);
                     } else {
                         let columns: Vec<usize> = positions.iter().map(|position| targets[*position].1).collect();
                         // The tuple filter replaces the inherited filter on its own columns, but
@@ -1108,7 +1108,7 @@ fn apply_filter_arg(
             .into_iter()
             .filter(|candidate| candidate.compare(&value) == Some(Ordering::Equal))
             .map(|candidate| ScalarKey::from(&candidate));
-        filters.set(table, column, keys);
+        filters.set_argument(inherited, table, column, keys);
         return Ok(());
     }
     let table = ev.eval_table(expr, ctx)?;
@@ -1418,15 +1418,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
             _ => None,
         };
-        // The summary row cap counts the tuples this selection can actually emit. For a
-        // single-table layout those are the table's distinct projections, applied after
-        // same-table auto-exist: 501 existing diagonal pairs are within the cap even though their
-        // independent domains multiply to 251001. The cross product is only expanded for the
-        // multi-table (or ragged) layouts, where auto-exist cannot project.
-        let candidate_count = auto_exist.as_ref().map_or(combinations, |(_, projections)| projections.len());
-        if candidate_count > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-        }
         // A multi-table layout has one projection per table: the tuples its group columns
         // actually hold. The group domain is the cross of those projections, so a candidate that
         // crosses values no table holds together is not a group. A constant extension must not
@@ -1453,6 +1444,18 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                     .collect();
                 per_table.push((indices, tuples));
             }
+        }
+        // The cap counts distinct tuples after same-table auto-exist: for a multi-table layout
+        // that is the cross product of the per-table projections, not the raw domain product.
+        let candidate_count = if let Some((_, projections)) = &auto_exist {
+            projections.len()
+        } else if per_table.is_empty() {
+            combinations
+        } else {
+            per_table.iter().fold(1usize, |count, (_, tuples)| count.saturating_mul(tuples.len().max(1)))
+        };
+        if candidate_count > MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
         let mut products: Vec<Vec<Option<Scalar>>> = Vec::new();
         if let Some((varying, projections)) = &auto_exist {

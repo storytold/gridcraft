@@ -349,6 +349,17 @@ mod inner {
     }
 
     #[test]
+    fn summarize_columns_intersects_sibling_single_column_filters() {
+        // Both arguments restrict Sales[Region]; ANDing them admits no row in either order.
+        let east_then_west =
+            eval_table("SUMMARIZECOLUMNS(Sales[Region], Sales[Region] = \"East\", TREATAS({\"West\"}, Sales[Region]))").expect("east then west");
+        let west_then_east =
+            eval_table("SUMMARIZECOLUMNS(Sales[Region], TREATAS({\"West\"}, Sales[Region]), Sales[Region] = \"East\")").expect("west then east");
+        assert!(east_then_west.rows.is_empty(), "{:?}", east_then_west.rows);
+        assert_eq!(west_then_east.rows, east_then_west.rows);
+    }
+
+    #[test]
     fn summarize_columns_rollup_adds_subtotal_rows_with_flags() {
         let table = eval_table("SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\"), \"Amount\", SUM(Sales[Amount]))")
             .expect("rollupaddissubtotal");
@@ -698,13 +709,16 @@ mod inner {
         // cap, while only 501 tuples exist. The cap must count the same-table auto-exist result.
         let rows = (0..501).map(|value| vec![int(value), int(value)]).collect();
         let mut model = DataModel {
-            tables: vec![table("Grid", vec![column("A", "Int64"), column("B", "Int64")], rows)],
+            tables: vec![
+                table("Grid", vec![column("A", "Int64"), column("B", "Int64")], rows),
+                table("One", vec![column("K", "Int64")], vec![vec![int(1)]]),
+            ],
             relationships: Vec::new(),
             measures: Vec::new(),
         };
         model.parse_formulas().expect("model parses");
         let evaluator = Evaluator::new(&model).expect("evaluator");
-        let expression = parse_expression("SUMMARIZECOLUMNS(Grid[A], Grid[B])").expect("parse");
+        let expression = parse_expression("SUMMARIZECOLUMNS(Grid[A], Grid[B], One[K])").expect("parse");
         let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
         let table = evaluator.evaluate_table(&bound).expect("summarize columns");
         assert_eq!(table.rows.len(), 501, "one row per existing diagonal pair");

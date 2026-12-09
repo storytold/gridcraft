@@ -1185,9 +1185,14 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
     0.5 * (lo + hi)
 }
 
-/// P(T > t) for t ≥ 0.
+/// P(T > t) for t ≥ 0. Near zero, `freedom / (freedom + t*t)` rounds to one and loses the
+/// complementary tail; use the beta complement on `t*t / (freedom + t*t)` instead.
 fn t_upper(t: f64, freedom: f64) -> f64 {
-    0.5 * reg_inc_beta(freedom / (freedom + t * t), freedom / 2.0, 0.5)
+    let squared = t * t;
+    if squared < freedom * 1.0e-8 {
+        return 0.5 * (1.0 - reg_inc_beta(squared / (freedom + squared), 0.5, freedom / 2.0));
+    }
+    0.5 * reg_inc_beta(freedom / (freedom + squared), freedom / 2.0, 0.5)
 }
 
 fn t_cdf(t: f64, freedom: f64) -> f64 {
