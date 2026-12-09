@@ -825,7 +825,8 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     }
     let mut rows = Vec::with_capacity(details.len());
     for (values, group_rows) in &details {
-        let current = TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage);
+        let current =
+            TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone());
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -1677,7 +1678,19 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     }
     // A name lookup cannot tell two disconnected tables' same-named columns apart, so keep the
     // output position recorded for an inferred column.
-    let positions: Vec<Option<usize>> = show_all.iter().map(|column| column.derived.or_else(|| table.column_index(&column.name))).collect();
+    let positions: Vec<Option<usize>> = show_all
+        .iter()
+        .map(|column| {
+            column
+                .derived
+                .or_else(|| {
+                    // An explicit reference names its model column: resolve its output position
+                    // through the recorded origin, so two same-named columns do not collapse.
+                    (0..table.origins.len()).find(|position| table.origins.get(*position).copied().flatten() == Some((column.table, column.column)))
+                })
+                .or_else(|| table.column_index(&column.name))
+        })
+        .collect();
     // The flag columns say which rows are subtotals; a subtotal blanks its rolled-up column, so
     // keying on the show-all values alone would hide a real blank member of that column.
     let flag_positions: Vec<usize> = subtotal.iter().filter_map(|(_, name)| table.column_index(name)).collect();

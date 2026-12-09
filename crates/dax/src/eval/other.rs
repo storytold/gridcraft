@@ -599,7 +599,11 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
                 names: table.columns.iter().map(|column| column.name.clone()).collect(),
                 values: row.clone(),
                 model_columns: (0..table.columns.len())
-                    .map(|position| table.origins.get(position).copied().flatten().map(|(_, column)| column))
+                    .map(|position| {
+                        // A derived column that shares a name with a model column is not the model
+                        // column: only a recorded origin names the identity.
+                        table.origins.get(position).copied().flatten().map(|(_, column)| column)
+                    })
                     .collect(),
                 position: None,
                 table_rows: None,
