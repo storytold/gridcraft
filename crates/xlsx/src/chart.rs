@@ -1743,12 +1743,14 @@ fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::Ch
     let pattern = if picture.is_some() { None } else { rpr.child("pattFill").and_then(read_pattern) };
     let gradient = if picture.is_some() || pattern.is_some() { None } else { rpr.child("gradFill").and_then(read_gradient) };
     let color = if picture.is_some() || pattern.is_some() || gradient.is_some() { None } else { rpr.child("solidFill").and_then(read_rgba) };
+    let caps = rpr.attr("cap").map(|v| v == "all");
     gridcraft_model::ChartTextFormat {
         name: None,
         size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
         bold: flag("b"),
         italic: flag("i"),
-        caps: rpr.attr("cap") == Some("all"),
+        caps: caps.unwrap_or(false),
+        has_caps: caps.is_some(),
         color,
         gradient,
         pattern,
@@ -1778,7 +1780,7 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
         text.size = text.size.or(native.size);
         text.bold = text.bold.or(native.bold);
         text.italic = text.italic.or(native.italic);
-        text.caps |= native.caps;
+        if native.has_caps { text.caps = native.caps; } else { text.caps |= native.caps; }
         // A picture, a solid fill, a gradient, and a pattern are one choice: the nearest layer
         // that states any of them wins.
         if !fill_seen
@@ -1836,7 +1838,7 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
         target.gradient = None;
         target.pattern = None;
     }
-    target.caps |= native.caps;
+    if native.has_caps { target.caps = native.caps; } else { target.caps |= native.caps; }
     if !native.effects.is_default() {
         target.effects = native.effects.clone();
     }

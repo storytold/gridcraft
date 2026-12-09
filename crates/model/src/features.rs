@@ -1078,6 +1078,9 @@ pub struct ChartTextFormat {
     /// Drawn in capitals (`cap="all"` in a file's text properties).
     #[serde(default)]
     pub caps: bool,
+    /// Whether `cap` was explicitly stated in the XML; `cap="none"` resets capitals.
+    #[serde(skip)]
+    pub has_caps: bool,
     /// Effects written into the text's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
