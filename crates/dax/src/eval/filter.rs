@@ -1283,7 +1283,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             [] => Ok(Scalar::Blank),
             _ => Err(EvalError::new(format!("{name} result column matches more than one row"))),
         },
-        expression => eval_with(ev, expression, ctx, &filters),
+        expression => if visible_rows.is_empty() { Ok(Scalar::Blank) } else { eval_with(ev, expression, ctx, &filters) },
     }
 }
 
