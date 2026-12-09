@@ -477,3 +477,20 @@ fn financial_numeric_edge_cases_keep_their_documented_results() {
     assert_error("DOLLARDE(1.5, 1/0)");
     assert_error("DOLLARFR(1.5, 1/0)");
 }
+
+
+#[test]
+fn pr3410_coderabbit_edge_cases() {
+    assert_error("TIME(32768, 0, 0)");
+    match eval("PV(-0.5, 1050, 0, 1e-300)") {
+        Ok(Scalar::Decimal(value)) => assert!(value.is_finite(), "PV should stay finite, got {value}"),
+        other => panic!("expected finite PV, got {other:?}"),
+    }
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1.7976931348623157e308, 44927.0 }, { -1.7976931348623157e308, 44927.0 } }), [Amount], [Date], 0)"#;
+    assert_close(number(source), 0.0, "large-magnitude XNPV cancellation");
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 50, 45292.0 }, { 100, 446427.0 } }), [Amount], [Date], -0.5)"#;
+    // The overflowing payment makes -0.5 an invalid root, so it must not be returned verbatim.
+    if let Ok(Scalar::Decimal(value)) = eval(source) {
+        assert!((value + 0.5).abs() > 1e-9, "XIRR incorrectly accepted -0.5: {value}");
+    }
+}
