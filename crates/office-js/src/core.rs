@@ -65,6 +65,20 @@ impl OfficeError {
     }
 }
 
+/// A table rename queued in one batch, reversed if the host rejects that batch.
+struct SpeculativeRename {
+    from: String,
+    to: String,
+    undo: RenameUndo,
+    /// The cache entry moved from the old path to the new one, with both paths.
+    moved: (Path, Path, Map<String, Json>),
+}
+
+enum RenameUndo {
+    Added,
+    Changed { entry_from: String, previous_to: String, new_to: String },
+}
+
 /// Loads waiting for a sync's answer: the action's index, the object's path — and the
 /// assignments the batch queued (with their action index), for what a later load may
 /// overwrite and what a rejection takes back. `write_gen` is the generation when the batch
@@ -77,6 +91,8 @@ pub struct Pending {
     /// The context's write generation when the batch was taken. A write queued afterwards is
     /// newer than this batch's loads even if its own sync has already finished.
     write_gen: u64,
+    /// Table renames made in this batch, so a rejection can reverse them.
+    renames: Vec<SpeculativeRename>,
 }
 
 #[derive(Default)]
@@ -88,6 +104,8 @@ pub struct Ctx {
     /// cannot overwrite a newer assignment taken by another sync.
     write_gen: u64,
     latest_write: HashMap<String, u64>,
+    /// Table renames queued in the batch being built; moved to `Pending` on `take()`.
+    batch_renames: Vec<SpeculativeRename>,
     /// Table names renamed through the library (`from` → `to`), so a proxy obtained under an
     /// old name keeps working: its later actions use the current name.
     renames: Vec<(String, String)>,
@@ -149,7 +167,7 @@ impl Ctx {
             && let Some(old) = renamed_table(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
         {
-            self.note_rename(&old, new);
+            let undo = self.note_rename(&old, new);
             // The object is known by its new name from now on: move the properties loaded under
             // the old one, so a proxy obtained before the rename keeps reading them.
             let mut new_path = path.to_vec();
@@ -158,9 +176,9 @@ impl Ctx {
             {
                 *first = json!(new);
             }
-            if let Some(cached) = self.cache.remove(&key(path)) {
-                self.cache.entry(key(&new_path)).or_default().extend(cached);
-            }
+            let moved = self.cache.remove(&key(path)).unwrap_or_default();
+            self.cache.entry(key(&new_path)).or_default().extend(moved.clone());
+            self.batch_renames.push(SpeculativeRename { from: old, to: new.to_string(), undo, moved: (path.to_vec(), new_path.clone(), moved) });
             renamed_to = Some(new_path);
         }
         let cache_path = renamed_to.as_deref().unwrap_or(path);
@@ -172,16 +190,53 @@ impl Ctx {
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
 
-    /// Records `old` → `new`, chaining a rename of a name already renamed.
-    fn note_rename(&mut self, old: &str, new: &str) {
+    /// Records `old` → `new`, chaining a rename of a name already renamed, and how to undo it.
+    fn note_rename(&mut self, old: &str, new: &str) -> RenameUndo {
         if let Some(entry) = self.renames.iter_mut().rev().find(|(_, to)| to == old) {
+            let undo = RenameUndo::Changed { entry_from: entry.0.clone(), previous_to: entry.1.clone(), new_to: new.to_string() };
             entry.1 = new.to_string();
-            return;
+            return undo;
         }
         if self.renames.len() >= 1_000 {
             self.renames.remove(0);
         }
         self.renames.push((old.to_string(), new.to_string()));
+        RenameUndo::Added
+    }
+
+    /// Reverses a rename the host refused: the old proxy gets the old name and its properties,
+    /// without taking back anything written under the new name after this batch.
+    fn undo_rename(&mut self, rename: &SpeculativeRename) {
+        match &rename.undo {
+            RenameUndo::Added => {
+                if let Some(i) = self.renames.iter().rposition(|(from, to)| from == &rename.from && to == &rename.to) {
+                    self.renames.remove(i);
+                }
+            }
+            RenameUndo::Changed { entry_from, previous_to, new_to } => {
+                if let Some(entry) = self.renames.iter_mut().rev().find(|(from, to)| from == entry_from && to == new_to) {
+                    entry.1 = previous_to.clone();
+                }
+            }
+        }
+        let (old_path, new_path, moved) = &rename.moved;
+        let new_key = key(new_path);
+        let mut empty = false;
+        if let Some(entry) = self.cache.get_mut(&new_key) {
+            for (prop, value) in moved {
+                if entry.get(prop) == Some(value) {
+                    entry.remove(prop);
+                }
+            }
+            empty = entry.is_empty();
+        }
+        if empty {
+            self.cache.remove(&new_key);
+        }
+        let old_entry = self.cache.entry(key(old_path)).or_default();
+        for (prop, value) in moved {
+            old_entry.entry(prop.clone()).or_insert_with(|| value.clone());
+        }
     }
 
     /// `path` with table names that were renamed made current, so a proxy obtained before a
@@ -229,7 +284,13 @@ impl Ctx {
         let actions = self.queue.len();
         (
             std::mem::take(&mut self.queue),
-            Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions, write_gen: self.write_gen },
+            Pending {
+                loads: std::mem::take(&mut self.loads),
+                sets: std::mem::take(&mut self.sets),
+                actions,
+                write_gen: self.write_gen,
+                renames: std::mem::take(&mut self.batch_renames),
+            },
         )
     }
 
@@ -254,6 +315,11 @@ impl Ctx {
                 // The host rolled the batch back: what the assignments queued speculatively (and
                 // what earlier loads had confirmed) is no longer what the workbook holds. Newer
                 // queued writes are not affected; they apply (or roll back) with their own sync.
+                // A refused rename never happened in the host: the original name and the
+                // properties moved with it come back before this batch's writes are undone.
+                for rename in pending.renames.iter().rev() {
+                    self.undo_rename(rename);
+                }
                 for (_, path, prop, set_gen) in &pending.sets {
                     // A later set to the same path and property (queued while this sync was in
                     // flight) owns the cached value now.
@@ -472,6 +538,27 @@ mod tests {
         // The queued action still renames what the host knows, before any later action uses the new name.
         let (actions, _) = c.take();
         assert_eq!(actions[0]["path"], json!(sales));
+    }
+
+    #[test]
+    fn a_failed_rename_restores_the_original_table_name() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.load(&sales, &["name".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"name": "Sales"}]})).unwrap();
+        // The host refuses a duplicate name; nothing was renamed.
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        assert_eq!(c.with_current_names(&sales), sales, "the original proxy still names Sales");
+        assert_eq!(c.get(&sales, "name"), Some(&json!("Sales")), "properties loaded before the rename come back");
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        assert!(c.get(&revenue, "name").is_none(), "nothing stays under the rejected name");
+        c.load(&sales, &["values".into()]);
+        let (actions, _) = c.take();
+        assert_eq!(actions[0]["path"], json!(sales), "later actions do not target the other table");
     }
 
     #[test]
