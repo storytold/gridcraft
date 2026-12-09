@@ -108,10 +108,13 @@ async fn send(actions: Vec<Json>) -> Result<Json, OfficeError> {
                 let timeout = json!({"error": {"code": "GeneralException", "message": "GridCraft didn't answer the request in time; the page can retry the read, but it must not repeat a write."}});
                 let _ = resolve.call1(&JsValue::UNDEFINED, &timeout.to_string().into());
             }
-            // The timer has fired: it is gone from the map, and its closure can't safely be
-            // dropped while it runs. A timed-out request is already an error; keep the closure.
+            // The timer has fired: drop its closure only after the callback returns (dropping
+            // it while it runs would invalidate the JS function being invoked).
             if let Some((_, callback)) = TIMERS.with(|t| t.borrow_mut().remove(&id)) {
-                callback.forget();
+                let cleanup = Closure::once_into_js(move || drop(callback));
+                if let Some(queue) = Reflect::get(&js_sys::global(), &"queueMicrotask".into()).ok().and_then(|f| f.dyn_into::<Function>().ok()) {
+                    let _ = queue.call1(&JsValue::UNDEFINED, &cleanup);
+                }
             }
         });
         let timer = Reflect::get(&js_sys::global(), &"setTimeout".into())
