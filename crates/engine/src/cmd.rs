@@ -133,6 +133,9 @@ pub fn has_doc(s: &Session) -> std::result::Result<(), String> {
 pub fn can_undo(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     not_grouping(s)?;
+    if let Some(why) = crate::collab::read_only(s) {
+        return Err(why);
+    }
     if let Some(can) = crate::collab::room_undo(s, false) {
         return if can { Ok(()) } else { Err("nothing to undo".into()) };
     }
@@ -141,6 +144,9 @@ pub fn can_undo(s: &Session) -> std::result::Result<(), String> {
 pub fn can_redo(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     not_grouping(s)?;
+    if let Some(why) = crate::collab::read_only(s) {
+        return Err(why);
+    }
     if let Some(can) = crate::collab::room_undo(s, true) {
         return if can { Ok(()) } else { Err("nothing to redo".into()) };
     }

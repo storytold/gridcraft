@@ -289,8 +289,7 @@ pub(crate) fn user_from_prefs(s: &mut Session) -> User {
 
 fn share(s: &mut Session, p: &Json) -> Result<Json> {
     if p.as_object().is_none_or(|o| o.is_empty()) {
-        s.ui_requests.push(UiRequest::Dialog("collabShare".into(), json!({"mode": "share"})));
-        return Ok(json!({}));
+        return Err(bad("collab.share", "a headless share needs a transport and room"));
     }
     let mut p = p.clone();
     p["mode"] = json!("share");
@@ -299,8 +298,7 @@ fn share(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn join(s: &mut Session, p: &Json) -> Result<Json> {
     if p.as_object().is_none_or(|o| o.is_empty()) {
-        s.ui_requests.push(UiRequest::Dialog("collabShare".into(), json!({"mode": "join"})));
-        return Ok(json!({}));
+        return Err(bad("collab.join", "a headless join needs a transport and room"));
     }
     join_with(s, p, false)
 }
@@ -558,18 +556,19 @@ fn status(s: &mut Session, _p: &Json) -> Result<Json> {
 
 fn set_user(s: &mut Session, p: &Json) -> Result<Json> {
     const ID: &str = "collab.setUser";
-    if let Some(n) = str_param(p, "name") {
-        let n = n.trim();
-        if n.is_empty() || n.chars().count() > 128 {
-            return Err(bad(ID, "`name` needs 1–128 characters"));
-        }
+    let name = str_param(p, "name").map(|n| n.trim()).filter(|n| !n.is_empty() && n.chars().count() <= 128);
+    let color = str_param(p, "color").filter(|c| valid_color(c)).map(|c| c.to_ascii_uppercase());
+    if str_param(p, "name").is_some() && name.is_none() {
+        return Err(bad(ID, "`name` needs 1–128 characters"));
+    }
+    if str_param(p, "color").is_some() && color.is_none() {
+        return Err(bad(ID, "`color` is #RRGGBB"));
+    }
+    if let Some(n) = name {
         s.prefs.user_name = n.to_string();
     }
-    if let Some(c) = str_param(p, "color") {
-        if !valid_color(c) {
-            return Err(bad(ID, "`color` is #RRGGBB"));
-        }
-        s.prefs.collab_color = c.to_ascii_uppercase();
+    if let Some(c) = color {
+        s.prefs.collab_color = c;
     }
     let user = user_from_prefs(s);
     for r in s.collab.rooms.iter_mut() {

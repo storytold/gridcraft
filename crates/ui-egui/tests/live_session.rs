@@ -66,7 +66,7 @@ fn a_live_session_shows_and_merges() {
     assert!(room.peers().iter().any(|p| p.user.name == "Bob" && p.selection.is_some()), "Bob and his selection are known");
 
     // Start Live Session opens the Share dialog (programmatic calls never do).
-    h.state_mut().run("collab.share", json!({})).unwrap();
+    h.state_mut().open_dialog("collabShare", json!({"mode": "share"}));
     h.state_mut().after_engine();
     h.run_steps(3);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("collabShare"));

@@ -25,18 +25,22 @@ use serde_json::{Value as Json, json};
 
 const TRANSPORT: &str = "org.craft.conformance";
 
-fn transcripts() -> Option<Vec<PathBuf>> {
+fn transcripts() -> Result<Option<Vec<PathBuf>>, String> {
+    let explicit = std::env::var_os("CRAFT_COLLAB_DIR").is_some();
     let dir = std::env::var_os("CRAFT_COLLAB_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../craft-collab"))
         .join("conformance");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .ok()?
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("gridcraft-1-") && n.ends_with(".jsonl")))
         .collect();
     files.sort();
-    (!files.is_empty()).then_some(files)
+    if explicit && files.is_empty() {
+        return Err(format!("CRAFT_COLLAB_DIR selected {} but it has no conformance transcripts", dir.display()));
+    }
+    Ok((!files.is_empty()).then_some(files))
 }
 
 /// Pattern matching of `out` and `chat` lines: `$any`, `$b64`, `$int`, `$absent`, and any other
@@ -78,12 +82,12 @@ fn substitute(p: &Json, vars: &BTreeMap<String, Json>) -> Json {
 }
 
 /// The chat another peer reads from `updates`.
-fn decoded_chat(updates: &[Vec<u8>]) -> Json {
+fn decoded_chat(updates: &[Vec<u8>]) -> Result<Json, String> {
     let mut r = Replica::new(78);
     for u in updates {
-        let _ = r.apply_update(u);
+        r.apply_update(u).map_err(|e| format!("a peer rejected a chat update: {e}"))?;
     }
-    r.chat().to_json()
+    Ok(r.chat().to_json())
 }
 
 fn extra(msg: &Json) -> bool {
@@ -108,14 +112,15 @@ fn model_of(title: &str, wb: Option<&Workbook>) -> Json {
 }
 
 /// What another peer builds from `updates` (already decrypted).
-fn decoded(updates: &[Vec<u8>]) -> Json {
+fn decoded(updates: &[Vec<u8>]) -> Result<Json, String> {
     let mut r = Replica::new(77);
     for u in updates {
-        let _ = r.apply_update(u);
+        r.apply_update(u).map_err(|e| format!("a peer rejected an update: {e}"))?;
     }
     match r.refresh(&Arc::new(Workbook::new())) {
-        Ok(Some(out)) => model_of(&r.title().unwrap_or_default(), Some(&out.wb)),
-        _ => model_of(&r.title().unwrap_or_default(), None),
+        Ok(Some(out)) => Ok(model_of(&r.title().unwrap_or_default(), Some(&out.wb))),
+        Ok(None) => Ok(model_of(&r.title().unwrap_or_default(), None)),
+        Err(e) => Err(format!("a peer couldn't read the update: {e}")),
     }
 }
 
@@ -239,13 +244,13 @@ fn replay(path: &PathBuf) -> Result<(), String> {
                     Some(i) => {
                         r.pending.drain(..=i);
                         if let Some(want) = l.get("chatDecodesTo") {
-                            let got = decoded_chat(&r.updates);
+                            let got = decoded_chat(&r.updates)?;
                             if !matches(want, Some(&got), &mut r.vars) {
                                 return Err(format!("line {n}: the chat decodes to\n{got}\nnot\n{want}"));
                             }
                         }
                         if let Some(want) = l.get("decodesTo") {
-                            let got = decoded(&r.updates);
+                            let got = decoded(&r.updates)?;
                             if &got != want {
                                 return Err(format!("line {n}: decodes to\n{got}\nnot\n{want}"));
                             }
@@ -296,9 +301,13 @@ fn replay(path: &PathBuf) -> Result<(), String> {
 
 #[test]
 fn craft_collab_transcripts() {
-    let Some(files) = transcripts() else {
-        eprintln!("craft-collab's conformance transcripts aren't here (set CRAFT_COLLAB_DIR): skipped");
-        return;
+    let files = match transcripts() {
+        Ok(Some(files)) => files,
+        Ok(None) => {
+            eprintln!("craft-collab's conformance transcripts aren't here (set CRAFT_COLLAB_DIR): skipped");
+            return;
+        }
+        Err(e) => panic!("{e}"),
     };
     let mut failures = Vec::new();
     for f in &files {

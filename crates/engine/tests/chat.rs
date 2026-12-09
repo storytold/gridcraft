@@ -202,6 +202,8 @@ impl Room {
                 }
             }
         }
+        let left: Vec<usize> = self.people.iter_mut().map(|p| p.collab_take_outgoing().len()).collect();
+        panic!("chat traffic did not settle after 20 rounds; pending per peer: {left:?}");
     }
 
     fn texts(&self, i: usize) -> Vec<String> {
@@ -279,6 +281,10 @@ fn an_encrypted_room_chats_in_ciphertext() {
     for m in &out {
         assert!(!m.to_string().contains("secret plans"), "the transport sees only ciphertext");
     }
+    let key = gridcraft_engine::collab_core::crypto::Key::from_base64(&key).unwrap();
+    let sealed = gridcraft_engine::collab_core::b64_decode(out[0]["params"]["update"].as_str().unwrap()).unwrap();
+    let plain = gridcraft_engine::collab_core::crypto::decrypt(&key, "chat-room", "collab/update", &sealed).unwrap();
+    assert!(String::from_utf8_lossy(&plain).contains("secret plans"), "the room's own key decrypts the chat update");
     r.deliver(0, out);
     r.exchange();
     assert_eq!(r.texts(0), ["secret plans"]);

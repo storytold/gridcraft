@@ -382,7 +382,7 @@ pub fn share_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
     let resp = resp.on_hover_text(state.says());
     if state == ShareState::Off {
         if resp.clicked() {
-            app.run_or_alert("collab.share", json!({}));
+            app.open_dialog("collabShare", json!({"mode": "share"}));
         }
         return;
     }
@@ -560,7 +560,16 @@ pub fn paint_remote_tags(p: &Painter, geo: &Geo, sh: &Sheet, app: &SheetApp, qua
         quads
             .iter()
             .filter(|(rows, cols, _)| r.start.row <= rows.1 && r.end.row >= rows.0 && r.start.col <= cols.1 && r.end.col >= cols.0)
-            .map(|(_, _, clip)| geo.range_rect(sh, *r).intersect(*clip))
+            .map(|(rows, cols, clip)| {
+                // The frozen pane and the scrolled pane can be far apart: clip the *logical*
+                // range to each pane before converting it, or `range_rect` gets an inverted one.
+                let start = CellRef::new(r.start.row.max(rows.0), r.start.col.max(cols.0));
+                let end = CellRef::new(r.end.row.min(rows.1), r.end.col.min(cols.1));
+                if start.row > end.row || start.col > end.col {
+                    return Rect::NOTHING;
+                }
+                geo.range_rect(sh, RangeRef::new(start, end)).intersect(*clip)
+            })
             .filter(|v| v.is_positive())
             .min_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())))
     };

@@ -191,7 +191,9 @@ async fn until(tabs: &mut [&mut Tab], what: &str, done: impl Fn(&[&mut Tab]) -> 
             panic!("timed out waiting for: {what}");
         }
         for t in tabs.iter_mut() {
-            t.frame().await;
+            tokio::time::timeout_at(tokio::time::Instant::from_std(end), t.frame())
+                .await
+                .unwrap_or_else(|_| panic!("a frame hung while waiting for: {what}"));
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

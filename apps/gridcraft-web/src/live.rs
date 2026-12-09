@@ -15,6 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gridcraft_engine::live::{Action, HttpRequest, HttpResponse, LiveClient, LiveConfig, Phase, TRANSPORT_LABEL};
 use gridcraft_ui_egui::{HostSession, Services, SheetApp};
@@ -187,6 +188,11 @@ impl Live {
                 match LiveConfig::from_json(m.get("config").unwrap_or(&Json::Null)) {
                     Ok(cfg) => {
                         self.client = Some(LiveClient::new(cfg));
+                        // The fragment was unusable, so startup applied no craft-live language:
+                        // apply it now that a valid configuration arrived.
+                        if let Some(lang) = self.language() {
+                            app.ui.language = lang;
+                        }
                         self.config_error = None;
                     }
                     Err(e) => self.config_error = Some(e),
@@ -204,6 +210,12 @@ impl Live {
             }
         }
         let Some(client) = self.client.as_mut() else {
+            if !self.gave_up
+                && let Some(ctx) = self.ctx.borrow().as_ref()
+            {
+                let left = (CONFIG_WAIT_MS - (t - self.started)).max(0.0);
+                ctx.request_repaint_after(Duration::from_secs_f64(left / 1_000.0));
+            }
             if !self.gave_up && t - self.started > CONFIG_WAIT_MS {
                 self.gave_up = true;
                 let why = format!(
