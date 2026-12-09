@@ -595,8 +595,11 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 } else {
                     ui.label(egui::RichText::new(&pane.title).font(theme::ui_bold(15.0)));
                 }
+                let close_label = app.ui.language.tr("Close").to_string();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
+                    let close_resp = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
+                    close_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &close_label));
+                    if close_resp.clicked() {
                         let i = app.office.current;
                         close(app, i);
                     }
