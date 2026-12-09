@@ -181,6 +181,111 @@ fn filter_menu_uses_the_table_whose_header_was_clicked() {
     assert_eq!(filter_table_range(&sh, 1, 4), None);
 }
 
+/// The resize handle sits on the last shown cell, not on a row or column the table has hidden.
+#[test]
+fn table_resize_handle_follows_the_last_shown_cell() {
+    use super::tables::{resize_handle_rect, table_resize_handle};
+    use gridcraft_engine::model::{LineInfo, Table};
+
+    let mut sh = Sheet::new("S");
+    sh.tables.push(Table {
+        id: 1,
+        name: "T".into(),
+        range: RangeRef::new(CellRef::new(0, 0), CellRef::new(2, 1)),
+        header_row: true,
+        totals_row: false,
+        columns: vec![],
+        style: String::new(),
+        banded_rows: true,
+        banded_cols: false,
+        first_col: false,
+        last_col: false,
+        filter_button: false,
+        filter: vec![],
+        table_type: None,
+        connection_id: None,
+        query_table: None,
+    });
+    // The table's last row is filtered out: the handle moves up to the row that shows.
+    sh.rows.insert(2, LineInfo { hidden: true, ..Default::default() });
+    let geo = Geo::new(&sh, Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 400.0)), vec2(0.0, 0.0));
+
+    let shown = geo.cell_rect(&sh, CellRef::new(1, 1));
+    let handle = resize_handle_rect(&geo, &sh, &sh.tables[0]);
+    let inside = shown.right_bottom() - vec2(1.0, 1.0);
+    assert!(handle.contains(inside), "{handle:?} covers the shown cell's corner {shown:?}");
+    assert_eq!((handle.right(), handle.bottom()), (shown.right(), shown.bottom()), "the handle ends on the last shown row and column");
+    assert!(shown.contains_rect(handle), "{handle:?} lies inside the shown cell {shown:?}");
+    assert_eq!(table_resize_handle(&sh, &geo, inside).map(|(t, _)| t.name.as_str()), Some("T"));
+}
+
+/// A corner scrolled under a frozen pane gets no handle: the screen point there belongs to the
+/// frozen cell, not to the table showing through it.
+#[test]
+fn table_resize_handle_ignores_a_corner_hidden_under_frozen_panes() {
+    use super::tables::{resize_handle_rect, table_resize_handle};
+    use gridcraft_engine::model::Table;
+
+    let mut sh = Sheet::new("S");
+    sh.freeze = Some((0, 1));
+    sh.tables.push(Table {
+        id: 1,
+        name: "T".into(),
+        range: RangeRef::new(CellRef::new(0, 2), CellRef::new(2, 3)),
+        header_row: true,
+        totals_row: false,
+        columns: vec![],
+        style: String::new(),
+        banded_rows: true,
+        banded_cols: false,
+        first_col: false,
+        last_col: false,
+        filter_button: false,
+        filter: vec![],
+        table_type: None,
+        connection_id: None,
+        query_table: None,
+    });
+    let geo = Geo::new(&sh, Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 400.0)), vec2(200.0, 0.0));
+    let inside = geo.cell_rect(&sh, CellRef::new(2, 3)).right_bottom() - vec2(1.0, 1.0);
+    assert!(resize_handle_rect(&geo, &sh, &sh.tables[0]).contains(inside), "the corner is in the table");
+    assert_eq!(table_resize_handle(&sh, &geo, inside).map(|(t, _)| t.name.as_str()), None, "a frozen pane owns that point");
+}
+
+/// A resize drag keeps the header row and first column in place; a totals row stays the last row,
+/// so the drag then only changes columns.
+#[test]
+fn table_resize_drag_keeps_the_start_edges_and_a_totals_row() {
+    use super::tables::table_resize_target;
+    use gridcraft_engine::model::Table;
+
+    let table = |range: RangeRef, totals_row: bool| Table {
+        id: 1,
+        name: "T".into(),
+        range,
+        header_row: true,
+        totals_row,
+        columns: vec![],
+        style: String::new(),
+        banded_rows: true,
+        banded_cols: false,
+        first_col: false,
+        last_col: false,
+        filter_button: false,
+        filter: vec![],
+        table_type: None,
+        connection_id: None,
+        query_table: None,
+    };
+    let start = CellRef::new(0, 0);
+    let plain = table(RangeRef::new(start, CellRef::new(3, 1)), false);
+    assert_eq!(table_resize_target(&plain, CellRef::new(5, 3)).a1(), "A1:D6", "grows right and down");
+    assert_eq!(table_resize_target(&plain, CellRef::new(0, 0)).a1(), "A1:A2", "keeps the header and one data row");
+
+    let totals = table(RangeRef::new(start, CellRef::new(3, 1)), true);
+    assert_eq!(table_resize_target(&totals, CellRef::new(0, 3)).a1(), "A1:D4", "the totals row stays the last row");
+}
+
 /// The `("Label", "id")` keys written in `src`, without separators.
 fn menu_labels(src: &str) -> Vec<&str> {
     src.split("(\"").skip(1).filter_map(|rest| rest.split_once("\", \"").map(|(label, _)| label)).filter(|label| *label != "-").collect()

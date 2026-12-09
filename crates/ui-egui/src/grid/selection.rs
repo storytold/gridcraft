@@ -148,6 +148,18 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
             3.0,
         ));
     }
+    // Table-resize drag preview.
+    if let crate::grid::Drag::TableResize { to: Some(tr), .. } = &app.grid.drag
+        && range_in_pane(*tr, rows, cols)
+    {
+        let rr = geo.range_rect(sh, *tr);
+        p.extend(egui::Shape::dashed_line(
+            &[rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()],
+            Stroke::new(1.5, Color32::from_gray(90)),
+            4.0,
+            3.0,
+        ));
+    }
     if let crate::grid::Drag::Move { to: Some(to), .. } = &app.grid.drag {
         let r = sel.current();
         let moved = RangeRef::new(*to, to.offset_clamped(r.height() as i64 - 1, r.width() as i64 - 1));
