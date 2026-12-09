@@ -165,6 +165,7 @@ impl Host {
                 let k = key.clone();
                 let inbox = inbox.clone();
                 let origin = view.origin.clone();
+                let loaded = view.url.clone();
                 let mut builder = WebViewBuilder::new()
                     .with_url(view.url.clone())
                     .with_bounds(bounds)
@@ -185,6 +186,15 @@ impl Host {
                         let allowed = allowed_navigation(&origin.borrow(), &url);
                         if !allowed && url.starts_with("https://") {
                             crate::open_with_system(&url);
+                        }
+                        if allowed && url != loaded {
+                            let mut q = match inbox.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            if q.len() < 10_000 {
+                                q.push((k.clone(), r#"{"event":"navigated"}"#.into()));
+                            }
                         }
                         allowed
                     })

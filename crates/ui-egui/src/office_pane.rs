@@ -326,6 +326,11 @@ fn event(app: &mut SheetApp, key: &str, msg: &Json) -> bool {
             app.office.ready.insert(key.to_string());
             send_calls(app);
         }
+        // The host posts this when an existing view loads a different document: its Office.js
+        // handler is gone until the new page reports `ready`.
+        "navigated" => {
+            app.office.ready.remove(key);
+        }
         "functionDone" => {
             let id = msg.get("call").and_then(Json::as_u64);
             if let Some(i) = app.office.calls.iter().position(|c| Some(c.id) == id && c.key == key) {

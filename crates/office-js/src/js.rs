@@ -208,14 +208,22 @@ fn entries(props: &JsValue) -> Vec<(String, JsValue)> {
 
 /// `proxy.set({...})`: each of `props` as if assigned, `nested` ones into the object they name
 /// (`range.set({format: {font: {bold: true}}})`).
-fn set_all(props: &JsValue, scalar: &[&str], p: &P, mut nested: impl FnMut(&str, &JsValue) -> Option<Result<(), JsValue>>) -> Result<(), JsValue> {
+fn set_all(
+    props: &JsValue,
+    scalar: &[&str],
+    p: &P,
+    mut nested: impl FnMut(&str, &JsValue, bool) -> Option<Result<(), JsValue>>,
+    dry: bool,
+) -> Result<(), JsValue> {
     if !props.is_object() {
         return Err(js_error(&OfficeError::new("InvalidArgument", "set() takes an object of properties")));
     }
     for (k, v) in entries(props) {
         if scalar.contains(&k.as_str()) {
-            p.set(&k, &v);
-        } else if let Some(r) = nested(&k, &v) {
+            if !dry {
+                p.set(&k, &v);
+            }
+        } else if let Some(r) = nested(&k, &v, dry) {
             r?;
         } else {
             return Err(js_error(&OfficeError::new("InvalidArgument", format!("the property '{k}' can't be set here"))));
@@ -421,7 +429,8 @@ impl Worksheet {
     }
     /// `set({name})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["name"], &self.p, |_, _| None)
+        set_all(&props, &["name"], &self.p, |_, _, _| None, true)?;
+        set_all(&props, &["name"], &self.p, |_, _, _| None, false)
     }
 }
 
@@ -765,7 +774,15 @@ impl Range {
     }
     /// `set({values, formulas, numberFormat, format: {...}})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["values", "formulas", "numberFormat"], &self.p, |k, v| (k == "format").then(|| self.format().set(v.clone())))
+        let nested = |k: &str, v: &JsValue, dry: bool| {
+            (k == "format").then(|| if dry { self.format().set_dry(v.clone()) } else { self.format().set(v.clone()) })
+        };
+        set_all(&props, &["values", "formulas", "numberFormat"], &self.p, &mut nested, true)?;
+        set_all(&props, &["values", "formulas", "numberFormat"], &self.p, &mut nested, false)
+    }
+    /// Validates a nested `format` object without queueing any writes.
+    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
+        set_all(&props, &["values", "formulas", "numberFormat"], &self.p, |k, v, _| (k == "format").then(|| self.format().set_dry(v.clone())), true)
     }
 }
 
@@ -814,11 +831,27 @@ impl RangeFormat {
     }
     /// `set({font: {...}, fill: {...}})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &[], &self.p, |k, v| match k {
-            "font" => Some(self.font().set(v.clone())),
-            "fill" => Some(self.fill().set(v.clone())),
+        let nested = |k: &str, v: &JsValue, dry: bool| match k {
+            "font" => Some(if dry { self.font().set_dry(v.clone()) } else { self.font().set(v.clone()) }),
+            "fill" => Some(if dry { self.fill().set_dry(v.clone()) } else { self.fill().set(v.clone()) }),
             _ => None,
-        })
+        };
+        set_all(&props, &[], &self.p, &mut nested, true)?;
+        set_all(&props, &[], &self.p, &mut nested, false)
+    }
+    /// Validates nested font/fill objects without queueing writes.
+    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
+        set_all(
+            &props,
+            &[],
+            &self.p,
+            |k, v, _| match k {
+                "font" => Some(self.font().set_dry(v.clone())),
+                "fill" => Some(self.fill().set_dry(v.clone())),
+                _ => None,
+            },
+            true,
+        )
     }
 }
 
@@ -891,7 +924,11 @@ impl RangeFont {
     }
     /// `set({bold, italic, underline, strikethrough, color, size, name})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["bold", "italic", "underline", "strikethrough", "color", "size", "name"], &self.p, |_, _| None)
+        set_all(&props, &["bold", "italic", "underline", "strikethrough", "color", "size", "name"], &self.p, |_, _, _| None, true)?;
+        set_all(&props, &["bold", "italic", "underline", "strikethrough", "color", "size", "name"], &self.p, |_, _, _| None, false)
+    }
+    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
+        set_all(&props, &["bold", "italic", "underline", "strikethrough", "color", "size", "name"], &self.p, |_, _, _| None, true)
     }
 }
 
@@ -920,7 +957,11 @@ impl RangeFill {
     }
     /// `set({color})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["color"], &self.p, |_, _| None)
+        set_all(&props, &["color"], &self.p, |_, _, _| None, true)?;
+        set_all(&props, &["color"], &self.p, |_, _, _| None, false)
+    }
+    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
+        set_all(&props, &["color"], &self.p, |_, _, _| None, true)
     }
 }
 
