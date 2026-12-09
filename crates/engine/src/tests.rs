@@ -2574,6 +2574,70 @@ fn tables_and_structured_refs() {
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
 }
 
+fn orders_with_total() -> Session {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["Item", "Qty"], ["a", 10], ["b", 20], ["c", 30]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A2:B5", "header": true, "name": "Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true, "table": "Orders"})).unwrap();
+    s
+}
+
+#[test]
+fn deleting_table_totals_row_preserves_data_through_undo_redo_and_xlsx() {
+    let mut s = orders_with_total();
+    for (cell, input) in [("F2", "=SUM(Orders[Qty])"), ("F3", "=ROWS(Orders[Qty])"), ("F4", "=Orders[[#Totals],[Qty]]")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let check = |s: &Session, has_totals: bool| {
+        let table = &s.doc().unwrap().wb.active().unwrap().tables[0];
+        assert_eq!(table.range.a1(), if has_totals { "A2:B6" } else { "A2:B5" });
+        assert_eq!(table.totals_row, has_totals);
+        for (item, qty, label, amount) in [("A3", "B3", "a", 10.0), ("A4", "B4", "b", 20.0), ("A5", "B5", "c", 30.0)] {
+            assert_eq!(v(s, item), Value::text(label));
+            assert_eq!(v(s, qty), Value::Number(amount));
+        }
+        assert_eq!(v(s, "B6"), if has_totals { Value::Number(60.0) } else { Value::Empty });
+        assert_eq!(v(s, "F2"), Value::Number(60.0));
+        assert_eq!(v(s, "F3"), Value::Number(3.0));
+        assert_eq!(v(s, "F4"), if has_totals { Value::Number(60.0) } else { Value::Error(gridcraft_core::CellError::Ref) });
+    };
+
+    check(&s, true);
+    s.execute("home.deleteRows", json!({"rows": "6:6"})).unwrap();
+    check(&s, false);
+    s.execute("edit.undo", json!({})).unwrap();
+    check(&s, true);
+    s.execute("edit.redo", json!({})).unwrap();
+    check(&s, false);
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "orders.xlsx", "base64": saved["base64"]})).unwrap();
+    check(&s, false);
+}
+
+#[test]
+fn deleting_other_sheet_rows_keeps_surviving_table_totals() {
+    let mut s = orders_with_total();
+    s.execute("range.setValues", json!({"range": "A8", "values": [["Item", "Qty"], ["other", 7]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A8:B9", "header": true, "name": "Other"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true, "table": "Other"})).unwrap();
+    let tables =
+        |s: &Session| s.doc().unwrap().wb.active().unwrap().tables.iter().map(|t| (t.name.clone(), t.range.a1(), t.totals_row)).collect::<Vec<_>>();
+
+    s.execute("home.deleteRows", json!({"rows": "4:4"})).unwrap();
+    assert_eq!(tables(&s), [("Orders".to_owned(), "A2:B5".to_owned(), true), ("Other".to_owned(), "A7:B9".to_owned(), true)]);
+    assert_eq!(v(&s, "B5"), Value::Number(40.0));
+    s.execute("edit.undo", json!({})).unwrap();
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(tables(&s), [("Orders".to_owned(), "A1:B5".to_owned(), true), ("Other".to_owned(), "A7:B9".to_owned(), true)]);
+    s.execute("edit.undo", json!({})).unwrap();
+
+    s.execute("home.deleteRows", json!({"rows": "2:6"})).unwrap();
+    assert_eq!(tables(&s), [("Other".to_owned(), "A3:B5".to_owned(), true)]);
+    assert_eq!(v(&s, "B5"), Value::Number(7.0));
+}
+
 #[test]
 fn structured_refs_to_columns_with_edge_spaces() {
     let mut s = s();
