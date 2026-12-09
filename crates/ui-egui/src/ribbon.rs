@@ -434,8 +434,14 @@ mod tooltip_tests {
         assert_eq!(badges.len(), with_sequence, "every tab with a keytip has a badge");
         let sequences: Vec<_> = badges.iter().map(|(sequence, _, _)| *sequence).collect();
         assert!(sequences.contains(&"F") && sequences.contains(&"H"), "File and Home stay discoverable: {sequences:?}");
-        for (sequence, tab, at) in badges {
-            assert!(visible.contains(at), "{sequence} {tab}'s badge at {at:?} is outside the visible row");
+        // Badges are laid out by measured width, so none of them overlaps the next.
+        for i in 1..badges.len() {
+            let prev = badges[i - 1].2.x;
+            let cur = badges[i].2.x;
+            assert!(cur > prev, "badge {} overlaps the previous one: {} vs {}", badges[i].1, cur, prev);
+        }
+        for (sequence, label, at) in badges {
+            assert!(visible.contains(at), "{sequence} {label}'s badge at {at:?} is outside the visible row");
         }
     }
     /// A ribbon tooltip names its control only; `widgets::tooltip_shortcut` adds the shortcut of
