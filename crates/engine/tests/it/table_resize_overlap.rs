@@ -247,3 +247,94 @@ fn resized_picture_header_is_replaced_and_its_picture_removed() {
     assert!(!sheet(&s).cell_pictures.contains_key(&gridcraft_core::CellRef::new(0, 2)));
     assert_eq!(headers(&s, 0), names(&s, 0));
 }
+
+/// A three-column table whose Status column is filtered to keep, hiding rows 3 and 5 (0-based 2
+/// and 4). The criteria live in the sheet AutoFilter, as a filter set in this session does.
+fn filtered_table() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Item", "Qty", "Status"],
+            ["a", 1, "keep"],
+            ["b", 2, "drop"],
+            ["c", 3, "keep"],
+            ["d", 4, "drop"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:C5", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "C", "values": ["keep"]})).unwrap();
+    s
+}
+
+fn hidden(s: &Session, rows: &[u32]) -> Vec<bool> {
+    rows.iter().map(|&r| sheet(s).is_row_hidden(r)).collect()
+}
+
+#[test]
+fn shrinking_a_filtered_table_drops_removed_column_criteria_and_shows_their_rows() {
+    let mut s = filtered_table();
+    assert_eq!(hidden(&s, &[2, 4]), [true, true], "the Status filter hides its rows");
+    assert_eq!(sheet(&s).autofilter.as_ref().expect("the filter is installed").range.a1(), "A1:C5");
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B5"})).unwrap();
+
+    let sh = sheet(&s);
+    assert_eq!(sh.tables[0].range.a1(), "A1:B5");
+    let af = sh.autofilter.as_ref().expect("the filter stays installed");
+    assert_eq!(af.range.a1(), "A1:B5", "the filter follows the table's new width");
+    assert!(af.criteria.is_empty(), "the criterion on the removed Status column is dropped");
+    assert_eq!(hidden(&s, &[2, 4]), [false, false], "rows only that criterion hid are shown again");
+}
+
+#[test]
+fn shrinking_a_table_with_saved_criteria_drops_removed_columns_and_shows_their_rows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Item", "Qty", "Status"],
+            ["a", 1, "keep"],
+            ["b", 2, "drop"],
+            ["c", 3, "keep"],
+            ["d", 4, "drop"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:C5", "header": true, "name": "T"})).unwrap();
+    // As a file stores a table filter: the criteria on the table, no sheet AutoFilter, and the
+    // rows they hid saved as hidden.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].filter =
+            vec![(2, gridcraft_engine::model::FilterCriterion::Values { values: vec!["keep".into()], blanks: false, identities: vec![] })];
+        for row in [2, 4] {
+            sh.rows.entry(row).or_default().hidden = true;
+        }
+    }
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B5"})).unwrap();
+
+    let sh = sheet(&s);
+    assert!(sh.tables[0].filter.is_empty(), "the criterion on the removed column is gone");
+    let af = sh.autofilter.as_ref().expect("the filter is re-applied with what is left");
+    assert!(af.criteria.is_empty());
+    assert_eq!(hidden(&s, &[2, 4]), [false, false], "rows only that criterion hid are shown again");
+}
+
+#[test]
+fn stretching_a_filtered_table_keeps_its_criterion_and_hidden_rows() {
+    let mut s = filtered_table();
+    s.execute("table.resize", json!({"table": "T", "range": "A1:D5"})).unwrap();
+
+    let sh = sheet(&s);
+    let af = sh.autofilter.as_ref().expect("the filter is installed");
+    assert_eq!(af.range.a1(), "A1:D5", "the filter grows with the table");
+    assert!(af.criteria.iter().any(|(off, _)| *off == 2), "the Status criterion stays on column C");
+    assert_eq!(hidden(&s, &[2, 4]), [true, true], "the filter keeps hiding its rows");
+}
