@@ -314,9 +314,8 @@ pub fn fetch(url: &str, want: Option<&Range>) -> Result<Fetched, String> {
             // history or at a bounded search, and say which happened when nothing matched.
             let mut list: Vec<Json> = Vec::new();
             for page in 1..=10 {
-                let chunk = get_json(&agent, &format!("{api}/releases?per_page=100&page={page}"))?
-                    .and_then(|r| r.as_array().cloned())
-                    .unwrap_or_default();
+                let chunk =
+                    get_json(&agent, &format!("{api}/releases?per_page=100&page={page}"))?.and_then(|r| r.as_array().cloned()).unwrap_or_default();
                 let found = crate::requires::pick_release(&chunk, range).is_some();
                 let last = chunk.len() < 100;
                 list.extend(chunk);
