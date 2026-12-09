@@ -85,7 +85,7 @@ pub fn eval_script(id: u64, script: &str) -> String {
 if(c&&c.post){{c.post(s);}}else if(window.ipc&&window.ipc.postMessage){{window.ipc.postMessage(s);}}}};\
 Promise.resolve().then(function(){{return (0,eval)({quoted});}}).then(function(v){{var t;\
 try{{t=JSON.stringify(v===undefined?null:v);}}catch(e){{throw new Error(\"the value isn't JSON: \"+e);}}\
-post({{craftEval:{id},ok:true,json:t===undefined?\"null\":t}});}}).catch(function(e){{\
+if(t===undefined){{post({{craftEval:{id},ok:false,error:\"the value isn't JSON\"}});}}else{{post({{craftEval:{id},ok:true,json:t}});}}}}).catch(function(e){{\
 post({{craftEval:{id},ok:false,error:String(e&&e.stack?e.stack:e).slice(0,4000)}});}});}})();"
     )
 }

@@ -117,7 +117,8 @@ pub fn metadata() -> Result<serde_json::Value, String> {
 
 /// `cargo xtask office-js`: the Office.js library task panes load (see `apps/gridcraft/src/office_web.rs`).
 fn cmd_office_js() -> Result<(), String> {
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("target"));
+    let meta = metadata()?;
+    let target = PathBuf::from(meta["target_directory"].as_str().ok_or("cargo metadata: no target_directory")?);
     let mut build = cargo();
     build.args(["build", "--release", "-p", "gridcraft-office-js", "--target", "wasm32-unknown-unknown"]);
     run(build, "cargo build --release -p gridcraft-office-js --target wasm32-unknown-unknown")?;

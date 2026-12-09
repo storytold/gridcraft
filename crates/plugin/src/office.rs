@@ -252,6 +252,9 @@ fn parse_xml(text: &str) -> Result<Node, String> {
     if !stack.is_empty() {
         return Err(format!("{MANIFEST_FILE}: unclosed elements"));
     }
+    if root.children.len() != 1 {
+        return Err(format!("{MANIFEST_FILE}: expected one root element"));
+    }
     root.children
         .into_iter()
         .find(|n| n.name == "OfficeApp")
@@ -649,6 +652,11 @@ pub fn https_origin(url: &str) -> Option<String> {
     let authority = &rest[..end];
     if authority.is_empty() || authority.starts_with(':') || authority.contains(char::is_whitespace) {
         return None;
+    }
+    if let Some((_, port)) = authority.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+            return None;
+        }
     }
     let authority = authority.strip_suffix(":443").unwrap_or(authority).to_ascii_lowercase();
     Some(format!("https://{authority}"))
