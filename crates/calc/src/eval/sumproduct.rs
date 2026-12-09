@@ -23,6 +23,16 @@ enum ErrorSafety {
     SafeBounded(u32),
 }
 
+impl ErrorSafety {
+    fn multiply(self, rhs: Self) -> Self {
+        match (self, rhs) {
+            (Self::SafeBounded(a), Self::SafeBounded(b)) => a.checked_mul(b).filter(|&p| p <= MAX_SAFE_BOUND).map_or(Self::Unsafe, Self::SafeBounded),
+            (Self::SafeBounded(b), Self::SafeFinite) | (Self::SafeFinite, Self::SafeBounded(b)) if b <= 1 => Self::SafeFinite,
+            _ => Self::Unsafe,
+        }
+    }
+}
+
 enum SpNode {
     Scalar(Value),
     Col(Arc<Array>),
@@ -77,15 +87,7 @@ impl SpNode {
                     }
                     _ => ErrorSafety::Unsafe,
                 },
-                BinOp::Mul => match (l.safety(true, sys), r.safety(true, sys)) {
-                    (ErrorSafety::SafeBounded(a), ErrorSafety::SafeBounded(b)) if a.checked_mul(b).is_some_and(|p| p <= MAX_SAFE_BOUND) => {
-                        ErrorSafety::SafeBounded(a * b)
-                    }
-                    (ErrorSafety::SafeBounded(b), ErrorSafety::SafeFinite) | (ErrorSafety::SafeFinite, ErrorSafety::SafeBounded(b)) if b <= 1 => {
-                        ErrorSafety::SafeFinite
-                    }
-                    _ => ErrorSafety::Unsafe,
-                },
+                BinOp::Mul => l.safety(true, sys).multiply(r.safety(true, sys)),
                 _ => ErrorSafety::Unsafe,
             },
         }
@@ -122,7 +124,7 @@ impl SpNode {
 
     /// Collects the shortest indexed candidate row slice from top-level multiplicative `col = key`
     /// factors. A row absent from that slice is guaranteed to evaluate this factor to `0` (`FALSE`),
-    /// so when every argument is error-free (`safety != Unsafe`), non-candidate rows contribute `0`.
+    /// so when the row product is error-free, non-candidate rows contribute `0`.
     fn collect_candidates<'a>(&'a self, height: usize, best: &mut Option<&'a [u32]>) {
         if best.is_some_and(<[u32]>::is_empty) {
             return;
@@ -219,9 +221,17 @@ impl Evaluator<'_> {
             return err(CellError::Calc);
         }
         let sys = self.host.workbook().date_system;
-        let all_error_free = compiled.iter().all(|a| a.node.safety(false, sys) != ErrorSafety::Unsafe);
+        // Follow the same left-to-right multiplication as the row evaluator: an overflow
+        // before a zero factor can produce NaN even if every argument alone is error-free.
+        let product_is_safe = compiled
+            .iter()
+            .try_fold(ErrorSafety::SafeBounded(1), |product, arg| {
+                let next = product.multiply(arg.node.safety(false, sys));
+                (next != ErrorSafety::Unsafe).then_some(next)
+            })
+            .is_some();
         let mut candidates: Option<&[u32]> = None;
-        if all_error_free {
+        if product_is_safe {
             for a in &compiled {
                 a.node.collect_candidates(height, &mut candidates);
             }

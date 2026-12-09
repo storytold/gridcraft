@@ -4114,6 +4114,26 @@ fn sumproduct_full_column_fast_path_preserves_excel_semantics() {
 }
 
 #[test]
+fn sumproduct_reports_overflow_on_unmatched_rows_after_index_warmup() {
+    let mut t = T::new();
+    t.set("A1", "x");
+    t.set("B1", "1");
+    t.set("C1", "1");
+    t.set("A5", "y");
+    t.set("B5", "1e200");
+    t.set("C5", "1e200");
+    let formula = r#"=SUMPRODUCT(B$1:B$100,C$1:C$100,--(A$1:A$100="x"))"#;
+    t.set("D1", formula);
+    t.set("D2", formula);
+    t.set("D3", r#"=SUMPRODUCT(--(A$1:A$100="x"),B$1:B$100,C$1:C$100)"#);
+
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("D1"), Value::Error(CellError::Num));
+    assert_eq!(t.get("D2"), Value::Error(CellError::Num));
+    assert_eq!(t.num("D3"), 1.0);
+}
+
+#[test]
 fn filter_full_column_empty_key_fast_path_preserves_excel_semantics() {
     let mut fx = build_sp_fixture();
     let t = &mut fx.t;
