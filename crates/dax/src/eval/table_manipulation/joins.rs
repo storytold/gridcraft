@@ -127,8 +127,9 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
 
     // The second table's schema is the same for every row. Take it from the first evaluation that
-    // produced columns (an empty result still carries its columns).
-    let mut schema: Option<Vec<TableColumn>> = None;
+    // produced columns (an empty result still carries its columns), together with the origins of
+    // those columns: a derived table keeps its identity across `GENERATE`.
+    let mut schema: Option<(Vec<TableColumn>, Vec<Option<(usize, usize)>>)> = None;
     for (_, right) in &evaluated {
         if right.columns.is_empty() {
             continue;
@@ -140,9 +141,11 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
                         return Err(EvalError::new(format!("GENERATE column `{}` appears in both tables", column.name)));
                     }
                 }
-                schema = Some(right.columns.clone());
+                let mut origins = right.origins.clone();
+                origins.resize(right.columns.len(), None);
+                schema = Some((right.columns.clone(), origins));
             }
-            Some(known) => {
+            Some((known, _)) => {
                 let same = known.len() == right.columns.len() && known.iter().zip(&right.columns).all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name));
                 if !same {
                     return Err(EvalError::new("GENERATE second table changed its columns between rows"));
@@ -151,10 +154,12 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         }
     }
 
-    let fill = schema.as_ref().map_or(0, Vec::len);
+    let fill = schema.as_ref().map_or(0, |(columns, _)| columns.len());
     let mut columns = left.columns.clone();
-    if let Some(schema) = &schema {
-        columns.extend(schema.iter().cloned());
+    let mut origins = left.origins.clone();
+    if let Some((schema_columns, schema_origins)) = &schema {
+        columns.extend(schema_columns.iter().cloned());
+        origins.extend(schema_origins.iter().copied());
     }
     let mut rows = Vec::with_capacity(output_rows);
     for (left_row, right) in evaluated {
@@ -172,7 +177,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             rows.push(row);
         }
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_origins(origins))
 }
 
 /// `GENERATESERIES(<Start>, <End> [, <Increment>])`: a `Value` column from start to end in
@@ -199,8 +204,15 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         return Ok(TableValue::new(columns, Vec::new()));
     }
     // `0.3 / 0.1` is 2.9999999999999996; a tolerance of a few ulps keeps a step the series
-    // actually reaches without admitting one whose value passes `end`.
-    let raw = (end / increment) - (start / increment);
+    // actually reaches without admitting one whose value passes `end`. Divide the distance
+    // first: dividing each endpoint by a subnormal increment overflows to `inf - inf` and
+    // rejects even `GENERATESERIES(1, 1, 1e-309)`.
+    let mut raw = (end - start) / increment;
+    if !raw.is_finite() {
+        // A distance too large for `f64` can still be a short series when the increment is
+        // huge; the divided endpoints are the only finite measurement in that case.
+        raw = (end / increment) - (start / increment);
+    }
     let tolerance = raw.abs().max(1.0) * f64::EPSILON * 4.0;
     let steps = (raw + tolerance).floor();
     if !steps.is_finite() || steps < 0.0 || steps > MAX_GENERATED_ROWS as f64 {
@@ -213,9 +225,10 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     // The result type follows the arguments: dates stay dates, anything else is a decimal.
     let date = matches!(values.first(), Some(Scalar::DateTime(_)));
     let mut rows = Vec::with_capacity(count);
-    let mut value = start;
-    for _ in 0..count {
-        let mut v = value;
+    for index in 0..count {
+        // Compute each candidate from its index: repeated addition accumulates error, and
+        // `GENERATESERIES(0, 1000, 0.1)` would otherwise drop its endpoint at 10,000 steps.
+        let mut v = start + (index as f64) * increment;
         // The sequence stops at `End`: a step whose value is `End` up to binary rounding
         // (`1.2 + 3 * 0.4` is `2.4000000000000004`) is the endpoint itself, and anything further
         // is past it.
@@ -228,8 +241,6 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         }
         let scalar = if date { Scalar::DateTime(v) } else { Scalar::Decimal(v) };
         rows.push(vec![scalar]);
-        value += increment;
-
     }
     Ok(TableValue::new(columns, rows))
 }
@@ -568,7 +579,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     }
     let groups: Vec<Vec<AxisPoint>> = groups.into_iter().map(|(_, points)| points).collect();
     if groups.is_empty() {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
     }
     if max_resolution.is_some_and(|limit| limit < min_resolution) {
         return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX MaxResolution cannot be lower than MinResolution"));
@@ -577,7 +588,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     let (Some(min_axis), Some(max_axis)) =
         (groups.iter().flatten().map(|point| point.axis).reduce(f64::min), groups.iter().flatten().map(|point| point.axis).reduce(f64::max))
     else {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
     };
 
     let row_total: usize = groups.iter().map(Vec::len).sum();
@@ -623,7 +634,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     rows.sort_unstable();
     rows.dedup();
     let rows = rows.into_iter().filter_map(|index| table.rows.get(index).cloned()).collect();
-    Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+    Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()))
 }
 
 /// `SUBSTITUTEWITHINDEX(<Table>, <Name>, <SemiJoinIndexTable>, <Expression> [, <Order>] ...)`.
@@ -696,6 +707,9 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let dropped: BTreeSet<usize> = common.iter().map(|(left_column, _)| *left_column).collect();
     let mut columns: Vec<TableColumn> =
         table.columns.iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, column)| column.clone()).collect();
+    let mut origins: Vec<Option<(usize, usize)>> =
+        table.origins.iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, origin)| *origin).collect();
+    origins.push(None);
     columns.push(TableColumn { name });
 
     let mut rows = Vec::new();
@@ -712,5 +726,5 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
         output.push(Scalar::Integer(*position as i64));
         rows.push(output);
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_origins(origins))
 }

@@ -123,6 +123,22 @@ mod inner {
     }
 
     #[test]
+    fn generate_keeps_source_column_origins_for_qualified_grouping() {
+        let generated = table("GENERATE ( SUMMARIZECOLUMNS ( Sales[Region] ), ROW ( \"X\", 1 ) )");
+        assert_eq!(generated.column_origin(0), Some((0, 0)));
+        assert_eq!(generated.column_origin(1), None);
+        let grouped = table("GROUPBY ( GENERATE ( SUMMARIZECOLUMNS ( Sales[Region] ), ROW ( \"X\", 1 ) ), Sales[Region] )");
+        assert_eq!(names(&grouped), vec!["Region"]);
+        assert_eq!(grouped.rows.len(), 3);
+
+        let all = table("GENERATEALL ( SUMMARIZECOLUMNS ( Sales[Region] ), FILTER ( ROW ( \"X\", 1 ), FALSE () ) )");
+        assert_eq!(all.column_origin(0), Some((0, 0)));
+        let grouped_all =
+            table("GROUPBY ( GENERATEALL ( SUMMARIZECOLUMNS ( Sales[Region] ), FILTER ( ROW ( \"X\", 1 ), FALSE () ) ), Sales[Region] )");
+        assert_eq!(grouped_all.rows.len(), 3);
+    }
+
+    #[test]
     fn natural_inner_join_matches_common_columns() {
         let result = table(&format!("NATURALINNERJOIN ( {LEFT}, {RIGHT} )"));
         assert_eq!(names(&result), vec!["K", "A", "B"]);
@@ -234,6 +250,18 @@ mod inner {
         // One ulp below the first step is still the endpoint: the value is clamped, never above End.
         let nearly = table("GENERATESERIES ( 0, 0.9999999999999999, 1 )");
         assert_eq!(nearly.rows, vec![vec![Scalar::Decimal(0.0)], vec![Scalar::Decimal(0.9999999999999999)]]);
+    }
+
+    #[test]
+    fn generate_series_handles_subnormal_increment_and_indexed_precision() {
+        // Dividing each endpoint by 1e-309 overflows to inf - inf; the distance is zero.
+        let single = table("GENERATESERIES ( 1, 1, 1e-309 )");
+        assert_eq!(single.rows, vec![vec![Scalar::Decimal(1.0)]]);
+
+        // Repeated addition drifts past the endpoint after 10,000 steps of 0.1.
+        let long = table("GENERATESERIES ( 0, 1000, 0.1 )");
+        assert_eq!(long.rows.len(), 10001);
+        assert_eq!(long.rows.last(), Some(&vec![Scalar::Decimal(1000.0)]));
     }
 
     #[test]
@@ -478,6 +506,20 @@ mod inner {
     }
 
     #[test]
+    fn sample_axis_keeps_column_origins_in_every_return_path() {
+        const SUMMARY: &str = "SUMMARIZECOLUMNS ( Sales[Amount] )";
+        let sampled = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 2, {SUMMARY}, Sales[Amount], 1, 1 )"));
+        assert_eq!(sampled.column_origin(0), Some((0, 1)));
+        let grouped = table(&format!("GROUPBY ( SAMPLEAXISWITHLOCALMINMAX ( 2, {SUMMARY}, Sales[Amount], 1, 1 ), Sales[Amount] )"));
+        assert_eq!(names(&grouped), vec!["Amount"]);
+        assert!(!grouped.rows.is_empty());
+
+        let empty = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 2, FILTER ( {SUMMARY}, FALSE () ), Sales[Amount], 1, 1 )"));
+        assert!(empty.rows.is_empty());
+        assert_eq!(empty.column_origin(0), Some((0, 1)));
+    }
+
+    #[test]
     fn substitute_with_index_replaces_common_columns() {
         let right = "UNION ( ROW ( \"K\", 1 ), ROW ( \"K\", 2 ), ROW ( \"K\", 3 ) )";
         // The left rows are deliberately out of key order: the result keeps that order while the
@@ -507,6 +549,19 @@ mod inner {
         // An omitted order flag sorts descending, the documented default.
         let default = table(&format!("SUBSTITUTEWITHINDEX ( {shuffled}, \"Idx\", {right}, [K] )"));
         assert_eq!(default.rows, descending.rows);
+    }
+
+    #[test]
+    fn substitute_with_index_keeps_origins_of_retained_columns() {
+        const INPUT: &str = "SUMMARIZECOLUMNS ( Sales[Region], Sales[ProductKey] )";
+        const INDEX: &str = "SUMMARIZECOLUMNS ( Sales[ProductKey] )";
+        let substituted = table(&format!("SUBSTITUTEWITHINDEX ( {INPUT}, \"Idx\", {INDEX}, [ProductKey], 1 )"));
+        assert_eq!(names(&substituted), vec!["Region", "Idx"]);
+        assert_eq!(substituted.column_origin(0), Some((0, 0)));
+        assert_eq!(substituted.column_origin(1), None);
+        let grouped = table(&format!("GROUPBY ( SUBSTITUTEWITHINDEX ( {INPUT}, \"Idx\", {INDEX}, [ProductKey], 1 ), Sales[Region] )"));
+        assert_eq!(names(&grouped), vec!["Region"]);
+        assert_eq!(grouped.rows.len(), 3);
     }
 
     #[test]
