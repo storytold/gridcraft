@@ -70,7 +70,7 @@ impl OfficeError {
 /// overwrite and what a rejection takes back.
 pub struct Pending {
     loads: Vec<(usize, Path)>,
-    sets: Vec<(usize, Path, String)>,
+    sets: Vec<(usize, Path, String, u64)>,
     /// How many actions the batch carried; the host answers one result per action.
     actions: usize,
 }
@@ -79,7 +79,11 @@ pub struct Pending {
 pub struct Ctx {
     queue: Vec<Json>,
     loads: Vec<(usize, Path)>,
-    sets: Vec<(usize, Path, String)>,
+    sets: Vec<(usize, Path, String, u64)>,
+    /// Per-property write generation counter, retained across syncs so an older load
+    /// cannot overwrite a newer assignment taken by another sync.
+    write_gen: u64,
+    latest_write: HashMap<String, u64>,
     /// Table names renamed through the library (`from` → `to`), so a proxy obtained under an
     /// old name keeps working: its later actions use the current name.
     renames: Vec<(String, String)>,
@@ -156,8 +160,11 @@ impl Ctx {
             renamed_to = Some(new_path);
         }
         let cache_path = renamed_to.as_deref().unwrap_or(path);
+        self.write_gen = self.write_gen.saturating_add(1);
+        let gen = self.write_gen;
         self.queue.push(json!({"op": "set", "path": path, "prop": prop, "value": value.clone()}));
-        self.sets.push((at, cache_path.to_vec(), prop.to_string()));
+        self.sets.push((at, cache_path.to_vec(), prop.to_string(), gen));
+        self.latest_write.insert(format!("{}::{}", key(cache_path), prop), gen);
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
 
@@ -240,10 +247,11 @@ impl Ctx {
                 // The host rolled the batch back: what the assignments queued speculatively (and
                 // what earlier loads had confirmed) is no longer what the workbook holds. Newer
                 // queued writes are not affected; they apply (or roll back) with their own sync.
-                for (_, path, prop) in &pending.sets {
+                for (_, path, prop, gen) in &pending.sets {
                     // A later set to the same path and property (queued while this sync was in
                     // flight) owns the cached value now.
-                    if self.sets.iter().any(|(_, p, pr)| p == path && pr == prop) {
+                    if self.latest_write.get(&format!("{}::{}", key(path), prop)).copied().unwrap_or(0) > *gen
+                        || self.sets.iter().any(|(_, p, pr, g)| p == path && pr == prop && *g > *gen) {
                         continue;
                     }
                     let k = key(path);
@@ -266,8 +274,10 @@ impl Ctx {
             // A load result queued before an assignment of the same property must not overwrite
             // it: the assignment is newer. One queued after the assignment does.
             let overridden = |p: &str| {
-                pending.sets.iter().any(|(j, sp, spr)| spr == p && sp == &path && *j > i)
-                    || self.sets.iter().any(|(_, sp, spr)| spr == p && sp == &path)
+                pending.sets.iter().any(|(j, sp, spr, _)| spr == p && sp == &path && *j > i)
+                    || self.sets.iter().any(|(_, sp, spr, _)| spr == p && sp == &path)
+                    || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0)
+                        > pending.sets.iter().filter(|(_, sp, spr, _)| spr == p && sp == &path).map(|(_, _, _, g)| *g).max().unwrap_or(0)
             };
             let mut props = props.clone();
             props.retain(|p, _| !overridden(p));

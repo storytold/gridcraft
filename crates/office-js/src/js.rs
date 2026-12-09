@@ -1141,13 +1141,13 @@ fn settings() -> Object {
             }
             let all = SETTINGS.with(|s| Json::Object(s.borrow().clone()));
             let r = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save", "args": [all]})]).await {
-                Ok(answer) => {
+                Ok(answer) => (|| {
                     let r = crate::core::results(&answer)?;
                     if r.len() != 1 {
                         return Err(OfficeError::new("GeneralException", format!("the host answered {} results for 1 action", r.len())));
                     }
                     Ok(JsValue::UNDEFINED)
-                }
+                })(),
                 Err(e) => Err(e),
             };
             finish(cb, options, r);

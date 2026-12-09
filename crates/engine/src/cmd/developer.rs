@@ -181,8 +181,11 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
 fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) -> Result<Json> {
     let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
     let journal_len = s.journal.len();
+    let paused_before = s.journal_paused;
+    s.journal_paused = s.journal_paused.saturating_add(1);
     let r = call_macros(plugin, method, params, &mut |m, p| host_call(s, plugin, m, p));
-    s.journal.truncate(journal_len);
+    s.journal_paused = paused_before;
+    s.truncate_journal(journal_len);
     if let Some((uid, wb, sel, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {

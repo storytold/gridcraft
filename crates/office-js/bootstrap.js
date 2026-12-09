@@ -141,6 +141,7 @@
       // held for the library (or rejected with the failure, whichever comes first). Once the
       // library has been adopted, later calls go straight through to it.
       if (started) {
+        if (startError) { return Promise.reject(new Error(startError)); }
         try { return Promise.resolve(get().apply(null, args)); } catch (e) { return Promise.reject(e); }
       }
       return new Promise(function (resolve, reject) {

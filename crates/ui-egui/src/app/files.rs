@@ -147,10 +147,10 @@ impl SheetApp {
             {
                 let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
                 let session = &mut self.session;
-                let _ = gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})));
+                let _ = gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({"autosave": true})));
             }
             #[cfg(target_arch = "wasm32")]
-            let _ = self.session.run("file.save", json!({}));
+            let _ = self.session.run("file.save", json!({"autosave": true}));
         } else if self.ui.autosave && dirty_xlsx {
             // Keep checking even when no input arrives while the window is hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));

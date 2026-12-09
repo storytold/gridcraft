@@ -296,6 +296,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
             ui.add(egui::Label::new(egui::RichText::new(&st.dialog.prompt).color(t.text)).wrap());
             ui.add_space(6.0);
         }
+        let popup_before = egui::Popup::is_any_open(ctx);
         match st.dialog.content.clone() {
             plugin::dialog::Content::List { items, multi } => {
                 if items.len() > plugin::dialog::FILTER_AFTER {
@@ -401,7 +402,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                             Some(FieldValue::Check(b)) => {
                                 let label = f.label.clone();
                                 let r = ui.checkbox(b, "");
-                                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::CheckBox, true, &label));
+                                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, *b, true));
                             }
                             Some(FieldValue::Choice(c)) => {
                                 let shown = f.options.iter().find(|(id, _)| id == c).map(|(_, l)| l.clone()).unwrap_or_default();
@@ -445,7 +446,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                 }
             }
         });
-        if !egui::Popup::is_any_open(ctx) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !popup_before && !egui::Popup::is_any_open(ctx) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             action = DialogAction::Close;
         }
     });

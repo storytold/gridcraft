@@ -546,15 +546,18 @@ fn macro_name_taken(list: &[Json], name: &str) -> bool {
 /// Adds `Sub name()` to Module1 (made when missing); the module's name.
 fn create_macro(app: &mut SheetApp, name: &str) -> Result<String, String> {
     let module = "Module1".to_string();
-    let existing = app
-        .session
-        .run("developer.modules", json!({}))
-        .ok()
-        .and_then(|r| r.get("modules").and_then(Json::as_array).cloned())
-        .and_then(|m| m.into_iter().find(|x| x.get("name").and_then(Json::as_str) == Some("Module1")))
-        .and_then(|m| m.get("source").and_then(Json::as_str).map(str::to_string))
-        .map(|t| format!("{}\r\n\r\n", t.trim_end()))
-        .unwrap_or_default();
+    let read = app.session.run("developer.modules", json!({}));
+    let existing = match read {
+        Ok(r) => r
+            .get("modules")
+            .and_then(Json::as_array)
+            .cloned()
+            .and_then(|m| m.into_iter().find(|x| x.get("name").and_then(Json::as_str) == Some("Module1")))
+            .and_then(|m| m.get("source").and_then(Json::as_str).map(str::to_string))
+            .map(|t| format!("{}\r\n\r\n", t.trim_end()))
+            .unwrap_or_default(),
+        Err(e) => return Err(format!("{e}")),
+    };
     let source = format!("{existing}Sub {name}()\r\n\r\nEnd Sub\r\n");
     app.session.run("developer.saveModule", json!({"name": module, "source": source}))?;
     Ok(module)

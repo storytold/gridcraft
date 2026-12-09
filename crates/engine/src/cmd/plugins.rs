@@ -401,7 +401,7 @@ pub fn absolute_path(path: &str) -> String {
 /// `context.document` (protocol 1.2): the local file the workbook was opened from or last saved
 /// to (`null` for a new, never-saved one), its name, and whether it has unsaved changes.
 pub fn document_json(d: &crate::DocState) -> Json {
-    json!({"path": d.path.as_deref().map(absolute_path), "name": d.display_title(), "dirty": d.is_dirty(), "id": d.session_id()})
+    json!({"path": d.path.as_deref().or(d.open_source.as_deref()).map(absolute_path), "name": d.display_title(), "dirty": d.is_dirty(), "id": d.session_id()})
 }
 
 /// The context every plugin request about the workbook gets: its title, active sheet, active
