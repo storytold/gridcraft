@@ -3857,3 +3857,23 @@ fn volatile_external_functions_recalculate_on_every_edit() {
     assert!(f.calls.load(std::sync::atomic::Ordering::Relaxed) > calls);
     crate::external::unregister("TEST.EXTVOL");
 }
+
+#[test]
+fn a_named_lambda_shadowing_a_plugin_keeps_its_dependencies() {
+    let f = std::sync::Arc::new(ExtSum { calls: Default::default(), volatile: false });
+    crate::external::register("TEST.LAMBDASHADOW", f);
+    let mut t = T::new();
+    t.set("A1", "1");
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "TEST.LAMBDASHADOW".into(),
+        scope: None,
+        formula: "LAMBDA(z,$A$1+z)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.set("B1", "=TEST.LAMBDASHADOW(0)");
+    assert_eq!(t.num("B1"), 1.0);
+    t.set("A1", "5");
+    assert_eq!(t.num("B1"), 5.0, "the named LAMBDA's A1 precedent must be tracked");
+    crate::external::unregister("TEST.LAMBDASHADOW");
+}

@@ -325,8 +325,22 @@ fn log_lines(s: &mut Session, sheet: String, axis: Axis, spans: &[(u32, u32)], i
     if let Ok(d) = s.doc_mut() {
         let axis = if axis == Axis::Rows { gridcraft_collab::Axis::Rows } else { gridcraft_collab::Axis::Cols };
         for &(at, count) in spans {
-            d.struct_log.push(gridcraft_collab::StructOp { sheet: sheet.clone(), axis, at, count, insert });
+            d.struct_log.push(gridcraft_collab::StructOp { sheet: sheet.clone(), axis, at, count, insert, move_to: None });
         }
+    }
+}
+
+/// Records a row or column move: the ids at `at` end up at `to`.
+fn log_move(s: &mut Session, sheet: String, axis: Axis, at: u32, count: u32, to: u32) {
+    if let Ok(d) = s.doc_mut() {
+        d.struct_log.push(gridcraft_collab::StructOp {
+            sheet,
+            axis: if axis == Axis::Rows { gridcraft_collab::Axis::Rows } else { gridcraft_collab::Axis::Cols },
+            at,
+            count,
+            insert: false,
+            move_to: Some(to),
+        });
     }
 }
 
@@ -516,8 +530,8 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         Ok(json!({"cols": RangeRef::cols(final_start, final_start + count - 1).a1()}))
     })?;
     if let Some(name) = s.doc()?.wb.sheet(sheet).map(|sh| sh.name.clone()) {
-        log_lines(s, name.clone(), Axis::Cols, &[(before, count)], true);
-        log_lines(s, name, Axis::Cols, &[(delete_at, count)], false);
+        // The columns keep their ids: one move, not a fresh insertion and a deletion.
+        log_move(s, name, Axis::Cols, from, count, final_start);
     }
     cancel_copy_mode(s);
     Ok(out)

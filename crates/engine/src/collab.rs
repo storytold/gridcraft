@@ -389,7 +389,7 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         let title = title.clone().unwrap_or_else(|| if d.path.is_some() { d.display_title() } else { String::new() });
         let wb = d.wb.clone();
         replica.seed(wb, &title).map_err(|e| EngineError::Other(e.to_string()))?;
-    } else if let Some(state) = read_recovery(s, &room) {
+    } else if let Some(state) = read_recovery(s, &room, &plugin_id, key.as_ref()) {
         // Our own edits from before a crash: merged with the room's when it answers.
         if replica.apply_update(&state).is_ok() {
             let wb = s.doc()?.wb.clone();
@@ -530,7 +530,7 @@ fn leave_room(s: &mut Session, room: &str, reason: Option<&str>, tell: bool) {
         notify(&r, "collab/leave", json!({"room": r.room, "reason": reason.unwrap_or("left")}));
     }
     s.collab.answers.extend(std::mem::take(&mut *r.outbox.borrow_mut()));
-    remove_recovery(s, room);
+    remove_recovery(s, &r.room, &r.plugin);
     if let Some(d) = s.docs.iter_mut().find(|d| d.uid == r.doc) {
         // Back to an ordinary workbook: its own undo starts afresh.
         d.undo.clear();
@@ -607,6 +607,11 @@ pub(crate) fn intercept(s: &mut Session, id: &str, p: &Json) -> Option<Result<Js
     let i = s.collab.rooms.iter().position(|r| r.doc == uid)?;
     if let Some(why) = read_only(s) {
         return Some(Err(EngineError::Disabled(id.to_string(), why)));
+    }
+    if s.in_group(uid) {
+        // The enabled check refuses while a group is open; don't let the interceptor undo behind
+        // that check (the replica would share a step the interface says is unavailable).
+        return Some(Err(EngineError::Disabled(id.to_string(), "finish or stop the running action first (automate.stopAction)".into())));
     }
     let steps = p.get("steps").and_then(Json::as_u64).unwrap_or(1).clamp(1, 100);
     // Anything not yet sent goes first (it becomes the step being undone).
@@ -932,9 +937,20 @@ impl Session {
     /// AutoRecover timer).
     pub fn save_collab_recovery(&self) {
         let Some(dir) = &self.collab.recovery_dir else { return };
-        for (room, plugin, state) in self.collab_recovery() {
-            let body = json!({"room": room, "plugin": plugin, "update": gridcraft_collab::b64_encode(&state)});
-            let path = dir.join(recovery_name(&room));
+        for r in self.collab.rooms.iter().filter(|r| r.replica.is_ready()) {
+            let state = r.replica.full_state();
+            let stored = match &r.key {
+                Some(k) => match crypto::encrypt(k, &r.room, "collab/recovery", &state) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        log::warn!("collab: can't encrypt {} for recovery: {e}", r.room);
+                        continue;
+                    }
+                },
+                None => state,
+            };
+            let body = json!({"room": r.room, "plugin": r.plugin, "keyed": r.key.is_some(), "update": gridcraft_collab::b64_encode(&stored)});
+            let path = dir.join(recovery_name(&r.room, &r.plugin));
             if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, body.to_string())) {
                 log::warn!("collab: can't keep the room's state for recovery: {e}");
             }
@@ -942,26 +958,33 @@ impl Session {
     }
 }
 
-fn recovery_name(room: &str) -> String {
+fn recovery_name(room: &str, plugin: &str) -> String {
     use sha2::{Digest, Sha256};
-    let d = Sha256::digest(room.as_bytes());
+    let d = Sha256::digest(format!("{plugin}\0{room}").as_bytes());
     let hex: String = d.iter().take(12).map(|b| format!("{b:02x}")).collect();
     format!("room-{hex}.json")
 }
 
-fn read_recovery(s: &Session, room: &str) -> Option<Vec<u8>> {
+fn read_recovery(s: &Session, room: &str, plugin: &str, key: Option<&Key>) -> Option<Vec<u8>> {
     let dir = s.collab.recovery_dir.as_ref()?;
-    let text = std::fs::read_to_string(dir.join(recovery_name(room))).ok()?;
+    let text = std::fs::read_to_string(dir.join(recovery_name(room, plugin))).ok()?;
     let v: Json = serde_json::from_str(&text).ok()?;
-    if v.get("room").and_then(Json::as_str) != Some(room) {
+    if v.get("room").and_then(Json::as_str) != Some(room) || v.get("plugin").and_then(Json::as_str) != Some(plugin) {
         return None;
     }
-    gridcraft_collab::b64_decode(v.get("update")?.as_str()?).ok()
+    if v.get("keyed").and_then(Json::as_bool).unwrap_or(false) != key.is_some() {
+        return None;
+    }
+    let data = gridcraft_collab::b64_decode(v.get("update")?.as_str()?).ok()?;
+    match key {
+        Some(k) => crypto::decrypt(k, room, "collab/recovery", &data).ok(),
+        None => Some(data),
+    }
 }
 
-fn remove_recovery(s: &Session, room: &str) {
+fn remove_recovery(s: &Session, room: &str, plugin: &str) {
     if let Some(dir) = &s.collab.recovery_dir {
-        let _ = std::fs::remove_file(dir.join(recovery_name(room)));
+        let _ = std::fs::remove_file(dir.join(recovery_name(room, plugin)));
     }
 }
 
@@ -1234,18 +1257,26 @@ fn snapshot(s: &mut Session, plugin: &str, params: &Json) -> std::result::Result
         if params.get("file").and_then(Json::as_bool) == Some(true) {
             if r.key.is_some() {
                 out["fileRefused"] = json!("the room is encrypted: the document stays with the people in it");
-            } else if let Some(d) = s.docs.iter().find(|d| d.uid == r.doc) {
-                // `format`: the file's own format (craft-live asks for it), written when GridCraft
-                // can; else an .xlsx, and `format` says so.
-                let title = d.display_title();
-                let asked = params.get("format").and_then(Json::as_str).map(str::to_string).unwrap_or_else(|| {
-                    let ext = std::path::Path::new(&title).extension().and_then(|e| e.to_str()).unwrap_or("xlsx").to_ascii_lowercase();
-                    if matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") { ext } else { "xlsx".into() }
-                });
-                let (name, format, bytes) = crate::io::live_file_bytes(&d.wb, &title, &asked).map_err(|e| err(e.to_string()))?;
-                out["file"] = json!(gridcraft_collab::b64_encode(&bytes));
-                out["name"] = json!(name);
-                out["format"] = json!(format);
+            } else {
+                // A cell update and this request can arrive in one poll: `r.replica` already has
+                // it, but the workbook has not been refreshed yet. Export the same revision.
+                let wb = s.docs.iter().find(|d| d.uid == r.doc).map(|d| d.wb.clone()).unwrap_or_default();
+                if let Ok(Some(refreshed)) = r.replica.refresh(&wb) {
+                    apply_refreshed(s, r.doc, refreshed, Some(&mut r));
+                }
+                if let Some(d) = s.docs.iter().find(|d| d.uid == r.doc) {
+                    // `format`: the file's own format (craft-live asks for it), written when GridCraft
+                    // can; else an .xlsx, and `format` says so.
+                    let title = d.display_title();
+                    let asked = params.get("format").and_then(Json::as_str).map(str::to_string).unwrap_or_else(|| {
+                        let ext = std::path::Path::new(&title).extension().and_then(|e| e.to_str()).unwrap_or("xlsx").to_ascii_lowercase();
+                        if matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") { ext } else { "xlsx".into() }
+                    });
+                    let (name, format, bytes) = crate::io::live_file_bytes(&d.wb, &title, &asked).map_err(|e| err(e.to_string()))?;
+                    out["file"] = json!(gridcraft_collab::b64_encode(&bytes));
+                    out["name"] = json!(name);
+                    out["format"] = json!(format);
+                }
             }
         }
         Ok(out)
@@ -1257,4 +1288,84 @@ fn snapshot(s: &mut Session, plugin: &str, params: &Json) -> std::result::Result
 /// A workbook's shared content, for comparing peers (tests, diagnostics).
 pub fn fingerprint(wb: &Workbook) -> String {
     gridcraft_collab::fingerprint(wb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Value;
+
+    fn put(s: &mut Session, cell: &str, text: &str) {
+        s.execute("cell.set", json!({"cell": cell, "input": text})).unwrap();
+    }
+
+    fn text(s: &Session, cell: &str) -> Value {
+        s.active().unwrap().wb.sheet(0).unwrap().value(CellRef::parse(cell).unwrap())
+    }
+
+    #[test]
+    fn recovery_is_scoped_to_the_transport_and_the_room_key() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-recovery-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let key = Key::from_bytes(&[7u8; 32]).unwrap();
+        let mut shared = Session::new();
+        shared.new_workbook();
+        put(&mut shared, "A1", "secret");
+        shared.collab.recovery_dir = Some(dir.clone());
+        shared.collab_serve_in_memory("transport-a");
+        shared.execute("collab.share", json!({"plugin": "transport-a", "room": "r", "key": key.to_base64()})).unwrap();
+        shared.save_collab_recovery();
+
+        let mut wrong_transport = Session::new();
+        wrong_transport.collab.recovery_dir = Some(dir.clone());
+        wrong_transport.collab_serve_in_memory("transport-b");
+        wrong_transport.execute("collab.join", json!({"plugin": "transport-b", "room": "r", "mode": "join"})).unwrap();
+        assert_eq!(text(&wrong_transport, "A1"), Value::Empty, "another transport can't import the recovery");
+
+        let mut wrong_key = Session::new();
+        wrong_key.collab.recovery_dir = Some(dir.clone());
+        wrong_key.collab_serve_in_memory("transport-a");
+        wrong_key.execute("collab.join", json!({"plugin": "transport-a", "room": "r", "mode": "join"})).unwrap();
+        assert_eq!(text(&wrong_key, "A1"), Value::Empty, "the original key is required");
+
+        let mut right_key = Session::new();
+        right_key.collab.recovery_dir = Some(dir.clone());
+        right_key.collab_serve_in_memory("transport-a");
+        right_key.execute("collab.join", json!({"plugin": "transport-a", "room": "r", "mode": "join", "key": key.to_base64()})).unwrap();
+        assert_eq!(text(&right_key, "A1"), Value::Text("secret".into()), "the original key restores recovery");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snapshot_with_a_file_exports_the_update_it_reports() {
+        let mut s = Session::new();
+        s.new_workbook();
+        put(&mut s, "A1", "old");
+        s.collab_join_in_memory(json!({"room": "r", "mode": "share"})).unwrap();
+
+        let mut other = Session::new();
+        other.new_workbook();
+        put(&mut other, "A1", "fresh");
+        let mut peer = Replica::new(12345);
+        peer.seed(other.active().unwrap().wb.clone(), "").unwrap();
+        let update = peer.full_state();
+        let pushed = |method: &str, params: Json, id: Option<u64>| Pushed {
+            plugin: IN_MEMORY.into(),
+            incoming: Incoming::Message(match id {
+                Some(id) => json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+                None => json!({"jsonrpc": "2.0", "method": method, "params": params}),
+            }),
+        };
+        s.collab_poll_pushed(
+            1,
+            vec![
+                pushed("collab/update", json!({"room": "r", "update": gridcraft_collab::b64_encode(&update)}), None),
+                pushed("collab/snapshot", json!({"room": "r", "file": true}), Some(9)),
+            ],
+        );
+        let answer = s.collab.answers.iter().rev().find(|m| m["id"] == json!(9)).expect("the snapshot answer");
+        let bytes = gridcraft_collab::b64_decode(answer["result"]["file"].as_str().unwrap()).unwrap();
+        let (wb, _) = crate::io::open_bytes("Budget.xlsx", &bytes).unwrap();
+        assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()), Value::Text("fresh".into()));
+    }
 }

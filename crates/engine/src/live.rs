@@ -457,6 +457,9 @@ pub struct LiveClient {
     close_deadline: Option<u64>,
     /// Messages that couldn't be decoded, for diagnostics.
     pub dropped: u64,
+    /// The save request received during the current close, and its successful upload.
+    close_save: Option<u64>,
+    close_uploaded: Option<u64>,
 }
 
 fn rpc(method: &str, params: Json) -> Pushed {
@@ -497,6 +500,8 @@ impl LiveClient {
             close_tells_shell: false,
             close_deadline: None,
             dropped: 0,
+            close_save: None,
+            close_uploaded: None,
         }
     }
 
@@ -803,7 +808,15 @@ impl LiveClient {
                     self.send(&Frame::Awareness(a));
                 }
             }
-            Frame::Control(v) => self.on_control(s, &v),
+            Frame::Control(v) => {
+                if v.get("type").and_then(Json::as_str) == Some("save") && !self.incoming.is_empty() {
+                    // The frame order matters: a save must upload the workbook as it stood when
+                    // the request arrived, including updates queued earlier in this same frame.
+                    let pushed = std::mem::take(&mut self.incoming);
+                    s.collab_poll_pushed(self.now, pushed);
+                }
+                self.on_control(s, &v);
+            }
         }
     }
 
@@ -841,7 +854,13 @@ impl LiveClient {
                 self.set_modified(b("modified").unwrap_or(false));
             }
             "modified" => self.set_modified(b("modified").unwrap_or(true)),
-            "save" => self.on_save(s, v),
+            "save" => {
+                if self.phase == Phase::Closing {
+                    self.close_save = Some(v.get("id").and_then(Json::as_u64).unwrap_or(0));
+                    self.close_uploaded = None;
+                }
+                self.on_save(s, v);
+            }
             "saved" => {
                 let m = b("modified").unwrap_or(false);
                 self.set_modified(m);
@@ -856,7 +875,9 @@ impl LiveClient {
                     self.actions.push(shell("craft-live:saved", json!({"success": true})));
                     self.notice("info", "Saved in Nextcloud");
                 }
-                if self.phase == Phase::Closing {
+                // A close finishes only on its own save: a late acknowledgement for a save
+                // from a close that already timed out must not end the new close early.
+                if self.phase == Phase::Closing && !m && self.close_uploaded.is_some() {
                     self.finish_close(s);
                 }
             }
@@ -984,6 +1005,9 @@ impl LiveClient {
                     Ok(r) => Some(format!("HTTP {}: {}", r.status, api_error(&r.body))),
                     Err(e) => Some(e),
                 };
+                if why.is_none() && self.phase == Phase::Closing && self.close_save == Some(save) {
+                    self.close_uploaded = Some(save);
+                }
                 if let Some(why) = why {
                     self.control(json!({"type": "saveResult", "id": save, "ok": false, "error": clip(&why, 300)}));
                 }
@@ -1067,6 +1091,8 @@ impl LiveClient {
             Phase::Live if (self.modified == Some(true) || s.collab_has_pending_update()) && !self.cfg.view_only && self.link == Link::Open => {
                 self.phase = Phase::Closing;
                 self.close_deadline = Some(self.now.saturating_add(CLOSE_SAVE_MS));
+                self.close_save = None;
+                self.close_uploaded = None;
                 self.control(json!({"type": "saveNow"}));
                 self.notice("info", "Saving in Nextcloud before closing…");
             }
@@ -1083,6 +1109,8 @@ impl LiveClient {
         self.phase = Phase::Live;
         self.close_deadline = None;
         self.close_tells_shell = false;
+        self.close_save = None;
+        self.close_uploaded = None;
         self.notice("warning", "Closing was cancelled because the save didn't finish. Your changes are kept; close again once saving works.");
     }
 
@@ -1094,6 +1122,8 @@ impl LiveClient {
         self.phase = Phase::Closed;
         self.retry_at = None;
         self.close_deadline = None;
+        self.close_save = None;
+        self.close_uploaded = None;
         self.disconnect(1000, "closed");
         self.make_read_only(s);
         if self.close_tells_shell {

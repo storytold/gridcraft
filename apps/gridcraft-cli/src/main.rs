@@ -789,11 +789,17 @@ mod tests {
 
     #[test]
     fn plugin_options_stop_at_the_end_of_global_options() {
-        let dir = std::env::temp_dir().to_string_lossy().into_owned();
-        let args: Vec<String> = ["--plugin", &dir, "--", "prog", "--plugin", "not-a-folder"].iter().map(|s| s.to_string()).collect();
+        // A real manifest: the system temp dir usually has none, which made this test panic in
+        // `take_plugins` before it reached the assertions.
+        let dir = std::env::temp_dir().join(format!("gridcraft-cli-plugin-options-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"id":"org.gridcraft.cli.test","name":"Test","run":{"command":"true"}}"#).unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        let args: Vec<String> = ["--plugin", &path, "--", "prog", "--plugin", "not-a-folder"].iter().map(|s| s.to_string()).collect();
         let (rest, dirs) = take_plugins(args).unwrap();
-        assert_eq!(dirs, [std::path::PathBuf::from(&dir)]);
+        assert_eq!(dirs, [dir.clone()]);
         assert_eq!(rest, ["--", "prog", "--plugin", "not-a-folder"], "the program's own --plugin is not consumed");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Root parsing is independent of the filesystem and never starts a server.

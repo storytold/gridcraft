@@ -176,13 +176,13 @@ fn random_edit(rng: &mut Rng, wb: &mut Workbook, tag: &str) -> Vec<StructOp> {
             let axis = if rng.below(2) == 0 { Axis::Rows } else { Axis::Cols };
             let count = 1 + rng.below(2) as u32;
             insert_lines(Arc::make_mut(&mut wb.sheets[si]), axis, if axis == Axis::Rows { r } else { c }, count);
-            return vec![StructOp { sheet: name, axis, at: if axis == Axis::Rows { r } else { c }, count, insert: true }];
+            return vec![StructOp { sheet: name, axis, at: if axis == Axis::Rows { r } else { c }, count, insert: true, move_to: None }];
         }
         10 | 11 => {
             let axis = if rng.below(2) == 0 { Axis::Rows } else { Axis::Cols };
             let at = if axis == Axis::Rows { r } else { c };
             delete_lines(Arc::make_mut(&mut wb.sheets[si]), axis, at, 1);
-            return vec![StructOp { sheet: name, axis, at, count: 1, insert: false }];
+            return vec![StructOp { sheet: name, axis, at, count: 1, insert: false, move_to: None }];
         }
         12 => {
             let n = format!("{tag}{}", rng.below(50));
@@ -334,7 +334,7 @@ fn edits_and_row_inserts_travel() {
         .edit(|wb| {
             insert_lines(Arc::make_mut(&mut wb.sheets[0]), Axis::Rows, 1, 1);
             Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(1, 0), Value::Text("new".into()));
-            vec![StructOp { sheet: "Sheet1".into(), axis: Axis::Rows, at: 1, count: 1, insert: true }]
+            vec![StructOp { sheet: "Sheet1".into(), axis: Axis::Rows, at: 1, count: 1, insert: true, move_to: None }]
         })
         .expect("an update");
     // Meanwhile peer 1 typed into what was row 3 (now row 4 for peer 0).
@@ -486,7 +486,7 @@ fn selections_travel_as_ids() {
     // After peer 1 inserts a row above, the same ids are one row lower there.
     let _ = peers[1].edit(|wb| {
         insert_lines(Arc::make_mut(&mut wb.sheets[0]), Axis::Rows, 0, 1);
-        vec![StructOp { sheet: "Sheet1".into(), axis: Axis::Rows, at: 0, count: 1, insert: true }]
+        vec![StructOp { sheet: "Sheet1".into(), axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None }]
     });
     assert_eq!(peers[1].rep.selection_from_ids(&sel), Some((0, vec![RangeRef::new(CellRef::new(3, 1), CellRef::new(5, 2))])));
 }
@@ -617,4 +617,59 @@ fn chat_clear_and_undo() {
     assert_eq!(chat_texts(&peers[0]), ["meanwhile"]);
     assert_eq!(chat_texts(&peers[1]), ["meanwhile"]);
     assert_eq!(peers[0].wb.chat.cleared_at, Some(9_000));
+}
+
+#[test]
+fn an_evicted_update_keeps_requesting_repair() {
+    let mut peers = room(2, 77);
+    let mut updates = Vec::new();
+    // MAX_HELD + 2: the first update is evicted after the later ones arrive out of order.
+    for i in 0..1_002 {
+        updates.push(
+            peers[0]
+                .edit(|wb| {
+                    Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(0, 0), Value::Number(i as f64));
+                    vec![]
+                })
+                .expect("an update"),
+        );
+    }
+    for u in &updates[1..] {
+        peers[1].rep.apply_update(u).expect("held");
+    }
+    // Filling the gap drains the queue, but the evicted change is still missing.
+    peers[1].rep.apply_update(&updates[0]).expect("the missing predecessor");
+    assert!(peers[1].rep.has_gaps(), "an evicted update must keep the repair loop asking");
+    let state = peers[0].rep.full_state();
+    peers[1].receive(&state);
+    assert!(!peers[1].rep.has_gaps(), "a full state covers the dropped clocks");
+}
+
+#[test]
+fn a_column_move_keeps_the_column_ids() {
+    let mut peers = room(2, 78);
+    let u = peers[0]
+        .edit(|wb| {
+            let sh = Arc::make_mut(&mut wb.sheets[0]);
+            let moved: Vec<(CellRef, Cell)> = sh.cells.iter().filter(|(c, _)| c.col == 1).map(|(c, v)| (c, v.clone())).collect();
+            sh.cells.shift_cols(2, -1);
+            for (cell, value) in moved {
+                sh.cells.set(CellRef::new(cell.row, 3), value);
+            }
+            vec![StructOp { sheet: "Sheet1".into(), axis: Axis::Cols, at: 1, count: 1, insert: false, move_to: Some(3) }]
+        })
+        .expect("an update");
+    peers[1].receive(&u);
+    let u = peers[1]
+        .edit(|wb| {
+            Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(0, 3), Value::Text("moved".into()));
+            vec![]
+        })
+        .expect("an update");
+    peers[0].receive(&u);
+    for p in &peers {
+        let sh = &p.wb.sheets[0];
+        assert_eq!(sh.value(CellRef::new(0, 3)), Value::Text("moved".into()));
+        assert_eq!(sh.value(CellRef::new(1, 3)), Value::Number(1.5), "the moved column's cell followed its id");
+    }
 }

@@ -797,6 +797,99 @@ fn closing_saves_an_edit_that_has_not_been_polled_yet() {
 }
 
 #[test]
+fn a_late_save_result_does_not_finish_the_next_close() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "first");
+    w.settle();
+    // The first close's save never answers, so the close is cancelled at the deadline.
+    w.c(ada).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    w.now += 10_000;
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Live);
+
+    // A second edit and close starts a new save, also held.
+    w.set(ada, "A10", "second");
+    w.settle();
+    w.c(ada).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    assert!(w.c(ada).held.len() >= 2, "the first save result is still outstanding");
+
+    // The stale save answers first: its `saved` must not finish the second close.
+    let first = w.c(ada).held.remove(0);
+    let answer = w.room.http(&first);
+    {
+        let c = w.c(ada);
+        c.live.on_http(&mut c.s, first.id, Ok(answer));
+    }
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "an uncorrelated saved must not close the workbook");
+
+    // The second close's own save finishes it.
+    let second = w.c(ada).held.remove(0);
+    let answer = w.room.http(&second);
+    {
+        let c = w.c(ada);
+        c.live.on_http(&mut c.s, second.id, Ok(answer));
+    }
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closed);
+}
+
+#[test]
+fn a_queued_room_update_is_uploaded_before_a_save_request() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    let bob = w.add(config("bob", "edit", false));
+    w.settle();
+    w.set(ada, "A9", "from ada");
+    w.step(ada);
+    let update = w
+        .room
+        .out
+        .iter()
+        .find_map(|(_, _, data)| matches!(Frame::decode(data).ok(), Some(Frame::Update(_))).then(|| data.clone()))
+        .expect("an update queued for bob");
+    w.room.out.clear();
+    let conn = w.c(bob).conn.unwrap();
+    let save = Frame::Control(json!({"type": "save", "id": 42, "mode": "upload", "name": "Budget.xlsx", "format": "xlsx",
+        "url": format!("{API}/rooms/nc%3Acloud.test%3A288/file?save=42")}));
+    {
+        let c = w.c(bob);
+        c.live.on_frame(&mut c.s, conn, &update);
+        c.live.on_frame(&mut c.s, conn, &save.encode());
+    }
+    w.step(bob);
+    let (_, bytes) = w.room.uploads.last().expect("the upload");
+    let (wb, _) = crate::io::open_bytes("Budget.xlsx", bytes).unwrap();
+    assert_eq!(wb.sheets[0].input_text(CellRef::parse("A9").unwrap()), "from ada", "the save uses the queued edit");
+}
+
+#[test]
+fn live_undo_waits_for_an_open_group() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "typed");
+    w.settle();
+    let doc = w.doc(ada);
+    let group = w.c(ada).s.group_begin("Running action").unwrap();
+    let err = w.c(ada).s.execute("edit.undo", json!({})).unwrap_err().to_string();
+    assert!(err.contains("automate.stopAction"), "{err}");
+    assert_eq!(input(&w.c(ada).s, doc, "A9"), "typed", "the group's edit was not undone");
+    drop(group);
+}
+
+#[test]
 fn a_query_for_awareness_is_answered_with_ours() {
     let mut c = LiveClient::new(config("ada", "edit", false));
     c.link = Link::Open;

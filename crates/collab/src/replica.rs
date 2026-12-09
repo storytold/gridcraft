@@ -43,8 +43,8 @@ pub enum Axis {
     Cols,
 }
 
-/// A row or column insert or delete a command made, so the ids move with the lines (instead of
-/// every cell below being rewritten). Recorded by the engine, in order, per committed command.
+/// A row or column insert, delete or move a command made, so the ids move with the lines (instead
+/// of every cell below being rewritten). Recorded by the engine, in order, per committed command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructOp {
     /// The sheet's name when the command ran.
@@ -53,11 +53,21 @@ pub struct StructOp {
     pub at: u32,
     pub count: u32,
     pub insert: bool,
+    /// Final position for a move of existing lines; `None` for an insert or delete.
+    pub move_to: Option<u32>,
 }
 
 impl StructOp {
     /// Where line `p` (before the op) is after it; `None` when deleted.
     fn map(&self, p: u32) -> Option<u32> {
+        if let Some(to) = self.move_to {
+            let end = self.at.saturating_add(self.count);
+            if (self.at..end).contains(&p) {
+                return Some(to.saturating_add(p - self.at));
+            }
+            let q = if p < self.at { p } else { p.saturating_sub(self.count) };
+            return Some(if q >= to { q.saturating_add(self.count) } else { q });
+        }
         if self.insert {
             if p >= self.at { p.checked_add(self.count) } else { Some(p) }
         } else if p < self.at {
@@ -529,6 +539,8 @@ pub struct Replica {
     reading: String,
     /// Updates waiting for earlier ones ([`Replica::apply_update`]).
     held: Vec<Vec<u8>>,
+    /// Clocks of updates evicted from `held`: they still need repair.
+    repair: StateVector,
 }
 
 impl Replica {
@@ -626,6 +638,7 @@ impl Replica {
             unresolved: HashSet::new(),
             reading: String::new(),
             held: Vec::new(),
+            repair: StateVector::default(),
         }
     }
 
@@ -1085,13 +1098,27 @@ impl Replica {
         crate::chat::read(&self.doc.transact())
     }
 
-    /// Rows and columns inserted and deleted: the ids move with the lines.
+    /// Rows and columns inserted, deleted and moved: the ids move with the lines.
     fn apply_line_ops(&mut self, txn: &mut TransactionMut, ids: &mut SheetIds, ops: &[&StructOp], rows_arr: &ArrayRef, cols_arr: &ArrayRef) {
         for op in ops {
             let (line, arr, limit) = match op.axis {
                 Axis::Rows => (&mut ids.rows, rows_arr, MAX_ROWS),
                 Axis::Cols => (&mut ids.cols, cols_arr, MAX_COLS),
             };
+            if let Some(to) = op.move_to {
+                if op.count > 0 && op.at < line.len() {
+                    let end = op.at.saturating_add(op.count).min(line.len());
+                    let moved: Vec<Arc<str>> = line.ids[op.at as usize..end as usize].to_vec();
+                    let mut desired = line.ids.clone();
+                    desired.drain(op.at as usize..end as usize);
+                    let at = (to as usize).min(desired.len());
+                    desired.splice(at..at, moved);
+                    line.ids = desired;
+                    line.reindex();
+                    reorder(arr, txn, &line.ids);
+                }
+                continue;
+            }
             if op.insert {
                 if op.at < line.len() && op.count > 0 {
                     let yi = y_index(arr, txn, op.at);
@@ -1343,7 +1370,10 @@ impl Replica {
         foreign_meta(update)?;
         if self.gap(&u) {
             if self.held.len() >= MAX_HELD {
-                self.held.remove(0);
+                let dropped = self.held.remove(0);
+                if let Ok(u) = Update::decode_v1(&dropped) {
+                    self.repair.merge(u.state_vector());
+                }
             }
             self.held.push(update.to_vec());
             return Ok(());
@@ -1381,9 +1411,11 @@ impl Replica {
         }
     }
 
-    /// Some updates wait for others that haven't arrived: ask the peers for them (sync step 1).
+    /// Some updates wait for others that haven't arrived (or were evicted): ask the peers for
+    /// them (sync step 1). Eviction must not hide the missing clocks from the repair loop.
     pub fn has_gaps(&self) -> bool {
-        !self.held.is_empty()
+        let have = self.doc.transact().state_vector();
+        !self.held.is_empty() || self.repair.iter().any(|(c, clock)| *clock > have.get(c))
     }
 
     /// Whether remote changes (or an undo) are waiting for [`Replica::refresh`].

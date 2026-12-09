@@ -828,6 +828,11 @@ impl<'h> Evaluator<'h> {
                 Ev::L(_) => Value::Error(CellError::Value),
                 ev => self.deref(ev),
             };
+            // Serializing an argument for an add-in is array work just like a built-in call:
+            // LET + REDUCE must not reuse an array to bypass the budget.
+            if !self.spend_on(&v) {
+                return err(CellError::Calc);
+            }
             values.push(v);
         }
         // The blanks of an argument's add-in call are the argument's, not this call's:
@@ -1015,5 +1020,31 @@ mod fuel_tests {
         // A flat helper map keeps working (3 of 3 invokes inside the budget).
         let r = eval_with(3, "=MAP({1,2,3},LAMBDA(x,x*2))");
         assert!(matches!(r, Value::Array(_)) && !matches!(&r, Value::Array(a) if a.data.iter().any(|v| matches!(v, Value::Error(_)))), "{r:?}");
+    }
+
+    struct ExtCharge;
+
+    impl crate::external::ExternalFunction for ExtCharge {
+        fn call(&self, args: &[Value]) -> Value {
+            let mut sum = 0.0;
+            for v in args {
+                match v {
+                    Value::Array(a) => sum += a.iter().filter_map(Value::as_f64).sum::<f64>(),
+                    v => sum += v.as_f64().unwrap_or(0.0),
+                }
+            }
+            Value::number(sum)
+        }
+    }
+
+    #[test]
+    fn external_calls_charge_their_argument_values() {
+        crate::external::register("TEST.EXTCHARGE", std::sync::Arc::new(ExtCharge));
+        // The add-in's argument alone must spend 100 work units, enough to exhaust 50.
+        let (v, _) = eval_work(Workbook::new(), 50, "=TEST.EXTCHARGE(SEQUENCE(100))");
+        assert!(is_calc(&v), "a plugin argument must spend the array budget: {v:?}");
+        let (v, _) = eval_work(Workbook::new(), 300, "=TEST.EXTCHARGE(SEQUENCE(100))");
+        assert_eq!(v, Value::number(5_050.0), "{v:?}");
+        crate::external::unregister("TEST.EXTCHARGE");
     }
 }
