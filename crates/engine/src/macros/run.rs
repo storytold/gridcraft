@@ -1046,6 +1046,7 @@ struct DrawState {
     pens: Vec<crate::cmd::draw::DrawPen>,
     texture: String,
     texture_scale: f32,
+    pen_id: Option<u32>,
 }
 
 /// Session state a dry run may touch, put back afterwards. The workbook, its selection and its
@@ -1112,6 +1113,7 @@ impl Saved {
                 pens: s.draw_pens.clone(),
                 texture: s.draw_texture.clone(),
                 texture_scale: s.draw_texture_scale,
+                pen_id: s.draw_pen_id,
             },
             comments_pane: s.comments_pane,
             show_all_notes: s.show_all_notes,
@@ -1155,6 +1157,7 @@ impl Saved {
         s.draw_pens = draw.pens;
         s.draw_texture = draw.texture;
         s.draw_texture_scale = draw.texture_scale;
+        s.draw_pen_id = draw.pen_id;
         s.comments_pane = self.comments_pane;
         s.show_all_notes = self.show_all_notes;
     }

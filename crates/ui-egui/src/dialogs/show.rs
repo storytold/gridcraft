@@ -588,10 +588,10 @@ fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm
         ui.label(d.values.get("name").and_then(Json::as_str).unwrap_or("No image selected"));
         ui.label(egui::RichText::new(limits).small());
     } else {
-        ui.label("Image file path (PNG or JPEG):");
+        let path_label = ui.label("Image file path (PNG or JPEG):");
         ui.label(egui::RichText::new(limits).small());
         let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
-        if ui.text_edit_singleline(&mut path).changed() {
+        if ui.text_edit_singleline(&mut path).labelled_by(path_label.id).changed() {
             // A typed path replaces a picked file: both its bytes and its name, which would
             // otherwise label the texture with the name of the file picked before.
             d.values.remove("base64");

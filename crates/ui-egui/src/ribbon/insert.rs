@@ -548,6 +548,7 @@ mod tests {
         s.draw_width = 0.5;
         s.draw_texture = "aa".repeat(16);
         s.draw_texture_scale = 2.0;
+        s.draw_pen_id = Some(1);
         let pen = DrawPen {
             id: 1,
             tool: "pen".into(),
@@ -558,9 +559,9 @@ mod tests {
             texture_scale: 2.0,
         };
         assert!(pen_in_hand(&s, &pen), "the pen in hand is selected");
-        let other = DrawPen { texture: Some("bb".repeat(16)), ..pen.clone() };
+        let other = DrawPen { id: 2, texture: Some("bb".repeat(16)), ..pen.clone() };
         assert!(!pen_in_hand(&s, &other), "a pen on another texture is not");
-        let scaled = DrawPen { texture_scale: 9.0, ..pen.clone() };
+        let scaled = DrawPen { id: 3, texture_scale: 9.0, ..pen.clone() };
         assert!(!pen_in_hand(&s, &scaled), "nor is the same texture at another repeat size");
         s.draw_texture.clear();
         s.draw_texture_scale = 8.0;

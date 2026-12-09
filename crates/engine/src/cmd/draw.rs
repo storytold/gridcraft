@@ -839,7 +839,10 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     // The trace stored on the shape is relative to this start, so the span — not the absolute
     // position — has to fit the InkML round-trip bound. Checked separately from the absolute
     // coordinates above: a low row is reachable, a stroke wider than the file can keep is not.
-    if maxx - minx > MAX_STROKE_TRACE || maxy - miny > MAX_STROKE_TRACE {
+    if maxx - minx > MAX_STROKE_TRACE
+        || maxy - miny > MAX_STROKE_TRACE
+        || pts.iter().any(|q| q[0] - minx < -MAX_STROKE_TRACE || q[1] - miny < -MAX_STROKE_TRACE)
+    {
         return Err(bad("draw.stroke", format!("a stroke spans at most {MAX_STROKE_TRACE:.0} sheet points")));
     }
 
