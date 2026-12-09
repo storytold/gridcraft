@@ -63,5 +63,5 @@ serde_json = { workspace = true }
 toml = "1"
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["gridcraft-chart/wingman", "gridcraft-engine/wingman"]

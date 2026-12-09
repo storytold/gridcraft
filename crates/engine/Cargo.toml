@@ -43,5 +43,5 @@ zip = { workspace = true }
 tempfile = "3.27"
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["gridcraft-calc/wingman", "gridcraft-chart/wingman", "gridcraft-formula/wingman", "gridcraft-model/wingman", "gridcraft-xlsx/wingman"]

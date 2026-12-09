@@ -15,5 +15,5 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [features]
-default = ["wingman"]
+default = []
 wingman = []

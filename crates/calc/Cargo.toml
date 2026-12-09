@@ -18,5 +18,5 @@ gridcraft-model = { workspace = true }
 log = { workspace = true }
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["gridcraft-formula/wingman", "gridcraft-model/wingman"]

@@ -34,4 +34,4 @@ web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["gridcraft-engine/wingman", "gridcraft-ui-egui/wingman"]

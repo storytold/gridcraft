@@ -10,7 +10,7 @@ description = "GridCraft workspace tooling: cargo xtask ci | layers | assets | w
 workspace = true
 
 [features]
-wingman = []
+wingman = ["gridcraft-engine?/wingman"]
 # `cargo xtask parity` reads the command catalog from the engine. CI steps that only need the
 # version or the layer/asset checks run with --no-default-features and skip compiling it.
 default = ["engine", "wingman"]

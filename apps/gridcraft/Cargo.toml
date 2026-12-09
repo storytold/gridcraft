@@ -83,4 +83,4 @@ harness = false
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["gridcraft-engine/wingman", "gridcraft-mcp/wingman", "gridcraft-ui-egui/wingman"]

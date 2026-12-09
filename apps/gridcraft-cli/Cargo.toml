@@ -27,4 +27,4 @@ quick-xml = { workspace = true }
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["gridcraft-engine/wingman", "gridcraft-mcp/wingman"]
