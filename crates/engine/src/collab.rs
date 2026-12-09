@@ -738,7 +738,8 @@ pub(crate) fn after_command(s: &mut Session) {
 }
 
 /// Puts a refreshed workbook (remote changes, an undo) into its document, recalculated.
-fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, room: Option<&mut Room>) {
+fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, mut room: Option<&mut Room>) {
+    let local_author = room.as_ref().map(|r| r.user.id.clone());
     let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid) else { return };
     let mut wb = out.wb;
     let doc = d.calling_document();
@@ -750,20 +751,37 @@ fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, 
             calc.cells_changed(&mut wb, &out.changed);
         }
     });
+    let dropped_local = out.chat && local_author.is_some_and(|id| {
+        let before: std::collections::HashSet<&str> = d
+            .wb
+            .chat
+            .messages
+            .iter()
+            .filter(|m| m.author.id == id)
+            .map(|m| m.id.as_str())
+            .collect();
+        before.iter().any(|msg| !wb.chat.messages.iter().any(|kept| kept.id == *msg))
+    });
     let wb = Arc::new(wb);
     let dirty = d.is_dirty();
     d.wb = wb.clone();
-    // Others' changes make the workbook modified, their chat messages too (the chat is kept
-    // only when the file is saved).
     if !dirty && out.changed.is_empty() && !out.structural && !out.chat {
         d.saved = wb.clone();
     }
     d.revision += 1;
     fix_selection(d);
-    if let Some(r) = room {
-        r.replica.rebase(wb);
+    if let Some(r) = room.as_deref_mut() {
+        r.replica.rebase(wb.clone());
     } else if let Some(r) = s.collab.rooms.iter_mut().find(|r| r.doc == uid) {
-        r.replica.rebase(wb);
+        r.replica.rebase(wb.clone());
+    }
+    if dropped_local {
+        let why = "Your chat message was not kept: the room's 10,000-message limit was reached".to_string();
+        if let Some(r) = room.as_deref_mut() {
+            r.notices.push(why);
+        } else if let Some(r) = s.collab.rooms.iter_mut().find(|r| r.doc == uid) {
+            r.notices.push(why);
+        }
     }
     for (si, c) in out.changed {
         if s.collab.remote_edits.len() >= MAX_REMOTE_EDITS {
