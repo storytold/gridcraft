@@ -558,6 +558,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             if !is_taskpane {
                 return err(format!("{command} doesn't open a task pane"));
             }
+            if app.services.office.is_none() {
+                return err("Office add-ins need the GridCraft desktop app on macOS or Windows");
+            }
             match app.run("plugins.run", json!({"plugin": plugin, "command": command})) {
                 Ok(mut r) => {
                     if let Some(o) = r.as_object_mut() {

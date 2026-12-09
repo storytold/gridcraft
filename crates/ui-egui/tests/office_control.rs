@@ -238,14 +238,19 @@ fn hosts_without_scripts_or_web_views_answer_errors() {
         let none = host.is_none();
         let mut app = app_with(host);
         let ctx = egui::Context::default();
+        if none {
+            let opened = done(control::handle(&mut app, &ctx, "office.open", &json!({"plugin": id})));
+            assert!(opened.get("error").is_some(), "a host without Office pages must refuse office.open: {opened}");
+            continue;
+        }
         let _ = control::handle(&mut app, &ctx, "office.open", &json!({"plugin": id}));
         let reply = request(&mut app, &ctx, "office.eval", json!({"pane": id, "script": "1"}));
         control::poll(&mut app, &ctx);
         let r = reply.try_recv().unwrap();
         assert_eq!(r["ok"], false);
         let e = r["error"].as_str().unwrap();
-        assert!(if none { e.contains("desktop app") } else { e.contains("can't run scripts") }, "{e}");
-    }
+        assert!(e.contains("can't run scripts"), "{e}");
+        }
     gridcraft_engine::plugin::unload(&id);
 }
 

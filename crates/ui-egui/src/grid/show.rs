@@ -200,9 +200,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             &mut cf,
         )
     };
-    if geo.paper.is_none() {
-        crate::collab_ui::paint_remote_tags(&painter, &geo, sh, app, &quads);
-    }
+
     app.grid.cf = cf_sheet.map(|s| (s, cf));
     // Page breaks sit on the cells, under objects and the selection, as in Excel.
     paint_page_breaks(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh, &t);
@@ -233,6 +231,9 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         let headings = table_headings(&geo, sh, sel.active);
         paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings);
         paint_freeze_handles(&painter, &geo, sh, &app.grid.drag, &t);
+    }
+    if geo.paper.is_none() {
+        crate::collab_ui::paint_remote_tags(&painter, &geo, sh, app, &quads);
     }
     crate::outline::paint(&painter, &geo, sh, &t);
     if geo.rtl {
