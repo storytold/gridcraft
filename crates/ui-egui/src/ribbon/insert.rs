@@ -266,19 +266,13 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     });
 }
 
-/// The Draw tab: the pen and eraser, the pen gallery, the lasso and the ink-to-shape command.
+/// The Draw tab: the pen and eraser, the pen gallery and the ink-to-shape command.
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
     use crate::pen_icon;
 
     let tool = app.session.draw_tool.clone();
     let __k = big_button(ui, Icon::Shapes, "Select\nObjects", "Select and move ink and shapes", false);
     control_keytip(app, ui, &__k, "draw.lasso");
-    if __k.clicked() {
-        act(app, "draw.lasso", json!({}));
-    }
-    // `draw.lasso` selects ink the way Select Objects does; there is no freehand loop yet, so the
-    // tooltip must not promise one.
-    let __k = big_button(ui, Icon::Lasso, "Lasso\nSelect", "Select and move ink and shapes, as Select Objects does", false);
     if __k.clicked() {
         act(app, "draw.lasso", json!({}));
     }

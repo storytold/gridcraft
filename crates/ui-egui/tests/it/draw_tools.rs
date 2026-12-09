@@ -45,18 +45,6 @@ fn every_pen_tile_carries_its_own_name() {
     assert!(h.query_by_label("Pen").is_none(), "no tile falls back to the tool's generic name");
 }
 
-/// The lasso tooltip promises what the command does — selecting ink — not a freehand loop the grid cannot draw.
-#[test]
-fn the_lasso_button_describes_what_it_really_does() {
-    // `draw.lasso` selects ink the way Select Objects does (its spec says so); the grid has no
-    // freehand-loop selection, so the tooltip must not promise one.
-    let mut h = draw_tab();
-    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.get_by_label("Lasso Select").hover();
-    h.run_steps(6);
-    assert!(h.query_by_value("Select and move ink and shapes, as Select Objects does").is_some(), "the Lasso Select tooltip tells the truth");
-}
-
 /// A gallery tile answers with the texture's name, and the import tile says what it does, so the
 /// imported-texture part of the pen dropdown can be worked by a screen reader.
 #[test]
