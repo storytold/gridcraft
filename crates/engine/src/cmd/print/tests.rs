@@ -307,6 +307,7 @@ fn rtl_sheet_sparkline_reflects_with_cell_geometry() {
         kind: SparklineKind::Line,
         color: Color::rgb(255, 0, 0),
         markers: false,
+        group: None,
     });
     let options = PrintOptions { ranges: RangeRef::parse("A1:B2").into_iter().collect(), ..PrintOptions::default() };
     let ltr = render_pdf(&wb, &layouts(&wb, &options), "", "").unwrap().bytes;

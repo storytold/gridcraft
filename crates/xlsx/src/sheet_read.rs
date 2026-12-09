@@ -12,8 +12,8 @@ use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRe
 use gridcraft_formula::Expr;
 use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, EditRange, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo,
-    NoteBox, NoteCorner, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn,
-    Validation, ValidationKind, XmlColumnPr,
+    NoteBox, NoteCorner, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis, SparklineEmpty, SparklineGroup,
+    SparklineKind, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
 };
 
 use crate::IoError;
@@ -1159,6 +1159,53 @@ pub fn parse_sqref(s: Option<&str>) -> Vec<RangeRef> {
     s.unwrap_or("").split_whitespace().filter_map(RangeRef::parse).collect()
 }
 
+fn read_sparkline_group(cx: &Ctx<'_>, group: &El, sheet: &mut Sheet) {
+    let Some(members) = group.child("sparklines") else { return };
+    let kind = match group.attr("type") {
+        Some("column") => SparklineKind::Column,
+        Some("stacked") => SparklineKind::WinLoss,
+        _ => SparklineKind::Line,
+    };
+    let color = group.child("colorSeries").map(|c| read_color(c, &cx.palette)).unwrap_or_default();
+    let markers = group.flag("markers", false);
+    let axis = |kind, manual| match group.attr(kind) {
+        Some("individual") => Some(SparklineAxis::Individual),
+        Some("group") => Some(SparklineAxis::Group),
+        Some("custom") => Some(SparklineAxis::Custom(group.attr_f64(manual))),
+        _ => None,
+    };
+    let empty = match group.attr("displayEmptyCellsAs") {
+        Some("gap") => Some(SparklineEmpty::Gap),
+        Some("zero") => Some(SparklineEmpty::Zero),
+        Some("span") => Some(SparklineEmpty::Span),
+        _ => None,
+    };
+    let start = sheet.sparklines.len();
+    let settings = SparklineGroup {
+        id: start,
+        minimum: axis("minAxisType", "manualMin"),
+        maximum: axis("maxAxisType", "manualMax"),
+        empty,
+        display_hidden: group.attr_bool("displayHidden"),
+    };
+    for member in members.kids("sparkline") {
+        let source = member.child("f").map(|f| f.text.trim().to_string()).unwrap_or_default();
+        if let Some(cell) = member.child("sqref").and_then(|q| CellRef::parse(q.text.trim())) {
+            sheet.sparklines.push(Sparkline { cell, source, kind, color, markers, group: Some(settings) });
+        }
+    }
+    // Old GridCraft files and newly authored sparklines use a one-member gap group.
+    if sheet.sparklines.len() == start + 1
+        && settings.minimum.is_none()
+        && settings.maximum.is_none()
+        && settings.empty == Some(SparklineEmpty::Gap)
+        && settings.display_hidden.is_none()
+        && let Some(member) = sheet.sparklines.get_mut(start)
+    {
+        member.group = None;
+    }
+}
+
 /// Worksheet extensions: x14 data validations and sparklines.
 fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64) {
     for ext in e.kids("ext") {
@@ -1173,20 +1220,8 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                     }
                 }
                 "sparklineGroups" => {
-                    for g in c.kids("sparklineGroup") {
-                        let kind = match g.attr("type") {
-                            Some("column") => SparklineKind::Column,
-                            Some("stacked") => SparklineKind::WinLoss,
-                            _ => SparklineKind::Line,
-                        };
-                        let color = g.child("colorSeries").map(|c| read_color(c, &cx.palette)).unwrap_or_default();
-                        let markers = g.flag("markers", false);
-                        for s in g.child("sparklines").map(|s| s.kids("sparkline").collect::<Vec<_>>()).unwrap_or_default() {
-                            let source = s.child("f").map(|f| f.text.trim().to_string()).unwrap_or_default();
-                            if let Some(cell) = s.child("sqref").and_then(|q| CellRef::parse(q.text.trim())) {
-                                sheet.sparklines.push(Sparkline { cell, source, kind, color, markers });
-                            }
-                        }
+                    for group in c.kids("sparklineGroup") {
+                        read_sparkline_group(cx, group, sheet);
                     }
                 }
                 "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),

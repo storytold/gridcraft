@@ -1317,6 +1317,34 @@ pub struct Sparkline {
     pub kind: SparklineKind,
     pub color: Color,
     pub markers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<SparklineGroup>,
+}
+
+/// Saved settings for one XLSX sparkline group (MS-XLSX CT_SparklineGroup).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SparklineGroup {
+    /// Sheet-local identity. Two groups can have identical settings but different scales.
+    pub id: usize,
+    pub minimum: Option<SparklineAxis>,
+    pub maximum: Option<SparklineAxis>,
+    pub empty: Option<SparklineEmpty>,
+    pub display_hidden: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SparklineAxis {
+    Individual,
+    Group,
+    /// An explicit custom axis can omit its manual bound in XLSX.
+    Custom(Option<f64>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SparklineEmpty {
+    Gap,
+    Zero,
+    Span,
 }
 
 // ---------------------------------------------------------------- filter & sort
