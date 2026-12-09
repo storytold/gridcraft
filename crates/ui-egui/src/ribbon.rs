@@ -405,7 +405,7 @@ fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
 }
 /// Badge centres for a scrolled tab row: one per tab with a keytip, in tab order, inside the row's
 /// visible area. A tab clipped out of the row keeps its letter discoverable this way.
-pub(crate) fn tab_keytip_badges<'a>(tabs: &[&'a str], visible: Rect, tr: &crate::i18n::Language) -> Vec<(&'static str, String, egui::Pos2)> {
+pub(crate) fn tab_keytip_badges(tabs: &[&str], visible: Rect, tr: &crate::i18n::Language) -> Vec<(&'static str, String, egui::Pos2)> {
     let mut out = Vec::new();
     let mut x = visible.left() + 12.0;
     for tab in tabs {
