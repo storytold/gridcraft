@@ -93,6 +93,8 @@ thread_local! {
     /// The tokens the batch in progress added; [`run_actions`] drops them when the batch is
     /// rolled back, so the store keeps what the workbook actually shows.
     static ADDED_IN_BATCH: std::cell::RefCell<Vec<(u64, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Settings saved in the current batch: published only when every action succeeds.
+    static SETTINGS_IN_BATCH: std::cell::RefCell<Option<HashMap<String, Json>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn remember_added(s: &Session, token: &str, name: &str) {
@@ -122,6 +124,17 @@ fn drop_added_in_batch() {
     for key in added {
         store.remove(&key);
     }
+}
+/// Clears the staged settings of a failed batch so no save is published.
+fn drop_settings_in_batch() {
+    SETTINGS_IN_BATCH.with(|b| *b.borrow_mut() = None);
+}
+
+/// Makes a settings save visible to later loads in the same batch, without publishing it.
+fn stage_settings(addin: &str, all: Json) {
+    SETTINGS_IN_BATCH.with(|b| {
+        b.borrow_mut().get_or_insert_with(HashMap::new).insert(addin.to_string(), all);
+    });
 }
 
 fn added_name(s: &Session, token: &str) -> Option<String> {
@@ -193,6 +206,7 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
 /// as `{code, message, action}`. The caller makes them one step (and takes them back on failure).
 pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, actions: &[Action]) -> std::result::Result<Vec<Json>, Json> {
     ADDED_IN_BATCH.with(|b| b.borrow_mut().clear());
+    SETTINGS_IN_BATCH.with(|b| *b.borrow_mut() = None);
     let mut results = Vec::with_capacity(actions.len());
     for (i, a) in actions.iter().enumerate() {
         match run_action(s, addin, perm, a) {
@@ -200,8 +214,20 @@ pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, action
             Err(OfficeError(code, message)) => {
                 // The caller takes the workbook back; the token store follows it.
                 drop_added_in_batch();
+                drop_settings_in_batch();
                 return Err(json!({"code": code, "message": message, "action": i}));
             }
+        }
+    }
+    let staged = SETTINGS_IN_BATCH.with(|b| b.borrow_mut().take());
+    if let Some(staged) = staged {
+        let uid = s.active().map(|d| d.uid).unwrap_or(0);
+        let mut store = match settings_store().lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        for (id, all) in staged {
+            store.insert((uid, id), all);
         }
     }
     Ok(results)
@@ -271,10 +297,19 @@ fn arg_i64(args: &[Json], i: usize) -> R<i64> {
         .ok_or_else(|| invalid(format!("argument {} must be a whole number", i + 1)))
 }
 
-/// `A1:B2`, `B3`, `C:D`, `2:4` (a sheet name before `!` is the caller's to check).
-fn parse_range(addr: &str) -> R<RangeRef> {
+/// `A1:B2`, `B3`, `C:D`, `2:4`. A sheet qualifier is accepted only when it names the receiver.
+fn parse_range(addr: &str, sheet: Option<&str>) -> R<RangeRef> {
     let a = addr.trim().trim_start_matches('$');
-    let a = a.rsplit('!').next().unwrap_or(a).replace('$', "");
+    let (qualifier, rest) = match a.rsplit_once('!') {
+        Some((q, r)) => (Some(q.trim_matches('$')), r),
+        None => (None, a),
+    };
+    if let (Some(q), Some(name)) = (qualifier, sheet)
+        && !q.eq_ignore_ascii_case(name)
+    {
+        return Err(invalid(format!("`{addr}` names sheet {q}, not {name}")));
+    }
+    let a = rest.replace('$', "");
     RangeRef::parse(&a).or_else(|| CellRef::parse(&a).map(RangeRef::cell)).ok_or_else(|| invalid(format!("`{addr}` isn't a range address")))
 }
 
@@ -391,7 +426,10 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             (Obj::Table(i, _), Step::Prop { p }) if p == "worksheet" => Obj::Worksheet(*i),
             (Obj::Worksheet(i), Step::Method { m, a }) if m == "getRange" => {
                 let r = match arg_str(a, 0) {
-                    Some(addr) if !addr.trim().is_empty() => parse_range(addr)?,
+                    Some(addr) if !addr.trim().is_empty() => {
+                        let sheet = s.active().and_then(|d| d.wb.sheets.get(*i)).map(|sh| sh.name.as_str());
+                        parse_range(addr, sheet)?
+                    }
                     _ => RangeRef::all(),
                 };
                 Obj::Range(*i, r)
@@ -721,6 +759,9 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
 }
 
 fn settings_of(s: &Session, addin: &str) -> Json {
+    if let Some(staged) = SETTINGS_IN_BATCH.with(|b| b.borrow().as_ref().and_then(|m| m.get(addin).cloned())) {
+        return staged;
+    }
     let uid = s.active().map(|d| d.uid).unwrap_or(0);
     let store = match settings_store().lock() {
         Ok(g) => g,
@@ -744,11 +785,19 @@ fn grid(r: RangeRef, value: &Json) -> R<Json> {
         }
         v => {
             check_size(r)?;
+            // A single value is copied into every cell: bound the expanded payload before
+            // allocating it, not after the JSON grid has been built.
+            let each = v.to_string().len() as u64;
+            let total = each.saturating_mul(u64::from(r.height())).saturating_mul(u64::from(r.width()));
+            if total > 64 << 20 {
+                return Err(invalid(format!("a scalar this large cannot fill {} cells", u64::from(r.height()) * u64::from(r.width()))));
+            }
             let row = Json::Array(vec![v.clone(); r.width() as usize]);
             Ok(Json::Array(vec![row; r.height() as usize]))
         }
     }
 }
+
 
 /// A colour an add-in set: `#RRGGBB` (or `#RGB`) or a colour name (`"yellow"`, `"LightBlue"`), as
 /// `#RRGGBB`. A fill may also be `"none"` (`fill.clear()`).
@@ -997,12 +1046,8 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
             if all.to_string().len() > 2 << 20 {
                 return Err(invalid("settings are limited to 2 MB"));
             }
-            let uid = s.active().map(|d| d.uid).unwrap_or(0);
-            let mut store = match settings_store().lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            store.insert((uid, addin.to_string()), all);
+
+            stage_settings(addin, all);
             Ok(Json::Null)
         }
         (o, m) => Err(OfficeError("NotImplemented", format!("{o:?}.{m}() isn't supported yet"))),

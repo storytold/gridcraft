@@ -35,11 +35,12 @@ pub enum Incoming {
     Flood,
 }
 
-/// One pushed message and the plugin it came from.
+/// One pushed message, the plugin it came from and the connection generation that sent it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pushed {
     pub plugin: String,
     pub incoming: Incoming,
+    pub generation: u64,
 }
 
 /// One queued message, with the payload bytes it holds.
@@ -71,16 +72,24 @@ fn queue() -> &'static Mutex<Queue> {
     &Q
 }
 
-pub(crate) fn push(plugin: &str, incoming: Incoming) {
+pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
     let mut q = crate::lock(queue());
+    // Lifecycle events are coalesced per connection: a queued Flood/Exited can never be
+    // evicted by unrelated payloads, and a replacement's event supersedes its predecessor's.
+    let lifecycle = matches!(incoming, Incoming::Flood | Incoming::Exited { .. });
+    if lifecycle {
+        q.items.retain(|m| !(m.pushed.plugin == plugin && matches!(m.pushed.incoming, Incoming::Flood | Incoming::Exited { .. })));
+        q.bytes = q.items.iter().map(|m| m.bytes).sum();
+    }
     let bytes = bytes_of(&incoming);
-    // Full either by count or by bytes: the oldest goes first.
+    // Full either by count or by bytes: the oldest *payload* goes first. Lifecycle records stay.
     while q.items.len() >= MAX_QUEUED || q.bytes + bytes > MAX_QUEUED_BYTES {
-        let Some(old) = q.items.pop_front() else { break };
+        let Some(i) = q.items.iter().position(|m| matches!(m.pushed.incoming, Incoming::Message(_))) else { break };
+        let old = q.items.remove(i).expect("the position was found");
         q.bytes = q.bytes.saturating_sub(old.bytes);
         log::warn!("plugin {}: the app isn't taking pushed messages; the oldest was dropped", old.pushed.plugin);
     }
-    q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming }, bytes });
+    q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
     q.bytes = q.bytes.saturating_add(bytes);
 }
 
@@ -146,6 +155,7 @@ impl FloodMeter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_queue_stays_under_its_byte_budget() {
@@ -153,7 +163,7 @@ mod tests {
         // of them (6 GiB); the bytes budget drops the oldest instead.
         let one_mib = Json::String("x".repeat(1 << 20));
         for _ in 0..300 {
-            push("t.push.bytes", Incoming::Message(one_mib.clone()));
+            push("t.push.bytes", Incoming::Message(one_mib.clone()), 1);
         }
         let kept = take();
         assert!(kept.len() < 300, "{} kept", kept.len());
@@ -180,5 +190,21 @@ mod tests {
                 assert!(!m.hit(s));
             }
         }
+    }
+
+    #[test]
+    fn lifecycle_events_survive_payload_eviction() {
+        let _ = super::take();
+        push("t.lifecycle", Incoming::Flood, 1);
+        for i in 0..MAX_QUEUED {
+            push("t.lifecycle", Incoming::Message(json!({"n": i})), 1);
+        }
+        let all = super::take();
+        assert!(all.iter().any(|p| p.incoming == Incoming::Flood && p.generation == 1), "the flood notice must not be evicted");
+        assert!(all.iter().any(|p| matches!(p.incoming, Incoming::Message(_))));
+        push("t.lifecycle", Incoming::Flood, 2);
+        let all = super::take();
+        assert_eq!(all.iter().filter(|p| p.incoming == Incoming::Flood).count(), 1, "a replacement's notice supersedes the old one");
+        assert_eq!(all[0].generation, 2);
     }
 }

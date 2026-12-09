@@ -463,7 +463,7 @@ pub struct LiveClient {
 }
 
 fn rpc(method: &str, params: Json) -> Pushed {
-    Pushed { plugin: TRANSPORT.into(), incoming: Incoming::Message(json!({"jsonrpc": "2.0", "method": method, "params": params})) }
+    Pushed { plugin: TRANSPORT.into(), incoming: Incoming::Message(json!({"jsonrpc": "2.0", "method": method, "params": params})), generation: 0 }
 }
 
 fn shell(kind: &str, mut fields: Json) -> Action {

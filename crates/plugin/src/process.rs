@@ -105,7 +105,7 @@ mod native {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::Ordering;
-    use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
     use std::time::Instant;
 
     use crate::push::{self, FloodMeter, Incoming};
@@ -121,6 +121,10 @@ mod native {
     /// Messages a plugin may have queued unread before a send reports it: 64 KiB covers the
     /// largest host answer; past it, the writer would block while `notify` keeps succeeding.
     const WRITE_QUEUE: usize = 64;
+
+    /// Host requests waiting while one request is being answered. A caller that never drains
+    /// them (a plugin that keeps asking) must not grow the app's memory without bound.
+    const INBOX_QUEUE: usize = 1_024;
 
     pub struct Connection {
         id: String,
@@ -179,10 +183,11 @@ mod native {
                 }
             });
 
-            let (inbox, from_plugin) = channel::<Result<Json, String>>();
+            let (inbox, from_plugin) = sync_channel::<Result<Json, String>>(INBOX_QUEUE);
             let rid = id.clone();
             let in_request: std::sync::Arc<AtomicBool> = Default::default();
             let busy = in_request.clone();
+            let reader_cancel = cancel.clone();
             let reader = std::thread::Builder::new().name(format!("plugin-{id}-out")).spawn(move || {
                 let mut out = BufReader::new(stdout);
                 let mut line = Vec::new();
@@ -193,13 +198,13 @@ mod native {
                     line.clear();
                     match out.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
                         Ok(0) => {
-                            push::push(&rid, Incoming::Exited { why: "the plugin exited".into(), generation });
-                            let _ = inbox.send(Err("the plugin exited".into()));
+                            push::push(&rid, Incoming::Exited { why: "the plugin exited".into(), generation }, generation);
+                            let _ = inbox.try_send(Err("the plugin exited".into()));
                             break;
                         }
                         Ok(_) if !line.ends_with(b"\n") && line.len() as u64 >= MAX_LINE => {
-                            push::push(&rid, Incoming::Exited { why: "the plugin sent a message larger than 64 MiB".into(), generation });
-                            let _ = inbox.send(Err("the plugin sent a message larger than 64 MiB".into()));
+                            push::push(&rid, Incoming::Exited { why: "the plugin sent a message larger than 64 MiB".into(), generation }, generation);
+                            let _ = inbox.try_send(Err("the plugin sent a message larger than 64 MiB".into()));
                             break;
                         }
                         Ok(_) => match serde_json::from_slice::<Json>(&line) {
@@ -215,17 +220,20 @@ mod native {
                                     }
                                     if line.len() > push::MAX_PUSH_LINE {
                                         log::warn!("plugin {rid}: dropped a message of {} bytes (at most 16 MiB)", line.len());
-                                        push::push(&rid, Incoming::Overlong);
+                                        push::push(&rid, Incoming::Overlong, generation);
                                         continue;
                                     }
                                     if meter.hit(start.elapsed().as_secs()) {
                                         log::warn!("plugin {rid}: more than {} messages a second: stopped", push::FLOOD_RATE);
                                         flooded = true;
-                                        push::push(&rid, Incoming::Flood);
+                                        push::push(&rid, Incoming::Flood, generation);
                                         continue;
                                     }
-                                    push::push(&rid, Incoming::Message(msg));
-                                } else if inbox.send(Ok(msg)).is_err() {
+                                    push::push(&rid, Incoming::Message(msg), generation);
+                                } else if inbox.try_send(Ok(msg)).is_err() {
+                                    let why = "the plugin sent too many requests while the host was busy".to_string();
+                                    push::push(&rid, Incoming::Exited { why: why.clone(), generation }, generation);
+                                    reader_cancel.store(true, Ordering::Relaxed);
                                     break;
                                 }
                             }
@@ -238,8 +246,8 @@ mod native {
                             }
                         },
                         Err(e) => {
-                            push::push(&rid, Incoming::Exited { why: format!("reading from the plugin: {e}"), generation });
-                            let _ = inbox.send(Err(format!("reading from the plugin: {e}")));
+                            push::push(&rid, Incoming::Exited { why: format!("reading from the plugin: {e}"), generation }, generation);
+                            let _ = inbox.try_send(Err(format!("reading from the plugin: {e}")));
                             break;
                         }
                     }
@@ -329,6 +337,14 @@ mod native {
             let overall = Instant::now() + timeout;
             let mut idle = overall;
             loop {
+                // Check both clocks before taking a message: a busy plugin can keep the inbox
+                // full after the deadline, and a reply arriving after cancellation is no answer.
+                if self.cancel.load(Ordering::Relaxed) {
+                    return Err(RequestError::fatal("the plugin was stopped"));
+                }
+                if Instant::now() >= overall {
+                    return Err(RequestError::fatal(format!("{method} took longer than {} ms", timeout.as_millis())));
+                }
                 let left = overall.min(idle).saturating_duration_since(Instant::now());
                 // Wait in short slices, so a stop is noticed without waiting for the timeout.
                 let wait = left.min(Duration::from_millis(25));

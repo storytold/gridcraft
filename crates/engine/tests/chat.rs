@@ -181,7 +181,7 @@ impl Room {
 
     fn deliver(&mut self, to: usize, msgs: Vec<Json>) {
         self.now += 10;
-        let pushed = msgs.into_iter().map(|m| Pushed { plugin: IN_MEMORY.into(), incoming: Incoming::Message(m) }).collect();
+        let pushed = msgs.into_iter().map(|m| Pushed { plugin: IN_MEMORY.into(), incoming: Incoming::Message(m), generation: 0 }).collect();
         self.people[to].collab_poll_pushed(self.now, pushed);
     }
 

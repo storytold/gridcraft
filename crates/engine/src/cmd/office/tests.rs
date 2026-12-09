@@ -497,3 +497,51 @@ fn editing_a_name_keeps_its_metadata_and_deleting_it_keeps_other_scopes() {
     assert!(names.iter().any(|n| n.name == "Rate" && n.scope == Some(0)), "the sheet's name stays");
     assert!(gridcraft_plugin::unload(&id));
 }
+
+#[test]
+fn a_range_address_cannot_name_another_worksheet() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000c", "ReadWriteDocument");
+    let mut s = session();
+    s.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+    let load = |addr: &str| {
+        json!([{"op": "load", "path": [
+            {"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": ["Sheet1"]},
+            {"m": "getRange", "a": [addr]}], "props": ["values"]}])
+    };
+    let bad = sync(&mut s, &id, load("Sheet2!A1"));
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+    let good = sync(&mut s, &id, load("Sheet1!A1"));
+    assert!(good.get("error").is_none(), "{good}");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
+fn settings_in_a_failed_batch_are_not_committed() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000d", "ReadWriteDocument");
+    let mut s = session();
+    let save = |theme: &str| json!({"op": "call", "path": [{"p": "settings"}], "method": "save", "args": [{"theme": theme}]});
+    let load = json!({"op": "load", "path": [{"p": "settings"}]});
+    let ok = sync(&mut s, &id, json!([save("dark"), load.clone()]));
+    assert_eq!(ok["results"][1], json!({"theme": "dark"}), "the batch sees its own staged settings");
+    let bad = sync(&mut s, &id, json!([save("blue"), {"op": "load", "path": [{"p": "workbook"}, {"m": "noSuchMethod"}]}]));
+    assert!(bad.get("error").is_some(), "{bad}");
+    let after = sync(&mut s, &id, json!([load]));
+    assert_eq!(after["results"][0], json!({"theme": "dark"}), "the failed save was never published");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
+fn a_huge_scalar_range_is_refused_before_allocation() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000e", "ReadWriteDocument");
+    let mut s = session();
+    let out = sync(
+        &mut s,
+        &id,
+        json!([{"op": "set", "path": range("Sheet1", "A1:XFD1048576"), "prop": "values", "value": "x".repeat(4096)}]),
+    );
+    assert!(out.get("error").is_some(), "the expanded payload must be bounded: {out}");
+    assert!(gridcraft_plugin::unload(&id));
+}

@@ -26,7 +26,7 @@ fn harness(session: Session) -> H {
 }
 
 fn deliver(s: &mut Session, msgs: Vec<Json>) {
-    let pushed = msgs.into_iter().map(|m| Pushed { plugin: IN_MEMORY.into(), incoming: Incoming::Message(m) }).collect();
+    let pushed = msgs.into_iter().map(|m| Pushed { plugin: IN_MEMORY.into(), incoming: Incoming::Message(m), generation: 0 }).collect();
     s.collab_poll_pushed(gridcraft_ui_egui::now_ms() as u64, pushed);
 }
 

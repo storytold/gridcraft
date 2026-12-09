@@ -809,3 +809,10 @@ fn multiline_fields_are_bounded() {
     assert!(Dialog::parse(&json!({"kind": "form", "command": "go", "fields": [{"id": "a", "multiline": "yes"}]})).is_err());
     assert!(Dialog::parse(&json!({"kind": "form", "command": "go", "fields": [{"id": "a", "rows": "many"}]})).is_err());
 }
+
+#[test]
+fn connection_generations_are_unique_across_reinstalls() {
+    let first = crate::next_connection_generation();
+    let second = crate::next_connection_generation();
+    assert!(second > first, "a replacement must not reuse a stale connection's generation");
+}

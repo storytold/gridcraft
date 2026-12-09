@@ -12,7 +12,7 @@ use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
 
 fn deliver(s: &mut Session, msgs: Vec<Json>) {
-    let pushed = msgs.into_iter().map(|m| Pushed { plugin: IN_MEMORY.into(), incoming: Incoming::Message(m) }).collect();
+    let pushed = msgs.into_iter().map(|m| Pushed { plugin: IN_MEMORY.into(), incoming: Incoming::Message(m), generation: 0 }).collect();
     // The interface's clock, which its own pump uses too.
     s.collab_poll_pushed(gridcraft_ui_egui::now_ms() as u64, pushed);
 }

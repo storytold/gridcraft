@@ -36,6 +36,13 @@ use serde_json::{Value as Json, json};
 
 pub use process::{Connection, HostError, HostHandler, Notifier, RequestError};
 
+/// Process-wide, so reinstalling an add-in cannot reuse a generation and let a stale exit
+/// notice shut down its replacement.
+pub(crate) fn next_connection_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// The protocol version this host speaks (sent in `initialize`).
 pub const PROTOCOL_VERSION: u32 = 1;
 /// The plugin protocol this host speaks, as manifests' `requires.protocol` is checked against
@@ -463,9 +470,6 @@ pub struct Plugin {
     registered: Mutex<Option<Vec<String>>>,
     /// Stopped after failing too often (mirrors `State::Failed`, readable without the state lock).
     failed: std::sync::atomic::AtomicBool,
-    /// Counts the processes started for this plugin, so a stale exit event from one a
-    /// replacement replaced can be told apart (the replacement has a higher number).
-    generation: std::sync::atomic::AtomicU64,
 }
 
 thread_local! {
@@ -495,7 +499,6 @@ impl Plugin {
             blocked: Mutex::new(Vec::new()),
             registered: Mutex::new(None),
             failed: std::sync::atomic::AtomicBool::new(false),
-            generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -650,7 +653,7 @@ impl Plugin {
                 return Err(why.clone());
             }
         }
-        let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let generation = next_connection_generation();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut conn = Connection::start(&self.manifest, &self.dir, generation, cancel.clone())?;
         let mut host_info =

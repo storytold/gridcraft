@@ -995,6 +995,7 @@ fn desktop_snapshot_writes_the_asked_format() {
         let req = Pushed {
             plugin: crate::collab::IN_MEMORY.into(),
             incoming: Incoming::Message(json!({"jsonrpc": "2.0", "id": id, "method": "collab/snapshot", "params": params})),
+            generation: 0,
         };
         s.collab_poll_pushed(0, vec![req]);
         s.collab_take_outgoing().into_iter().find(|m| m["id"] == id).unwrap()["result"].clone()

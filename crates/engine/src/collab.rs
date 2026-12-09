@@ -1057,6 +1057,14 @@ fn process_exited(s: &mut Session, plugin: &str, why: &str) -> bool {
 
 #[allow(clippy::cognitive_complexity)] // One router fans the plugin's incoming messages out; each arm stays a few lines.
 fn handle(s: &mut Session, p: Pushed) -> bool {
+    if p.generation > 0
+        && let Some(plugin) = gridcraft_plugin::get(&p.plugin)
+        && plugin.running_generation().is_some_and(|g| g != p.generation)
+    {
+        // Every push carries the connection that sent it: a queued message from a replaced
+        // process must not be applied to (or answered by) its replacement.
+        return false;
+    }
     let msg = match p.incoming {
         Incoming::Message(m) => m,
         Incoming::Exited { why, generation } => {
@@ -1355,6 +1363,7 @@ mod tests {
                 Some(id) => json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
                 None => json!({"jsonrpc": "2.0", "method": method, "params": params}),
             }),
+            generation: 0,
         };
         s.collab_poll_pushed(
             1,
