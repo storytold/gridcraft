@@ -2,6 +2,7 @@
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
+use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_engine::model::CfRule;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::control::{Outcome, handle};
@@ -43,6 +44,44 @@ fn go_to_special_dialog_applies_the_checked_formula_value_types() {
     assert!(h.state().dialog.is_none());
     assert!(h.state().message.is_none());
     assert_eq!(h.state().session.active().unwrap().selection.a1(), "B2");
+}
+
+#[test]
+fn go_to_special_dialog_distinguishes_all_checked_from_none_checked() {
+    let mut h = harness();
+    h.state_mut().run("range.setValues", json!({"range": "A1:C3", "values": [["a", "x", 1], ["b", "x", 2], ["a", "y", 3]]})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "K1", "input": "=PIVOTBY(A1:A3,B1:B3,C1:C3,LAMBDA(x,SUM(x)))"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "K8", "input": "=17"})).unwrap();
+    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+    let blank = CellRef::parse("K1").unwrap();
+    assert!(sheet.cell(blank).unwrap().formula.is_some());
+    assert_eq!(sheet.value(blank), Value::Empty);
+
+    let open_formulas = |h: &mut egui_kittest::Harness<'static, SheetApp>| {
+        h.state_mut().run("selection.set", json!({"range": "K1:K8"})).unwrap();
+        h.state_mut().open_dialog("goToSpecial", json!({}));
+        h.run_steps(6);
+        h.get_by_role_and_label(Role::RadioButton, "Formulas").click();
+        h.run_steps(6);
+    };
+    open_formulas(&mut h);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(6);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().message.is_none());
+    assert_eq!(h.state().session.active().unwrap().selection.a1(), "K1,K8");
+
+    open_formulas(&mut h);
+    for label in ["Numbers", "Text", "Logical", "Errors"] {
+        h.get_by_role_and_label(Role::CheckBox, label).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+    }
+    h.get_by_label("   OK   ").click();
+    h.run_steps(6);
+    assert_eq!(h.state().message.as_ref().map(|(_, text)| text.as_str()), Some("No cells were found."));
+    assert_eq!(h.state().session.active().unwrap().selection.a1(), "K1:K8");
 }
 
 #[test]

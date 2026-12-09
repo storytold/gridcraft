@@ -218,6 +218,7 @@ const SPECIAL_NUMBERS: u8 = 1;
 const SPECIAL_TEXT: u8 = 2;
 const SPECIAL_LOGICALS: u8 = 4;
 const SPECIAL_ERRORS: u8 = 8;
+const SPECIAL_ALL: u8 = SPECIAL_NUMBERS | SPECIAL_TEXT | SPECIAL_LOGICALS | SPECIAL_ERRORS;
 
 fn special_value_types(kind: &str, value_types: Option<&Json>) -> Result<Option<u8>> {
     let Some(value_types) = value_types else { return Ok(None) };
@@ -235,7 +236,8 @@ fn special_value_types(kind: &str, value_types: Option<&Json>) -> Result<Option<
             _ => return Err(bad("edit.goToSpecial", "valueTypes entries must be numbers, text, logicals or errors")),
         };
     }
-    Ok(Some(filter))
+    // An all-types selection includes formula results that have no value-type bit.
+    Ok((filter != SPECIAL_ALL).then_some(filter))
 }
 
 fn special_value_type(value: &Value) -> u8 {
