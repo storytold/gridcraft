@@ -91,6 +91,7 @@ impl Launcher for ProcessLauncher {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err));
+        cmd.arg(format!("--automation-write-root={}", self.out.display()));
         if let Some(dir) = &self.office_js {
             cmd.env("GRIDCRAFT_OFFICE_JS", dir);
         }
