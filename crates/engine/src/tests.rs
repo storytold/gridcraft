@@ -4236,17 +4236,19 @@ fn calculation_options_enable_iterative_calculation() {
     assert!(!s.doc().unwrap().calc.circular.is_empty());
     // Switching it on recalculates the loop.
     let r = s.execute("formulas.calculationOptions", json!({"iterative": true})).unwrap();
-    assert_eq!(r, json!({"mode": "Automatic", "iterative": true, "maxIterations": 100, "maxChange": 0.001, "precisionAsDisplayed": false}));
+    assert_eq!(r, json!({"mode": "automatic", "iterative": true, "maxIterations": 100, "maxChange": 0.001, "precisionAsDisplayed": false}));
     near(&s, "A1", 10.0);
     near(&s, "A2", 10.0);
     assert!(s.doc().unwrap().calc.circular.is_empty());
     // Empty params change nothing and report the settings.
     let r = s.execute("formulas.calculationOptions", json!({})).unwrap();
     assert_eq!(r["iterative"], true);
-    // Limits are kept within Excel's: 1–32767 iterations, a non-negative change.
-    let r = s.execute("formulas.calculationOptions", json!({"maxIterations": 0, "maxChange": -0.5})).unwrap();
-    assert_eq!((r["maxIterations"].as_u64(), r["maxChange"].as_f64()), (Some(1), Some(0.5)));
-    let r = s.execute("formulas.calculationOptions", json!({"maxIterations": 100000, "maxChange": 0.0001})).unwrap();
+    // Limits are refused outside Excel's: 1–32767 iterations, a non-negative change.
+    for p in [json!({"maxIterations": 0}), json!({"maxIterations": 100000}), json!({"maxChange": -0.5})] {
+        let e = s.execute("formulas.calculationOptions", p.clone()).unwrap_err().to_string();
+        assert!(e.contains("max"), "{p}: {e}");
+    }
+    let r = s.execute("formulas.calculationOptions", json!({"maxIterations": 32767, "maxChange": 0.0001})).unwrap();
     assert_eq!((r["maxIterations"].as_u64(), r["maxChange"].as_f64()), (Some(32767), Some(0.0001)));
     // Saved with the workbook.
     reopen(&mut s);
