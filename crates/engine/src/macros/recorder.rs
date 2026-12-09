@@ -147,6 +147,10 @@ pub fn convert(name: &str, start: &RecordingStart, steps: &[RecordedStep], ran: 
             match ran.get(&index) {
                 Some(steps) => {
                     for (cid, params) in steps {
+                        if cid == "dataModel.load" {
+                            skipped.push(cid.clone());
+                            continue;
+                        }
                         if refused(cid, params) {
                             skipped.push(cid.clone());
                             continue;

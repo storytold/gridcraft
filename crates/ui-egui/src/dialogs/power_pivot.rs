@@ -1833,8 +1833,6 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
     if let Some(row) = d.values.get("findRow").and_then(Json::as_i64).filter(|row| *row >= 0) {
         params["row"] = json!(row);
     }
-    // The anchor is a one-shot navigation request from Find, not persistent view state.
-    d.values.insert("findRow".into(), json!(-1));
     match app.session.run("dataModel.view", params) {
         Ok(data) => {
             if let Some((column, column_index)) = power_pivot_visible_column(&data, &current) {

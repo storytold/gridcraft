@@ -222,7 +222,7 @@ fn a_view_can_page_to_a_row_beyond_the_first_page() {
 
     let paged = rows_of(&mut s, json!({"table": "Big", "row": 4900}));
     let numbers = row_numbers(&paged);
-    assert!(numbers.contains(&4900), "the selected row is in the returned page: {numbers:?}");
+    assert!(numbers.iter().position(|number| *number == 4900).unwrap() < 200, "the anchor is painted: {numbers:?}");
     assert!(numbers.first().unwrap() > &0, "the page was actually moved");
-    assert!(numbers.len() <= 5000, "the page stays bounded");
+    assert_eq!(paged["truncated"], json!(true), "leading rows omitted by the anchor are reported");
 }

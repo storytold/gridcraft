@@ -309,6 +309,8 @@ pub struct ColumnFilter {
 /// The most rows `dataModel.view` returns; the Data View draws fewer. Filters and the sort apply
 /// first, so the cap never changes the order.
 const MAX_VIEW_ROWS: usize = 5_000;
+/// The grid paints this many returned rows in one page; an anchor must land inside that page.
+const GRID_PAGE_ROWS: usize = 200;
 /// The most matches `dataModel.find` returns.
 const MAX_FIND_MATCHES: usize = 500;
 /// The most allowed values one column filter keeps.
@@ -1162,14 +1164,16 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
             if sort.descending { ordering.reverse() } else { ordering }
         });
     }
+    let mut skipped_leading = false;
     if let Some(target) = anchor
         && let Some(position) = order.iter().position(|&row| row as u64 == target)
     {
-        let start = position.saturating_sub(MAX_VIEW_ROWS / 2);
+        let start = position.saturating_sub(GRID_PAGE_ROWS - 1);
+        skipped_leading = start > 0;
         order.drain(..start);
     }
     let total_rows = rows.len();
-    let truncated = order.len() > MAX_VIEW_ROWS;
+    let truncated = skipped_leading || order.len() > MAX_VIEW_ROWS;
     order.truncate(MAX_VIEW_ROWS);
     let mut values = Vec::with_capacity(order.len());
     let mut texts = Vec::with_capacity(order.len());
