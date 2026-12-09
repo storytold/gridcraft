@@ -208,7 +208,8 @@ async fn the_bootstrap_keeps_microsofts_office_js_out_and_hands_the_page_to_the_
     // its buttons in the callback.
     let resolved = Rc::new(std::cell::Cell::new(false));
     let flag = resolved.clone();
-    let _ = ready.then(&Closure::<dyn FnMut(JsValue)>::new(move |_| flag.set(true)));
+    let observer = Closure::<dyn FnMut(JsValue)>::new(move |_| flag.set(true));
+    let _ = ready.then(&observer);
     for _ in 0..20 {
         JsFuture::from(Promise::resolve(&JsValue::UNDEFINED)).await.unwrap();
     }

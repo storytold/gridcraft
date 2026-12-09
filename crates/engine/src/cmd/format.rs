@@ -735,7 +735,7 @@ pub fn format_code_for(name: &str) -> &str {
 }
 
 fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
-    if let Some(formats) = p.get("formats") {
+    if let Some(formats) = p.get("formats").filter(|v| !v.is_null()) {
         return number_formats(s, p, formats);
     }
     let code = str_param(p, "code")
@@ -754,6 +754,9 @@ fn number_formats(s: &mut Session, p: &Json, formats: &Json) -> Result<Json> {
         return Err(bad("home.numberFormat", "one range at a time"));
     }
     let r = ranges.first().copied().unwrap_or_default();
+    if (r.height() as u64) * (r.width() as u64) > 1_000_000 {
+        return Err(bad("home.numberFormat", "a format grid can cover at most 1,000,000 cells"));
+    }
     let rows = formats.as_array().ok_or_else(|| bad("home.numberFormat", "`formats` must be rows of format codes"))?;
     if rows.len() != r.height() as usize {
         return Err(bad("home.numberFormat", format!("`formats` needs {} rows, the range's height", r.height())));

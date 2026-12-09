@@ -124,7 +124,7 @@ pub struct OfficeInfo {
     pub permissions: Permission,
     /// The default task pane (`<DefaultSettings><SourceLocation>`).
     pub source_location: String,
-    /// Origins the add-in may navigate to besides its own (`<AppDomains>`).
+    /// The manifest's `<AppDomains>` (retained metadata; pane navigation stays on its own origin).
     pub app_domains: Vec<String>,
     /// Requirement sets it asks for: (name, minimum version; `DefaultMinVersion`, else 1.1, when
     /// the set has no `MinVersion`).
@@ -422,9 +422,14 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                 }
                 let default = s.attr("DefaultMinVersion").unwrap_or("1.1").to_string();
                 Ok(s.children("Set")
-                    .filter_map(|n| Some((n.attr("Name")?.trim().to_string(), n.attr("MinVersion").unwrap_or(&default).trim().to_string())))
-                    .filter(|(name, _)| !name.is_empty() && name.len() <= 128)
-                    .collect())
+                    .map(|n| {
+                        let name = n.attr("Name").unwrap_or("").trim();
+                        if name.is_empty() || name.len() > 128 {
+                            return Err(format!("{MANIFEST_FILE}: a requirement set needs a Name of at most 128 characters"));
+                        }
+                        Ok((name.to_string(), n.attr("MinVersion").unwrap_or(&default).trim().to_string()))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?)
             })
             .transpose()?
             .unwrap_or_default(),
@@ -436,10 +441,14 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                     return Err(format!("{MANIFEST_FILE}: at most {MAX_REQUIREMENTS} requirement methods"));
                 }
                 Ok(m.children("Method")
-                    .filter_map(|n| n.attr("Name"))
-                    .map(|n| n.trim().to_string())
-                    .filter(|n| !n.is_empty() && n.len() <= 128)
-                    .collect())
+                    .map(|n| {
+                        let name = n.attr("Name").unwrap_or("").trim();
+                        if name.is_empty() || name.len() > 128 {
+                            return Err(format!("{MANIFEST_FILE}: a requirement method needs a Name of at most 128 characters"));
+                        }
+                        Ok(name.to_string())
+                    })
+                    .collect::<Result<Vec<_>, String>>()?)
             })
             .transpose()?
             .unwrap_or_default(),

@@ -401,9 +401,8 @@ pub(crate) fn take_requests(s: &mut Session, queued: usize, name: &str) -> Optio
             UiRequest::Dialog(d, _) => blocked = Some(format!("'{name}' would open the {d} dialog; give its command the parameters it needs.")),
             UiRequest::OpenUrl(_) => blocked = Some(format!("'{name}' would open a web page, which buttons don't do.")),
             UiRequest::EditCell(_) | UiRequest::InsertName(_) => {}
-            UiRequest::OfficePane { .. } | UiRequest::OfficeFunction { .. } => {
-                blocked = Some(format!("'{name}' would open an Office add-in, which buttons don't do."));
-            }
+            UiRequest::OfficePane { .. } => blocked = Some(format!("'{name}' would open an Office pane, which buttons don't do.")),
+            UiRequest::OfficeFunction { .. } => blocked = Some(format!("'{name}' would call an Office function, which buttons don't do.")),
             m @ UiRequest::Message(_) => s.ui_requests.push(m),
         }
     }

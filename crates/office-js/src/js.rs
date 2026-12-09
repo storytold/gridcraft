@@ -1524,7 +1524,7 @@ fn office() -> Object {
         ("document", document().into()),
         (
             "ui",
-            obj(&[("displayDialogAsync", dialog.into_js_value()), ("messageParent", Closure::<dyn Fn(JsValue)>::new(|_| {}).into_js_value())]).into(),
+            obj(&[("displayDialogAsync", dialog.into_js_value()), ("messageParent", rejecting("Office.ui.messageParent").into_js_value())]).into(),
         ),
         ("displayLanguage", "en-US".into()),
         ("contentLanguage", "en-US".into()),
