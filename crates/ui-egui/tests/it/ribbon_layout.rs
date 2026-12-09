@@ -26,11 +26,12 @@ fn app_at_scale(width: f32, tab: &str, scale: u16) -> Harness {
         },
         app,
     );
-    h.run_steps(4);
+    crate::support::frames(&mut h, 4);
     if scale != 100 {
         h.state_mut().run("view.interfaceScale", serde_json::json!({"percent": scale})).unwrap();
-        h.run_steps(4);
+        crate::support::frames(&mut h, 4);
     }
+    assert_eq!(h.ctx.zoom_factor(), f32::from(scale) / 100.0);
     h
 }
 
@@ -55,17 +56,16 @@ fn every_tab_fits_the_card_height() {
 #[test]
 fn interface_size_can_be_restored_from_the_view_ribbon_at_175_percent() {
     let mut h = app_at_scale(740.0, "View", 175);
-    assert_eq!(h.ctx.zoom_factor(), 1.75);
     while let Some(arrow) = h.query_by_label("Scroll ribbon right") {
         let offset = RibbonOverflow::get(&h.ctx).offset;
         arrow.click();
-        h.run_steps(3);
+        crate::support::frames(&mut h, 3);
         assert!(RibbonOverflow::get(&h.ctx).offset > offset, "the ribbon scrolls toward the settings");
     }
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Interface size").click();
-    h.run_steps(3);
+    crate::support::frames(&mut h, 3);
     h.get_by_label("Auto").click();
-    h.run_steps(3);
+    crate::support::frames(&mut h, 3);
     assert_eq!(h.state().ui.interface_scale, 100);
     assert_eq!(h.ctx.zoom_factor(), 1.0);
 }
