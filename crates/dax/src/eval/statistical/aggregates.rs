@@ -411,12 +411,12 @@ fn percentile_k(ev: &Evaluator<'_>, args: &[BoundExpr], index: usize, ctx: &mut 
 }
 
 fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, name: &str) -> Result<Scalar, EvalError> {
+    if !(0.0..=1.0).contains(&k) {
+        return Err(EvalError::new(format!("{name} K must be between 0 and 1")));
+    }
     let count = observations.len();
     if count == 0 {
         return Ok(Scalar::Blank);
-    }
-    if !(0.0..=1.0).contains(&k) {
-        return Err(EvalError::new(format!("{name} K must be between 0 and 1")));
     }
     if exclusive {
         let lower = 1.0 / (count as f64 + 1.0);

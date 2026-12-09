@@ -200,7 +200,7 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     }
     // `0.3 / 0.1` is 2.9999999999999996; a tolerance of a few ulps keeps a step the series
     // actually reaches without admitting one whose value passes `end`.
-    let raw = (end - start) / increment;
+    let raw = (end / increment) - (start / increment);
     let tolerance = raw.abs().max(1.0) * f64::EPSILON * 4.0;
     let steps = (raw + tolerance).floor();
     if !steps.is_finite() || steps < 0.0 || steps > MAX_GENERATED_ROWS as f64 {
@@ -213,20 +213,23 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     // The result type follows the arguments: dates stay dates, anything else is a decimal.
     let date = matches!(values.first(), Some(Scalar::DateTime(_)));
     let mut rows = Vec::with_capacity(count);
-    for step in 0..count {
-        let mut value = start + step as f64 * increment;
+    let mut value = start;
+    for _ in 0..count {
+        let mut v = value;
         // The sequence stops at `End`: a step whose value is `End` up to binary rounding
         // (`1.2 + 3 * 0.4` is `2.4000000000000004`) is the endpoint itself, and anything further
         // is past it.
-        if value > end {
+        if v > end {
             let tolerance = end.abs().max(1.0) * f64::EPSILON * 4.0;
-            if value - end > tolerance {
+            if v - end > tolerance {
                 break;
             }
-            value = end;
+            v = end;
         }
-        let scalar = if date { Scalar::DateTime(value) } else { Scalar::Decimal(value) };
+        let scalar = if date { Scalar::DateTime(v) } else { Scalar::Decimal(v) };
         rows.push(vec![scalar]);
+        value += increment;
+
     }
     Ok(TableValue::new(columns, rows))
 }

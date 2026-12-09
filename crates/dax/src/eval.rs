@@ -2675,7 +2675,7 @@ fn wildcard_matches_at(text: &[char], pattern: &[char]) -> bool {
                 p += 1;
                 true
             }
-            Some('~') if p + 1 < pattern.len() => {
+            Some('~') if p + 1 < pattern.len() && matches!(pattern[p + 1], '*' | '?' | '~') => {
                 if fold_eq(text[t], pattern[p + 1]) {
                     t += 1;
                     p += 2;
