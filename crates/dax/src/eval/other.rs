@@ -307,11 +307,11 @@ fn keyword_match(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut 
     if pattern.is_empty() || text.is_empty() {
         return Ok(Scalar::Boolean(false));
     }
-    Ok(Scalar::Boolean(keyword_pattern_matches(&pattern, &text)))
+    Ok(Scalar::Boolean(keyword_pattern_matches(&pattern, &text)?))
 }
 
 /// Implicitly surrounds the pattern with `*` so it matches anywhere in the text.
-fn keyword_pattern_matches(pattern: &str, text: &str) -> bool {
+fn keyword_pattern_matches(pattern: &str, text: &str) -> Result<bool, EvalError> {
     let mut chars: Vec<char> = Vec::with_capacity(pattern.chars().count() + 2);
     chars.push('*');
     chars.extend(pattern.to_lowercase().chars());
@@ -323,14 +323,14 @@ fn keyword_pattern_matches(pattern: &str, text: &str) -> bool {
 /// Retry work is capped so a long near-match cannot spend quadratic comparisons in one call.
 const MAX_WILDCARD_MATCH_WORK: usize = 1_000_000;
 
-fn wildcard_match(pattern: &[char], text: &[char]) -> bool {
+fn wildcard_match(pattern: &[char], text: &[char]) -> Result<bool, EvalError> {
     let (mut pattern_index, mut text_index) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
     let mut work = 0usize;
     while text_index < text.len() {
         work += 1;
         if work > MAX_WILDCARD_MATCH_WORK {
-            return false;
+            return Err(EvalError::new("KEYWORDMATCH wildcard match exceeded its work budget"));
         }
         // A `*` in the pattern is always a wildcard, even where the text has a literal `*`.
         if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
@@ -344,13 +344,13 @@ fn wildcard_match(pattern: &[char], text: &[char]) -> bool {
             text_index = star_text + 1;
             star = Some((star_pattern, star_text + 1));
         } else {
-            return false;
+            return Ok(false);
         }
     }
     while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
         pattern_index += 1;
     }
-    pattern_index == pattern.len()
+    Ok(pattern_index == pattern.len())
 }
 
 // ---------------------------------------------------------------------------------------------

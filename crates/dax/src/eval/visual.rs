@@ -254,6 +254,24 @@ fn reject_reset(name: &str, args: &[BoundExpr], start: usize) -> Result<(), Eval
     Ok(())
 }
 
+/// Validates Reset slots that are expressions rather than literals: a numeric expression is a
+/// no-op only when it evaluates to zero; nonnumeric expressions need a hierarchy we do not model.
+fn validate_reset_expressions(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], start: usize, ctx: &mut Context) -> Result<(), EvalError> {
+    for arg in args.iter().skip(start) {
+        match arg {
+            BoundExpr::Keyword(_) | BoundExpr::Literal(Literal::String(_)) | BoundExpr::Literal(Literal::Boolean(_)) => {}
+            BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ORDERBY") => {}
+            other => {
+                let value = ev.eval(other, ctx)?;
+                if !value.is_blank() && value.to_number().is_none_or(|number| number != 0.0) {
+                    return Err(EvalError::new(format!("{name} cannot apply reset: the flat axis has no column hierarchy")));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `FIRST`/`LAST`: the expression at the first or last row of the axis, in the order the
 /// `ORDERBY`-style arguments name when they are supplied (model order otherwise).
 fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -447,7 +465,7 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
 fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let axis = axis(ev, ctx, "RUNNINGSUM", true)?;
     let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
-    reject_reset("RUNNINGSUM", args, 1)?;
+    validate_reset_expressions(ev, "RUNNINGSUM", args, 1, ctx)?;
     // The window is the axis prefix through the current row.
     charge("RUNNINGSUM", axis.current.saturating_add(1))?;
     let values = window(ev, expr, ctx, &axis, 0, axis.current)?;
@@ -461,7 +479,7 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     if args.len() < 2 {
         return Err(EvalError::new("MOVINGAVERAGE needs a window size"));
     }
-    reject_reset("MOVINGAVERAGE", args, 2)?;
+    reject_reset("MOVINGAVERAGE", args, 3)?;
     let window_size = positive_count(ev, args, ctx, 1, "WindowSize")?;
     let include_current = boolean_arg(ev, args, ctx, 2, true)?;
     // Charge the requested window before the axis exists, not the part of it the axis actually

@@ -573,4 +573,31 @@ mod inner {
         assert_close_to(&value, (squares / 5.0).sqrt(), "STDEV.S");
         assert!(stats.aggregates > 0, "STDEV.S must read observations from storage, got {stats:?}");
     }
+
+    #[test]
+    fn dense_ranks_deduplicate_equal_numeric_variants() {
+        assert_eq!(eval("RANKX({1, 1.0, 2}, [Value], 3, 1, \"Dense\")"), Ok(Scalar::Integer(3)));
+    }
+
+    #[test]
+    fn sample_keeps_a_measure_named_asc_as_an_order_expression() {
+        let mut model = model();
+        model.measures.push(gridcraft_dax::model::Measure {
+            name: "ASC".into(),
+            formula: "Sales[Amount]".into(),
+            table: None,
+            format: None,
+            expr: None,
+        });
+        model.tables[0].rows = vec![
+            vec![Scalar::String("East".into()), Scalar::Integer(1), Scalar::Integer(1), Scalar::Boolean(true)],
+            vec![Scalar::String("East".into()), Scalar::Integer(2), Scalar::Integer(1), Scalar::Boolean(true)],
+        ];
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SAMPLE(1, Sales, Sales[Region], DESC, ASC)").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("sample");
+        assert_eq!(table.rows[0][1], Scalar::Integer(2));
+    }
 }

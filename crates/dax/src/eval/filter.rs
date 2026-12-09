@@ -1606,7 +1606,9 @@ fn is_nonfilter(expr: &BoundExpr) -> bool {
 /// The outer context with every filter table cross-joined into it.
 fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue]) -> Result<FilterContext, EvalError> {
     let mut filters = ctx.filters.clone();
-    let inherited = ctx.filters.clone();
+    let mut inherited = ctx.filters.clone();
+    inherited.mark_inherited();
+    filters.mark_inherited();
     for table in filter_tables {
         apply_table_filter(ev, table, &mut filters, &inherited)?;
     }

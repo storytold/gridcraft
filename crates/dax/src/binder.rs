@@ -321,7 +321,16 @@ impl<'a> Binder<'a> {
                 // an even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for
                 // TOPNSKIP.
                 "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                "SAMPLE" if index >= 3 => clause_keyword(arg, &["ASC", "DESC"]),
+                "SAMPLE"
+                    if index >= 3
+                        && !call
+                            .args
+                            .get(index - 1)
+                            .and_then(keyword_name)
+                            .is_some_and(|word| word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC")) =>
+                {
+                    clause_keyword(arg, &["ASC", "DESC"])
+                }
                 // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even
                 // offset from 4 is an order word.
                 "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),

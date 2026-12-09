@@ -1300,8 +1300,11 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         return Err(EvalError::new("SUMMARIZECOLUMNS needs at least one group-by column or expression"));
     }
     let mut group_filters = ev.transitioned_filters(ctx);
-    let inherited = group_filters.clone();
+    let mut inherited = group_filters.clone();
+    inherited.mark_inherited();
+    group_filters.mark_inherited();
     let mut measure_filters = group_filters.clone();
+    measure_filters.mark_inherited();
     for (expr, non_visual) in &parsed.filters {
         apply_filter_arg(ev, expr, &mut group_filters, &inherited, ctx)?;
         if !*non_visual {
@@ -1673,7 +1676,9 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         return Ok(table);
     }
     let mut domain_filters = ctx.filters.clone();
-    let inherited = domain_filters.clone();
+    let mut inherited = domain_filters.clone();
+    inherited.mark_inherited();
+    domain_filters.mark_inherited();
     for expr in &filter_exprs {
         apply_filter_arg(ev, expr, &mut domain_filters, &inherited, ctx)?;
     }

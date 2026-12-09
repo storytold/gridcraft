@@ -738,7 +738,9 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                 if dropped.get(j).copied().unwrap_or(true) {
                     continue;
                 }
-                quadratic += left * right * inverse.get(i).and_then(|row| row.get(j)).copied().unwrap_or(0.0);
+                // Multiply the inverse into the smaller factor first: `left * right` alone can
+                // overflow even when the product with the inverse is representable.
+                quadratic += left * (right * inverse.get(i).and_then(|row| row.get(j)).copied().unwrap_or(0.0));
             }
         }
         let value = variance * (1.0 / nf + quadratic);

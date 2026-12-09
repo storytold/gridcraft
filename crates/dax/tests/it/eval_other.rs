@@ -218,7 +218,9 @@ mod inner {
     fn keyword_match_bounds_retry_work() {
         // Ten thousand leading `a`s followed by `b` against twenty thousand `a`s used to restart
         // the suffix match after each failure; the bounded matcher returns promptly.
-        assert_eq!(scalar("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000))"), Scalar::Boolean(false));
+        assert!(eval("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000))").is_err());
+        let message = eval("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000) & \"b\")").expect_err("budget exhaustion");
+        assert!(message.contains("budget"), "{message}");
         assert_eq!(scalar("KEYWORDMATCH(\"bike\", \"Mountain Bike\")"), Scalar::Boolean(true));
     }
 

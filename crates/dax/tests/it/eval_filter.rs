@@ -1940,4 +1940,69 @@ mod inner {
         );
         assert_eq!(run("CALCULATE(COUNTROWS(Fact), TREATAS({1, 2}, Fact[A]))").expect("single-column filter"), Scalar::Integer(3));
     }
+
+    #[test]
+    fn addcolumns_keeps_source_column_origins() {
+        assert_eq!(
+            eval("COUNTROWS(FILTER(ADDCOLUMNS(SUMMARIZECOLUMNS(Sales[Region]), \"X\", 1), Sales[Region] = \"East\"))"),
+            Ok(Scalar::Integer(1))
+        );
+    }
+
+    #[test]
+    fn sibling_tuple_equal_to_inherited_is_not_overridden() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Grid".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(1)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let expr = parse_expression(
+            r#"CALCULATETABLE(SUMMARIZECOLUMNS(Grid[A],
+                TREATAS(ROW("a",1,"b",1), Grid[A], Grid[B]), TREATAS({2}, Grid[A])),
+                TREATAS(ROW("a",1,"b",1), Grid[A], Grid[B]))"#,
+        )
+        .expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("evaluate");
+        assert!(table.rows.is_empty(), "{:?}", table.rows);
+    }
+
+    #[test]
+    fn a_single_column_filter_projects_out_of_a_wider_inherited_tuple() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "C".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(100)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20), Scalar::Integer(100)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20), Scalar::Integer(200)],
+                ],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let expr = parse_expression(
+            r#"CALCULATE(CALCULATE(COUNTROWS(T), TREATAS(ROW("X",2,"Y",20), T[A], T[B])),
+                TREATAS(ROW("X",1,"Y",10,"Z",100), T[A], T[B], T[C]))"#,
+        )
+        .expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Integer(1));
+    }
 }

@@ -497,7 +497,10 @@ fn rank_of(value: &Scalar, values: &[Scalar], order: SortOrder, dense: bool) -> 
         }
     };
     if dense {
-        let distinct: std::collections::BTreeSet<ScalarKey> = values.iter().filter(|candidate| better(candidate)).map(ScalarKey::from).collect();
+        // Numeric variants that compare equal are one tie; large Integer/Currency keys keep their
+        // exact identity after folding.
+        let distinct: std::collections::BTreeSet<ScalarKey> =
+            values.iter().filter(|candidate| better(candidate)).map(|candidate| crate::value::folded_key(&ScalarKey::from(candidate))).collect();
         1 + distinct.len() as i64
     } else {
         1 + values.iter().filter(|candidate| better(candidate)).count() as i64

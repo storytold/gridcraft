@@ -194,18 +194,26 @@ fn project_onto(group: &TupleGroup, keep: &BTreeSet<usize>) -> Option<TupleGroup
     }
     let columns: Vec<usize> = positions.iter().map(|index| group.columns[*index]).collect();
     let rows: RowTuples = group.rows.iter().map(|values| positions.iter().map(|index| values[*index].clone()).collect()).collect();
-    Some(TupleGroup { columns, rows })
+    Some(TupleGroup { columns, rows, inherited: group.inherited })
 }
 
 /// One multi-column filter on a table: the columns it restricts and the value tuples that keep
-/// them together. The columns are part of the group even when it holds no row, so an empty
-/// filter still says which columns it rejects.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// them together. `inherited` records whether this group came from the caller's filter context;
+/// equality intentionally ignores it so equal-valued sibling groups are still distinct filters.
+#[derive(Clone, Debug, Eq)]
 pub struct TupleGroup {
     /// The model columns the tuple values follow, in order.
     pub columns: Vec<usize>,
     /// The accepted value tuples.
     pub rows: RowTuples,
+    /// True when this group was present before the current call's filter arguments.
+    inherited: bool,
+}
+
+impl PartialEq for TupleGroup {
+    fn eq(&self, other: &Self) -> bool {
+        self.columns == other.columns && self.rows == other.rows
+    }
 }
 
 /// A set of column-value filters. A column with several keys is an OR; different columns are
@@ -231,6 +239,15 @@ impl FilterContext {
         self.tuples.clear();
     }
 
+    /// Marks every group in this context as inherited by a nested call, so later filter arguments
+    /// can override their own columns without touching sibling groups installed in that call.
+    pub(crate) fn mark_inherited(&mut self) {
+        for groups in self.tuples.values_mut() {
+            for group in groups {
+                group.inherited = true;
+            }
+        }
+    }
     /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
     /// original scalar (`SELECTEDVALUE` must answer a date for a date filter); matching folds both
     /// sides through [`folded_key`] instead.
@@ -258,7 +275,7 @@ impl FilterContext {
             // Normalize caller-supplied keys to the same decimal/lowercase form the model rows use.
             values.push(row.into_iter().map(|key| crate::value::folded_key(&key)).collect());
         }
-        let group = TupleGroup { columns, rows: values.into_iter().collect() };
+        let group = TupleGroup { columns, rows: values.into_iter().collect(), inherited: false };
         // An `ALLEXCEPT` that arrived earlier keeps only some of the columns: the filter is
         // projected onto them, so the restriction on a kept column survives.
         let group = match self.except.get(&table) {
@@ -290,14 +307,8 @@ impl FilterContext {
         // Project it out while keeping the restriction on every other column of the group; a
         // group whose only column was overridden disappears instead of rejecting every row.
         let Some(groups) = self.tuples.get_mut(&table) else { return };
-        let Some(inherited_groups) = inherited.tuples.get(&table) else { return };
         groups.retain_mut(|group| {
-            if !group.columns.contains(&column) {
-                return true;
-            }
-            let inherited_shape: BTreeSet<usize> = group.columns.iter().copied().collect();
-            let from_inherited = inherited_groups.iter().any(|source| project_onto(source, &inherited_shape).as_ref() == Some(group));
-            if !from_inherited {
+            if !group.inherited || !group.columns.contains(&column) {
                 return true;
             }
             let keep: BTreeSet<usize> = group.columns.iter().copied().filter(|candidate| *candidate != column).collect();
@@ -349,16 +360,23 @@ impl FilterContext {
             }
         }
         let Some(groups) = self.tuples.get_mut(&table) else { return };
-        if let Some(inherited_groups) = inherited.tuples.get(&table) {
-            let supplied: BTreeSet<usize> = columns.iter().copied().collect();
-            // The group names its own columns, so an empty group still says which columns it
-            // rejects: replacing `[C,D]` must not discard an inherited filter on `[A,B]`.
-            let replaced = |group: &TupleGroup| {
-                let group_columns: BTreeSet<usize> = group.columns.iter().copied().collect();
-                group_columns.is_subset(&supplied) && inherited_groups.contains(group)
-            };
-            groups.retain(|group| !replaced(group));
-        }
+        let supplied: BTreeSet<usize> = columns.iter().copied().collect();
+        // A supplied column overrides its column in every inherited group, including groups that
+        // also constrain columns this filter omits. Project them out and keep the remaining
+        // restrictions; groups installed by siblings are never rewritten.
+        groups.retain_mut(|group| {
+            if !group.inherited {
+                return true;
+            }
+            let keep: BTreeSet<usize> = group.columns.iter().copied().filter(|candidate| !supplied.contains(candidate)).collect();
+            match project_onto(group, &keep) {
+                Some(projected) => {
+                    *group = projected;
+                    true
+                }
+                None => false,
+            }
+        });
         if groups.is_empty() {
             self.tuples.remove(&table);
         }
@@ -1218,7 +1236,9 @@ impl<'a> Evaluator<'a> {
                 }
                 // The remaining arguments each replace the filters they inherited but intersect
                 // with the filters their siblings install, so keep the inherited state.
-                let inherited = filters.clone();
+                let mut inherited = filters.clone();
+                inherited.mark_inherited();
+                filters.mark_inherited();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
                         self.apply_filter(arg, &mut filters, &inherited, ctx)?;
@@ -1356,6 +1376,9 @@ impl<'a> Evaluator<'a> {
         None
     }
 
+    // The table dispatcher is a flat switch over the catalog families; each branch delegates its
+    // semantics to a helper rather than nesting further decisions here.
+    #[allow(clippy::cognitive_complexity)]
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         match name.to_ascii_uppercase().as_str() {
             "FILTER" => {
@@ -1387,7 +1410,9 @@ impl<'a> Evaluator<'a> {
                 }
                 // The remaining arguments each replace the filters they inherited but intersect
                 // with the filters their siblings install, so keep the inherited state.
-                let inherited = filters.clone();
+                let mut inherited = filters.clone();
+                inherited.mark_inherited();
+                filters.mark_inherited();
                 for arg in &args[1..] {
                     if !is_removal_modifier(arg) {
                         self.apply_filter(arg, &mut filters, &inherited, ctx)?;
@@ -1592,9 +1617,11 @@ impl<'a> Evaluator<'a> {
                     }
                     rows.push(out);
                 }
-                // A projected table's columns are new names, so it loses the source lineage; the
-                // added-columns form keeps it.
-                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }))
+                // A projected table's columns are new names, so SELECTCOLUMNS loses the source
+                // lineage; ADDCOLUMNS keeps it and the source column identities.
+                let mut origins = if select { vec![None; columns.len()] } else { table.origins.clone() };
+                origins.resize(columns.len(), None);
+                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_origins(origins))
             }
             "UNION" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;

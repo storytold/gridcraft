@@ -432,4 +432,28 @@ mod inner {
         let message = eval_table("LINEST(Sales[Amount], Fit[X1])").expect_err("mismatched tables");
         assert!(message.contains("same table"), "{message}");
     }
+
+    #[test]
+    fn linest_intercept_error_handles_large_centred_predictors() {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "WideX".into(),
+            columns: vec![
+                ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Decimal(1e155 - 1e150), Scalar::Integer(0)],
+                vec![Scalar::Decimal(1e155), Scalar::Integer(1)],
+                vec![Scalar::Decimal(1e155 + 1e150), Scalar::Integer(3)],
+            ],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("LINEST(WideX[Y], WideX[X])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("LINEST evaluates");
+        let se = cell(&table, "StandardErrorIntercept");
+        close(se, 28_867.513_46);
+    }
 }

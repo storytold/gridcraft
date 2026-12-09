@@ -365,6 +365,8 @@ mod inner {
         assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount], 1, 1))").is_err());
         assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", NEXT(Sales[Amount], 1, LOWESTPARENT))").is_err());
         assert_eq!(visual_column("RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, 0)"), vec![Some(10.0), Some(30.0), Some(60.0)]);
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, 1 + 0))").is_err());
+        assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, 1)"), vec![Some(10.0), Some(15.0), Some(25.0)]);
     }
 
     #[test]
