@@ -25,6 +25,9 @@ fn main() {
         serve(args.get(i + 1).map(PathBuf::from), args.get(i + 2).cloned().unwrap_or_default());
         return;
     }
+    if args.iter().any(|a| a == "--ignored") {
+        return;
+    }
     let tests: [(&str, fn()); 4] = [
         ("required_add_ins_start_first_and_initialize_lists_add_ins", required_add_ins_start_first_and_initialize_lists_add_ins),
         ("commands_report_and_change_requirements", commands_report_and_change_requirements),

@@ -1,6 +1,7 @@
 //! A reference GridCraft plugin, and the one the plugin host's tests drive.
 //!
 //! ```text
+//! mkdir -p my-plugins/example
 //! gridcraft-example-plugin --manifest > my-plugins/example/plugin.json
 //! gridcraft-cli --plugin my-plugins/example eval '=EXAMPLE.HELLO("world")'
 //! ```
@@ -137,7 +138,9 @@ fn command(p: &Json) -> Result<Json, String> {
     let active = ctx.get("active").and_then(Json::as_str).unwrap_or("A1").to_string();
     match p.get("command").and_then(Json::as_str).unwrap_or("") {
         "countUp" => {
-            let count = p.get("params").and_then(|q| q.get("count")).and_then(Json::as_u64).unwrap_or(10).clamp(1, 10_000);
+            let asked = p.get("params").and_then(|q| q.get("count")).and_then(Json::as_u64).unwrap_or(10).clamp(1, 10_000);
+            let row: u32 = active.chars().skip_while(|c| c.is_ascii_alphabetic()).collect::<String>().parse().unwrap_or(1).max(1);
+            let count = (1_048_576u64.saturating_sub(u64::from(row) - 1)).min(asked);
             let values: Vec<Json> = (1..=count).map(|i| json!([i])).collect();
             Ok(json!({
                 "commands": [{"command": "range.setValues", "params": {"range": active, "values": values}}],
@@ -148,7 +151,7 @@ fn command(p: &Json) -> Result<Json, String> {
             let range = ctx.get("selection").and_then(Json::as_str).unwrap_or("A1").to_string();
             let mut rows = ctx.get("values").and_then(Json::as_array).cloned().ok_or("the selection's values are not available")?;
             rows.reverse();
-            Ok(json!({"commands": [{"command": "range.setValues", "params": {"range": range, "values": rows}}]}))
+            Ok(json!({"commands": [{"command": "range.setValues", "params": {"range": range, "values": rows, "literal": true}}]}))
         }
         "broken" => Ok(json!({"commands": [
             {"command": "cell.set", "params": {"cell": active, "input": "partial"}},

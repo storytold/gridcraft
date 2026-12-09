@@ -251,7 +251,10 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
     let backup = root.join(format!(".replaced-{}-{}", manifest.id, std::process::id()));
     let _ = std::fs::remove_dir_all(&backup);
     if target.exists() {
-        std::fs::rename(&target, &backup).map_err(|e| format!("{}: {e}", target.display()))?;
+        if let Err(e) = std::fs::rename(&target, &backup) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("{}: {e}", target.display()));
+        }
     }
     if let Err(e) = std::fs::rename(&staging, &target) {
         if backup.exists() {

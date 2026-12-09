@@ -23,6 +23,9 @@ fn main() {
         serve();
         return;
     }
+    if args.iter().any(|a| a == "--ignored") {
+        return;
+    }
     let tests: [(&str, fn()); 8] = [
         ("plugin_commands_see_sheets_and_names", plugin_commands_see_sheets_and_names),
         ("functions_recalculate_when_the_plugin_arrives_and_leaves", functions_recalculate_when_the_plugin_arrives_and_leaves),
