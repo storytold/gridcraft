@@ -115,24 +115,30 @@ impl SheetApp {
     /// The framework dialogs open on [`SheetApp::framework_dialogs`], once per frame after GridCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
-        let commands_before = ui.ctx().output(|output| output.commands.len());
+        let (commands_before, releases_url) = (
+            ui.ctx().output(|output| output.commands.len()),
+            // The result dialog can emit its link and close during the same pass.
+            self.services.open_url.as_ref().and_then(|_| crate::updates_ui::result_releases_link(self)),
+        );
         self.framework_dialogs.run(ui);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(open) = &self.services.open_url
-            && let Some(prompt) = self.framework_dialogs.get::<craft_update::stack_dialogs::UpdatePromptDialog>()
-        {
-            let url = &prompt.release().html_url;
-            if take_startup_release_link(ui.ctx(), commands_before, url) && !self.synthetic_pending {
-                open(url);
+        if let Some(open) = &self.services.open_url {
+            let prompt_url =
+                self.framework_dialogs.get::<craft_update::stack_dialogs::UpdatePromptDialog>().map(|prompt| prompt.release().html_url.as_str());
+            // Closing the result can open a queued prompt at the end of this pass.
+            for url in prompt_url.into_iter().chain(releases_url.as_deref()) {
+                if take_update_dialog_link(ui.ctx(), commands_before, url) && !self.synthetic_pending {
+                    open(url);
+                }
             }
         }
     }
 }
 
-/// The shared startup prompt emits an egui URL command, which the desktop eframe build does
-/// not handle. Take that release link only, leaving commands from earlier widgets in place.
+/// The shared update dialogs emit egui URL commands that desktop eframe leaves unhandled.
+/// Take the expected link from this pass, leaving earlier and unrelated commands in place.
 #[cfg(not(target_arch = "wasm32"))]
-fn take_startup_release_link(ctx: &egui::Context, commands_before: usize, url: &str) -> bool {
+fn take_update_dialog_link(ctx: &egui::Context, commands_before: usize, url: &str) -> bool {
     ctx.output_mut(|output| {
         let mut index = 0;
         let mut clicked = false;
