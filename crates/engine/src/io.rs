@@ -1236,21 +1236,7 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
         return Some((w, h));
     }
     if data.starts_with(&[0xFF, 0xD8]) {
-        let mut i = 2;
-        while i + 9 < data.len() {
-            if *data.get(i)? != 0xFF {
-                i += 1;
-                continue;
-            }
-            let marker = *data.get(i + 1)?;
-            let len = u16::from_be_bytes([*data.get(i + 2)?, *data.get(i + 3)?]) as usize;
-            if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-                let h = u16::from_be_bytes([*data.get(i + 5)?, *data.get(i + 6)?]) as u32;
-                let w = u16::from_be_bytes([*data.get(i + 7)?, *data.get(i + 8)?]) as u32;
-                return Some((w, h));
-            }
-            i += 2 + len;
-        }
+        return jpeg_size(data);
     }
     if data.starts_with(b"GIF8") {
         let w = u16::from_le_bytes(data.get(6..8)?.try_into().ok()?);
@@ -1271,36 +1257,58 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
         return (w > 0 && h != 0).then(|| (w as u32, h.unsigned_abs()));
     }
     if data.starts_with(b"II*\0") || data.starts_with(b"MM\0*") {
-        let le = data[0] == b'I';
-        let u16at = |at: usize| -> Option<u16> {
-            let end = at.checked_add(2)?;
-            let bytes: [u8; 2] = data.get(at..end)?.try_into().ok()?;
-            Some(if le { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
-        };
-        let u32at = |at: usize| -> Option<u32> {
-            let end = at.checked_add(4)?;
-            let bytes: [u8; 4] = data.get(at..end)?.try_into().ok()?;
-            Some(if le { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
-        };
-        let ifd = u32at(4)? as usize;
-        let entries = (u16at(ifd)? as usize).min(64);
-        let mut size = None;
-        for i in 0..entries {
-            let at = ifd.checked_add(2)?.checked_add(i.checked_mul(12)?)?;
-            let (tag, kind, count) = (u16at(at)?, u16at(at + 2)?, u32at(at + 4)?);
-            if !matches!(tag, 256 | 257) || count != 1 || !matches!(kind, 3 | 4) {
-                continue;
-            }
-            let value = if kind == 3 { u32::from(u16at(at + 8)?) } else { u32at(at + 8)? };
-            if tag == 256 {
-                size = Some((value, size.map_or(0, |(_, h)| h)));
-            } else {
-                size = Some((size.map_or(0, |(w, _)| w), value));
-            }
-        }
-        return size.filter(|(w, h)| *w > 0 && *h > 0);
+        return tiff_size(data, data[0] == b'I');
     }
     None
+}
+
+fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 2;
+    while i + 9 < data.len() {
+        if *data.get(i)? != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = *data.get(i + 1)?;
+        let len = u16::from_be_bytes([*data.get(i + 2)?, *data.get(i + 3)?]) as usize;
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let h = u16::from_be_bytes([*data.get(i + 5)?, *data.get(i + 6)?]) as u32;
+            let w = u16::from_be_bytes([*data.get(i + 7)?, *data.get(i + 8)?]) as u32;
+            return Some((w, h));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+fn tiff_size(data: &[u8], le: bool) -> Option<(u32, u32)> {
+    let u16at = |at: usize| -> Option<u16> {
+        let end = at.checked_add(2)?;
+        let bytes: [u8; 2] = data.get(at..end)?.try_into().ok()?;
+        Some(if le { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
+    };
+    let u32at = |at: usize| -> Option<u32> {
+        let end = at.checked_add(4)?;
+        let bytes: [u8; 4] = data.get(at..end)?.try_into().ok()?;
+        Some(if le { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
+    };
+    let ifd = u32at(4)? as usize;
+    let entries = (u16at(ifd)? as usize).min(64);
+    let mut size = None;
+    for i in 0..entries {
+        let at = ifd.checked_add(2)?.checked_add(i.checked_mul(12)?)?;
+        let (tag, kind, count) = (u16at(at)?, u16at(at + 2)?, u32at(at + 4)?);
+        if !matches!(tag, 256 | 257) || count != 1 || !matches!(kind, 3 | 4) {
+            continue;
+        }
+        let value = if kind == 3 { u32::from(u16at(at + 8)?) } else { u32at(at + 8)? };
+        if tag == 256 {
+            size = Some((value, size.map_or(0, |(_, h)| h)));
+        } else {
+            size = Some((size.map_or(0, |(w, _)| w), value));
+        }
+    }
+    size.filter(|(w, h)| *w > 0 && *h > 0)
 }
 
 #[cfg(test)]
