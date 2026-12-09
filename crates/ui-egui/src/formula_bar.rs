@@ -3,7 +3,9 @@
 
 use egui::text_selection::TextCursorState;
 use egui::{FontId, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, pos2, vec2};
+use gridcraft_engine::DocState;
 use gridcraft_engine::core::CellRef;
+use gridcraft_engine::model::Sheet;
 use serde_json::json;
 
 use crate::SheetApp;
@@ -165,8 +167,8 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                         })
                     };
                     let lines = galley.rows.len();
-                    // Each cell's view starts at its top: the offset is kept per cell, not per bar.
-                    let shown = app.session.active().map(|d| (d.uid, d.wb.active_sheet(), d.selection.active.row, d.selection.active.col));
+                    // Scrolling and locked selections follow the cell even when sheets are reordered.
+                    let shown = app.session.active().and_then(|d| d.wb.active().map(|sheet| formula_cell_identity(d, sheet)));
                     let view = id.with(("view", shown));
                     egui::ScrollArea::vertical().id_salt(view).max_height(inner.height()).auto_shrink([false, true]).show(&mut child, |ui| {
                         // A finger gesture belongs to the surrounding scroll area.
@@ -430,6 +432,10 @@ fn show_locked_formula(
     response
 }
 
+fn formula_cell_identity(doc: &DocState, sheet: &Sheet) -> (u64, u64, CellRef) {
+    (doc.uid, sheet.uid.get(), doc.selection.active)
+}
+
 #[derive(Clone, Copy, Default)]
 struct FormulaDragAnchor {
     cell: (u64, u64, CellRef),
@@ -447,7 +453,7 @@ fn edit_dragged_formula_text(app: &mut SheetApp, layout: &egui::Layout, response
     let Some(d) = app.session.active() else { return };
     let Some(sheet) = d.wb.active() else { return };
     let active = d.selection.active;
-    let cell = (d.uid, sheet.uid.get(), active);
+    let cell = formula_cell_identity(d, sheet);
     let key = response.id.with("formula_drag_anchor");
     let origin = formula_display_origin(layout, response.rect, galley);
     let cursor = |pos: egui::Pos2| usize::from(galley.cursor_from_pos(pos - origin).index);

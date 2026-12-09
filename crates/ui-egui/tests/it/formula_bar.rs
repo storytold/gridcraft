@@ -409,6 +409,55 @@ fn dragging_a_locked_formula_copies_its_selection_and_keeps_grid_focus() {
 }
 
 #[test]
+fn locked_formula_copy_follows_programmatic_cell_and_sheet_changes() {
+    let formula = r#"=LEN("locked text")"#;
+    for (replace_sheet_at_index, target) in [(false, "B1"), (true, "A1")] {
+        let mut session = blank();
+        for cell in ["A1", "B1"] {
+            session.execute("cell.set", json!({"cell": cell, "input": formula})).unwrap();
+        }
+        session.execute("review.protectSheet", json!({})).unwrap();
+        if replace_sheet_at_index {
+            session.execute("home.insertSheet", json!({"name": "Other", "before": 1})).unwrap();
+            session.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+            session.execute("review.protectSheet", json!({})).unwrap();
+        }
+        session.execute("selection.set", json!({"sheet": 0, "cell": "A1"})).unwrap();
+
+        let mut h = harness(session);
+        let original_sheet = h.state().session.active().unwrap().wb.active().unwrap().uid;
+        let anchor = formula.find("locked").unwrap();
+        let start = formula_display_position(&h, formula, anchor);
+        let end = formula_display_position(&h, formula, anchor + "locked".len());
+        drag_formula_display(&mut h, start, end, false);
+        let label = h.get_by_role_and_label(egui::Role::Label, formula).accesskit_node();
+        assert_eq!(label.text_selection().unwrap().text(), "locked");
+
+        if replace_sheet_at_index {
+            // Put another protected sheet at the same index before the next frame.
+            h.state_mut().run("sheet.move", json!({"sheet": "Other", "to": 0})).unwrap();
+        }
+        h.state_mut().run("selection.set", json!({"cell": target})).unwrap();
+        let doc = h.state().session.active().unwrap();
+        assert_eq!(doc.wb.active_sheet(), 0);
+        let target_sheet = doc.wb.active().unwrap().uid;
+        assert_eq!(target_sheet != original_sheet, replace_sheet_at_index);
+        assert_eq!(doc.selection.active, CellRef::parse(target).unwrap());
+
+        // Copy is the first input event after the commands. Neither an outside click nor a
+        // navigation key gets a chance to clear the formula label's old character range.
+        h.input_mut().events.push(Event::Copy);
+        h.step();
+        let label = h.get_by_role_and_label(egui::Role::Label, formula).accesskit_node();
+        assert!(!label.has_text_selection());
+        let clipboard = h.state().session.clipboard.as_ref().expect("Copy goes to the grid");
+        assert_eq!(clipboard.selected.a1(), target);
+        assert_eq!(clipboard.wb.sheet(clipboard.sheet).unwrap().uid, target_sheet);
+        assert!(h.output().platform_output.commands.contains(&egui::OutputCommand::CopyText(clipboard.text.clone())));
+    }
+}
+
+#[test]
 fn releasing_a_formula_drag_after_navigation_keeps_the_new_cell_out_of_edit_mode() {
     let mut session = blank();
     let formula = r#"=LEN("some text")"#;
