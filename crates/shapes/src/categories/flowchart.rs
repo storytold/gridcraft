@@ -273,7 +273,11 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
             paths.push(open(vec![[0.0, h / 2.0], [w, h / 2.0]]));
             paths
         }
-        ShapePreset::FlowChartCollate => polygon(&[[0.0, 0.0], [w, 0.0], [w / 2.0, h / 2.0], [w, h], [0.0, h], [w / 2.0, h / 2.0]]),
+        ShapePreset::FlowChartCollate => {
+            let mut paths = polygon(&[[0.0, 0.0], [w, 0.0], [w / 2.0, h / 2.0]]);
+            paths.extend(polygon(&[[0.0, h], [w, h], [w / 2.0, h / 2.0]]));
+            paths
+        },
         ShapePreset::FlowChartSort => {
             let mut paths = polygon(&[[0.0, h / 2.0], [w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h]]);
             paths.push(open(vec![[0.0, h / 2.0], [w, h / 2.0]]));
