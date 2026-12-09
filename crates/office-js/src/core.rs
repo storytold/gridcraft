@@ -121,16 +121,18 @@ pub struct Ctx {
     latest_write: HashMap<String, u64>,
     /// Table renames queued in the batch being built; moved to `Pending` on `take()`.
     batch_renames: Vec<SpeculativeRename>,
-    /// Renames still awaiting their batch's result; replay starts after the settled baseline.
-    rename_log: Vec<RenameOp>,
     /// Renames still in flight, so their log entries cannot be folded into the baseline yet.
+    rename_log: Vec<RenameOp>,
     outstanding_renames: HashSet<u64>,
+    /// Ids whose result has been applied: only these may be folded into the baseline.
+    settled_renames: HashSet<u64>,
+    /// Settled renames with their ids, so a proxy can follow only later ones.
+    rename_history: Vec<RenameOp>,
     /// Mappings from renames whose batches have settled; replay only starts from here.
     rename_baseline: Vec<(String, String)>,
     /// Next id for a rename operation; ids stay stable while the log is compacted.
     next_rename_id: u64,
-    /// Table names renamed through the library (`from` → `to`), so a proxy obtained under an
-    /// old name keeps working: its later actions use the current name.
+    /// Table names a proxy follows after a rename.
     renames: Vec<(String, String)>,
     cache: HashMap<String, Map<String, Json>>,
 }
@@ -216,13 +218,11 @@ impl Ctx {
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
 
-    /// Rebuilds the name mappings from the settled baseline and the still-live rename log.
+    /// Rebuilds the name mappings from settled history and the still-live rename log.
     fn rebuild_renames(&mut self) {
         let mut renames = self.rename_baseline.clone();
-        for op in &self.rename_log {
-            if !op.rejected {
-                apply_rename(&mut renames, &op.from, &op.to);
-            }
+        for op in self.rename_history.iter().chain(self.rename_log.iter()).filter(|o| !o.rejected) {
+            apply_rename(&mut renames, &op.from, &op.to);
         }
         self.renames = renames;
     }
@@ -230,16 +230,19 @@ impl Ctx {
     /// Folds the settled prefix of the log into the baseline, so replay cannot grow with the
     /// number of renames a long-lived context has already finished. An in-flight batch keeps
     /// every later entry in the log: its outcome can rebase the ones chained from it.
+    /// Folds only renames whose own batch settled. A queued-but-unsent rename stays in the log so
+    /// its later rejection can still undo it.
     fn compact_renames(&mut self) {
-        let settled = self.rename_log.iter().position(|o| self.outstanding_renames.contains(&o.id)).unwrap_or(self.rename_log.len());
-        let mut baseline = self.rename_baseline.clone();
-        for op in self.rename_log.iter().take(settled) {
-            if !op.rejected {
-                apply_rename(&mut baseline, &op.from, &op.to);
+        let mut settled = 0;
+        for op in &self.rename_log {
+            if !self.settled_renames.contains(&op.id) {
+                break;
             }
+            settled += 1;
         }
-        self.rename_baseline = baseline;
-        self.rename_log.drain(..settled);
+        for op in self.rename_log.drain(..settled) {
+            self.rename_history.push(op);
+        }
         self.rebuild_renames();
     }
 
@@ -254,6 +257,7 @@ impl Ctx {
         }
         for id in ids {
             self.outstanding_renames.remove(id);
+            self.settled_renames.insert(*id);
         }
         self.compact_renames();
     }
@@ -280,10 +284,25 @@ impl Ctx {
         }
     }
 
-    /// `path` with table names that were renamed made current, so a proxy obtained before a
-    /// rename keeps finding its table.
+    /// A table lookup bound to the renames already known when the proxy was obtained. A fresh
+    /// `getItem("Sales")` after a new table took that name must not follow the old table's rename,
+    /// while a proxy obtained before the rename still must.
+    pub fn freeze_get_item(&self, path: &[Json], name: Json) -> Path {
+        let mut step = method("getItem", vec![name]);
+        if let Some(obj) = step.as_object_mut() {
+            obj.insert("epoch".into(), json!(self.next_rename_id));
+        }
+        child(path, step)
+    }
+
+    /// The id a proxy created now should use as its rename boundary.
+    pub fn rename_epoch(&self) -> u64 {
+        self.next_rename_id
+    }
+
+    /// Rewrites a lookup only for renames that happened after the proxy was obtained.
     pub fn with_current_names(&self, path: &[Json]) -> Path {
-        if self.renames.is_empty() {
+        if self.rename_history.is_empty() && self.rename_log.is_empty() {
             return path.to_vec();
         }
         let mut p = path.to_vec();
@@ -295,16 +314,21 @@ impl Ctx {
                 continue;
             }
             let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) else { continue };
+            let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
             let mut current = name.clone();
-            for (from, to) in &self.renames {
-                if from == &current {
-                    current = to.clone();
+            for op in self.rename_history.iter().chain(self.rename_log.iter()).filter(|o| !o.rejected && o.id >= epoch) {
+                if op.from == current {
+                    current = op.to.clone();
                 }
             }
             if current != name
                 && let Some(args) = p[i].get_mut("a").and_then(|a| a.as_array_mut())
             {
                 args[0] = json!(current);
+            }
+            if let Some(obj) = p[i].as_object_mut() {
+                // The epoch is library bookkeeping, never a host path step.
+                obj.remove("epoch");
             }
         }
         p
@@ -741,3 +765,33 @@ mod tests {
         assert!(is_set_supported("DocumentEvents", None) && !is_set_supported("DialogApi", Some("1.1")));
     }
 }
+
+    #[test]
+    fn an_unsent_rename_is_not_folded_into_the_baseline() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, a) = c.take();
+        // Queue the chained rename but do not send it yet.
+        c.set(&child(&tables, method("getItem", vec![json!("Revenue")])), "name", json!("Final"));
+        c.apply(a, &json!({"results": [null]})).unwrap();
+        assert!(c.rename_history.iter().any(|o| o.from == "Sales"), "the settled rename moved into history");
+        assert!(c.rename_log.iter().any(|o| o.from == "Revenue"), "the unsent rename stays undoable");
+        let (_, b) = c.take();
+        c.apply(b, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        assert_eq!(c.with_current_names(&sales), child(&tables, method("getItem", vec![json!("Revenue")])), "the rejected chain leaves the settled rename only");
+    }
+
+    #[test]
+    fn a_fresh_table_lookup_does_not_follow_an_old_proxys_rename() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let old_proxy = c.freeze_get_item(&tables, json!("Sales"));
+        c.set(&old_proxy, "name", json!("Revenue"));
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [null]})).unwrap();
+        let fresh = c.freeze_get_item(&tables, json!("Sales"));
+        assert_eq!(c.with_current_names(&old_proxy), child(&tables, method("getItem", vec![json!("Revenue")])));
+        assert_eq!(c.with_current_names(&fresh), child(&tables, method("getItem", vec![json!("Sales")])));
+    }

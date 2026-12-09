@@ -23,8 +23,10 @@ thread_local! {
     static TIMERS: RefCell<HashMap<u64, (JsValue, Closure<dyn FnMut()>)>> = RefCell::new(HashMap::new());
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
     static SETTINGS: RefCell<Map<String, Json>> = RefCell::new(Map::new());
-    /// The workbook the settings were loaded from: a save for another workbook would replace
-    /// that one's map, so the pane reloads first when the two disagree.
+    /// Edits made since the last load, including removals: they survive a workbook switch until
+    /// their own save succeeds or fails.
+    static SETTINGS_PENDING: RefCell<Map<String, Option<Json>>> = RefCell::new(Map::new());
+    /// The workbook the settings were loaded from, checked by the host before a save.
     static SETTINGS_BOOK: RefCell<String> = RefCell::new(String::new());
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
     static READY: RefCell<Option<Promise>> = const { RefCell::new(None) };
@@ -262,7 +264,16 @@ async fn sync(ctx: Rc<RefCell<Ctx>>) -> Result<(), JsValue> {
     if actions.is_empty() {
         return Ok(());
     }
-    let answer = send(actions).await.map_err(|e| js_error(&e))?;
+    let answer = match send(actions).await {
+        Ok(answer) => answer,
+        Err(e) => {
+            // The host may have seen the batch before the transport failed: settle every
+            // speculative read, write and rename as a rejection instead of leaving stale state.
+            let answer = json!({"error": {"code": e.code, "message": e.message, "action": 0}});
+            let _ = ctx.borrow_mut().apply(pending, &answer);
+            return Err(js_error(&e));
+        }
+    };
     ctx.borrow_mut().apply(pending, &answer).map(|_| ()).map_err(|e| js_error(&e))
 }
 
@@ -495,9 +506,6 @@ pub struct TableCollection {
     p: P,
 }
 
-#[wasm_bindgen]
-impl TableCollection {
-    /// `tables.getItem(name)` or `tables.getItem(index)`.
     #[wasm_bindgen(js_name = getItem)]
     pub fn get_item(&self, key: JsValue) -> Table {
         let arg = match (key.as_string(), key.as_f64()) {
@@ -505,7 +513,8 @@ impl TableCollection {
             (_, Some(index)) => num(index),
             _ => Json::Null,
         };
-        Table { p: self.p.to(method("getItem", vec![arg])) }
+        let path = self.p.ctx.borrow().freeze_get_item(&self.p.path, arg);
+        Table { p: P { ctx: self.p.ctx.clone(), path } }
     }
     #[wasm_bindgen(js_name = getItemAt)]
     pub fn get_item_at(&self, index: f64) -> Table {
@@ -1121,34 +1130,56 @@ fn host_event(text: String) {
 
 /// `Office.context.document.settings`: kept here, saved to the host with `saveAsync`.
 fn settings() -> Object {
-    let get = Closure::<dyn Fn(String) -> JsValue>::new(|name: String| SETTINGS.with(|s| s.borrow().get(&name).map(to_js).unwrap_or(JsValue::NULL)));
+    let value = |name: &str| {
+        SETTINGS_PENDING.with(|p| match p.borrow().get(name) {
+            Some(Some(v)) => Some(v.clone()),
+            Some(None) => None,
+            None => SETTINGS.with(|s| s.borrow().get(name).cloned()),
+        })
+    };
+    let get = Closure::<dyn Fn(String) -> JsValue>::new(move |name: String| value(&name).map(to_js).unwrap_or(JsValue::NULL));
     let set = Closure::<dyn Fn(String, JsValue)>::new(|name: String, v: JsValue| {
-        let v = from_js(&v);
-        SETTINGS.with(|s| s.borrow_mut().insert(name, v));
+        SETTINGS_PENDING.with(|p| p.borrow_mut().insert(name, Some(from_js(&v))));
     });
     let remove = Closure::<dyn Fn(String)>::new(|name: String| {
-        SETTINGS.with(|s| s.borrow_mut().remove(&name));
+        SETTINGS_PENDING.with(|p| p.borrow_mut().insert(name, None));
     });
     let save = Closure::<dyn Fn(JsValue, JsValue)>::new(|a: JsValue, b: JsValue| {
         let (options, cb) = options_and_callback(a, b);
         spawn_local(async move {
-            // The settings in memory belong to the workbook they were loaded from: on a switch
-            // without closing the pane, reload the new workbook's map first, so its save can't
-            // replace the other workbook's settings with them.
-            let now = read_workbook_name().await;
-            if now != SETTINGS_BOOK.with(|b| b.borrow().clone()) {
-                load_settings().await;
+            // The target belongs to the workbook the settings were loaded from. The host checks
+            // it before replacing anything; a switch after this point fails the save explicitly.
+            let book = SETTINGS_BOOK.with(|b| b.borrow().clone());
+            let mut all = SETTINGS.with(|s| s.borrow().clone());
+            let pending = SETTINGS_PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+            for (name, value) in &pending {
+                match value {
+                    Some(v) => {
+                        all.insert(name.clone(), v.clone());
+                    }
+                    None => {
+                        all.remove(name);
+                    }
+                }
             }
-            let all = SETTINGS.with(|s| Json::Object(s.borrow().clone()));
-            let r = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save", "args": [all]})]).await {
+            let r = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save",
+                "args": [Json::Object(all), json!({"workbookId": book})]})]).await {
                 Ok(answer) => (|| {
                     let r = crate::core::results(&answer)?;
                     if r.len() != 1 {
                         return Err(OfficeError::new("GeneralException", format!("the host answered {} results for 1 action", r.len())));
                     }
+                    SETTINGS.with(|s| *s.borrow_mut() = match answer.get("results").and_then(|r| r.get(0)) {
+                        Some(Json::Object(saved)) => saved.clone(),
+                        _ => Map::new(),
+                    });
                     Ok(JsValue::UNDEFINED)
                 })(),
-                Err(e) => Err(e),
+                Err(e) => {
+                    // Keep the edits so the caller can retry after a transport failure.
+                    SETTINGS_PENDING.with(|p| *p.borrow_mut() = pending);
+                    Err(e)
+                }
             };
             finish(cb, options, r);
         });
@@ -1156,28 +1187,19 @@ fn settings() -> Object {
     obj(&[("get", get.into_js_value()), ("set", set.into_js_value()), ("remove", remove.into_js_value()), ("saveAsync", save.into_js_value())])
 }
 
-/// Reads the add-in's saved settings from the host (at start), with the workbook they belong to.
+/// Reads the add-in's saved settings from the host, with the workbook id the host reports. It
+/// needs only the settings permission, not permission to read the workbook itself.
 async fn load_settings() {
-    let r = send(vec![
-        json!({"op": "load", "path": [prop("workbook")], "props": ["name"]}),
-        json!({"op": "load", "path": [prop("settings")], "props": []}),
-    ])
-    .await;
+    let r = send(vec![json!({"op": "load", "path": [prop("settings")], "props": ["workbookId"]})]).await;
     if let Ok(answer) = r {
-        if let Some(name) = answer.get("results").and_then(|r| r.get(0)).and_then(|w| w.get("name")).and_then(Json::as_str) {
-            SETTINGS_BOOK.with(|b| *b.borrow_mut() = name.to_string());
+        if let Some(id) = answer.get("results").and_then(|r| r.get(0)).and_then(|s| s.get("workbookId")).and_then(Json::as_str) {
+            SETTINGS_BOOK.with(|b| *b.borrow_mut() = id.to_string());
         }
-        if let Some(Json::Object(saved)) = answer.get("results").and_then(|r| r.get(1)).cloned() {
-            SETTINGS.with(|s| *s.borrow_mut() = saved);
+        if let Some(Json::Object(saved)) = answer.get("results").and_then(|r| r.get(0)).cloned() {
+            let mut clean = saved;
+            clean.remove("workbookId");
+            SETTINGS.with(|s| *s.borrow_mut() = clean);
         }
-    }
-}
-
-/// The workbook the pane serves now (settings belong to one).
-async fn read_workbook_name() -> String {
-    match send(vec![json!({"op": "load", "path": [prop("workbook")], "props": ["name"]})]).await {
-        Ok(answer) => answer.get("results").and_then(|r| r.get(0)).and_then(|w| w.get("name")).and_then(Json::as_str).unwrap_or_default().to_string(),
-        Err(_) => String::new(),
     }
 }
 
@@ -1592,6 +1614,7 @@ fn install_globals() {
         define_entry("__craftOfficeState", Closure::<dyn Fn() -> String>::new(state).into_js_value());
     }
     SETTINGS.with(|s| s.borrow_mut().clear());
+    SETTINGS_PENDING.with(|p| p.borrow_mut().clear());
     SETTINGS_BOOK.with(|b| *b.borrow_mut() = String::new());
     IS_READY.with(|r| r.set(false));
     let ready = future_to_promise(async {

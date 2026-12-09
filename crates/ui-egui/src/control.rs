@@ -601,7 +601,18 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
 
 /// Drains queued control requests, drops requests whose client stopped waiting, handles immediate outcomes and admits screenshots, then requests a repaint while synthetic input remains.
 pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
-    let Some(rx) = app.control_rx.take() else { return };
+    // Evaluations answer from outside egui's input: drain them even when no control channel is
+    // installed (the desktop server routes requests through `app.agents` instead).
+    crate::office_pane::finish_evals(app, crate::now_ms());
+    if app.office.evals.waiting() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(20));
+    }
+    let Some(rx) = app.control_rx.take() else {
+        if !app.synthetic.is_empty() {
+            ctx.request_repaint();
+        }
+        return;
+    };
     while let Ok(req) = rx.try_recv() {
         // A request whose sender stopped waiting is dropped unrun: running it would apply a
         // command the client was told had failed, and its reply would go nowhere (#1914).
@@ -618,11 +629,6 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
         }
     }
     app.control_rx = Some(rx);
-    crate::office_pane::finish_evals(app, crate::now_ms());
-    if app.office.evals.waiting() {
-        // The page answers from outside egui's input: keep frames coming until it does.
-        ctx.request_repaint_after(std::time::Duration::from_millis(20));
-    }
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
     }

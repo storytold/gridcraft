@@ -752,7 +752,15 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
             let name = s.active().map(|d| d.display_title()).unwrap_or_default();
             out.insert("name".into(), json!(name));
         }
-        Obj::Settings => return Ok(settings_of(s, addin)),
+        Obj::Settings => {
+            let mut settings = settings_of(s, addin);
+            if props.iter().any(|p| p == "workbookId")
+                && let Json::Object(map) = &mut settings
+            {
+                map.insert("workbookId".into(), json!(s.active().map(|d| d.display_title()).unwrap_or_default()));
+            }
+            return Ok(settings);
+        }
         Obj::Root | Obj::Document => return Err(invalid("nothing to load here")),
     }
     Ok(Json::Object(out))
@@ -1046,7 +1054,12 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
             if all.to_string().len() > 2 << 20 {
                 return Err(invalid("settings are limited to 2 MB"));
             }
-
+            if let Some(expected) = args.get(1).and_then(|v| v.get("workbookId")).and_then(Json::as_str) {
+                let actual = s.active().map(|d| d.display_title()).unwrap_or_default();
+                if expected != actual {
+                    return Err(OfficeError("GeneralException", format!("the settings belong to {expected}, not {actual}")));
+                }
+            }
             stage_settings(addin, all);
             Ok(Json::Null)
         }

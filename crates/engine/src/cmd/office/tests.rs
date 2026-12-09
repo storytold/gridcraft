@@ -545,3 +545,30 @@ fn a_huge_scalar_range_is_refused_before_allocation() {
     assert!(out.get("error").is_some(), "the expanded payload must be bounded: {out}");
     assert!(gridcraft_plugin::unload(&id));
 }
+
+#[test]
+fn settings_load_reports_the_workbook_without_a_workbook_read() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000f", "ReadWriteDocument");
+    let mut s = session();
+    let out = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["workbookId"]}]));
+    assert_eq!(out["results"][0]["workbookId"], json!(s.active().unwrap().title), "{out}");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
+fn a_settings_save_for_another_workbook_is_refused() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-000000000010", "ReadWriteDocument");
+    let mut s = session();
+    let out = sync(
+        &mut s,
+        &id,
+        json!([{"op": "call", "path": [{"p": "settings"}], "method": "save",
+            "args": [{"theme": "blue"}, {"workbookId": "Another.xlsx"}]}]),
+    );
+    assert_eq!(out["error"]["code"], "GeneralException", "{out}");
+    let after = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}]}]));
+    assert_eq!(after["results"][0], json!({}), "the other workbook's settings were untouched");
+    assert!(gridcraft_plugin::unload(&id));
+}
