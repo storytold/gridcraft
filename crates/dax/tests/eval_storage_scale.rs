@@ -159,8 +159,10 @@ fn hundred_thousand_rows_evaluate_within_the_budget() {
         .with_row_fields(vec!["Sales[Region]".into(), "Sales[ProductKey]".into()])
         .with_grand_totals(true)
         .with_layout(PivotLayout::Tabular);
+    let dense_started = Instant::now();
     let (_dense_table, dense_stats) = dense.render_with_stats(&model).expect("render");
-    eprintln!("counters for the 400-group pivot render: {dense_stats:?}");
+    let dense_time = dense_started.elapsed();
+    eprintln!("400-group pivot render {dense_time:?}; counters: {dense_stats:?}");
     // 400 leaf groups (8 regions x 50 products): the tabular layout interleaves a subtotal row per
     // region, so the rendered row count is not the group count. `pivot_group_rows` is the group
     // pass itself and stays one row per source row.

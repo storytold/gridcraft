@@ -576,9 +576,15 @@ fn storage_occurrences(rows: &BTreeMap<ScalarKey, Vec<usize>>) -> BTreeMap<Scala
     for (key, row_ids) in rows {
         let key = crate::value::folded_key(key);
         let occurrence = merged.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() });
-        for row in row_ids {
-            occurrence.push(*row);
-        }
+        occurrence.total = occurrence.total.saturating_add(row_ids.len());
+        occurrence.rows.extend(row_ids.iter().copied());
+    }
+    // The exact-key map visits spellings in key order, not row order; sort before capping so the
+    // report keeps the earliest row ids.
+    for occurrence in merged.values_mut() {
+        occurrence.rows.sort_unstable();
+        occurrence.rows.dedup();
+        occurrence.rows.truncate(MAX_REPORTED_ROWS);
     }
     merged
 }

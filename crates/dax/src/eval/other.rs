@@ -591,7 +591,24 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     let mut rows: Vec<WindowRow> = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
         let index = rows.len();
-        ctx.rows.push(frame_for(ev, &table, row));
+        // A relation without table-level lineage still carries each output column's model origin:
+        // build the frame from those origins so a qualified ORDERBY reads the relation row.
+        let frame = if table.lineage.is_none() && table.origins.iter().any(Option::is_some) {
+            crate::eval::RowFrame {
+                lineage: Some(relation_table),
+                names: table.columns.iter().map(|column| column.name.clone()).collect(),
+                values: row.clone(),
+                model_columns: (0..table.columns.len())
+                    .map(|position| table.origins.get(position).copied().flatten().map(|(_, column)| column))
+                    .collect(),
+                position: None,
+                table_rows: None,
+                table_fingerprint: None,
+            }
+        } else {
+            frame_for(ev, &table, row)
+        };
+        ctx.rows.push(frame);
         let keys = evaluate_keys(ev, &order, ctx);
         let partition = evaluate_keys(
             ev,

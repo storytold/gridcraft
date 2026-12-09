@@ -1654,7 +1654,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             let name = table.columns.get(position).map(|column| column.name.clone()).unwrap_or_default();
             // The origin names the exact model column; use it rather than a name lookup
             // that could land on another table's column of the same name.
-            show_all.push(ColumnRef { table: *origin_table, column: *origin_column, name, derived: None });
+            show_all.push(ColumnRef { table: *origin_table, column: *origin_column, name, derived: Some(position) });
         }
     }
     if show_all.is_empty() {
@@ -1675,7 +1675,9 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     if combinations > MAX_GROUP_ROWS {
         return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
     }
-    let positions: Vec<Option<usize>> = show_all.iter().map(|column| table.column_index(&column.name)).collect();
+    // A name lookup cannot tell two disconnected tables' same-named columns apart, so keep the
+    // output position recorded for an inferred column.
+    let positions: Vec<Option<usize>> = show_all.iter().map(|column| column.derived.or_else(|| table.column_index(&column.name))).collect();
     // The flag columns say which rows are subtotals; a subtotal blanks its rolled-up column, so
     // keying on the show-all values alone would hide a real blank member of that column.
     let flag_positions: Vec<usize> = subtotal.iter().filter_map(|(_, name)| table.column_index(name)).collect();
@@ -1734,7 +1736,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     missing.sort_by(|left, right| compare_values(left, right));
     let mut rows = table.rows.clone();
     rows.extend(missing);
-    Ok(TableValue::new(table.columns.clone(), rows).with_lineage_if(table.lineage))
+    Ok(TableValue::new(table.columns.clone(), rows).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()))
 }
 
 fn number_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, what: &str) -> Result<f64, EvalError> {
