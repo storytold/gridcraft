@@ -69,6 +69,11 @@ impl Ribbon {
         self.tabs.iter().all(|t| t.groups.iter().all(|g| g.buttons.is_empty()))
     }
 
+    /// A stored tab is a ribbon even when it has no buttons yet: persistence must keep its part.
+    pub fn has_tabs(&self) -> bool {
+        !self.tabs.is_empty()
+    }
+
     /// Every control id in use (tabs, groups, buttons).
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.tabs.iter().flat_map(|t| {

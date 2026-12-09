@@ -408,22 +408,28 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
 /// it then leaves the kept content. The Office 2010 part wins over the Office 2007 one.
 fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mut crate::passthrough::KeptReader) -> Result<(), IoError> {
     let mut parts = Vec::new();
+    let mut ids = Vec::new();
+    let mut seen_targets = HashSet::new();
     for r in root_rels.iter().filter(|r| r.kind == "extensibility" && !r.external) {
+        ids.push(r.id.clone());
+        if !seen_targets.insert(r.target.clone()) {
+            continue;
+        }
         match cx.pkg.read(&r.target) {
-            Ok(Some(data)) => parts.push((r.id.clone(), r.target.clone(), data)),
+            Ok(Some(data)) => parts.push((r.target.clone(), data)),
             Ok(None) => {}
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(_) => return Ok(()),
         }
     }
-    let Some((_, target, data)) = parts.iter().find(|(_, _, d)| crate::custom_ui::is_v14(d)).or(parts.first()) else { return Ok(()) };
+    let Some((target, data)) = parts.iter().find(|(_, d)| crate::custom_ui::is_v14(d)).or(parts.first()) else { return Ok(()) };
     // Pictures of its own (a relationship part) mean it isn't only tabs, groups and buttons.
     if cx.pkg.has(&crate::passthrough::rels_part_name(target)) {
         return Ok(());
     }
     if let Some(ribbon) = crate::custom_ui::parse_exact(data) {
         wb.ribbon = Some(ribbon);
-        kept.modelled_roots.extend(parts.iter().map(|(id, _, _)| id.clone()));
+        kept.modelled_roots.extend(ids);
         if parts.len() > 1 {
             cx.warn("the ribbon's Office 2007 copy is replaced by its Office 2010 one on save");
         }

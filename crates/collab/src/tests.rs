@@ -475,7 +475,7 @@ fn garbage_is_refused_not_a_crash() {
         let _ = r.refresh(&Arc::new(Workbook::new()));
     }
     assert!(r.diff_for(&[0xff, 0xff]).is_err());
-    assert!(matches!(r.apply_update(&vec![0; crate::MAX_UPDATE + 1]), Err(CollabError::TooLarge(_))));
+    assert!(matches!(r.apply_update(&vec![0; crate::MAX_UPDATE + 1]), Err(CollabError::TooLarge { .. })));
 }
 
 #[test]

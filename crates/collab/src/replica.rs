@@ -283,6 +283,14 @@ fn y_index<R: ReadTxn>(a: &ArrayRef, txn: &R, p: u32) -> u32 {
     a.len(txn)
 }
 
+/// Reads a schema number in both numeric encodings: integer `1` and float `1.0` are the same,
+/// fractional values are not a schema this host understands.
+fn schema_number(v: Option<Out>) -> Option<u64> {
+    let Some(Out::Any(Any::Number(n))) = v else { return None };
+    let f = n.as_f64()?;
+    (f.is_finite() && f.fract() == 0.0 && (0.0..=u64::MAX as f64).contains(&f)).then_some(f as u64)
+}
+
 /// Refuses an update that writes another app's or schema's `meta` (it's dropped, not applied:
 /// the room goes on syncing). Only updates that mention `meta` are looked at, in a scratch
 /// document.
@@ -302,10 +310,7 @@ fn foreign_meta(update: &[u8]) -> Result<(), CollabError> {
     let txn = scratch.transact();
     let Some(meta) = txn.get_map("meta") else { return Ok(()) };
     let app = out_str(meta.get(&txn, "app"));
-    let schema = match meta.get(&txn, "schema") {
-        Some(Out::Any(Any::Number(n))) => n.as_f64().map(|f| f as u64),
-        _ => None,
-    };
+    let schema = schema_number(meta.get(&txn, "schema"));
     match (app, schema) {
         (Some(a), s) if &*a != APP || s.is_some_and(|s| s != u64::from(SCHEMA)) => {
             Err(CollabError::Mismatch { app: a.to_string(), schema: s.unwrap_or(0) })
@@ -671,10 +676,7 @@ impl Replica {
         let txn = self.doc.transact();
         let Some(meta) = txn.get_map("meta") else { return Ok(false) };
         let app = out_str(meta.get(&txn, "app"));
-        let schema = match meta.get(&txn, "schema") {
-            Some(Out::Any(Any::Number(n))) => n.as_f64().map(|f| f as u64),
-            _ => None,
-        };
+        let schema = schema_number(meta.get(&txn, "schema"));
         match (app, schema) {
             (None, None) => Ok(false),
             (Some(a), Some(s)) if &*a == APP && s == u64::from(SCHEMA) => Ok(true),
@@ -895,13 +897,19 @@ impl Replica {
     }
 
     fn line_props(&mut self, txn: &mut TransactionMut, wb: &Workbook, info: &LineInfo) -> LineProps {
+        // An explicit Normal style is different from no line style: it overrides a bold column.
+        let style = match info.style {
+            Some(StyleId::DEFAULT) => Some("normal".to_string()),
+            Some(id) => self.cached_style_key(txn, wb, id),
+            None => None,
+        };
         LineProps {
             size: info.size,
             hidden: info.hidden,
             outline: info.outline,
             collapsed: info.collapsed,
             custom: info.custom,
-            style: info.style.and_then(|s| self.cached_style_key(txn, wb, s)),
+            style,
         }
     }
 
@@ -1364,7 +1372,7 @@ impl Replica {
     /// shared types wouldn't be reported.
     pub fn apply_update(&mut self, update: &[u8]) -> Result<(), CollabError> {
         if update.len() > crate::MAX_UPDATE {
-            return Err(CollabError::TooLarge(update.len()));
+            return Err(CollabError::TooLarge { size: update.len(), limit: crate::MAX_UPDATE });
         }
         let u = Update::decode_v1(update).map_err(|e| CollabError::Corrupt(e.to_string()))?;
         foreign_meta(update)?;
@@ -1712,7 +1720,11 @@ impl Replica {
                 let Some(lp) = v.and_then(|v| serde_json::from_str::<LineProps>(&v).ok()) else { continue };
                 let line = if rows { &ids.rows } else { &ids.cols };
                 let Some(p) = line.pos(&id) else { continue };
-                let style = lp.style.as_deref().map(|k| self.style_of(txn, k, table));
+                let style = match lp.style.as_deref() {
+                    Some("normal") => Some(StyleId::DEFAULT),
+                    Some(k) => Some(self.style_of(txn, k, table)),
+                    None => None,
+                };
                 let info = LineInfo { size: lp.size, hidden: lp.hidden, outline: lp.outline, collapsed: lp.collapsed, style, custom: lp.custom };
                 if rows {
                     sh.rows.insert(p, info);

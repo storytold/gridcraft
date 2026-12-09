@@ -22,11 +22,12 @@ fn string(v: Option<Out>) -> Option<String> {
     }
 }
 
-/// An integer time; a fraction or a value outside 0..=2^53 isn't one.
+/// An integer time; a fraction or a value outside 0..=2^53 isn't one. Both numeric encodings
+/// accept the same range: yrs may encode a large integer as a float on the wire.
 fn ms(v: Option<Out>) -> Option<i64> {
     let n = match v? {
         Out::Any(Any::Number(Number::Int(i))) => i,
-        Out::Any(Any::Number(Number::Float(f))) if f.is_finite() && f.fract() == 0.0 && f.abs() < 9.0e15 => f as i64,
+        Out::Any(Any::Number(Number::Float(f))) if f.is_finite() && f.fract() == 0.0 && (0.0..=(1i64 << 53) as f64).contains(&f) => f as i64,
         _ => return None,
     };
     (0..=(1i64 << 53)).contains(&n).then_some(n)

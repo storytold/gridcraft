@@ -34,6 +34,9 @@ pub struct Awareness {
     pub clock: u64,
     pub local: Option<Json>,
     pub peers: BTreeMap<u64, Peer>,
+    /// (clock, when seen) of peers that left: retained after they disappear from `peers` so a
+    /// delayed older presence update cannot bring them back.
+    pub departures: BTreeMap<u64, (u64, u64)>,
 }
 
 fn write_varuint(out: &mut Vec<u8>, mut v: u64) {
@@ -53,7 +56,11 @@ fn read_varuint(data: &[u8], pos: &mut usize) -> Result<u64, CollabError> {
         if shift >= 64 {
             return Err(CollabError::Corrupt("awareness: number too long".into()));
         }
-        v |= u64::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
+        let payload = u64::from(b & 0x7f);
+        if payload > (u64::MAX >> shift) {
+            return Err(CollabError::Corrupt("awareness: number too large".into()));
+        }
+        v |= payload << shift;
         if b & 0x80 == 0 {
             return Ok(v);
         }
@@ -86,7 +93,7 @@ pub fn encode(entries: &[(u64, u64, Option<&Json>)]) -> Vec<u8> {
 /// Decodes an update into `(clientId, clock, state)` entries.
 pub fn decode(data: &[u8]) -> Result<Vec<(u64, u64, Option<Json>)>, CollabError> {
     if data.len() > crate::MAX_AWARENESS {
-        return Err(CollabError::TooLarge(data.len()));
+        return Err(CollabError::TooLarge { size: data.len(), limit: crate::MAX_AWARENESS });
     }
     let mut pos = 0;
     let n = read_varuint(data, &mut pos)?;
@@ -128,6 +135,15 @@ impl Awareness {
             if id == self.client_id {
                 continue;
             }
+            if let Some((left_at, _)) = self.departures.get(&id)
+                && clock <= *left_at
+            {
+                // A presence update from before the departure arrived late: ignore it.
+                continue;
+            }
+            if state.is_none() {
+                self.departures.insert(id, (clock, now));
+            }
             let newer = match self.peers.get(&id) {
                 Some(p) => clock > p.clock || (clock == p.clock && state.is_none() && p.state.is_some()),
                 None => true,
@@ -147,9 +163,10 @@ impl Awareness {
 
     /// Forgets peers not heard of for [`TIMEOUT_MS`] and those that left. Returns whether any went.
     pub fn prune(&mut self, now: u64) -> bool {
-        let before = self.peers.len();
+        let before = self.peers.len() + self.departures.len();
         self.peers.retain(|_, p| p.state.is_some() && now.saturating_sub(p.seen) < TIMEOUT_MS);
-        self.peers.len() != before
+        self.departures.retain(|_, (_, seen)| now.saturating_sub(*seen) < TIMEOUT_MS);
+        before != self.peers.len() + self.departures.len()
     }
 
     /// The peers present now, with their state.
@@ -196,5 +213,31 @@ mod tests {
         assert!(decode(&[1, 1, 1, 9, b'{']).is_err());
         assert!(decode(&[0xff; 20]).is_err());
         assert_eq!(decode(&encode(&[(300, 70000, None)])).expect("decode"), vec![(300, 70000, None)]);
+    }
+
+    #[test]
+    fn a_ten_byte_varuint_must_fit_in_u64() {
+        let mut valid = [0xffu8; 10];
+        valid[9] = 0x01;
+        let mut at = 0;
+        assert_eq!(read_varuint(&valid, &mut at), Ok(u64::MAX));
+        let mut too_wide = [0xffu8; 10];
+        too_wide[9] = 0x7f;
+        let mut at = 0;
+        assert!(read_varuint(&too_wide, &mut at).is_err(), "the tenth byte has room for one payload bit");
+    }
+
+    #[test]
+    fn a_departed_peer_cannot_come_back_with_an_old_presence() {
+        let mut a = Awareness::new(1);
+        let mut b = Awareness::new(2);
+        a.apply(&b.set_local(Some(json!({"x": 1}))), 0).unwrap();
+        let left = b.set_local(None);
+        a.apply(&left, 1).unwrap();
+        assert!(a.prune(1));
+        a.apply(&encode(&[(2, 0, Some(&json!({"x": 1})))]), 2).unwrap();
+        assert_eq!(a.present().count(), 0, "a delayed update from before the departure is stale");
+        a.apply(&encode(&[(2, 3, Some(&json!({"x": 2})))]), 3).unwrap();
+        assert_eq!(a.present().count(), 1, "a genuinely new presence is accepted");
     }
 }
