@@ -180,7 +180,9 @@ fn present_value(name: &str, rate: f64, nper: f64, pmt: f64, fv: f64, advance: b
             // Regroup so the constant term survives when `growth_minus_one` rounds to -1:
             // `(factor - 1) / rate == factor / rate - 1 / rate`.
             Ok(-(fv - pmt * advance_factor / rate) / factor - pmt * advance_factor / rate)
-        } else { Ok(result) }
+        } else {
+            Ok(result)
+        }
     }
 }
 
