@@ -22,8 +22,6 @@
 //!
 //! https://dax.guide/datesinperiod/ (boundary date excluded), https://dax.guide/dateadd/
 
-#![allow(unused_imports)]
-
 use std::collections::BTreeSet;
 
 use super::super::support::{date_parts, date_serial, date_value, date_weekday, days_in_month, derived_row_frame, edate};

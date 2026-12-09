@@ -88,7 +88,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 .collect();
             ui.separator();
             ui.horizontal(|ui| {
-                let clear = ui.button("Clear Filter");
+                let clear = ui.button(crate::i18n::current(ui.ctx()).tr("Clear Filter"));
                 if clear.clicked() {
                     let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
                     close = true;
@@ -132,6 +132,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             let mut items: Vec<(&str, &str)> = vec![
                 ("Cut", "edit.cut"),
                 ("Copy", "edit.copy"),
+                ("Copy as Markdown Table", "edit.copyMarkdown"),
                 ("Paste", "edit.paste"),
                 ("Paste Special…", "ui:pasteSpecial"),
                 ("Paste Data…", "ui:pasteData"),
@@ -215,7 +216,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                                 app.run_or_alert("data.filterBy", params);
                             }
                         }
-                        "edit.copy" | "edit.cut" => {
+                        "edit.copy" | "edit.cut" | "edit.copyMarkdown" => {
                             app.copy_to_clipboard(ui.ctx(), id);
                         }
                         "edit.paste" => app.paste_from_clipboard(),

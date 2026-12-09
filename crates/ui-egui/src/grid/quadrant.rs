@@ -262,7 +262,7 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
         paint_cf_icon(p, r, set, *idx);
     }
     if lk.style.num_fmt.as_str() == "checkbox" && matches!(v, Value::Bool(_) | Value::Empty) {
-        paint_checkbox(p, rect, z, v == Value::Bool(true));
+        paint_checkbox(p, rect, (11.0 * z * 1.2).clamp(8.0, 24.0), v == Value::Bool(true));
         return true;
     }
     false
@@ -291,14 +291,16 @@ fn paint_data_bar(p: &egui::Painter, rect: Rect, frac: f32, rgb: [u8; 3], gradie
     }
 }
 
-fn paint_checkbox(p: &egui::Painter, rect: Rect, z: f32, on: bool) {
-    let s = (11.0 * z * 1.2).clamp(8.0, 24.0);
-    let b = Rect::from_center_size(rect.center(), vec2(s, s));
+/// Paints a checkbox at a size chosen by the sheet or page preview.
+pub(crate) fn paint_checkbox(p: &egui::Painter, rect: Rect, size: f32, on: bool) {
+    let b = Rect::from_center_size(rect.center(), vec2(size, size));
+    let scale = (size / 8.0).min(1.0);
+    let radius = 2.0 * scale;
     let color = if on { Color32::from_rgb(0x10, 0x7C, 0x41) } else { Color32::WHITE };
-    p.rect_filled(b, 2.0, color);
-    p.rect_stroke(b, 2.0, Stroke::new(1.0, if on { color } else { Color32::from_gray(110) }), StrokeKind::Inside);
+    p.rect_filled(b, radius, color);
+    p.rect_stroke(b, radius, Stroke::new(scale, if on { color } else { Color32::from_gray(110) }), StrokeKind::Inside);
     if on {
-        crate::icons::paint_on_sheet(p, b.shrink(1.5), crate::icons::Icon::Check, Color32::WHITE);
+        crate::icons::paint_on_sheet(p, b.shrink(1.5 * scale), crate::icons::Icon::Check, Color32::WHITE);
     }
 }
 
@@ -521,12 +523,25 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
         let pos = rotated_text_pos(*rect, galley.size(), angle, halign, st.align.v, pad, indent);
         paint_rotated_galley(&cp, pos, galley, color, angle, bold_dx(font.size));
     } else {
-        paint_cell_galley(&cp, pos2(x, y), galley.clone(), color, bold_dx(font.size));
+        let text_x = unwrapped_cell_text_x(x, &galley, geo.rtl);
+        paint_cell_galley(&cp, pos2(text_x, y), galley.clone(), color, bold_dx(font.size));
     }
     paint_text_decorations(
         &cp,
         TextDecoration { x, y: y + text_top, width: w, height: text_height, color, underline: st.font.underline, strike: st.font.strike },
     );
+}
+
+/// Cancel the RTL paint pass's ink offset so it reflects the logical alignment box.
+/// Compact-platform worksheets keep their existing reflection.
+fn unwrapped_cell_text_x(x: f32, galley: &egui::Galley, rtl: bool) -> f32 {
+    if rtl && super::DISPLAY_SCALE == 1.0 && galley.mesh_bounds.is_finite() {
+        let ink = galley.mesh_bounds;
+        let layout = galley.rect;
+        x + (layout.left() + layout.right()) - (ink.left() + ink.right())
+    } else {
+        x
+    }
 }
 
 /// Paints rotated cell text; `bold_dx` > 0 first paints it that far along the text's own
