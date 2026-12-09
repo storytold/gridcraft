@@ -8,7 +8,7 @@ use gridcraft_engine::model::{ObjKind, ObjRef};
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
 
-pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+pub fn show(app: &mut SheetApp, ui: &mut Ui) -> Option<(String, f32)> {
     // The Comments pane is engine state (`review.showComments`, so agents can drive it); the other
     // panes are UI state. One pane shows at a time: opening another one closes Comments.
     if app.grid.pane.as_deref() == Some("comments") {
@@ -17,12 +17,13 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     } else if app.grid.pane.is_some() && app.session.comments_pane {
         app.run_or_alert("review.showComments", json!({"on": false}));
     }
-    let Some(pane) = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string())) else { return };
+    let pane = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string()))?;
     let t = Tokens::get(ui.ctx());
     // Capped at half the window so a pane can never cover the sheet, whatever its content asks for.
     let max = (ui.available_width() / 2.0).max(300.0);
     let panel = egui::Panel::right("task_pane").default_size(300.0).max_size(max).resizable(true);
-    panel.frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
+    let mut closed = false;
+    let panel = panel.frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let title = match pane.as_str() {
                 "comments" => "Comments",
@@ -38,6 +39,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         app.run_or_alert("review.showComments", json!({"on": false}));
                     }
                     app.grid.pane = None;
+                    closed = true;
                 }
             });
         });
@@ -50,6 +52,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             _ => {}
         });
     });
+    (!closed).then_some((pane, panel.response.rect.width()))
 }
 
 /// Lists comments and replies, links each to its cell, and runs delete/resolve/reopen/reply commands.

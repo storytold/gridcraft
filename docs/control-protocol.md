@@ -121,6 +121,11 @@ shrinks by what a resize asks, but does not grow further.
 `null`. With an object selected, `ui.key {key: "Delete"}` (or Backspace) deletes the object
 instead of clearing cells, and Escape clears the selection.
 
+`ui.inspect` also reports `taskPane: {id, width}`. The id is `comments`, `watch`, `selection`
+or `formatChart`. The width is the outer width from the active window's last layout, in egui
+points. When none of these panes is open, or the pane has yet to be laid out, `taskPane` is `null`.
+The PivotTable Fields pane is separate.
+
 ### Windows
 
 Every open workbook has one or more windows; View › New Window (`view.newWindow`) adds another

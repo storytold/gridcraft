@@ -371,6 +371,8 @@ pub struct GridState {
     pub list_picker_items: Option<ListPickerItems>,
     /// Open task pane: comments, watch, selection, formatChart.
     pub pane: Option<String>,
+    /// Task-pane id and outer width, in UI points, from the last pass for this window.
+    pub(crate) task_pane_layout: Option<(String, f32)>,
     /// Ink stroke being drawn (sheet points).
     pub ink: Vec<[f32; 2]>,
     /// Page ranges for Page Break Preview, cached per (doc uid, revision, sheet).
