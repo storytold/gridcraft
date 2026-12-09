@@ -1,5 +1,5 @@
 use super::{CellRef, EngineError, Json, RangeRef, Result, Session, TableColumn, TotalsFn, Value, bad, edit, json, ok, str_param, target_range};
-use gridcraft_model::{Cell, Workbook};
+use gridcraft_model::{AutoFilter, Cell, FilterCriterion, Workbook};
 
 pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
     let r = str_param(p, "range").and_then(RangeRef::parse).ok_or_else(|| bad("table.resize", "missing `range`"))?;
@@ -54,6 +54,16 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
         let old = t.range;
         let old_cols = t.columns.clone();
         let header_row = t.header_row;
+        let totals_row = t.totals_row;
+        let table_filter = t.filter.clone();
+        // The sheet AutoFilter hosted on this table (as `data.filterBy` installs it): same start
+        // cell and width, ending at or above the table's last row.
+        let hosted_af = sheet.autofilter.clone().filter(|af| {
+            af.range.start.row == old.start.row
+                && af.range.start.col == old.start.col
+                && af.range.end.col == old.end.col
+                && af.range.end.row <= old.end.row
+        });
         let mut cols = Vec::with_capacity(names.len());
         for (c, name) in (r.start.col..=r.end.col).zip(&names) {
             // A column that stays keeps its settings (totals, calculated formula): with a header
@@ -100,12 +110,51 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
-        let t = sheet.tables.get_mut(ti).ok_or_else(|| bad("table", "gone"))?;
-        t.columns = cols;
-        t.range = r;
+        // A criterion on a column the resize removes goes; a surviving one keeps its absolute
+        // column. The sheet AutoFilter (when the table hosts one) follows the new extent, and a
+        // row only a dropped criterion hid is shown again.
+        let remapped_table = remap_criteria(&table_filter, old.start.col, r);
+        let mut criteria = hosted_af.as_ref().map(|af| remap_criteria(&af.criteria, old.start.col, r)).unwrap_or_default();
+        for (off, criterion) in remapped_table.iter().cloned() {
+            if !criteria.iter().any(|(o, _)| *o == off) {
+                criteria.push((off, criterion));
+            }
+        }
+        criteria.sort_by_key(|(off, _)| *off);
+        let reinstall = header_row && (hosted_af.is_some() || !table_filter.is_empty());
+        {
+            let t = sheet.tables.get_mut(ti).ok_or_else(|| bad("table", "gone"))?;
+            t.columns = cols;
+            t.range = r;
+            if reinstall {
+                t.filter.clear();
+                t.filter_button = true;
+            } else {
+                t.filter = remapped_table;
+            }
+        }
+        if reinstall {
+            let end_row = r.end.row.saturating_sub(u32::from(totals_row)).max(r.start.row);
+            if let Some(sh) = cx.wb.sheet_mut(si) {
+                sh.autofilter = Some(AutoFilter { range: RangeRef::new(r.start, CellRef::new(end_row, r.end.col)), criteria });
+            }
+            crate::cmd::data::apply_filter(&mut cx.wb, si);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })
+}
+
+/// Filter criteria from the columns starting at `old_start`, moved to their offset in `new`; a
+/// criterion on a column the resize removes is dropped.
+fn remap_criteria(criteria: &[(u32, FilterCriterion)], old_start: u32, new: RangeRef) -> Vec<(u32, FilterCriterion)> {
+    criteria
+        .iter()
+        .filter_map(|(off, c)| {
+            let column = old_start.checked_add(*off)?;
+            (column >= new.start.col && column <= new.end.col).then(|| (column - new.start.col, c.clone()))
+        })
+        .collect()
 }
 
 /// Unique column names for a resized table, from each column's header text (`None` = empty), the
