@@ -470,6 +470,8 @@ pub struct Plugin {
     registered: Mutex<Option<Vec<String>>>,
     /// Stopped after failing too often (mirrors `State::Failed`, readable without the state lock).
     failed: std::sync::atomic::AtomicBool,
+    /// Unloaded: a start already in flight must not publish a connection afterwards.
+    retired: std::sync::atomic::AtomicBool,
 }
 
 thread_local! {
@@ -499,6 +501,7 @@ impl Plugin {
             blocked: Mutex::new(Vec::new()),
             registered: Mutex::new(None),
             failed: std::sync::atomic::AtomicBool::new(false),
+            retired: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -636,6 +639,9 @@ impl Plugin {
     /// The running process, starting it (and the ones it requires) when needed. Neither the state
     /// lock nor the start lock is held across the `initialize` request.
     fn connection(&self) -> Result<Arc<Running>, String> {
+        if self.retired.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(format!("plugin {} was removed", self.manifest.id));
+        }
         if self.manifest.office.is_some() {
             return Err(format!("{} is an Office add-in: it runs in its task pane", self.manifest.id));
         }
@@ -660,7 +666,13 @@ impl Plugin {
         }
         let generation = next_connection_generation();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut conn = Connection::start(&self.manifest, &self.dir, generation, cancel.clone())?;
+        let mut conn = match Connection::start(&self.manifest, &self.dir, generation, cancel.clone()) {
+            Ok(conn) => conn,
+            Err(e) => {
+                self.count_failure(&e);
+                return Err(e);
+            }
+        };
         let mut host_info =
             json!({"id": HOST_ID, "name": "GridCraft", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "features": FEATURES});
         let language = host_language();
@@ -702,7 +714,7 @@ impl Plugin {
         let running = Arc::new(Running { conn: Mutex::new(conn), generation, cancel });
         {
             let mut guard = lock(&self.state);
-            if !self.enabled() || matches!(guard.0, State::Failed(_)) {
+            if !self.enabled() || self.retired.load(std::sync::atomic::Ordering::Relaxed) || matches!(guard.0, State::Failed(_)) {
                 drop(guard);
                 shutdown_running(&running);
                 return Err(format!("plugin {} was stopped while starting", self.manifest.id));
@@ -1165,6 +1177,8 @@ pub fn refresh() -> requires::Resolution {
         }
         sync_functions(p);
         if blocked {
+            // A reply already in flight must not write a result after this clear.
+            p.invalidated.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             lock(&p.cache).clear();
             // Not while it's answering (this may run from inside one of its requests).
             let old = match p.state.try_lock() {
@@ -1245,6 +1259,7 @@ pub fn requirements(id: &str) -> Result<Json, String> {
                 }
                 budget.set(budget.get() - 1);
                 let dep = get(&r.id);
+                let has_children = dep.as_ref().is_some_and(|d| !d.manifest.requires.addins.is_empty());
                 let mut node = json!({
                     "id": r.id, "name": dep.as_ref().map(|d| d.manifest.name.clone()).unwrap_or_else(|| r.label()),
                     "need": r.need(), "have": dep.as_ref().map(|d| d.manifest.version.clone()),
@@ -1259,11 +1274,14 @@ pub fn requirements(id: &str) -> Result<Json, String> {
                     seen.push(r.id.clone());
                     node["children"] = Json::Array(tree(&d, seen, depth + 1, budget));
                     seen.pop();
+                } else if has_children && budget.get() == 0 {
+                    node["truncated"] = json!(true);
                 }
                 node
             })
             .collect()
     }
+
     let budget = Cell::new(MAX_NODES);
     let mut seen = vec![id.to_string()];
     Ok(json!({
@@ -1328,6 +1346,8 @@ fn remove(id: &str) -> bool {
         gridcraft_calc::external::unregister(&name);
     }
     plugin.stop();
+    plugin.retired.store(true, std::sync::atomic::Ordering::Relaxed);
+
     true
 }
 

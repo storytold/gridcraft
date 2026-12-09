@@ -172,7 +172,8 @@ impl Dialog {
                         return Err(format!("{what} must be an object"));
                     }
                     let id = match it.get("id") {
-                        Some(Json::String(s)) => cut(s, MAX_ITEM_ID),
+                        Some(Json::String(s)) if s.chars().count() > MAX_ITEM_ID => return Err(format!("{what}: `id` is longer than {MAX_ITEM_ID} characters")),
+                        Some(Json::String(s)) => s.clone(),
                         Some(Json::Number(n)) => n.to_string(),
                         _ => return Err(format!("{what}: `id` is missing")),
                     };
@@ -197,6 +198,12 @@ impl Dialog {
                 let mut fields = Vec::new();
                 for (i, f) in raw.iter().take(MAX_FIELDS).enumerate() {
                     fields.push(Field::parse(f, i)?);
+                }
+                let mut ids = std::collections::HashSet::new();
+                for f in &fields {
+                    if !ids.insert(f.id.as_str()) {
+                        return Err(format!("dialog: duplicate field id `{}`", f.id));
+                    }
                 }
                 Content::Form { fields }
             }
@@ -352,8 +359,9 @@ impl Field {
             };
             for o in list.iter().take(MAX_OPTIONS) {
                 let oid = match o.get("id") {
-                    Some(Json::String(s)) => cut(s, MAX_ITEM_TEXT),
+                    Some(Json::String(s)) if s.chars().count() > MAX_ITEM_TEXT => return Err(format!("{what}: option `id` is longer than {MAX_ITEM_TEXT} characters")),
                     Some(Json::Number(n)) => n.to_string(),
+                    Some(Json::String(s)) => s.clone(),
                     _ => return Err(format!("{what}: each option needs an `id`")),
                 };
                 let olabel = cut(opt_str(o, "label", &what)?.unwrap_or(&oid), MAX_ITEM_TEXT);

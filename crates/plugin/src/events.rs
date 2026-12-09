@@ -139,14 +139,14 @@ mod web {
 #[allow(clippy::disallowed_methods)] // off wasm only: the clock works here
 mod native {
     use std::collections::VecDeque;
-    use std::sync::{Condvar, Mutex, OnceLock};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::time::Instant;
 
     use super::{Duration, Json, deliver, subscribers, timeout};
 
     struct Queue {
-        /// Event, params, and the plugins it's for (`None`: every subscriber).
-        jobs: VecDeque<(String, Json, Option<Vec<String>>)>,
+        /// Event, params, and the plugin instances that were subscribed when it was queued.
+        jobs: VecDeque<(String, Json, Vec<Arc<crate::Plugin>>)>,
         /// Events queued or being delivered.
         pending: usize,
         worker: bool,
@@ -160,13 +160,15 @@ mod native {
     /// Sends `event` with `params` to every plugin that declared it, on the events thread: this
     /// returns at once. Nothing happens when no plugin wants it.
     pub fn dispatch(event: &str, params: Json) {
-        if subscribers(event).is_empty() {
+        let subs = subscribers(event);
+        if subs.is_empty() {
             return;
         }
-        enqueue(event, params, None);
+        enqueue(event, params, subs);
     }
 
-    fn enqueue(event: &str, params: Json, only: Option<Vec<String>>) {
+    fn enqueue(event: &str, params: Json, recipients: Vec<Arc<crate::Plugin>>) {
+
         let (lock, cv) = queue();
         let mut q = crate::lock(lock);
         if !q.worker {
@@ -177,7 +179,7 @@ mod native {
             }
             q.worker = true;
         }
-        q.jobs.push_back((event.to_string(), params, only));
+        q.jobs.push_back((event.to_string(), params, recipients));
         q.pending += 1;
         cv.notify_all();
     }
@@ -197,9 +199,11 @@ mod native {
                     };
                 }
             };
-            let (event, params, only) = job;
-            for plugin in subscribers(&event) {
-                if only.as_ref().is_some_and(|o| !o.contains(&plugin.manifest.id)) {
+            let (event, params, recipients) = job;
+            for plugin in recipients {
+                if !plugin.enabled()
+                    || crate::get(&plugin.manifest.id).is_none_or(|p| !Arc::ptr_eq(&p, &plugin))
+                {
                     continue;
                 }
                 // A plugin's misbehaviour must not end the thread (the next events still go out).
@@ -245,7 +249,8 @@ mod native {
     /// others already had it).
     fn dispatch_busy(event: &str, params: Json) {
         let busy: Vec<String> = crate::BUSY.with(|b| b.borrow().clone());
-        enqueue(event, params, Some(busy));
+        let recipients: Vec<_> = subscribers(event).into_iter().filter(|p| busy.contains(&p.manifest.id)).collect();
+        enqueue(event, params, recipients);
     }
 
     /// Events queued or being delivered.

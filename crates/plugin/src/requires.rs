@@ -307,7 +307,7 @@ pub fn office_blockers(o: &OfficeNeeds, host: &HostInfo) -> Vec<Blocker> {
     let mut out = Vec::new();
     for (set, min) in &o.sets {
         let have = host.api_sets.iter().find(|(n, _)| n.eq_ignore_ascii_case(set)).map(|(_, v)| v);
-        let want = Version::parse(if min.trim().is_empty() { "1.1" } else { min });
+        let want = if min.trim().is_empty() { Err("an explicitly blank Office requirement version".to_string()) } else { Version::parse(min) };
         match (have, want) {
             (_, Err(_)) => out.push(Blocker::new(
                 Some(set),
