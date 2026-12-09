@@ -1264,6 +1264,49 @@ fn failed_destination_metadata_does_not_widen_a_saved_copy() {
 }
 
 #[test]
+fn json_import_normalizes_iteration_settings_and_warns_about_changes() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // A synthetic blank workbook exercises the import without evaluating any formulas.
+    let mut json = serde_json::to_value(Workbook::new())?;
+    let max = CalcSettings::MAX_ITERATIONS;
+    let cases = [(0, -0.5, 1, 0.5), (max + 1, 0.25, max, 0.25), (u32::MAX, 0.5, max, 0.5), (1, 0.0, 1, 0.0), (max, 0.25, max, 0.25)];
+    for name in ["book.json", "book.scjson"] {
+        for (iterations, change, expected_iterations, expected_change) in cases {
+            json["calc"]["max_iterations"] = serde_json::json!(iterations);
+            json["calc"]["max_change"] = serde_json::json!(change);
+            let (wb, warnings) = open_bytes(name, &serde_json::to_vec(&json)?)?;
+
+            assert_eq!(wb.calc.max_iterations, expected_iterations);
+            assert_eq!(wb.calc.max_change, expected_change);
+            assert_eq!(warnings.len(), usize::from(iterations != expected_iterations) + usize::from(change != expected_change));
+            if iterations != expected_iterations {
+                let detail = format!("Maximum Iterations changed from {iterations} to {expected_iterations}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+            if change != expected_change {
+                let detail = format!("Maximum Change changed from {change} to {expected_change}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn json_import_rejects_mistyped_iteration_settings() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    for name in ["book.json", "book.scjson"] {
+        for (field, wrong_value) in [("max_iterations", "100"), ("max_change", "0.001")] {
+            let mut json = serde_json::to_value(Workbook::new())?;
+            json["calc"][field] = serde_json::json!(wrong_value);
+            let Err(EngineError::Other(message)) = open_bytes(name, &serde_json::to_vec(&json)?) else {
+                panic!("{name} accepted or misreported a string for {field}");
+            };
+            assert!(message.contains("invalid type"), "{message}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Saved and opened as GridCraft JSON, with the sheet list emptied in between: the reset to a
     // new workbook carries the text defaults across with the macros.
