@@ -397,6 +397,11 @@ fn amordegrc_stops_once_depreciation_passes_salvage() {
     close(p(3.0), 145.0);
     close(p(4.0), 0.0);
     close(p(5.0), 0.0);
+    // When period 0 already takes the book below salvage, the final periods
+    // charge nothing either: here 499 leaves 501 against a salvage of 800.
+    let short = |period: f64| ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 12, 31), n(800.0), n(period), n(0.5), n(1.0)]);
+    close(short(0.0), 499.0);
+    close(short(1.0), 0.0);
 }
 
 #[test]

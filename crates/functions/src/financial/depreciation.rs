@@ -169,6 +169,11 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
             // The rate grows to 50% in the period before the last and to 100% in the
             // last, so those two charge the whole remaining value between them. A life
             // of two years or less makes the first of them the last.
+            // Depreciation stops once the cumulative amount is greater than cost less
+            // salvage, so a book value already below salvage charges nothing more.
+            if book < salvage {
+                return num_val(0.0);
+            }
             if n >= last {
                 return num_val(book);
             }
