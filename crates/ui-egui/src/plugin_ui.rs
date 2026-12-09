@@ -94,7 +94,12 @@ pub fn run(app: &mut SheetApp, item: &Item, extra: Json) {
     let mut params = if item.params.is_object() { item.params.clone() } else { json!({}) };
     if let (Some(p), Json::Object(e)) = (params.as_object_mut(), extra) {
         for (k, v) in e {
-            p.entry(k).or_insert(v);
+            // The clicked sheet is UI context, so it wins over a manifest's static `sheet`.
+            if k == "sheet" {
+                p.insert(k, v);
+            } else {
+                p.entry(k).or_insert(v);
+            }
         }
     }
     run_command(app, json!({"plugin": item.plugin, "command": item.command, "params": params}));
@@ -506,7 +511,7 @@ pub fn ribbon_groups(app: &mut SheetApp, ui: &mut Ui, tab: &str, separate_first:
         let mut k = 0;
         while let Some(b) = buttons.get(k) {
             if !b.small {
-                if labelled(big_button(ui, b.icon, &b.label, &b.tooltip, false), &b.label).clicked() {
+                if big_button(ui, b.icon, &b.label, &b.tooltip, false).clicked() {
                     run(app, b, json!({}));
                 }
                 k += 1;
@@ -516,7 +521,7 @@ pub fn ribbon_groups(app: &mut SheetApp, ui: &mut Ui, tab: &str, separate_first:
             k += column.len();
             ui.vertical(|ui| {
                 for b in column {
-                    if labelled(small_button(ui, b.icon, &b.label, &b.tooltip, false), &b.label).clicked() {
+                    if small_button(ui, b.icon, &b.label, &b.tooltip, false).clicked() {
                         run(app, b, json!({}));
                     }
                 }
@@ -525,11 +530,6 @@ pub fn ribbon_groups(app: &mut SheetApp, ui: &mut Ui, tab: &str, separate_first:
     }
 }
 
-/// Names the button for screen readers (and tests).
-fn labelled(resp: egui::Response, label: &str) -> egui::Response {
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    resp
-}
 
 /// The icon a manifest names (`"icon": "chart"`); case and `-`/`_` don't matter.
 pub fn icon_named(name: &str) -> Option<Icon> {

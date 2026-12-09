@@ -189,16 +189,20 @@ impl App for Process {
         if let Some(d) = self.dead.take() {
             return Some(d);
         }
-        let _ = self.call("app.quit", json!({}));
+        let quit = self.call("app.quit", json!({})).err().map(|e| format!("{e:?}"));
         for _ in 0..100 {
-            if self.exited().is_some() {
-                return None;
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return if status.success() {
+                    quit
+                } else {
+                    Some(format!("abnormal shutdown: {status}; quit: {quit:?}; see {}", self.log.display()))
+                };
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        None
+        Some(format!("forced kill after app.quit didn't exit; quit: {quit:?}; see {}", self.log.display()))
     }
 }
 

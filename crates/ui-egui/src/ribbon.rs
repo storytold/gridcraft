@@ -81,6 +81,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     tabs.extend(book_tabs.iter().map(String::as_str));
                     let ctx_tabs = contextual_tabs(app);
                     tabs.extend(ctx_tabs.iter());
+                    if !tabs.contains(&app.ui.ribbon_tab.as_str()) {
+                        app.ui.ribbon_tab = "Home".to_string();
+                    }
                     for tab in tabs {
                         let active = app.ui.ribbon_tab == tab;
                         let contextual = ctx_tabs.contains(&tab);

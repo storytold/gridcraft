@@ -262,8 +262,8 @@ impl Tokens {
             notice_warn_border: pick(dark, Color32::from_rgb(0xF0, 0xC3, 0x6E), Color32::from_rgb(0x7A, 0x67, 0x30)),
             notice_info_bg: pick(dark, Color32::from_rgb(0xEA, 0xF2, 0xFB), Color32::from_rgb(0x24, 0x33, 0x44)),
             notice_info_border: pick(dark, Color32::from_rgb(0xB9, 0xD2, 0xEC), Color32::from_rgb(0x3B, 0x55, 0x72)),
-            presence_online: Color32::from_rgb(0x5C, 0xC5, 0x87),
-            presence_connecting: Color32::from_rgb(0xE8, 0xB3, 0x41),
+            presence_online: pick(dark, Color32::from_rgb(0x1E, 0x8A, 0x4C), Color32::from_rgb(0x5C, 0xC5, 0x87)),
+            presence_connecting: pick(dark, Color32::from_rgb(0x8A, 0x5A, 0x00), Color32::from_rgb(0xF2, 0xC1, 0x4E)),
             on_accent: pick(dark, Color32::WHITE, rgb(0x0F2A1A)),
             cat: pick(
                 dark,
@@ -480,6 +480,8 @@ mod contrast_tests {
         add("PY badge on input", t.badge_py, t.input_bg, GLYPH);
         add("PY tag text", t.on_sheet_py_tag, t.sheet_py_tag, TEXT);
         add("PY tag on sheet", t.sheet_py_tag, t.grid_bg, GLYPH);
+        add("presence online on window", t.presence_online, t.window, GLYPH);
+        add("presence connecting on window", t.presence_connecting, t.window, GLYPH);
         v
     }
 
