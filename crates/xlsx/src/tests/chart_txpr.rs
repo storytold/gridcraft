@@ -47,6 +47,7 @@ fn styled() -> Chart {
         bold,
         italic,
         caps,
+        has_caps: caps,
         color: Some(color),
         ..Default::default()
     };
