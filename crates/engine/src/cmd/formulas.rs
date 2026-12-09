@@ -7,8 +7,8 @@ use gridcraft_model::{CalcMode, Cell, DefinedName, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cmd, edit, f64_param, has_doc, ok, stash, str_param,
-    target_range, target_ranges, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cmd, edit, has_doc, ok, stash, str_param, target_range,
+    target_ranges, target_sheet,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -1121,28 +1121,82 @@ fn calc_now(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(json!({"cells": d.calc.last_recalc_cells}))
 }
 
+fn calc_mode_name(m: CalcMode) -> &'static str {
+    match m {
+        CalcMode::Manual => "manual",
+        CalcMode::AutomaticExceptTables => "automaticExceptTables",
+        CalcMode::Automatic => "automatic",
+    }
+}
+
 fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
-    let mode = match str_param(p, "mode") {
-        Some("manual") => Some(CalcMode::Manual),
-        Some("automaticExceptTables") => Some(CalcMode::AutomaticExceptTables),
-        Some("automatic") => Some(CalcMode::Automatic),
-        _ => None,
+    const CMD: &str = "formulas.calculationOptions";
+    const ACCEPTED: [&str; 5] = ["mode", "iterative", "maxIterations", "maxChange", "precisionAsDisplayed"];
+    if let Some(obj) = p.as_object() {
+        if let Some(key) = obj.keys().find(|k| !ACCEPTED.contains(&k.as_str())) {
+            return Err(bad(CMD, format!("unknown parameter `{key}`; accepted parameters are {}", ACCEPTED.join(", "))));
+        }
+    } else if !p.is_null() {
+        return Err(bad(CMD, "parameters must be an object"));
+    }
+    // A present `null` reads as an omitted parameter; any other type is refused by the checks below.
+    let param = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let mode = match param("mode") {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| bad(CMD, "`mode` must be a string: \"manual\", \"automatic\" or \"automaticExceptTables\""))?;
+            Some(match s.to_ascii_lowercase().as_str() {
+                "manual" => CalcMode::Manual,
+                "automaticexcepttables" => CalcMode::AutomaticExceptTables,
+                "automatic" => CalcMode::Automatic,
+                _ => {
+                    return Err(bad(CMD, format!("`mode` must be \"manual\", \"automatic\" or \"automaticExceptTables\", not {s:?}")));
+                }
+            })
+        }
+    };
+    let iterative = match param("iterative") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "`iterative` must be true or false"))?),
+    };
+    let max_iterations = match param("maxIterations") {
+        None => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| bad(CMD, "`maxIterations` must be a whole number from 1 to 32767"))?;
+            if !(1..=u64::from(gridcraft_model::CalcSettings::MAX_ITERATIONS)).contains(&n) {
+                return Err(bad(CMD, format!("`maxIterations` must be from 1 to 32767, not {n}")));
+            }
+            Some(n as u32)
+        }
+    };
+    let max_change = match param("maxChange") {
+        None => None,
+        Some(v) => {
+            let d = v.as_f64().ok_or_else(|| bad(CMD, "`maxChange` must be a number"))?;
+            if !d.is_finite() || d < 0.0 {
+                return Err(bad(CMD, format!("`maxChange` must be zero or greater, not {d}")));
+            }
+            Some(d)
+        }
+    };
+    let precision = match param("precisionAsDisplayed") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "`precisionAsDisplayed` must be true or false"))?),
     };
     edit(s, |cx| {
         let before = cx.wb.calc.clone();
         if let Some(m) = mode {
             cx.wb.calc.mode = m;
         }
-        if let Some(v) = bool_param(p, "iterative") {
+        if let Some(v) = iterative {
             cx.wb.calc.iterative = v;
         }
-        if let Some(v) = u32_param(p, "maxIterations") {
+        if let Some(v) = max_iterations {
             cx.wb.calc.set_max_iterations(v);
         }
-        if let Some(v) = f64_param(p, "maxChange") {
+        if let Some(v) = max_change {
             cx.wb.calc.set_max_change(v);
         }
-        let precision = bool_param(p, "precisionAsDisplayed");
         if let Some(v) = precision {
             cx.wb.calc.precision_as_displayed = v;
             if v && !before.precision_as_displayed {
@@ -1160,7 +1214,7 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
             cx.recalc_all = true;
         }
         Ok(json!({
-            "mode": format!("{:?}", c.mode),
+            "mode": calc_mode_name(c.mode),
             "iterative": c.iterative,
             "maxIterations": c.max_iterations,
             "maxChange": c.max_change,
@@ -1207,6 +1261,44 @@ mod tests {
             assert_eq!(result["formula"], "=SUM(Table1[Price])", "{params}");
             assert_eq!(result["value"], json!(9.0), "{params}");
         }
+    }
+
+    #[test]
+    fn calculation_options_refuse_bad_parameters_and_round_trip_the_mode() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let opts = |s: &mut Session| s.execute("formulas.calculationOptions", json!({})).unwrap();
+        let before = opts(&mut s);
+        for p in [
+            json!({"mdoe": "manual"}),
+            json!({"mode": "bogus"}),
+            json!({"mode": 1}),
+            json!({"iterative": "yes"}),
+            json!({"iterative": 1}),
+            json!({"maxIterations": 0}),
+            json!({"maxIterations": 40000}),
+            json!({"maxIterations": -5}),
+            json!({"maxIterations": 2.5}),
+            json!({"maxIterations": "50"}),
+            json!({"maxChange": "x"}),
+            json!({"maxChange": -0.5}),
+            json!({"precisionAsDisplayed": "true"}),
+        ] {
+            let key = p.as_object().unwrap().keys().next().unwrap().clone();
+            let e = s.execute("formulas.calculationOptions", p.clone()).unwrap_err().to_string();
+            assert!(e.contains(&key), "{p}: {e}");
+            assert_eq!(opts(&mut s), before, "settings changed by {p}");
+        }
+        let r = s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+        assert_eq!(r["mode"], "manual");
+        // The result's spelling is one the command accepts back, unlike `Manual`.
+        let r = s.execute("formulas.calculationOptions", json!({"mode": r["mode"].clone()})).unwrap();
+        assert_eq!(r["mode"], "manual");
+        let r = s.execute("formulas.calculationOptions", json!({"mode": "AutomaticExceptTables"})).unwrap();
+        assert_eq!(r["mode"], "automaticExceptTables");
+        s.execute("formulas.calculationOptions", json!({"maxIterations": 32767, "maxChange": 0})).unwrap();
+        let r = opts(&mut s);
+        assert_eq!((r["maxIterations"].clone(), r["maxChange"].clone()), (json!(32767), json!(0.0)));
     }
 
     #[test]
