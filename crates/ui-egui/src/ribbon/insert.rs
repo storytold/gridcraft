@@ -291,13 +291,14 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
     app.session.ensure_draw_pens();
     let tr = crate::i18n::current(ui.ctx());
     for i in 0..app.session.draw_pens.len() {
-        let (id, tool, color, effect, tip, selected) = {
+        let (id, tool, color, effect, texture_key, tip, selected) = {
             // A dropdown opened in an earlier iteration can delete a pen and shrink the gallery.
             let Some(pen) = app.session.draw_pens.get(i) else { break };
             let label = gridcraft_engine::cmd::draw::pen_label(pen).unwrap_or_else(|| pen_icon::tool_label(&pen.tool));
-            (pen.id, pen.tool.clone(), hex_color(&pen.color), pen.effect.clone(), tr.tr(label), pen_in_hand(&app.session, pen))
+            (pen.id, pen.tool.clone(), hex_color(&pen.color), pen.effect.clone(), pen.texture.clone(), tr.tr(label), pen_in_hand(&app.session, pen))
         };
-        let (main, arrow) = pen_icon::pen_tile(ui, pen_icon::PenTile { id, tool: &tool, color, effect: effect.as_deref(), tip, selected });
+        let texture = texture_key.as_deref().and_then(|key| app.session.active().and_then(|d| d.wb.ink_texture(key)));
+        let (main, arrow) = pen_icon::pen_tile(ui, pen_icon::PenTile { id, tool: &tool, color, effect: effect.as_deref(), texture, tip, selected });
         if main.clicked() {
             act(app, "draw.pen", json!({"on": true, "pen": id}));
         }
@@ -366,7 +367,7 @@ fn pen_dropdown(app: &mut SheetApp, ui: &mut Ui, pen: &gridcraft_engine::cmd::dr
     if ui.add(slider).changed()
         && let Some(mm) = steps.get(idx).copied()
     {
-        apply_pen_change(app, id, tool, color, mm, effect);
+        apply_pen_width(app, id, mm);
     }
     ui.add_space(2.0);
     ui.label(egui::RichText::new(tr.tr("Colors")).small());
@@ -395,7 +396,7 @@ fn pen_dropdown(app: &mut SheetApp, ui: &mut Ui, pen: &gridcraft_engine::cmd::dr
                 }
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, *hex));
                 if resp.on_hover_text(*hex).clicked() {
-                    apply_pen_change(app, id, tool, hex, width, effect);
+                    apply_pen_color(app, id, hex, width);
                     ui.close();
                 }
             }
@@ -487,7 +488,7 @@ fn pen_dropdown(app: &mut SheetApp, ui: &mut Ui, pen: &gridcraft_engine::cmd::dr
             ui.data_mut(|d| d.insert_temp(hv_id, hsva));
             let [r, g, b] = hsva.to_srgb();
             let hex = format!("#{r:02X}{g:02X}{b:02X}");
-            apply_pen_change(app, id, tool, &hex, width, effect);
+            apply_pen_color(app, id, &hex, width);
         }
     }
     if deletable && ui.button(tr.tr("Delete Tool")).clicked() {
@@ -502,9 +503,9 @@ fn pen_in_hand(s: &gridcraft_engine::Session, pen: &gridcraft_engine::cmd::draw:
     s.draw_tool == "pen" && s.draw_pen_id == Some(pen.id)
 }
 
-/// The `draw.updatePen` parameters for a pen-dropdown choice. `texture` is sent only when the
-/// choice sets it — a built-in effect passes `Some("")`, since the command keeps a pen's imported
-/// texture when the key is absent and an imported texture wins over an effect when both are set.
+/// The `draw.updatePen` parameters for choosing a built-in effect, Solid, or an imported texture.
+/// A built-in effect passes `Some("")`, since the command clears an imported texture only when an
+/// effect is chosen and no texture is named; an ordinary width or colour change sends neither key.
 fn pen_change(id: u32, tool: &str, color: &str, width: f32, effect: &str, texture: Option<&str>, texture_scale: Option<f32>) -> serde_json::Value {
     let mut p = json!({"id": id, "brush": tool, "color": color, "width": width, "effect": effect});
     if let Some(texture) = texture {
@@ -516,9 +517,26 @@ fn pen_change(id: u32, tool: &str, color: &str, width: f32, effect: &str, textur
     p
 }
 
-/// Applies a dropdown choice to the gallery pen in place; the pen in hand follows it.
-fn apply_pen_change(app: &mut SheetApp, id: u32, tool: &str, color: &str, width: f32, effect: Option<&str>) {
-    act(app, "draw.updatePen", pen_change(id, tool, color, width, effect.unwrap_or(""), None, None));
+/// A thickness change names only the width: resending the pen's effect would make the engine drop
+/// the pen's imported texture, which an effect choice normally replaces.
+fn pen_width_change(id: u32, width: f32) -> serde_json::Value {
+    json!({"id": id, "width": width})
+}
+
+/// A colour change clears a built-in effect that would hide the new colour, but leaves any imported
+/// texture (and its tint) alone: the engine only clears a texture when an effect is chosen.
+fn pen_color_change(id: u32, color: &str, width: f32) -> serde_json::Value {
+    json!({"id": id, "color": color, "width": width, "effect": ""})
+}
+
+/// Applies a thickness change in place; the pen in hand follows it.
+fn apply_pen_width(app: &mut SheetApp, id: u32, width: f32) {
+    act(app, "draw.updatePen", pen_width_change(id, width));
+}
+
+/// Applies a colour change in place; the pen in hand follows it.
+fn apply_pen_color(app: &mut SheetApp, id: u32, color: &str, width: f32) {
+    act(app, "draw.updatePen", pen_color_change(id, color, width));
 }
 
 /// Makes an imported texture the pen's pattern, at the pen's repeat size; the pen's colour tints
@@ -571,10 +589,16 @@ mod tests {
         let p = pen_change(3, "pen", "#C00000", 1.5, "galaxy", Some(""), None);
         assert_eq!(p["effect"], "galaxy");
         assert_eq!(p["texture"], "", "the built-in effect replaces the imported texture");
-        // Thickness, colour and other choices leave the pen's texture alone.
-        let p = pen_change(3, "pen", "#C00000", 1.5, "", None, None);
-        assert!(p.get("texture").is_none());
-        assert!(p.get("textureScale").is_none());
+        // Ordinary changes name only what they change: the engine leaves the pen's texture alone.
+        let p = pen_width_change(3, 2.0);
+        assert_eq!(p["id"], 3);
+        assert_eq!(p["width"], 2.0);
+        assert!(p.get("effect").is_none(), "a thickness change does not resend the effect");
+        assert!(p.get("texture").is_none(), "a thickness change leaves the texture alone");
+        let p = pen_color_change(3, "#00B050", 1.5);
+        assert_eq!(p["color"], "#00B050");
+        assert_eq!(p["effect"], "", "a colour choice clears an effect that would hide it");
+        assert!(p.get("texture").is_none(), "a colour choice leaves an imported texture and its tint alone");
         // Choosing an imported texture replaces the effect, at the given repeat size.
         let p = pen_change(3, "pen", "#C00000", 1.5, "", Some("abc"), Some(4.0));
         assert_eq!(p["effect"], "");

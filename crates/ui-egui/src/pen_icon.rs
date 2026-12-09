@@ -259,6 +259,9 @@ pub struct PenTile<'a> {
     pub tool: &'a str,
     pub color: Color32,
     pub effect: Option<&'a str>,
+    /// The pen's imported texture, painted on the tile so two pens that share a tool and colour
+    /// still show which pattern each one uses.
+    pub texture: Option<&'a gridcraft_engine::model::InkTexture>,
     pub tip: &'a str,
     pub selected: bool,
 }
@@ -288,6 +291,14 @@ pub fn pen_tile(ui: &mut Ui, tile: PenTile<'_>) -> (Response, Response) {
     let p = ui.painter();
     paint_tip(p, Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), vec2(28.0, 28.0)), tile.tool, tile.color, tile.effect);
     paint_swatch(p, Rect::from_center_size(pos2(rect.center().x, rect.top() + 40.0), vec2(28.0, 12.0)), tile.tool, tile.color, tile.effect);
+    // An imported texture wins over any built-in effect in the stroke, so show the image on the
+    // tile too; the name below keeps textured pens distinguishable to a screen reader.
+    if let Some(ink) = tile.texture
+        && let Some(handle) = crate::ink_textures::thumbnail(ui.ctx(), ink)
+    {
+        let swatch = Rect::from_center_size(pos2(rect.center().x, rect.top() + 40.0), vec2(28.0, 12.0));
+        p.image(handle.id(), swatch, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
     crate::icons::paint(p, Rect::from_center_size(arrow.center(), vec2(12.0, 12.0)), crate::icons::Icon::Chevron, t.text_dim);
     if tile.selected {
         p.rect_stroke(rect, 5.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
@@ -299,10 +310,13 @@ pub fn pen_tile(ui: &mut Ui, tile: PenTile<'_>) -> (Response, Response) {
     // Each tile is its own pen ("Galaxy pen", "Red pen", …), so the tool's generic name would
     // leave the six default pens and every custom one indistinguishable to a screen reader. The
     // selected pen says so too, since a screen reader cannot see the accent frame.
-    let label = if tile.selected { format!("{} (selected)", tile.tip) } else { tile.tip.to_string() };
+    let mut label = if tile.selected { format!("{} (selected)", tile.tip) } else { tile.tip.to_string() };
+    if let Some(ink) = tile.texture {
+        label.push_str(&format!(": {}", ink.name));
+    }
     main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_str()));
     chevron.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{label} options")));
-    let tip = tile.tip.to_string();
+    let tip = label;
     (main.on_hover_text(tip.clone()), chevron.on_hover_text(tip))
 }
 

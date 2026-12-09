@@ -65,6 +65,24 @@ fn an_imported_texture_tile_names_its_texture() {
     assert!(h.query_by_label("Import a texture…").is_some(), "the + tile says what it opens");
 }
 
+/// A custom pen carrying an imported texture names that texture on its gallery tile, so two pens
+/// with the same tool and colour are still distinguishable without opening their dropdowns.
+#[test]
+fn a_textured_pen_tile_names_its_texture() {
+    let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([30, 120, 200, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let mut session = Session::new();
+    session.new_workbook();
+    let imported = session
+        .execute("draw.textureImport", serde_json::json!({"name": "stripes.png", "base64": gridcraft_engine::io::base64_encode(&bytes.into_inner())}))
+        .unwrap();
+    let id = imported["id"].as_str().unwrap();
+    session.execute("draw.addPen", serde_json::json!({"brush": "pen", "texture": id})).unwrap();
+    let h = draw_tab_with(session);
+    assert!(h.query_by_label("Pen (selected): stripes.png").is_some(), "the tile names the imported texture");
+}
+
 /// Deleting a pen from its dropdown while the gallery is being walked does not index past the end:
 /// `draw.deletePen` shrinks `draw_pens` inside the loop that is reading it (#3606 review).
 #[test]
