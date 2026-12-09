@@ -310,9 +310,23 @@ pub fn fetch(url: &str, want: Option<&Range>) -> Result<Fetched, String> {
         .build();
     let release = match (&repo.version, want.filter(|r| !r.is_any())) {
         (Version::Latest, Some(range)) => {
-            // One page of the newest 100 releases.
-            let list = get_json(&agent, &format!("{api}/releases?per_page=100"))?.unwrap_or(Json::Null);
-            let list = list.as_array().cloned().unwrap_or_default();
+            // A compatible release can be older than the first page; stop at the end of the
+            // history or at a bounded search, and say which happened when nothing matched.
+            let mut list: Vec<Json> = Vec::new();
+            for page in 1..=10 {
+                let chunk = get_json(&agent, &format!("{api}/releases?per_page=100&page={page}"))?
+                    .and_then(|r| r.as_array().cloned())
+                    .unwrap_or_default();
+                let found = crate::requires::pick_release(&chunk, range).is_some();
+                let last = chunk.len() < 100;
+                list.extend(chunk);
+                if found || last {
+                    break;
+                }
+                if page == 10 {
+                    return Err(format!("{}/{}: no release in the first 1000 releases has a version in {range}", repo.owner, repo.name));
+                }
+            }
             let (i, _) = crate::requires::pick_release(&list, range)
                 .ok_or_else(|| format!("{}/{} has no release whose tag is a version in {range}", repo.owner, repo.name))?;
             list.get(i).cloned()
