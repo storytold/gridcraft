@@ -5,7 +5,7 @@ use super::geo::Geo;
 use super::keyboard::keyboard;
 use super::menus::set_fill_tag;
 use super::selection::{add_mode_base, select_ranges};
-use super::tables::{is_filter_button, table_headings};
+use super::tables::{is_filter_button, table_headings, table_resize_handle, table_resize_target};
 use super::{
     CellRef, Color32, CursorIcon, Drag, EditState, MAX_COLS, MAX_ROWS, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, Tokens,
     Workbook, json, pos2, vec2,
@@ -524,6 +524,12 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
     if app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
         return;
     }
+    if (primary_clicked || resp.drag_started_by(egui::PointerButton::Primary))
+        && let Some((t, _)) = table_resize_handle(sh, geo, p)
+    {
+        app.grid.drag = Drag::TableResize { table: t.name.clone(), to: None };
+        return;
+    }
     if on_handle(p) {
         app.grid.drag = Drag::Fill { target: None, menu: resp.drag_started_by(egui::PointerButton::Secondary) };
         return;
@@ -712,6 +718,9 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
     if matches!(app.grid.drag, Drag::ChartData { .. }) && spend_escape(&input.context) {
         app.grid.drag = Drag::None;
     }
+    if matches!(app.grid.drag, Drag::TableResize { .. }) && spend_escape(&input.context) {
+        app.grid.drag = Drag::None;
+    }
     if matches!(app.grid.drag, Drag::ResizeCol { .. } | Drag::ResizeRow { .. }) && spend_escape(&input.context) {
         // Undo back to where the drag began, but never past it into an earlier edit.
         let steps = resize_steps(app);
@@ -803,6 +812,12 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 app.grid.drag = Drag::Fill { target: Some(target), menu };
                 scroll_by(app, auto);
             }
+            Drag::TableResize { table, .. } => {
+                if let Some(t) = sh.tables.iter().find(|t| t.name == table) {
+                    app.grid.drag = Drag::TableResize { table, to: Some(table_resize_target(t, pc)) };
+                }
+                scroll_by(app, auto);
+            }
             Drag::Move { grab, .. } => {
                 let src = sel.current();
                 let dr = pc.row as i64 - grab.row as i64;
@@ -865,6 +880,9 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                         Err(e) => app.message = Some(("GridCraft".into(), crate::clean_error(&e))),
                     }
                 }
+            }
+            Drag::TableResize { table, to: Some(to) } => {
+                app.run_or_alert("table.resize", json!({"table": table, "range": to.a1()}));
             }
             Drag::Freeze { cols, to: Some(to) } => {
                 let (rows_now, cols_now) = (geo.fr, geo.fc);

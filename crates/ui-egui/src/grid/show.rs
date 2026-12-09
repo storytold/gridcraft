@@ -6,7 +6,7 @@ use super::interact::{interact, paint_freeze_handles};
 use super::menus::{context_menu, error_check_tag, fill_menu, fill_options_tag, filter_menu, header_menu, object_menu};
 use super::quadrant::{QuadrantPaint, mirror_painted, paint_quadrant};
 use super::selection::{SelectionPaintInput, paint_selection};
-use super::tables::{TableHeading, paint_filter_button, table_headings};
+use super::tables::{TableHeading, paint_filter_button, paint_table_resize_handles, table_headings};
 use super::{
     Align2, Arc, CfCache, Color32, DISPLAY_SCALE, Drag, MAX_COLS, MAX_ROWS, Painter, PaneQuad, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke,
     StrokeKind, Tokens, WHEEL_ZOOM_IDLE, WheelZoom, Workbook, col_to_letters, heading_font_size, json, pos2, theme, vec2, wheel_zoom_step,
@@ -202,6 +202,8 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     app.grid.cf = cf_sheet.map(|s| (s, cf));
     // Page breaks sit on the cells, under objects and the selection, as in Excel.
     paint_page_breaks(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh, &t);
+    // The table resize handle sits above the selection, so the fill handle never hides it.
+    paint_table_resize_handles(&painter.with_clip_rect(geo.cells), &geo, sh, &t);
     // Objects above cells. A hidden object can't stay selected: Delete or the Format pane would act
     // on something the user can't see.
     if crate::chartview::objects_hidden(&wb) {

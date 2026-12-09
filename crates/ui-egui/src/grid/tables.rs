@@ -1,5 +1,7 @@
 use super::geo::Geo;
-use super::{CellRef, Painter, Pos2, RangeRef, Rect, Sheet, Stroke, StrokeKind, Tokens, pos2, vec2};
+use super::{CellRef, Color32, Painter, Pos2, RangeRef, Rect, Sheet, Stroke, StrokeKind, Tokens, pos2, vec2};
+use gridcraft_engine::model::Table;
+use gridcraft_engine::tables::shown_edges;
 
 pub fn filter_button_rect(geo: &Geo, sh: &Sheet, c: CellRef) -> Rect {
     let rect = geo.cell_rect(sh, c);
@@ -84,4 +86,64 @@ pub(super) fn is_filter_button(sh: &Sheet, geo: &Geo, p: Pos2) -> bool {
 /// The table whose header cell (`row`, `col`) was clicked, not just the first table in the column.
 pub(super) fn filter_table_range(sh: &Sheet, col: u32, row: u32) -> Option<RangeRef> {
     sh.tables.iter().find(|t| t.range.start.row == row && col >= t.range.start.col && col <= t.range.end.col).map(|t| t.range)
+}
+
+/// Screen size of the resize handle's grab square (points).
+const RESIZE_HANDLE: f32 = 12.0;
+/// Side of the triangle drawn at the corner.
+const RESIZE_MARK: f32 = 7.0;
+
+/// The square at a table's last shown bottom-right corner that resizes it.
+pub(super) fn resize_handle_rect(geo: &Geo, sh: &Sheet, t: &Table) -> Rect {
+    let edges = shown_edges(sh, t);
+    let corner = geo.cell_rect(sh, CellRef::new(edges.bottom, edges.right));
+    let w = corner.width().min(RESIZE_HANDLE);
+    let h = corner.height().min(RESIZE_HANDLE);
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return Rect::NOTHING;
+    }
+    Rect::from_min_max(pos2(corner.right() - w, corner.bottom() - h), corner.max)
+}
+
+/// The table whose resize handle is under `p`, with the handle's rectangle.
+pub(super) fn table_resize_handle<'a>(sh: &'a Sheet, geo: &Geo, p: Pos2) -> Option<(&'a Table, Rect)> {
+    sh.tables.iter().find_map(|t| {
+        let edges = shown_edges(sh, t);
+        let rect = resize_handle_rect(geo, sh, t);
+        let under_frozen = geo.hidden_under_frozen(sh, CellRef::new(edges.bottom, edges.right));
+        (!under_frozen && rect.is_positive() && rect.contains(p)).then_some((t, rect))
+    })
+}
+
+/// The range a drag to `at` gives `t`: the start (header row, first column) stays put.
+pub(super) fn table_resize_target(t: &Table, at: CellRef) -> RangeRef {
+    let first_row = t.range.start.row.saturating_add(u32::from(t.header_row));
+    // A totals row is rebuilt only by its own command, so a drag keeps it as the last row and
+    // changes the columns alone. (Resize Table has the same limit.)
+    let row = if t.totals_row { t.range.end.row } else { at.row.max(first_row) };
+    RangeRef::new(t.range.start, CellRef::new(row, at.col.max(t.range.start.col)))
+}
+
+/// The grab triangle at each table's last shown bottom-right corner. Painted above the selection
+/// so the fill handle never hides it.
+pub(super) fn paint_table_resize_handles(p: &Painter, geo: &Geo, sh: &Sheet, tokens: &Tokens) {
+    if geo.paper.is_some() {
+        return;
+    }
+    let clip = p.clip_rect();
+    for t in &sh.tables {
+        let edges = shown_edges(sh, t);
+        let cell = CellRef::new(edges.bottom, edges.right);
+        let corner = geo.cell_rect(sh, cell);
+        if !clip.intersects(corner) || geo.hidden_under_frozen(sh, cell) {
+            continue;
+        }
+        let s = RESIZE_MARK.min(corner.width()).min(corner.height());
+        if !s.is_finite() || s <= 0.0 {
+            continue;
+        }
+        let tri = vec![pos2(corner.right(), corner.bottom() - s), pos2(corner.right(), corner.bottom()), pos2(corner.right() - s, corner.bottom())];
+        // A white edge keeps the accent visible on a dark table fill.
+        p.add(egui::Shape::convex_polygon(tri, tokens.sel_border, Stroke::new(1.0, Color32::WHITE)));
+    }
 }
