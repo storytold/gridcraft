@@ -260,6 +260,17 @@ mod inner {
     }
 
     #[test]
+    fn wildcard_search_has_a_bounded_work_budget() {
+        // A 600-character near miss over 5,000 characters used to retry every suffix; the DP
+        // lookup stops at its work cap and returns the NotFoundValue instead.
+        let pattern = format!("\"{}b\"", "a".repeat(600));
+        let text = format!("\"{}\"", "a".repeat(5000));
+        assert_eq!(eval(&format!("SEARCH({pattern}, {text}, 1, -1)")), Ok(Scalar::Integer(-1)));
+        // Matches inside the budget still report the first character position.
+        assert_eq!(eval("SEARCH(\"a*b\", \"xxayb\", 1)"), Ok(Scalar::Integer(3)));
+    }
+
+    #[test]
     fn rownumber_rejects_an_identity_that_matches_several_rows() {
         // Two identical rows cannot be told apart, and ROWNUMBER numbers rows individually: picking
         // the first match would silently number both rows 1. RANK keeps the tie, where both rows rank

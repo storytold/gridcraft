@@ -2652,65 +2652,65 @@ fn find_text(haystack: &str, needle: &str, start: usize, insensitive: bool) -> O
         .map(|position| folded[position].0)
 }
 
-/// Finds `pattern` in `text` from character position `start` using Excel wildcards: `?` matches one
-/// character, `*` matches any run and `~` escapes the following wildcard. Like `SEARCH`, the match
-/// ignores case. The returned index counts characters of the original text, so it is already the
-/// 0-based position the caller reports as 1-based.
+/// Cap the work of one wildcard lookup. A repeat-heavy near miss must not turn a bounded search
+/// into a quadratic retry storm; searches that finish inside the budget keep their exact result.
+const MAX_WILDCARD_WORK: usize = 2_000_000;
+
+/// Finds the earliest `pattern` match in `text` from character position `start` using Excel
+/// wildcards: `?` matches one character, `*` matches any run and `~` escapes the following
+/// wildcard. A single left-to-right pass per pattern token keeps the earliest possible start for
+/// every prefix, so a nonmatching repetitive pattern is not retried from every text offset.
 fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Option<usize> {
     let haystack: Vec<char> = text.chars().collect();
     let pattern: Vec<char> = pattern.chars().collect();
     if start > haystack.len() {
         return None;
     }
-    (start..=haystack.len()).find(|begin| wildcard_matches_at(&haystack[*begin..], &pattern))
-}
-
-/// Whether `pattern` matches a prefix of `text`, with greedy single-star backtracking.
-fn wildcard_matches_at(text: &[char], pattern: &[char]) -> bool {
-    let (mut t, mut p) = (0usize, 0usize);
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() && p < pattern.len() {
-        let matched = match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, t));
-                p += 1;
-                continue;
-            }
-            Some('?') => {
-                t += 1;
-                p += 1;
-                true
-            }
-            Some('~') if p + 1 < pattern.len() && matches!(pattern[p + 1], '*' | '?' | '~') => {
-                if fold_eq(text[t], pattern[p + 1]) {
-                    t += 1;
-                    p += 2;
-                    true
-                } else {
-                    false
+    // `best[j]` is the smallest start of a prefix match ending at text position `j`.
+    let mut best: Vec<Option<usize>> = (0..=haystack.len()).map(|position| (position >= start).then_some(position)).collect();
+    let mut next = vec![None; haystack.len() + 1];
+    let mut work = 0usize;
+    let mut p = 0usize;
+    while p < pattern.len() {
+        next.fill(None);
+        match pattern[p] {
+            '*' => {
+                let mut earliest = None;
+                for position in start..=haystack.len() {
+                    if let Some(from) = best[position] {
+                        earliest = Some(earliest.map_or(from, |known: usize| known.min(from)));
+                    }
+                    next[position] = earliest;
+                    work += 1;
                 }
-            }
-            Some(&literal) if fold_eq(text[t], literal) => {
-                t += 1;
                 p += 1;
-                true
             }
-            Some(_) | None => false,
-        };
-        if !matched {
-            let Some((star_pattern, star_text)) = star else { return false };
-            if star_text + 1 > text.len() {
-                return false;
+            '~' if p + 1 < pattern.len() && matches!(pattern[p + 1], '*' | '?' | '~') => {
+                let literal = pattern[p + 1];
+                for position in start..haystack.len() {
+                    if fold_eq(haystack[position], literal) {
+                        next[position + 1] = best[position];
+                    }
+                    work += 1;
+                }
+                p += 2;
             }
-            p = star_pattern + 1;
-            t = star_text + 1;
-            star = Some((star_pattern, star_text + 1));
+            token => {
+                for position in start..haystack.len() {
+                    if token == '?' || fold_eq(haystack[position], token) {
+                        next[position + 1] = best[position];
+                    }
+                    work += 1;
+                }
+                p += 1;
+            }
         }
+        if work > MAX_WILDCARD_WORK {
+            return None;
+        }
+        std::mem::swap(&mut best, &mut next);
     }
-    while p < pattern.len() && pattern[p] == '*' {
-        p += 1;
-    }
-    p == pattern.len()
+    best.into_iter().flatten().min()
 }
 
 /// Case-insensitive equality of one character, matching `SEARCH`'s collation.

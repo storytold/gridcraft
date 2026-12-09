@@ -315,7 +315,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let upper = observations[count / 2];
             match (lower, upper) {
                 (StatValue::Blank, StatValue::Blank) => Ok(Scalar::Blank),
-                _ => Ok(Scalar::Decimal((lower.number() + upper.number()) / 2.0)),
+                _ => Ok(Scalar::Decimal(lower.number() / 2.0 + upper.number() / 2.0)),
             }
         }
         Statistic::GeoMean => {

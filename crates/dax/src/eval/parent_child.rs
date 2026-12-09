@@ -166,6 +166,11 @@ fn column_argument(name: &str, args: &[BoundExpr], index: usize) -> Result<(usiz
 /// a string; `INTEGER` (or 1) converts it to an integer and errors when the item is not one.
 fn item_reverse(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let values = super::support::eval_all(ev, args, ctx)?;
+    // `PATH` of a blank ID is BLANK. Converting it to text first would split it into one empty
+    // item, which TEXT mode would return as empty text and INTEGER mode would reject.
+    if values.first().is_some_and(Scalar::is_blank) {
+        return Ok(Scalar::Blank);
+    }
     let args = super::support::args(name, &values);
     let path = args.text(0)?;
     let position = args.number(1)?;

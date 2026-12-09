@@ -1118,8 +1118,11 @@ fn current_entry(
 }
 
 fn relation_position(ev: &Evaluator<'_>, relation: &TableValue, table: usize, column: usize) -> Result<usize, EvalError> {
-    // A relation can be a projection (`ALL(Sales[Region])`) that keeps the lineage but holds fewer
-    // columns, so the model index is not a position: resolve by name, always.
+    // Two disconnected tables can expose same-named columns in one relation. Resolve the model
+    // identity first; only projections without explicit origins fall back to the column name.
+    if let Some(position) = (0..relation.columns.len()).find(|&index| relation.column_origin(index) == Some((table, column))) {
+        return Ok(position);
+    }
     let name = ev
         .model()
         .tables

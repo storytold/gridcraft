@@ -96,6 +96,14 @@ mod inner {
     }
 
     #[test]
+    fn a_blank_path_stays_blank_in_both_modes() {
+        // `PATH` of a blank ID is BLANK; text conversion must not turn it into one empty item.
+        assert_eq!(value("PATHITEMREVERSE(BLANK(), 1)"), Scalar::Blank);
+        assert_eq!(value("PATHITEMREVERSE(BLANK(), 1, 1)"), Scalar::Blank);
+        assert_eq!(value("PATHITEMREVERSE(\"42\", 1)"), Scalar::String("42".into()));
+    }
+
+    #[test]
     fn out_of_range_positions_are_blank() {
         assert_eq!(value("PATHITEMREVERSE(\"123|456|789|764\", 5)"), Scalar::Blank);
         assert_eq!(value("PATHITEMREVERSE(\"123|456|789|764\", 100)"), Scalar::Blank);

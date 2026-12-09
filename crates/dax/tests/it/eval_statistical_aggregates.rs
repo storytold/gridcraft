@@ -187,6 +187,13 @@ mod inner {
         assert_eq!(eval("MEDIANX(Sales, Sales[Amount] / 2)").expect("MEDIANX expression"), Scalar::Decimal(12.5));
     }
 
+    #[test]
+    fn median_midpoint_does_not_overflow() {
+        assert_eq!(eval("MEDIANX({1e308, 1e308}, [Value])"), Ok(Scalar::Decimal(1.0e308)));
+        // The blank interpolation rule still halves a blank against a number.
+        assert_eq!(eval("MEDIANX(Sparse, Sparse[Value])"), Ok(Scalar::Decimal(1.0)));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Percentiles
     // ---------------------------------------------------------------------------------------------

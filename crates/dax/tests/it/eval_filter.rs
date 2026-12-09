@@ -938,6 +938,42 @@ mod inner {
     }
 
     #[test]
+    fn is_filtered_sees_tuple_backed_direct_filters() {
+        assert_eq!(eval("CALCULATE(ISFILTERED(Sales[Region]), FILTER(Sales, Sales[Region] = \"East\"))"), Ok(Scalar::Boolean(true)));
+        // A relation propagates the filter to Products, but does not filter its columns directly.
+        assert_eq!(eval("CALCULATE(ISFILTERED(Products[Color]), FILTER(Sales, Sales[Region] = \"East\"))"), Ok(Scalar::Boolean(false)));
+        // An empty tuple group still names the column it rejects.
+        assert_eq!(eval("CALCULATE(ISFILTERED(Sales[Amount]), FILTER(Sales, FALSE()))"), Ok(Scalar::Boolean(true)));
+    }
+
+    #[test]
+    fn window_identity_resolves_same_named_columns_by_origin() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let expr = parse_expression("COUNTROWS(OFFSET(0, SUMMARIZECOLUMNS(A[K], B[K]), ORDERBY(B[K]), MATCHBY(B[K])))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let mut filters = FilterContext::default();
+        filters.set(1, 0, [ScalarKey::Integer(10)]);
+        assert_eq!(evaluator.evaluate_with(&bound, filters).expect("offset returns the pinned row"), Scalar::Integer(1));
+    }
+
+    #[test]
     fn offset_matches_the_current_row_under_the_text_collation() {
         // The model collation ignores case, so the "east" row finds its own position in the relation
         // instead of failing to match "East".

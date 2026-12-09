@@ -391,7 +391,11 @@ fn ordering_with_blanks(left: &Scalar, right: &Scalar) -> Result<Ordering, EvalE
 /// `ISFILTERED`: reports whether any filter is applied to the column.
 fn is_filtered(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("ISFILTERED needs a column"))?)?;
-    Ok(Scalar::Boolean(ctx.filters.filters.contains_key(&(table, column))))
+    // A filter installed from a table expression is kept as a tuple group, including an empty
+    // group that rejects every row. It is still a direct filter on every column it names.
+    let direct = ctx.filters.filters.contains_key(&(table, column))
+        || ctx.filters.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column)));
+    Ok(Scalar::Boolean(direct))
 }
 
 /// `ISCROSSFILTERED`: reports whether the table is filtered directly or transitively through the
