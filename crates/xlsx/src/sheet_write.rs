@@ -524,6 +524,7 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
     });
     print.setup = Some(CraftPageSetup {
         paper_size: paper_id(&p.paper).filter(|&id| id != 1),
+        cell_comments: p.note_print_mode.map(|mode| mode.id().into()),
         paper_width: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(w, _)| format!("{w}pt"))).flatten(),
         paper_height: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(_, h)| format!("{h}pt"))).flatten(),
         scale: (p.scale != 100 && (10..=400).contains(&p.scale)).then_some(u32::from(p.scale)),
