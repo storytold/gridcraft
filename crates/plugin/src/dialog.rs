@@ -364,6 +364,9 @@ impl Field {
                     Some(Json::String(s)) => s.clone(),
                     _ => return Err(format!("{what}: each option needs an `id`")),
                 };
+                if options.iter().any(|(id, _)| id == &oid) {
+                    return Err(format!("{what}: option `{oid}` is duplicated after normalization"));
+                }
                 let olabel = cut(opt_str(o, "label", &what)?.unwrap_or(&oid), MAX_ITEM_TEXT);
                 options.push((oid, olabel));
             }

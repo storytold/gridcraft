@@ -597,6 +597,7 @@ mod protocol_1_2 {
             json!({"kind": "message", "buttons": [{"label": "Retry"}]}),
             json!({"kind": "message", "buttons": [{"command": "go"}]}),
             json!({"kind": "message", "title": 7}),
+            json!({"kind": "form", "command": "go", "fields": [{"id": "c", "kind": "choice", "options": [{"id": 1, "label": "a"}, {"id": "1", "label": "b"}]}]}),
         ] {
             assert!(Dialog::parse(&bad).is_err(), "{bad}");
         }

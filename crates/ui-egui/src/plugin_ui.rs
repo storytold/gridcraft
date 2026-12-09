@@ -233,7 +233,14 @@ impl DialogState {
             for (f, v) in fields.iter().zip(&self.values) {
                 let value = match (f.kind, v) {
                     (plugin::dialog::FieldKind::Number, FieldValue::Text(t)) => {
-                        t.trim().replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite()).map_or(Json::Null, |x| json!(x))
+                        let clean = t.trim().replace(',', ".");
+                        if clean == f.value.to_string() {
+                            f.value.clone()
+                        } else if let Ok(n) = clean.parse::<i64>() {
+                            json!(n)
+                        } else {
+                            clean.parse::<f64>().ok().filter(|x| x.is_finite()).map_or(Json::Null, |x| json!(x))
+                        }
                     }
                     (_, FieldValue::Text(t)) => json!(t),
                     (_, FieldValue::Check(b)) => json!(b),
