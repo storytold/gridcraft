@@ -260,4 +260,4 @@ window without that slice does not register them.
 DAX support is partial: the catalog parses 484 functions. The evaluator core handles the aggregation
 functions before dispatch, then the families linked in `crates/dax/src/eval.rs`'s `FAMILIES`, and finally a
 scalar fallback of its own (`DATE`, `POWER`, …) for names no linked family claims; a call into a family that
-is not linked therefore ends in the `not implemented` fallback only when the evaluator core has no scalar implementation for that name. With every family linked, all 484 evaluate.
+is not linked therefore ends in the `not implemented` fallback only when neither the core scalar fallback nor the core table dispatcher handles it (`UNION` with `table: true` evaluates through the latter). With every family linked, all 484 evaluate.

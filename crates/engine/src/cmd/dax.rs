@@ -554,11 +554,17 @@ fn outside_quotes(text: &str, at: usize) -> bool {
 }
 
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
+    let mut quoted = head.as_bytes()[..=dot].iter().filter(|&&byte| byte == b'"').count() % 2 == 1;
     head.get(dot + 1..)
         .map(|rest| {
             rest.char_indices()
-                .filter(|(index, c)| matches!(c, '0' | '#' | '?') && outside_quotes(head, dot + 1 + index))
-                .map(|(index, _)| dot + 1 + index)
+                .filter_map(|(index, c)| {
+                    if c == '"' {
+                        quoted = !quoted;
+                        return None;
+                    }
+                    (matches!(c, '0' | '#' | '?') && !quoted).then_some(dot + 1 + index)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -1097,15 +1103,14 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         model.measures[index].name = new_name.to_string();
-        validate_evaluable(&before, &model, CMD, new_name)?;
     }
     if p.get("formula").is_some() {
         let formula = required_str(p, CMD, "formula")?;
         let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{}`: {error}", model.measures[index].name)))?;
         model.measures[index].formula = formula.to_string();
         model.measures[index].expr = Some(expr);
-        validate_evaluable(&before, &model, CMD, &model.measures[index].name)?;
     }
+    validate_evaluable(&before, &model, CMD, &model.measures[index].name)?;
     if p.get("format").is_some() {
         model.measures[index].format = measure_format(p, CMD)?;
     }
@@ -2297,5 +2302,21 @@ mod tests {
         assert_eq!(params["path"], json!(path.to_string_lossy()), "{params}");
         assert!(params.get("json").is_none() && params.get("model").is_none() && params.get("password").is_none(), "{params}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A rename and a repair submitted together are validated once, after both are applied.
+    #[test]
+    fn a_broken_measure_can_be_renamed_and_repaired_in_one_edit() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Bad","formula":"SUM(Missing[Amount])","table":"Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.updateMeasure", json!({"name": "Bad", "new_name": "Fixed", "formula": "1"})).expect("rename and repair");
+        let status = s.execute("dataModel.status", json!({})).expect("status");
+        assert_eq!(measure(&status, "Fixed")["formula"], "1");
+        assert_eq!(s.execute("dataModel.evaluate", json!({"formula": "1"})).expect("evaluation")["value"], 1.0);
     }
 }

@@ -3018,8 +3018,16 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         }
     });
     if submit {
-        let model_changed =
-            update && d.values.get("measureDialogModel").cloned().unwrap_or(Json::Null) != d.values.get("model").cloned().unwrap_or(Json::Null);
+        let (mut opened, mut current) =
+            (d.values.get("measureDialogModel").cloned().unwrap_or(Json::Null), d.values.get("model").cloned().unwrap_or(Json::Null));
+        // View toggles refresh status without replacing the model's data.
+        for value in [&mut opened, &mut current] {
+            if let Some(entry) = value.as_object_mut() {
+                entry.remove("view");
+                entry.remove("implicit_measures");
+            }
+        }
+        let model_changed = update && opened != current;
         let outcome = if model_changed {
             Err("The model changed while this draft was open. Reopen Update Measure.".to_string())
         } else if update {
