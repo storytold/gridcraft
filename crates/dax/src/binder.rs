@@ -254,6 +254,7 @@ impl<'a> Binder<'a> {
         Err(BindError::new(format!("unknown name `{}`", name.name.text), span))
     }
 
+    #[allow(clippy::cognitive_complexity)]
     fn bind_call(&self, call: &Call, span: crate::Span, vars: &mut Vec<String>) -> Result<BoundExpr, BindError> {
         let Some(spec) = lookup(&call.name.text) else {
             return Err(BindError::new(format!("unknown DAX function `{}`", call.name.text), span));
