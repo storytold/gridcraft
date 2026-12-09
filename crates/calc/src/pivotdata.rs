@@ -111,6 +111,9 @@ impl Evaluator<'_> {
         let wb = self.host.workbook();
         let sheet = wb.sheet(area.sheet).ok_or(CellError::Ref)?;
         let pt = sheet.pivots.iter().find(|p| p.last_range.is_some_and(|r| r.intersects(&area.range))).ok_or(CellError::Ref)?;
+        // A formula written against a name an older GridCraft gave a field still finds it.
+        let data_field = pt.lookup_value(&data_field).to_string();
+        let pairs: Vec<(String, Value)> = pairs.into_iter().map(|(f, v)| (pt.lookup_field(&f).to_string(), v)).collect();
         // A report filter field may be named when the report shows exactly that one item.
         let mut axis_pairs = Vec::with_capacity(pairs.len());
         for (field, item) in pairs {
