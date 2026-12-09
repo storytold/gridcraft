@@ -1,7 +1,7 @@
 use super::draw::{Block, Look, rgb_of};
 use super::{
     Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Sheet, Style, StyleTable, TextDirection, Underline,
-    VAlign, Value,
+    VAlign, Value, Workbook,
 };
 use gridcraft_model::ErrorPrintMode;
 use unicode_segmentation::UnicodeSegmentation;
@@ -263,7 +263,22 @@ pub(super) struct TextPlacement<'a> {
     pub limits: (f32, f32),
 }
 
-/// Chooses the PDF text before measuring and laying it out.
+/// Text that replaces the formatted value when printing or previewing a cell.
+pub fn cell_print_text_override(wb: &Workbook, sh: &Sheet, c: CellRef, value: &Value) -> Option<String> {
+    let error_text = match (value, sh.print.error_print_mode) {
+        (Value::Error(_), Some(ErrorPrintMode::Blank)) => Some(""),
+        (Value::Error(_), Some(ErrorPrintMode::Dash)) => Some("--"),
+        (Value::Error(_), Some(ErrorPrintMode::Na)) => Some("#N/A"),
+        _ => None,
+    };
+    if sh.show_formulas
+        && (error_text.is_none() || sh.cell(c).is_some_and(|cell| cell.formula.is_some()) && !crate::display::formula_hidden(wb, sh, c))
+    {
+        return Some(crate::display::cell_text(wb, sh, c));
+    }
+    error_text.map(str::to_owned)
+}
+
 fn text_for_print(
     b: &Block,
     placement: &TextPlacement<'_>,
@@ -273,21 +288,8 @@ fn text_for_print(
     size: f32,
     avail: f32,
 ) -> String {
-    let sh = b.sh;
-    let c = placement.cell;
-    let error_text = match (value, sh.print.error_print_mode) {
-        (Value::Error(_), Some(ErrorPrintMode::Blank)) => Some(""),
-        (Value::Error(_), Some(ErrorPrintMode::Dash)) => Some("--"),
-        (Value::Error(_), Some(ErrorPrintMode::Na)) => Some("#N/A"),
-        _ => None,
-    };
-    if sh.show_formulas
-        && (error_text.is_none() || sh.cell(c).is_some_and(|cell| cell.formula.is_some()) && !crate::display::formula_hidden(b.wb, sh, c))
-    {
-        return crate::display::cell_text(b.wb, sh, c);
-    }
-    if let Some(text) = error_text {
-        return text.to_owned();
+    if let Some(text) = cell_print_text_override(b.wb, b.sh, placement.cell, value) {
+        return text;
     }
     if placement.look.style.num_fmt.as_str() == "General"
         && let Value::Number(n) = value

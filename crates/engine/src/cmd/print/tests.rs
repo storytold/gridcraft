@@ -735,6 +735,56 @@ fn pdf_print_error_modes_change_only_error_values() {
 }
 
 #[test]
+fn print_error_modes_use_the_effective_text_at_a_page_boundary() {
+    use gridcraft_model::ErrorPrintMode;
+
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Keep this on page one"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=1/0"})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 630})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "B:B", "width": 44})).unwrap();
+    s.execute("home.fontSize", json!({"range": "B1", "size": 12})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"paper": "Letter", "left": 0.7, "right": 0.7})).unwrap();
+
+    // A:B fits on Letter. The displayed error overflows B and adds an empty page for C.
+    // The shorter replacement text fits, and the blank case draws no error text at all.
+    for (mode, expected, text) in [
+        (ErrorPrintMode::Displayed, 2, Some("#DIV/0!")),
+        (ErrorPrintMode::Blank, 1, None),
+        (ErrorPrintMode::Dash, 1, Some("--")),
+        (ErrorPrintMode::Na, 1, Some("#N/A")),
+    ] {
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.error_print_mode = Some(mode);
+        let preview = s.execute("file.printPreview", json!({})).unwrap();
+        let (pdf, pages) = pdf_of(&mut s, json!({}));
+        assert_eq!(preview["pages"], json!(expected), "{mode:?}");
+        assert_eq!(preview["pageList"][0]["range"], "A1:B1");
+        assert_eq!(pages, expected, "{mode:?}");
+        for candidate in ["#DIV/0!", "--", "#N/A"] {
+            assert_eq!(contains(&pdf, &format!("({candidate}) Tj")), text == Some(candidate), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn native_json_print_na_writes_canonical_spelling_and_reads_the_legacy_alias() {
+    use gridcraft_model::ErrorPrintMode;
+
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().print.error_print_mode = Some(ErrorPrintMode::Na);
+    let saved = |workbook: &Workbook| -> Json { serde_json::from_slice(&crate::io::save_bytes(workbook, "book.json").unwrap()).unwrap() };
+    let mut json = saved(&wb);
+    assert_eq!(json["sheets"][0]["print"]["error_print_mode"], "NA");
+    for spelling in ["NA", "na"] {
+        json["sheets"][0]["print"]["error_print_mode"] = json!(spelling);
+        let (reopened, warnings) = crate::io::open_bytes("book.json", &serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reopened.sheet(0).unwrap().print.error_print_mode, Some(ErrorPrintMode::Na));
+        assert_eq!(saved(&reopened)["sheets"][0]["print"]["error_print_mode"], "NA");
+    }
+}
+
+#[test]
 fn pdf_formula_view_shows_the_formula_and_applies_error_modes_to_a_literal_error() {
     use gridcraft_model::ErrorPrintMode;
 

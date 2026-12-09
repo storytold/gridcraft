@@ -77,6 +77,7 @@ pub enum ErrorPrintMode {
     Displayed,
     Blank,
     Dash,
+    #[serde(rename = "NA", alias = "na")]
     Na,
 }
 

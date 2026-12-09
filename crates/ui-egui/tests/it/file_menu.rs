@@ -134,6 +134,38 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
 }
 
 #[test]
+fn print_preview_uses_error_modes_and_preserves_visible_formulas() {
+    use egui::Shape;
+    use gridcraft_engine::model::ErrorPrintMode;
+    use serde_json::json;
+
+    let mut h = harness(Services::default());
+    for (cell, input) in [("A1", "=1/0"), ("A2", "#REF!"), ("A3", "'#DIV/0!")] {
+        h.state_mut().run("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    h.state_mut().run("formulas.showFormulas", json!({"on": true})).unwrap();
+    h.state_mut().run("ui.backstage", json!({"page": "print"})).unwrap();
+
+    for (mode, printed_error) in [
+        (ErrorPrintMode::Displayed, Some("#REF!")),
+        (ErrorPrintMode::Blank, None),
+        (ErrorPrintMode::Dash, Some("--")),
+        (ErrorPrintMode::Na, Some("#N/A")),
+    ] {
+        let doc = h.state_mut().session.active_mut().unwrap();
+        Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().print.error_print_mode = Some(mode);
+        h.run_steps(3);
+        assert_eq!(page(&h), Some("print"));
+        let count = |text| h.output().shapes.iter().filter(|shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text() == text)).count();
+        assert_eq!(count("=1/0"), 1, "{mode:?}");
+        assert_eq!(count("#DIV/0!"), 1, "{mode:?}");
+        for error in ["#REF!", "--", "#N/A"] {
+            assert_eq!(count(error), usize::from(printed_error == Some(error)), "{mode:?}");
+        }
+    }
+}
+
+#[test]
 fn new_and_open_from_the_file_tab_keep_the_ribbon_as_it_was() {
     let opened = Arc::new(Mutex::new(0));
     let capture = opened.clone();
