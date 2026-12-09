@@ -55,8 +55,19 @@ pub struct ChatState {
     pub confirm_clear_doc: Option<u64>,
     /// What `chat.typing` was last told.
     typing_sent: bool,
+    /// The room that `typing_sent` refers to.
+    pub typing_room: Option<u64>,
     /// Minutes from UTC for times older than today (the host sets it; 0 shows UTC).
     pub utc_offset_min: i32,
+}
+
+/// Stops advertising typing in the room it was started in, even when the pane is gone.
+pub fn stop_typing(app: &mut SheetApp) {
+    if app.chat.typing_sent {
+        app.chat.typing_sent = false;
+        let _ = app.run("chat.typing", json!({"typing": false}));
+    }
+    app.chat.typing_room = None;
 }
 
 fn color(hex: &str) -> Color32 {
@@ -407,7 +418,7 @@ pub fn submit(app: &mut SheetApp) {
             app.chat_composer.draft.clear();
             app.chat_composer.reply_to = None;
             app.chat_composer.editing = None;
-            app.chat.typing_sent = false;
+            stop_typing(app);
         }
         Err(e) => app.status_message = Some((e, crate::now_ms())),
     }
@@ -526,6 +537,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
     let typing_now = app.session.active_room().is_some() && !app.chat_composer.draft.trim().is_empty() && ui.memory(|m| m.has_focus(input_id));
     if typing_now != app.chat.typing_sent && app.session.active_room().is_some() {
         app.chat.typing_sent = typing_now;
+        app.chat.typing_room = app.session.active_room().map(|r| r.doc);
         let _ = app.run("chat.typing", json!({"typing": typing_now}));
     }
     confirm_clear(app, ui);

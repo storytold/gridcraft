@@ -170,6 +170,12 @@ impl SheetApp {
         // Collaboration polling must run on hidden logic-only ticks: peers expire after 30 s
         // when a browser tab stops painting.
         collab_ui::pump(self, ctx);
+        // A closed chat pane, or a switch to another room, must not leave peers seeing "typing".
+        if self.grid.pane.as_deref() != Some("chat")
+            || self.session.active_room().map(|r| r.doc) != self.chat.typing_room
+        {
+            chat_ui::stop_typing(self);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
