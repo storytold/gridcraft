@@ -2,7 +2,7 @@
 //! where each load's result goes, and the properties known so far, keyed by object path. Proxies
 //! are a context and a path, so `range.format.font` reached twice is the same object.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value as Json, json};
 
@@ -68,6 +68,7 @@ impl OfficeError {
 /// One table rename operation. Replaying the operations the host has not rejected rebuilds the
 /// mappings, so an earlier rejection rebases any later rename that chained from it.
 struct RenameOp {
+    id: u64,
     from: String,
     to: String,
     rejected: bool,
@@ -75,10 +76,22 @@ struct RenameOp {
 
 /// A rename made in one batch, with the cache entry it moved, reversed if that batch fails.
 struct SpeculativeRename {
-    op: usize,
+    op: u64,
     old_path: Path,
     new_path: Path,
     moved: Map<String, Json>,
+}
+
+/// Applies one rename to a mapping list, chaining a rename of a name already renamed.
+fn apply_rename(mapping: &mut Vec<(String, String)>, from: &str, to: &str) {
+    if let Some(entry) = mapping.iter_mut().rev().find(|(_, current)| current == from) {
+        entry.1 = to.to_string();
+    } else {
+        if mapping.len() >= 1_000 {
+            mapping.remove(0);
+        }
+        mapping.push((from.to_string(), to.to_string()));
+    }
 }
 
 /// Loads waiting for a sync's answer: the action's index, the object's path — and the
@@ -108,8 +121,14 @@ pub struct Ctx {
     latest_write: HashMap<String, u64>,
     /// Table renames queued in the batch being built; moved to `Pending` on `take()`.
     batch_renames: Vec<SpeculativeRename>,
-    /// Every speculative rename, kept so later rejections can be replayed against the log.
+    /// Renames still awaiting their batch's result; replay starts after the settled baseline.
     rename_log: Vec<RenameOp>,
+    /// Renames still in flight, so their log entries cannot be folded into the baseline yet.
+    outstanding_renames: HashSet<u64>,
+    /// Mappings from renames whose batches have settled; replay only starts from here.
+    rename_baseline: Vec<(String, String)>,
+    /// Next id for a rename operation; ids stay stable while the log is compacted.
+    next_rename_id: u64,
     /// Table names renamed through the library (`from` → `to`), so a proxy obtained under an
     /// old name keeps working: its later actions use the current name.
     renames: Vec<(String, String)>,
@@ -171,8 +190,9 @@ impl Ctx {
             && let Some(old) = renamed_table(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
         {
-            let op = self.rename_log.len();
-            self.rename_log.push(RenameOp { from: old, to: new.to_string(), rejected: false });
+            let op = self.next_rename_id;
+            self.next_rename_id = self.next_rename_id.wrapping_add(1);
+            self.rename_log.push(RenameOp { id: op, from: old, to: new.to_string(), rejected: false });
             self.rebuild_renames();
             // The object is known by its new name from now on: move the properties loaded under
             // the old one, so a proxy obtained before the rename keeps reading them.
@@ -196,20 +216,46 @@ impl Ctx {
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
 
-    /// Rebuilds the name mappings from every rename the host has not rejected, in queue order.
+    /// Rebuilds the name mappings from the settled baseline and the still-live rename log.
     fn rebuild_renames(&mut self) {
-        let mut renames = Vec::new();
-        for op in self.rename_log.iter().filter(|o| !o.rejected) {
-            if let Some(entry) = renames.iter_mut().rev().find(|(_, to)| to == &op.from) {
-                entry.1 = op.to.clone();
-            } else {
-                if renames.len() >= 1_000 {
-                    renames.remove(0);
-                }
-                renames.push((op.from.clone(), op.to.clone()));
+        let mut renames = self.rename_baseline.clone();
+        for op in &self.rename_log {
+            if !op.rejected {
+                apply_rename(&mut renames, &op.from, &op.to);
             }
         }
         self.renames = renames;
+    }
+
+    /// Folds the settled prefix of the log into the baseline, so replay cannot grow with the
+    /// number of renames a long-lived context has already finished. An in-flight batch keeps
+    /// every later entry in the log: its outcome can rebase the ones chained from it.
+    fn compact_renames(&mut self) {
+        let settled = self.rename_log.iter().position(|o| self.outstanding_renames.contains(&o.id)).unwrap_or(self.rename_log.len());
+        let mut baseline = self.rename_baseline.clone();
+        for op in self.rename_log.iter().take(settled) {
+            if !op.rejected {
+                apply_rename(&mut baseline, &op.from, &op.to);
+            }
+        }
+        self.rename_baseline = baseline;
+        self.rename_log.drain(..settled);
+        self.rebuild_renames();
+    }
+
+    /// Records this batch's outcome on its rename operations, then releases the settled prefix.
+    fn finish_renames(&mut self, ids: &[u64], rejected: bool) {
+        if rejected {
+            for id in ids {
+                if let Some(op) = self.rename_log.iter_mut().find(|o| o.id == *id) {
+                    op.rejected = true;
+                }
+            }
+        }
+        for id in ids {
+            self.outstanding_renames.remove(id);
+        }
+        self.compact_renames();
     }
 
     /// Puts the properties a refused rename moved back under the original table, without
@@ -277,15 +323,13 @@ impl Ctx {
     /// The queued actions, taken for one sync, and the loads waiting for its answer.
     pub fn take(&mut self) -> (Vec<Json>, Pending) {
         let actions = self.queue.len();
+        let renames = std::mem::take(&mut self.batch_renames);
+        for rename in &renames {
+            self.outstanding_renames.insert(rename.op);
+        }
         (
             std::mem::take(&mut self.queue),
-            Pending {
-                loads: std::mem::take(&mut self.loads),
-                sets: std::mem::take(&mut self.sets),
-                actions,
-                write_gen: self.write_gen,
-                renames: std::mem::take(&mut self.batch_renames),
-            },
+            Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions, write_gen: self.write_gen, renames },
         )
     }
 
@@ -304,6 +348,7 @@ impl Ctx {
             }
             Err(e) => Answer::Failed(e),
         };
+        let rename_ids: Vec<u64> = pending.renames.iter().map(|r| r.op).collect();
         let results = match answer {
             Answer::Results(r) => r,
             Answer::Failed(e) => {
@@ -312,15 +357,10 @@ impl Ctx {
                 // queued writes are not affected; they apply (or roll back) with their own sync.
                 // Only this batch's renames were refused. Replaying the rest keeps a later
                 // rename that chained from them without restoring an intermediate name.
-                for rename in &pending.renames {
-                    if let Some(op) = self.rename_log.get_mut(rename.op) {
-                        op.rejected = true;
-                    }
-                }
-                self.rebuild_renames();
                 for rename in pending.renames.iter().rev() {
                     self.restore_moved(rename);
                 }
+                self.finish_renames(&rename_ids, true);
                 for (_, path, prop, set_gen) in &pending.sets {
                     // A later set to the same path and property (queued while this sync was in
                     // flight) owns the cached value now.
@@ -370,6 +410,7 @@ impl Ctx {
             }
             self.cache.entry(key(&path)).or_default().extend(props);
         }
+        self.finish_renames(&rename_ids, false);
         Ok(Json::Array(results.to_vec()))
     }
 }
@@ -594,6 +635,22 @@ mod tests {
         c.apply(b, &json!({"results": [null]})).unwrap();
         assert_eq!(c.with_current_names(&sales), sales, "the failed rename stays undone");
         assert_eq!(c.with_current_names(&revenue), child(&tables, method("getItem", vec![json!("Final")])), "the successful chain stays");
+    }
+
+    #[test]
+    fn settled_renames_do_not_accumulate_in_the_replay_log() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        for i in 0..2_000 {
+            c.set(&sales, "name", json!(format!("Name{i}")));
+            let (_, pending) = c.take();
+            c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        }
+        assert!(c.rename_log.is_empty(), "a settled rename must not be replayed on every later one");
+        assert!(c.rename_baseline.is_empty(), "rejected renames leave no mapping");
+        assert!(c.outstanding_renames.is_empty());
+        assert_eq!(c.with_current_names(&sales), sales);
     }
 
     #[test]
