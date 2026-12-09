@@ -602,10 +602,9 @@ fn grow_down(
             let shifted = sh_mut.cell(prev_cell).and_then(|cl| cl.formula.as_ref()).and_then(|f| {
                 let expr = f.expr()?;
                 let moved = gridcraft_formula::adjust::shift_relative(first?, i64::from(prev_cell.row.saturating_sub(first_data_row)), 0);
-                (moved == expr).then(|| Formula {
-                    dynamic: f.dynamic,
-                    array: f.array.filter(|a| a.is_single()).map(|_| RangeRef::new(target_cell, target_cell)),
-                    ..Formula::from_expr(gridcraft_formula::adjust::shift_relative(expr, 1, 0))
+                (moved == expr).then(|| {
+                    f.rewritten(gridcraft_formula::adjust::shift_relative(expr, 1, 0))
+                        .with_array(f.array.filter(|a| a.is_single()).map(|_| RangeRef::new(target_cell, target_cell)))
                 })
             });
             if let Some(shifted) = shifted {
@@ -1255,14 +1254,13 @@ mod tests {
         {
             let sh = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb).sheet_mut(0).unwrap();
             let cell = sh.cells.get_mut(CellRef::new(1, 1)).unwrap();
-            let f = cell.formula.as_ref().unwrap();
-            cell.formula = Some(std::sync::Arc::new(gridcraft_model::Formula { dynamic: true, ..(**f).clone() }));
+            std::sync::Arc::make_mut(cell.formula.as_mut().unwrap()).dynamic = true;
         }
 
         s.execute("cell.set", json!({"cell": "A3", "input": 3})).unwrap();
         let sh = s.doc().unwrap().wb.sheet(0).unwrap();
         let f = sh.cell(CellRef::new(2, 1)).and_then(|c| c.formula.clone()).unwrap();
-        assert_eq!(f.text, "SUM(A3:A3*2)");
+        assert_eq!(f.text(), "SUM(A3:A3*2)");
         assert!(f.dynamic);
     }
 

@@ -166,7 +166,7 @@ fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
             [("B1", r#"INDIRECT("R1C1")"#), ("C1", r#"INDIRECT("R1C1",FALSE())"#), ("D1", r#"INDIRECT("A1",TRUE())"#), ("E1", r#"INDIRECT("A1")"#)]
         {
             let formula = reopened.sheet(0).unwrap().cell(CellRef::parse(cell).unwrap()).unwrap().formula.as_ref().unwrap();
-            assert_eq!(formula.text, text);
+            assert_eq!(formula.text(), text);
         }
         for file in [saved, write_xlsx(&reopened).unwrap()] {
             let xml = part(&file, "xl/workbook.xml");

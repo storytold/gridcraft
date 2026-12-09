@@ -1,6 +1,6 @@
 //! Excel's limits as the bound of legitimate input, and the schema as the list of what a shared
 //! string may hold. A worksheet cell that repeats an address already read is read again, as
-//! before, and a warning counts the repeats the reader sees (see `read_craft_row`); cells out of
+//! before, and a warning counts the repeats the reader sees; cells out of
 //! column order or in another row's element are placed where their addresses say, and counted.
 //! Cell text and shared-string runs past Excel's length are kept whole, since cutting them would
 //! lose the user's data at the next save, and warned about. Elements the schema does not know in a
@@ -418,7 +418,7 @@ fn each_cell_left_of_the_rightmost_one_read_in_its_row_element_is_out_of_column_
 }
 
 fn formula(wb: &gridcraft_model::Workbook, at: &str) -> Option<String> {
-    wb.sheet(0).unwrap().cell(CellRef::parse(at).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone())
+    wb.sheet(0).unwrap().cell(CellRef::parse(at).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text().into_owned())
 }
 
 #[test]
