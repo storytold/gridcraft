@@ -2298,6 +2298,7 @@ impl<'a> Evaluator<'a> {
         if let Some(result) = self.related_via_index(*table, *column, frame_table, frame, &ctx.filters) {
             return result;
         }
+        let mut any_link = false;
         for relationship in &self.model.relationships {
             if relationship.inactive {
                 continue;
@@ -2305,6 +2306,7 @@ impl<'a> Evaluator<'a> {
             let from = self.model.table_index(&relationship.from_table);
             let to = self.model.table_index(&relationship.to_table);
             if from == Some(frame_table) && to == Some(*table) {
+                any_link = true;
                 let from_col = self.model.column_index(frame_table, &relationship.from_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let to_col = self.model.column_index(*table, &relationship.to_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let key = frame.get(from_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
@@ -2324,8 +2326,11 @@ impl<'a> Evaluator<'a> {
                     // column names is then blank, as the padded row reports.
                     return Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank));
                 }
-                return Ok(Scalar::Blank);
+                // Continue to the next eligible link instead of returning BLANK on the first miss.
             }
+        }
+        if any_link {
+            return Ok(Scalar::Blank);
         }
         Err(EvalError::new("no active relationship for RELATED"))
     }
