@@ -1375,8 +1375,8 @@ fn multiple_values_name_their_data_field_on_column_items() {
             Value::text("Hardware Quantity"),
             Value::text("Software Amount"),
             Value::text("Software Quantity"),
-            Value::text("Grand Total Amount"),
-            Value::text("Grand Total Quantity"),
+            Value::text("Grand Total | Amount"),
+            Value::text("Grand Total | Quantity"),
         ],
         vec![
             Value::text("East"),
