@@ -125,6 +125,9 @@ pub fn run_command(app: &mut SheetApp, params: Json) {
 /// Performs a plugin command's `open`, `collab.join` and `dialog` (already validated by the engine).
 pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
     if let Some(o) = r.get("open").and_then(|o| plugin::dialog::OpenRequest::parse(o).ok()) {
+        if let Some(label) = &o.label {
+            app.pending_doc_label = Some((o.path.clone(), label.clone()));
+        }
         app.open_path(&o.path);
         // The label shows where the app shows the document's location (the status bar). GridCraft
         // has no read-only mode: `readOnly` is ignored.

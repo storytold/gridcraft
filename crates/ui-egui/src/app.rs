@@ -47,6 +47,7 @@ impl SheetApp {
             dev: Default::default(),
             plugin_dialog: None,
             doc_labels: HashMap::new(),
+            pending_doc_label: None,
             status_message: None,
             collab_highlights: Vec::new(),
             collab_recovery_at: 0.0,

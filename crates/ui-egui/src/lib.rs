@@ -295,6 +295,8 @@ pub struct SheetApp {
     /// Where documents opened by a plugin come from (`open.label`), by document uid: shown in the
     /// status bar.
     pub doc_labels: HashMap<u64, String>,
+    /// A plugin open label waiting for a password-protected workbook to finish opening: (path, label).
+    pub pending_doc_label: Option<(String, String)>,
     /// A message for the status bar (a plugin's answer to a document event) and when it came.
     pub status_message: Option<(String, f64)>,
     /// Cells others changed in a live session, highlighted briefly: (document uid, sheet, cell, when).
