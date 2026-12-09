@@ -19,10 +19,10 @@ use gridcraft_model::{
 use crate::drawing::{Obj, image_content_type, image_ext};
 use crate::fmla::text_to_file;
 use crate::styles::{color_attrs, dxf_id, dxf_xml};
-use crate::tables::{paper_id, px_to_col_width, px_to_pt};
+use crate::tables::{col_width_to_px, paper_id, px_to_col_width, px_to_pt};
 use crate::write::{
-    CT_CHART, CT_COMMENTS, CT_DRAWING, CT_TABLE, CT_THREADED_COMMENTS, NS_MAIN, NS_REL, NS_THREADED, Out, REL_THREADED_COMMENT, Rels, XML_DECL,
-    x14_cf_rule_guid,
+    CT_CHART, CT_COMMENTS, CT_DRAWING, CT_QUERY_TABLE, CT_TABLE, CT_THREADED_COMMENTS, NS_MAIN, NS_REL, NS_THREADED, Out, REL_THREADED_COMMENT, Rels,
+    XML_DECL, x14_cf_rule_guid,
 };
 use crate::xml::{encode_xstring, esc, esc_attr, num};
 
@@ -34,7 +34,8 @@ mod rules;
 
 pub(crate) use parts::password_attrs;
 use parts::{
-    autofilter_xml, comments_xml, protected_ranges_xml, table_columns, table_filter, table_name, table_xml, thread_ids, threaded_xml, vml_xml,
+    autofilter_xml, comments_xml, protected_ranges_xml, remap_query_fields, table_columns, table_filter, table_name, table_xml, thread_ids,
+    threaded_xml, vml_xml,
 };
 use rules::{cf_rule_xml, solid_bar_x14, validation_xml, x14_cf_rule_xml};
 
@@ -175,8 +176,9 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     let max_row_outline = sheet.rows.values().map(|r| r.outline).max().unwrap_or(0);
     let max_col_outline = sheet.cols.values().map(|r| r.outline).max().unwrap_or(0);
     part.features.format = Some(CraftSheetFormat {
-        default_col_width: ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01)
-            .then(|| px_to_col_width(sheet.default_col_width)),
+        default_col_width: sheet.xlsx_default_col_width.filter(|&width| col_width_to_px(width) == sheet.default_col_width).or_else(|| {
+            ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01).then(|| px_to_col_width(sheet.default_col_width))
+        }),
         default_row_height: Some(px_to_pt(sheet.default_row_height)),
         custom_height: ((sheet.default_row_height - gridcraft_model::DEFAULT_ROW_HEIGHT).abs() > 0.01).then_some(true),
         outline_level_row: (max_row_outline > 0).then_some(u32::from(max_row_outline)),
@@ -208,6 +210,13 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let filter = table_filter(sheet, t);
             let xml = table_xml(t, cols, &name, out.table_id, &filter, out);
             out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());
+            if let Some(query) = &t.query_table {
+                let path = out.kept.claim(&format!("xl/queryTables/queryTable{n}.xml"));
+                out.part(&path, Some(CT_QUERY_TABLE), remap_query_fields(query, t).into_bytes());
+                let mut table_rels = Rels::default();
+                table_rels.add("queryTable", &format!("/{path}"));
+                out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.xml().into_bytes());
+            }
             part.features.table_parts.push(rels.add("table", &format!("../tables/table{n}.xml")));
         }
     }
@@ -237,11 +246,14 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
     let mut cols = Vec::new();
     let mut run: Option<(u32, u32, LineInfo)> = None;
     let push_run = |cols: &mut Vec<CraftColumn>, (a, b, i): (u32, u32, LineInfo)| {
-        let w = i.size.unwrap_or(sheet.default_col_width);
+        let width = i
+            .xlsx_width
+            .filter(|&width| i.size == Some(col_width_to_px(width)))
+            .unwrap_or_else(|| px_to_col_width(i.size.unwrap_or(sheet.default_col_width)));
         cols.push(CraftColumn {
             first: a,
             last: b,
-            width: Some(px_to_col_width(w)),
+            width: Some(width),
             // As Excel writes them: a width that AutoFit or a number format sized is bestFit too, so
             // it keeps widening when the file is opened again; one set by hand is customWidth only.
             custom_width: i.size.is_some(),
@@ -463,7 +475,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
             drels.add_uri(crate::chartex::REL_CHARTEX, &format!("../charts/chartEx{n}.xml"))
         } else {
             let name = format!("xl/charts/chart{}.xml", out.charts);
-            match crate::passthrough::kept_chart(wb, sheet, ch) {
+            match crate::passthrough::kept_chart(wb, si, sheet, ch, &mut out.kept) {
                 // Unchanged since it was read: the original part, with what the model doesn't hold.
                 Some(k) => crate::passthrough::write_kept_chart(k, &name, &mut drels, out),
                 None => {
@@ -512,6 +524,8 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
     });
     print.setup = Some(CraftPageSetup {
         paper_size: paper_id(&p.paper).filter(|&id| id != 1),
+        paper_width: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(w, _)| format!("{w}pt"))).flatten(),
+        paper_height: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(_, h)| format!("{h}pt"))).flatten(),
         scale: (p.scale != 100 && (10..=400).contains(&p.scale)).then_some(u32::from(p.scale)),
         first_page_number: p.first_page_number,
         fit_to_width: p.fit_to.map(|(w, _)| u32::from(w)),

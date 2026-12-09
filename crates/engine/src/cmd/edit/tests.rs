@@ -1,5 +1,47 @@
 use super::*;
 
+#[test]
+fn markdown_copy_preserves_table_shape_and_workbook_history() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "parse": false, "values": [["Name|Role", "Notes"], ["Ada", "first\r\nsecond\nthird\rfourth"], ["Eli", null]]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "unrelated edit"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:B3"})).unwrap();
+    let regular = s.execute("edit.copy", json!({"html": true})).unwrap();
+    let history = s.execute("history.list", json!({})).unwrap();
+
+    let markdown = s.execute("edit.copyMarkdown", json!({})).unwrap();
+    assert_eq!(
+        markdown,
+        json!({"range": "A1:B3", "text": "| Name\\|Role | Notes |\n| --- | --- |\n| Ada | first<br>second<br>third<br>fourth |\n| Eli |  |\n"})
+    );
+    for (range, expected) in [("A1:B1", "| Name\\|Role | Notes |\n| --- | --- |\n"), ("A1:A3", "| Name\\|Role |\n| --- |\n| Ada |\n| Eli |\n")] {
+        assert_eq!(s.execute("edit.copyMarkdown", json!({"range": range})).unwrap()["text"], expected);
+    }
+    assert_eq!(s.clipboard.as_ref().unwrap().text, regular["text"].as_str().unwrap());
+    assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+    assert_eq!(s.execute("edit.copy", json!({"html": true})).unwrap(), regular);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.execute("cell.get", json!({"cell": "D1"})).unwrap()["value"].is_null());
+    s.execute("home.hideRows", json!({"rows": "1:1"})).unwrap();
+    let visible = s.execute("edit.copyMarkdown", json!({"range": "A1:A3"})).unwrap();
+    assert_eq!(visible["text"], "| Ada |\n| --- |\n| Eli |\n");
+}
+
+#[test]
+fn markdown_copy_requires_one_range_and_refuses_truncation() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let err = s.execute("edit.copyMarkdown", json!({"range": "A1,C3"})).unwrap_err();
+    assert!(err.to_string().contains("Select one range"));
+    let err = s.execute("edit.copyMarkdown", json!({"range": "A1:RC10000"})).unwrap_err();
+    assert!(err.to_string().contains("too large"));
+}
+
 /// Sheet1 and Sheet2 with a workbook range name, a name scoped to each sheet, a constant, a
 /// formula and a hidden name.
 fn go_to_workbook() -> Session {
