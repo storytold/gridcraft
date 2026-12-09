@@ -402,7 +402,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                             Some(FieldValue::Check(b)) => {
                                 let label = f.label.clone();
                                 let r = ui.checkbox(b, "");
-                                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, *b, true));
+                                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *b, &label));
                             }
                             Some(FieldValue::Choice(c)) => {
                                 let shown = f.options.iter().find(|(id, _)| id == c).map(|(_, l)| l.clone()).unwrap_or_default();

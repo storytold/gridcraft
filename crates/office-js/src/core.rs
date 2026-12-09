@@ -67,12 +67,16 @@ impl OfficeError {
 
 /// Loads waiting for a sync's answer: the action's index, the object's path — and the
 /// assignments the batch queued (with their action index), for what a later load may
-/// overwrite and what a rejection takes back.
+/// overwrite and what a rejection takes back. `write_gen` is the generation when the batch
+/// left the context: later writes must not be mistaken for this batch's own.
 pub struct Pending {
     loads: Vec<(usize, Path)>,
     sets: Vec<(usize, Path, String, u64)>,
     /// How many actions the batch carried; the host answers one result per action.
     actions: usize,
+    /// The context's write generation when the batch was taken. A write queued afterwards is
+    /// newer than this batch's loads even if its own sync has already finished.
+    write_gen: u64,
 }
 
 #[derive(Default)]
@@ -161,10 +165,10 @@ impl Ctx {
         }
         let cache_path = renamed_to.as_deref().unwrap_or(path);
         self.write_gen = self.write_gen.saturating_add(1);
-        let gen = self.write_gen;
+        let generation = self.write_gen;
         self.queue.push(json!({"op": "set", "path": path, "prop": prop, "value": value.clone()}));
-        self.sets.push((at, cache_path.to_vec(), prop.to_string(), gen));
-        self.latest_write.insert(format!("{}::{}", key(cache_path), prop), gen);
+        self.sets.push((at, cache_path.to_vec(), prop.to_string(), generation));
+        self.latest_write.insert(format!("{}::{}", key(cache_path), prop), generation);
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
 
@@ -223,7 +227,10 @@ impl Ctx {
     /// The queued actions, taken for one sync, and the loads waiting for its answer.
     pub fn take(&mut self) -> (Vec<Json>, Pending) {
         let actions = self.queue.len();
-        (std::mem::take(&mut self.queue), Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions })
+        (
+            std::mem::take(&mut self.queue),
+            Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions, write_gen: self.write_gen },
+        )
     }
 
     /// Reads a sync's answer: `{"results": [...]}` fills the loaded objects; `{"error": …}` is the
@@ -247,11 +254,12 @@ impl Ctx {
                 // The host rolled the batch back: what the assignments queued speculatively (and
                 // what earlier loads had confirmed) is no longer what the workbook holds. Newer
                 // queued writes are not affected; they apply (or roll back) with their own sync.
-                for (_, path, prop, gen) in &pending.sets {
+                for (_, path, prop, set_gen) in &pending.sets {
                     // A later set to the same path and property (queued while this sync was in
                     // flight) owns the cached value now.
-                    if self.latest_write.get(&format!("{}::{}", key(path), prop)).copied().unwrap_or(0) > *gen
-                        || self.sets.iter().any(|(_, p, pr, g)| p == path && pr == prop && *g > *gen) {
+                    if self.latest_write.get(&format!("{}::{}", key(path), prop)).copied().unwrap_or(0) > *set_gen
+                        || self.sets.iter().any(|(_, p, pr, g)| p == path && pr == prop && *g > *set_gen)
+                    {
                         continue;
                     }
                     let k = key(path);
@@ -272,12 +280,13 @@ impl Ctx {
             let path = if self.renames.is_empty() { path } else { self.with_current_names(&path) };
             let Some(Json::Object(props)) = results.get(i) else { continue };
             // A load result queued before an assignment of the same property must not overwrite
-            // it: the assignment is newer. One queued after the assignment does.
+            // it: the assignment is newer. One queued after the assignment does. A write queued
+            // after the batch left the context is newer than every load in it, even if that
+            // write's own sync finished first; the batch's generation is the baseline.
             let overridden = |p: &str| {
                 pending.sets.iter().any(|(j, sp, spr, _)| spr == p && sp == &path && *j > i)
                     || self.sets.iter().any(|(_, sp, spr, _)| spr == p && sp == &path)
-                    || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0)
-                        > pending.sets.iter().filter(|(_, sp, spr, _)| spr == p && sp == &path).map(|(_, _, _, g)| *g).max().unwrap_or(0)
+                    || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0) > pending.write_gen
             };
             let mut props = props.clone();
             props.retain(|p, _| !overridden(p));
@@ -475,6 +484,57 @@ mod tests {
         c.set(&r, "values", json!([[2]]));
         c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "the host failed"}})).unwrap_err();
         assert_eq!(c.get(&r, "values"), Some(&json!([[2]])), "the newer write is still known");
+    }
+
+    #[test]
+    fn a_later_batch_without_sets_can_reload_after_an_earlier_write() {
+        let mut c = Ctx::new();
+        let r = range();
+        c.set(&r, "values", json!([[1]]));
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [null]})).unwrap();
+        // A new batch has no sets: clearing the range cannot make an earlier write newer.
+        c.call(&r, "clear", vec![json!("Contents")]);
+        c.load(&r, &["values".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [null, {"values": [[9]]}]})).unwrap();
+        assert_eq!(c.get(&r, "values"), Some(&json!([[9]])), "the host's values are current");
+    }
+
+    #[test]
+    fn a_successful_reload_restores_a_property_after_a_failed_write() {
+        let mut c = Ctx::new();
+        let r = range();
+        c.set(&r, "values", json!([[1]]));
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "the host failed"}})).unwrap_err();
+        assert_eq!(c.get(&r, "values"), None, "the failed write took the speculative value back");
+        c.load(&r, &["values".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"values": [[3]]}]})).unwrap();
+        assert_eq!(c.get(&r, "values"), Some(&json!([[3]])), "a later load is not blocked by the failed write");
+    }
+
+    #[test]
+    fn an_inflight_load_still_yields_to_a_newer_queued_write() {
+        let mut c = Ctx::new();
+        let r = range();
+        c.load(&r, &["values".into()]);
+        let (_, pending) = c.take();
+        c.set(&r, "values", json!([[2]]));
+        c.apply(pending, &json!({"results": [{"values": [[1]]}]})).unwrap();
+        assert_eq!(c.get(&r, "values"), Some(&json!([[2]])), "the older load must not undo a newer write");
+    }
+
+    #[test]
+    fn a_load_before_a_set_in_one_batch_does_not_overwrite_it() {
+        let mut c = Ctx::new();
+        let r = range();
+        c.load(&r, &["values".into()]);
+        c.set(&r, "values", json!([[2]]));
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"values": [[1]]}, null]})).unwrap();
+        assert_eq!(c.get(&r, "values"), Some(&json!([[2]])), "the load answered before the assignment in the batch");
     }
 
     #[test]
