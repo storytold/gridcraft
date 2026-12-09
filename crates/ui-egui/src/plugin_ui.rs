@@ -619,6 +619,8 @@ pub struct Install {
     pub confirm_update: Option<(plugin::install::Fetched, String)>,
     /// The add-ins an add-in needs, offered for installing ("Install it too?").
     pub offer: Option<Offer>,
+    /// Add-ins whose requirements still need an offer after the current one is answered.
+    revisit: Vec<String>,
     /// Turning off or unloading an add-in others need: asking first.
     pub confirm_off: Option<ConfirmOff>,
 }
@@ -713,6 +715,7 @@ pub fn install_offer(app: &mut SheetApp) {
     };
     let wanted: Vec<plugin::requires::Missing> = offer.items.into_iter().filter(|(_, on)| *on).map(|(m, _)| m).collect();
     if wanted.is_empty() {
+        next_offer(app);
         return;
     }
     spawn(app, move || {
@@ -752,6 +755,14 @@ pub fn offer_missing(app: &mut SheetApp, id: &str) {
     }
     let name = plugin::get(id).map(|p| p.manifest.name.clone()).unwrap_or_else(|| id.to_string());
     app.plugin_install.offer = Some(Offer { plugin: id.to_string(), name, items });
+}
+
+/// Shows the next queued requirements offer, once the current one has been answered.
+fn next_offer(app: &mut SheetApp) {
+    while app.plugin_install.offer.is_none() {
+        let Some(id) = app.plugin_install.revisit.pop() else { break };
+        offer_missing(app, &id);
+    }
 }
 
 /// Whether `id` is blocked by required add-ins that Install Missing can install.
@@ -812,11 +823,9 @@ pub fn poll_install(app: &mut SheetApp, ctx: &egui::Context) {
                 }
             }
             // What the new ones need in turn.
-            for id in ids {
-                if app.plugin_install.offer.is_none() {
-                    offer_missing(app, &id);
-                }
-            }
+            // Queue every new add-in: one offer slot must not hide another install's needs.
+            app.plugin_install.revisit.extend(ids);
+            next_offer(app);
             app.plugin_install.outcome = Some(if failed.is_empty() {
                 Ok(format!("Installed {}", done.join(", ")))
             } else if done.is_empty() {
