@@ -186,3 +186,10 @@ fn ranges_describe_themselves() {
 fn a_list_of_only_wildcards_is_any_version() {
     assert!(Range::parse("*, *").unwrap().is_any());
 }
+
+#[test]
+fn a_partial_upper_bound_excludes_its_prereleases() {
+    let beta = Version::parse("2.0.0-beta.1").unwrap();
+    assert!(!Range::parse("<2").unwrap().matches(&beta), "Cargo's `<2` excludes 2.x prereleases");
+    assert!(Range::parse("<2.0.0, >=2.0.0-beta.1").unwrap().matches(&beta), "an explicit `<2.0.0` stays distinct");
+}

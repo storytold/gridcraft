@@ -184,6 +184,9 @@ enum Op {
 struct Bound {
     op: Op,
     v: Version,
+    /// The upper bound came from an omitted component (`<2`, `<1.3`), so it excludes that
+    /// version's prereleases even though a numeric comparison would admit them.
+    partial_upper: bool,
 }
 
 impl Bound {
@@ -193,7 +196,14 @@ impl Bound {
             Op::Ge => o != Ordering::Less,
             Op::Gt => o == Ordering::Greater,
             Op::Le => o != Ordering::Greater,
-            Op::Lt => o == Ordering::Less,
+            // Cargo's `<2` does not admit `2.0.0-beta.1`; an explicit `<2.0.0` still does
+            // when another comparator opens the prerelease gate.
+            Op::Lt => o == Ordering::Less
+                && !(self.partial_upper
+                    && v.is_prerelease()
+                    && v.major == self.v.major
+                    && v.minor == self.v.minor
+                    && v.patch == self.v.patch),
             Op::Eq => o == Ordering::Equal,
         }
     }
@@ -376,13 +386,14 @@ fn bump_minor(p: &Partial, minor: u64) -> Option<Version> {
 
 /// Cargo's meaning of one comparator, as primitive bounds.
 fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
-    let b = |op, v| Bound { op, v };
+    let b = |op, v| Bound { op, v, partial_upper: false };
+    let bu = |op, v| Bound { op, v, partial_upper: true };
     let low = p.low();
     Some(match (op, p.minor, p.patch) {
         // `=1.2.3`; `=1.2` and `=1` are `1.2.*` and `1.*`.
         (Some("="), Some(_), Some(_)) => vec![b(Op::Eq, low)],
-        (Some("="), Some(mi), None) => vec![b(Op::Ge, low), b(Op::Lt, bump_minor(p, mi)?)],
-        (Some("="), None, _) => vec![b(Op::Ge, low), b(Op::Lt, bump_major(p)?)],
+        (Some("="), Some(mi), None) => vec![b(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
+        (Some("="), None, _) => vec![b(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
         // `>1.2` is `>=1.3.0`; `>1` is `>=2.0.0`.
         (Some(">"), Some(_), Some(_)) => vec![b(Op::Gt, low)],
         (Some(">"), Some(mi), None) => vec![b(Op::Ge, bump_minor(p, mi)?)],
@@ -391,14 +402,14 @@ fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
         (Some("<"), ..) => vec![b(Op::Lt, low)],
         // `<=1.2` is `<1.3.0`; `<=1` is `<2.0.0`.
         (Some("<="), Some(_), Some(_)) => vec![b(Op::Le, low)],
-        (Some("<="), Some(mi), None) => vec![b(Op::Lt, bump_minor(p, mi)?)],
-        (Some("<="), None, _) => vec![b(Op::Lt, bump_major(p)?)],
+        (Some("<="), Some(mi), None) => vec![bu(Op::Lt, bump_minor(p, mi)?)],
+        (Some("<="), None, _) => vec![bu(Op::Lt, bump_major(p)?)],
         // `~1.2.3` and `~1.2`: `<1.3.0`; `~1`: `<2.0.0`.
-        (Some("~"), Some(mi), _) => vec![b(Op::Ge, low), b(Op::Lt, bump_minor(p, mi)?)],
-        (Some("~"), None, _) => vec![b(Op::Ge, low), b(Op::Lt, bump_major(p)?)],
+        (Some("~"), Some(mi), _) => vec![b(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
+        (Some("~"), None, _) => vec![b(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
         // Wildcards without an operator: `1.*`, `1.2.*`.
-        (None, None, _) if p.wild => vec![b(Op::Ge, low), b(Op::Lt, bump_major(p)?)],
-        (None, Some(mi), None) if p.wild => vec![b(Op::Ge, low), b(Op::Lt, bump_minor(p, mi)?)],
+        (None, None, _) if p.wild => vec![b(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
+        (None, Some(mi), None) if p.wild => vec![b(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
         // Caret (and a bare version): the left-most non-zero part may not change.
         (Some("^") | None, minor, patch) => {
             let upper = match (p.major, minor, patch) {
@@ -406,7 +417,7 @@ fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
                 (0, Some(mi), _) => Version::new(0, mi.checked_add(1)?, 0),
                 (_, _, _) => bump_major(p)?,
             };
-            vec![b(Op::Ge, low), b(Op::Lt, upper)]
+            vec![b(Op::Ge, low), if patch.is_none() { bu(Op::Lt, upper) } else { b(Op::Lt, upper) }]
         }
         _ => return None,
     })
