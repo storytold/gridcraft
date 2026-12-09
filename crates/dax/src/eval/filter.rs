@@ -1443,18 +1443,21 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let mut expressions: Vec<(String, BoundExpr)> = Vec::new();
     let mut scans: Vec<BoundExpr> = Vec::new();
     if table_mode {
-        let mut index = split.separator.ok_or_else(|| EvalError::new(format!("{name} needs a separator before its table expressions")))?;
-        while index < args.len() {
-            let BoundExpr::Literal(Literal::String(_)) = &args[index] else {
-                return Err(EvalError::new(format!("{name} needs string separators before its table expressions")));
-            };
-            let expression = args.get(index + 1).ok_or_else(|| EvalError::new(format!("{name} needs a table expression after each separator")))?;
-            scans.push(expression.clone());
-            index += 2;
+        if let Some(mut index) = split.separator {
+            while index < args.len() {
+                let BoundExpr::Literal(Literal::String(_)) = &args[index] else {
+                    return Err(EvalError::new(format!("{name} needs string separators before its table expressions")));
+                };
+                let expression = args.get(index + 1).ok_or_else(|| EvalError::new(format!("{name} needs a table expression after each separator")))?;
+                scans.push(expression.clone());
+                index += 2;
+            }
+            // A separator with no following table expression is rejected.
+            if split.separator.is_some() && scans.is_empty() {
+                return Err(EvalError::new(format!("{name} needs a table expression after each separator")));
+            }
         }
-        if scans.is_empty() {
-            return Err(EvalError::new(format!("{name} needs at least one table expression")));
-        }
+        // An omitted scan tail (two-argument overload) returns the group rows.
     } else if let Some(mut index) = split.separator {
         while index < args.len() {
             let BoundExpr::Literal(Literal::String(column_name)) = &args[index] else {
