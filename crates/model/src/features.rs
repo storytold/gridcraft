@@ -1354,7 +1354,8 @@ impl ChartFormat {
             picture,
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
-            caps: local.caps || base.caps,
+            caps: if local.has_caps { local.caps } else { base.caps || local.caps },
+            has_caps: local.has_caps || base.has_caps,
             effects: if local.effects.is_default() { base.effects } else { local.effects },
         }
     }

@@ -1775,12 +1775,16 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
     ];
     let mut fill_seen = false;
     let mut effects_seen = false;
+    let mut caps_seen = false;
     for rpr in layers.into_iter().flatten() {
         let native = read_text_props(rpr, pictures);
         text.size = text.size.or(native.size);
         text.bold = text.bold.or(native.bold);
         text.italic = text.italic.or(native.italic);
-        if native.has_caps { text.caps = native.caps; } else { text.caps |= native.caps; }
+        if native.has_caps && !caps_seen {
+            text.caps = native.caps;
+            caps_seen = true;
+        }
         // A picture, a solid fill, a gradient, and a pattern are one choice: the nearest layer
         // that states any of them wins.
         if !fill_seen
@@ -1800,6 +1804,7 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
             effects_seen = true;
         }
     }
+    text.has_caps = caps_seen;
     text
 }
 
