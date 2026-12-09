@@ -1009,6 +1009,7 @@ impl<'a> Evaluator<'a> {
         None
     }
 
+    #[allow(clippy::cognitive_complexity)]
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         match name.to_ascii_uppercase().as_str() {
             "FILTER" => {
