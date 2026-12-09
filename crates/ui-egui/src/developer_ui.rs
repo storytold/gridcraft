@@ -488,11 +488,16 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
             });
             let chosen = w.list.get(w.selected).and_then(|m| m.get("name")).and_then(Json::as_str).map(str::to_string);
+            let chosen_plugin = w.list.get(w.selected).and_then(|m| m.get("plugin")).and_then(Json::as_str).map(str::to_string);
             ui.horizontal(|ui| {
                 if ui.add_enabled(enabled && chosen.is_some(), egui::Button::new("Run")).clicked()
                     && let Some(name) = &chosen
                 {
-                    match app.session.run("developer.runMacro", json!({"name": name})) {
+                    let mut params = json!({"name": name});
+                    if let Some(p) = chosen_plugin {
+                        params["plugin"] = json!(p);
+                    }
+                    match app.session.run("developer.runMacro", params) {
                         Ok(_) => close = true,
                         Err(e) => w.error = Some(e),
                     }

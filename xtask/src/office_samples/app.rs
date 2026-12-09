@@ -42,6 +42,9 @@ pub trait Launcher {
     fn poll_ms(&self) -> u64;
 }
 
+/// A token of our own for the app we start: the control channel requires authentication.
+const CONTROL_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 // ---------------------------------------------------------------- the real app
 
 /// How long the app may take to open its control channel.
@@ -79,6 +82,7 @@ impl Launcher for ProcessLauncher {
         cmd.arg("--control")
             .arg(port.to_string())
             .env("GRIDCRAFT_NO_PREFS", "1")
+            .env("GRIDCRAFT_CONTROL_TOKEN", CONTROL_TOKEN)
             .env("HOME", &profile)
             .env("APPDATA", &profile)
             .env("XDG_CONFIG_HOME", &profile)
@@ -119,6 +123,7 @@ impl Process {
                 s.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
                 let read = s.try_clone().map_err(|e| e.to_string())?;
                 self.conn = Some((BufReader::new(read), s));
+                self.call("auth", json!({"token": CONTROL_TOKEN})).map_err(|e| format!("control auth failed: {e}"))?;
                 return Ok(());
             }
             if started.elapsed() > START_TIMEOUT {

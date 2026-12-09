@@ -50,8 +50,9 @@ pub struct ChatState {
     known: HashMap<u64, usize>,
     /// The chat button flashes since then (a mention of you).
     pub flash_at: Option<f64>,
-    /// Clear chat… is asking.
+    /// Clear chat… is asking; bound to the workbook that opened the question.
     pub confirm_clear: bool,
+    pub confirm_clear_doc: Option<u64>,
     /// What `chat.typing` was last told.
     typing_sent: bool,
     /// Minutes from UTC for times older than today (the host sets it; 0 shows UTC).
@@ -188,6 +189,7 @@ pub fn menu(app: &mut SheetApp, ui: &mut Ui) {
         let any = app.session.active().is_some_and(|d| !d.wb.chat.messages.is_empty());
         if ui.add_enabled(any, egui::Button::new("Clear chat…")).clicked() {
             app.chat.confirm_clear = true;
+            app.chat.confirm_clear_doc = app.session.active().map(|d| d.uid);
         }
         ui.separator();
         ui.label(egui::RichText::new(OFFICE_NOTE).font(theme::ui_font(11.5)).color(t.text_dim));
@@ -518,6 +520,12 @@ fn confirm_clear(app: &mut SheetApp, ui: &mut Ui) {
     if !app.chat.confirm_clear {
         return;
     }
+    if app.chat.confirm_clear_doc.is_some_and(|uid| app.session.active().is_none_or(|d| d.uid != uid)) {
+        // The page switched workbooks while the question was open: never clear the new one's chat.
+        app.chat.confirm_clear = false;
+        app.chat.confirm_clear_doc = None;
+        return;
+    }
     let modal = egui::Modal::new(egui::Id::unique("chat_clear")).show(ui.ctx(), |ui| {
         ui.set_width(320.0);
         ui.label(egui::RichText::new("Clear the chat").font(theme::ui_bold(15.0)));
@@ -536,6 +544,7 @@ fn confirm_clear(app: &mut SheetApp, ui: &mut Ui) {
     });
     if modal.should_close() {
         app.chat.confirm_clear = false;
+        app.chat.confirm_clear_doc = None;
     }
 }
 
