@@ -365,7 +365,10 @@ fn file_menu(app: &mut SheetApp, ui: &mut Ui) {
     if file.clicked() {
         app.open_backstage(crate::backstage::Page::Home);
     }
-    if app.keytips.prefix() == Some("")
+    // In overflow mode the File keytip is painted by the tab_keytip_badges legend, so
+    // painting it here too would draw two overlapping File badges.
+    if !TabsOverflow::get(ui.ctx()).overflows()
+        && app.keytips.prefix() == Some("")
         && let Some(sequence) = keytip_table::tab_sequence("File")
     {
         keytip(app, ui, sequence, pos2(file.rect.center().x, file.rect.bottom() - 1.0));
