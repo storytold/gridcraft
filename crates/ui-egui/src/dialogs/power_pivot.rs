@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json, json};
 use super::Dialog;
 
 /// Translates a static interface label where it is drawn. Model text is never passed through it.
-fn tr_lang<'a>(lang: crate::i18n::Language, text: &'a str) -> &'a str {
+fn tr_lang(lang: crate::i18n::Language, text: &str) -> &str {
     lang.tr(text)
 }
 
