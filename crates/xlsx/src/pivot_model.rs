@@ -796,12 +796,12 @@ fn axis_item_cache(
     members: &[Vec<ModelPivotScalar>],
     labels: &[Vec<Option<String>>],
     data_fields: Option<&[usize]>,
-    grand_totals: bool,
-    subtotals: bool,
+    totals: (bool, bool),
 ) -> String {
     if field_indices.is_empty() {
         return String::new();
     }
+    let (grand_totals, subtotals) = totals;
     let known: Vec<Vec<String>> = (0..field_indices.len())
         .map(|field| {
             let list = members
@@ -884,6 +884,14 @@ fn axis_item_cache(
 /// A report cell's label, trimmed; blank cells do not name a member.
 fn report_label(value: Option<&Value>) -> Option<String> {
     value.and_then(|value| value.to_text().ok()).map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+}
+
+/// Data-field index of each physical column header when the values pseudo-field is on the axis.
+fn column_data_field_indices(headers: usize, values: usize, on_columns: bool) -> Vec<usize> {
+    if !on_columns {
+        return Vec::new();
+    }
+    (0..headers).map(|index| index % values.max(1)).collect()
 }
 
 fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]) -> String {
@@ -1038,11 +1046,11 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
         out
     };
     s.push_str(&axis_xml("rowFields", &row_x, false));
-    s.push_str(&axis_item_cache("rowItems", &row_x, &fields, &spec.row_members, &row_labels, None, spec.grand_totals, spec.row_subtotals));
+    s.push_str(&axis_item_cache("rowItems", &row_x, &fields, &spec.row_members, &row_labels, None, (spec.grand_totals, spec.row_subtotals)));
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
     // The renderer lays headers out as one physical column per member/measure pair: the data field
     // cycles through the values in that order, and each column gets exactly one item.
-    let column_data_fields: Vec<usize> = if values_on_columns { (0..col_labels.len()).map(|i| i % spec.values.len()).collect() } else { Vec::new() };
+    let column_data_fields = column_data_field_indices(col_labels.len(), spec.values.len(), values_on_columns);
     s.push_str(&axis_item_cache(
         "colItems",
         &col_x,
@@ -1050,8 +1058,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
         &spec.column_members,
         &col_labels,
         Some(&column_data_fields),
-        spec.grand_totals,
-        spec.column_subtotals,
+        (spec.grand_totals, spec.column_subtotals),
     ));
 
     if !spec.filters.is_empty() {
