@@ -179,12 +179,14 @@ then edits the Nextcloud file live with everyone who has it open
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install trunk --locked
-packaging/web/package.sh           # the site in dist/web/, the zip in dist/
+packaging/web/package.sh           # the site in dist/web/, the zip in dist/release/
 ```
 
 Then point craft-live at the folder holding `index.html`: `apps.gridcraft = "/srv/craft-live/apps/gridcraft"`
-in its TOML, or `CRAFT_LIVE_APP_GRIDCRAFT` (unzip `gridcraft-web-<version>.zip` there, or copy
-`dist/web/`). craft-live serves it at `/apps/gridcraft/` from its own origin, which the app's
+in its TOML, or `CRAFT_LIVE_APP_GRIDCRAFT`. The zip holds a top-level `gridcraft-web-<version>/`
+directory: unzip it and copy that directory's *contents* into the configured folder (or point the
+setting at the extracted versioned directory). Copying `dist/web/` directly works too.
+craft-live serves it at `/apps/gridcraft/` from its own origin, which the app's
 WebSocket and uploads need; nothing else is configured on GridCraft's side. `craft-live check`
 says whether it finds `index.html`. A build older than this support makes craft-live's page say
 that the build can't edit live yet.

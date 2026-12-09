@@ -301,8 +301,9 @@ pub struct SheetApp {
     pub collab_highlights: Vec<(u64, usize, gridcraft_engine::core::CellRef, f64)>,
     /// When the live sessions' state was last kept for recovery.
     pub collab_recovery_at: f64,
-    /// Invitation links transports gave for rooms (room id → link), for Share › Copy invitation.
-    pub collab_invites: std::collections::HashMap<String, String>,
+    /// Invitation links by (transport, room), so re-entering a room through another transport
+    /// never offers the previous session's link.
+    pub collab_invites: std::collections::HashMap<(String, String), String>,
     /// A person's selection flashing after a click on their circle in the title bar.
     pub collab_flash: Option<collab_ui::Flash>,
     /// When each person in the live session last moved their selection (awareness client id →

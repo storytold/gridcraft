@@ -356,12 +356,12 @@ impl PassHost<'_> {
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         // Explicit blanks from an add-in function are this formula's own (dependencies evaluated
         // meanwhile keep theirs).
-        let outer_blanks = crate::external::swap_blanks(false);
+        let (outer_blanks, _) = crate::external::swap_blanks_named(false);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
         };
-        let blanks = crate::external::swap_blanks(outer_blanks);
+        let (blanks, blank_call_name) = crate::external::swap_blanks_named(outer_blanks);
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         if out_of_stack && self.depth > 1 && self.suspend.is_none() {
             // It ran out of the stack left below the formulas that read it: it is calculated
@@ -409,7 +409,8 @@ impl PassHost<'_> {
         // of their own, which stay blank.
         // So do add-in functions that return explicit blanks (plugin protocol 2.2's `{"empty": true}`),
         // when the formula is the call itself.
-        let blank_call = blanks && matches!(&*expr, Expr::Call(n, _) if crate::external::get(n).is_some());
+        let blank_call = blanks
+            && matches!(&*expr, Expr::Call(n, _) if blank_call_name.as_deref() == Some(&n.to_ascii_uppercase()));
         let keep_blanks = blank_call || matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
         let v = match v {
             Value::Array(a) => {

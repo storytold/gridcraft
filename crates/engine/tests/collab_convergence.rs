@@ -271,7 +271,7 @@ fn three_sessions_converge() {
     let steps = env_num("GRIDCRAFT_COLLAB_STEPS", 60) as usize;
     for seed in seeds() {
         if let Err(e) = run(seed + 1_000, 3, steps) {
-            panic!("seed {} (GRIDCRAFT_COLLAB_SEED={}): {e}", seed + 1_000, seed + 1_000);
+            panic!("seed {} (GRIDCRAFT_COLLAB_SEED={seed}): {e}", seed + 1_000);
         }
     }
 }

@@ -114,14 +114,16 @@ pub enum ShareState {
 }
 
 impl ShareState {
-    /// The button's accessible name (its tooltip says more).
-    pub fn label(self) -> &'static str {
-        match self {
-            ShareState::Off => "Share",
-            ShareState::Connecting => "Share, connecting",
-            ShareState::Online => "Share, live",
-            ShareState::Offline => "Share, offline",
-        }
+    /// The button's accessible name, translated to match the visible label.
+    pub fn label(self, lang: crate::i18n::Language) -> String {
+        let share = lang.tr("Share");
+        let suffix = match self {
+            ShareState::Off => return share.to_string(),
+            ShareState::Connecting => lang.tr("connecting"),
+            ShareState::Online => lang.tr("live"),
+            ShareState::Offline => lang.tr("offline"),
+        };
+        format!("{share}: {suffix}")
     }
     fn says(self) -> &'static str {
         match self {
@@ -196,10 +198,11 @@ pub fn text_on(bg: Color32) -> Color32 {
         if c <= 0.039_28 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     };
     let l = 0.2126 * lin(bg.r()) + 0.7152 * lin(bg.g()) + 0.0722 * lin(bg.b());
-    // Contrast with white is 1.05 / (l + 0.05), with black (l + 0.05) / 0.05; they're equal at
-    // l ≈ 0.18. White reads better on mid tones than that suggests (bold initials on a saturated
-    // colour), so it keeps colours up to l = 0.4 (contrast ≥ 2.3; bright colours get black).
-    if l <= 0.4 { Color32::WHITE } else { Color32::BLACK }
+    // Compare the actual contrast ratios: a 0.4 luminance cutoff gives only ~2.3:1 on some
+    // saturated greens, far below the 4.5:1 text target.
+    let white = 1.05 / (l + 0.05);
+    let black = (l + 0.05) / 0.05;
+    if white >= black { Color32::WHITE } else { Color32::BLACK }
 }
 
 /// How many circles to draw (yourself included) and how many more people the "+N" stands for,
@@ -378,7 +381,8 @@ pub fn share_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
         }
     }
     ui.painter().text(pos2(rect.left() + 27.0, rect.center().y), Align2::LEFT_CENTER, &label, font, t.text);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, state.label()));
+    let accessible = state.label(app.ui.language);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
     let resp = resp.on_hover_text(state.says());
     if state == ShareState::Off {
         if resp.clicked() {
@@ -393,6 +397,7 @@ pub fn share_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
 fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
     let t = Tokens::get(ui.ctx());
     let Some(room) = app.session.active_room() else { return };
+    let key = (room.plugin.clone(), room.room.clone());
     let room_id = room.room.clone();
     let title = room.title().filter(|x| !x.is_empty()).or_else(|| app.session.active().map(|d| d.display_title())).unwrap_or_default();
     let host = app.host_session.clone();
@@ -460,7 +465,7 @@ fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
         }
     });
     ui.separator();
-    if let Some(link) = app.collab_invites.get(&room_id).cloned()
+    if let Some(link) = app.collab_invites.get(&key).cloned()
         && ui.button(app.ui.language.tr("Copy invitation")).on_hover_text("Copy the invitation link the add-in made, to send to others").clicked()
     {
         ui.ctx().copy_text(link);
@@ -730,9 +735,12 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
     ui.add_space(6.0);
     egui::CollapsingHeader::new(lang.tr("Room name and key")).default_open(!(can_share || can_join)).show(ui, |ui| {
         fn text(ui: &mut Ui, values: &mut serde_json::Map<String, Json>, key: &str, label: &str, password: bool) {
-            ui.label(label);
+            let _label = ui.label(label);
             let mut s = values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-            if ui.add(egui::TextEdit::singleline(&mut s).password(password).desired_width(320.0)).changed() {
+            let named = label.to_string();
+            let resp = ui.add(egui::TextEdit::singleline(&mut s).password(password).desired_width(320.0));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &named));
+            if resp.changed() {
                 values.insert(key.into(), json!(s));
             }
         }

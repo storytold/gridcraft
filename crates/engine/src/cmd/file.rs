@@ -267,7 +267,7 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(&d.wb, &name)?;
-    if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
+    if matches!(fmt, "xlsx" | "xlsm" | "xltx" | "xltm") && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))
@@ -290,7 +290,7 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"closed": false, "dirty": true}));
     }
     let i = s.active_index();
-    let path = d.path.clone();
+    let path = d.path.clone().or_else(|| d.open_source.clone());
     let id = d.session_id();
     s.close_document(i);
     if let Some(path) = path {

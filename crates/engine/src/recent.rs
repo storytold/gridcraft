@@ -6,7 +6,7 @@
 //! script), so the list never depends on the journal, which drops its oldest entries.
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use crate::cmd::edit::is_formula_input;
 use gridcraft_formula::lexer::{Tok, tokenize};
@@ -26,12 +26,20 @@ pub fn defaults() -> Vec<String> {
     ["SUM", "AVERAGE", "IF", "COUNT", "MAX", "MIN", "SUMIF", "XLOOKUP", "PMT", "TODAY"].map(String::from).to_vec()
 }
 
-/// Whether `name` (upper case, without `_xlfn.`) is a function of the catalog.
+/// Whether `name` (upper case, without `_xlfn.`) is a function of the catalog. Built-ins are
+/// cached; add-in functions come and go and are checked live.
+static NAMES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    crate::cmd::formulas::builtin_function_list()
+        .iter()
+        .filter_map(|f| f["name"].as_str().map(str::to_ascii_uppercase))
+        .collect()
+});
+
 fn known(name: &str) -> bool {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES
-        .get_or_init(|| crate::cmd::formulas::function_list().iter().filter_map(|f| f["name"].as_str().map(str::to_ascii_uppercase)).collect())
-        .contains(name)
+    NAMES.contains(name)
+        || crate::cmd::formulas::plugin_functions()
+            .iter()
+            .any(|f| f["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
 }
 
 /// The functions a formula calls, outermost first, known functions only. A formula is what a

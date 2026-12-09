@@ -196,6 +196,7 @@ pub fn install_requirements(s: &mut Session, plugin: &str, root: &std::path::Pat
     let (mut installed, mut failed) = (Vec::new(), Vec::new());
     let mut seen: Vec<String> = vec![plugin.to_string()];
     let mut queue: std::collections::VecDeque<(String, usize)> = std::collections::VecDeque::from([(plugin.to_string(), 0)]);
+    let mut traversed: std::collections::HashSet<String> = std::collections::HashSet::new();
     while let Some((pid, depth)) = queue.pop_front() {
         for m in gridcraft_plugin::missing(&pid).into_iter().filter(|m| !m.optional) {
             if seen.contains(&m.id) || installed.len() + failed.len() >= MAX_INSTALLS {
@@ -233,6 +234,17 @@ pub fn install_requirements(s: &mut Session, plugin: &str, root: &std::path::Pat
                     }
                 }
                 Err(e) => failed.push(json!({"id": m.id, "error": e})),
+            }
+        }
+        // An installed dependency can itself require a missing add-in: walk its edges too, not
+        // just the ones we installed in this run.
+        if depth + 1 < MAX_DEPTH
+            && let Some(p) = gridcraft_plugin::get(&pid)
+        {
+            for r in p.manifest.requires.addins.iter().filter(|r| !r.optional) {
+                if traversed.insert(r.id.clone()) {
+                    queue.push_back((r.id.clone(), depth + 1));
+                }
             }
         }
     }

@@ -171,7 +171,7 @@ fn a_narrow_window_keeps_share_and_fewer_circles() {
 #[test]
 fn a_transport_invitation_is_offered_in_the_popover() {
     let (mut h, _peers) = session_with(1, 1200.0);
-    h.state_mut().collab_invites.insert("q4".into(), "craft+mqtt://broker:1883/q4#k=abc".into());
+    h.state_mut().collab_invites.insert((gridcraft_engine::collab::IN_MEMORY.into(), "q4".into()), "craft+mqtt://broker:1883/q4#k=abc".into());
     h.get_by_label("Share, live").click();
     h.run_steps(2);
     h.get_by_label("Copy invitation").click();

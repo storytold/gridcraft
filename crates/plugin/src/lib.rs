@@ -833,7 +833,7 @@ impl Plugin {
             && let Some((v, blanks)) = lock(&self.cache).get(k)
         {
             if *blanks {
-                gridcraft_calc::external::note_blanks();
+                gridcraft_calc::external::note_blanks_from(&decl.name);
             }
             return v.clone();
         }
@@ -843,7 +843,7 @@ impl Plugin {
             Ok(result) => {
                 let (v, blanks) = values::from_json_result(result.get("value").unwrap_or(&Json::Null));
                 if blanks {
-                    gridcraft_calc::external::note_blanks();
+                    gridcraft_calc::external::note_blanks_from(&decl.name);
                 }
                 if let Some(k) = key {
                     let mut cache = lock(&self.cache);

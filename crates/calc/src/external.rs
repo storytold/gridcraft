@@ -94,6 +94,8 @@ thread_local! {
     static DOCUMENT: std::cell::RefCell<Option<Arc<CallingDocument>>> = const { std::cell::RefCell::new(None) };
     /// An add-in function returned explicit blanks during the formula being evaluated.
     static BLANKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The name of that call, so a defined LAMBDA shadowing it cannot inherit its blank flag.
+    static BLANK_CALL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Puts the previous calling document back, also when the calculation unwinds.
@@ -122,10 +124,21 @@ pub fn document() -> Option<Arc<CallingDocument>> {
 /// Called by an add-in function whose result holds explicit blanks: a formula that is the call
 /// itself shows them blank instead of 0.
 pub fn note_blanks() {
+    note_blanks_from("");
+}
+
+/// [`note_blanks`] with the call's name, so the evaluator knows which call returned them.
+pub fn note_blanks_from(name: &str) {
     BLANKS.with(|b| b.set(true));
+    BLANK_CALL.with(|n| *n.borrow_mut() = Some(name.to_ascii_uppercase()));
+}
+
+/// Sets the explicit-blanks flag, returning it and the call that produced it.
+pub(crate) fn swap_blanks_named(v: bool) -> (bool, Option<String>) {
+    (BLANKS.with(|b| b.replace(v)), BLANK_CALL.with(|n| n.borrow_mut().take()))
 }
 
 /// Sets the explicit-blanks flag, returning what it was (the recalculation keeps one per formula).
 pub(crate) fn swap_blanks(v: bool) -> bool {
-    BLANKS.with(|b| b.replace(v))
+    swap_blanks_named(v).0
 }

@@ -48,7 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("developer.deleteModule", "Remove Module", ["Developer", "Code"], None, "{name, plugin?} → {}", always, delete_module),
         cmd!(query "developer.recordToCode", "Macro from Steps", ["Developer", "Code"], None, "{steps: [{command, params}], plugin?} → {source}. The steps as a macro's code", always, record_to_code),
         cmd!(
-            noundo "developer.recordMacro",
+            "developer.recordMacro",
             "Record Macro",
             ["Developer", "Code"],
             None,

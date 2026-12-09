@@ -146,7 +146,7 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
             Ok(out) => {
                 let link = r.get("result").and_then(|x| x.get("link")).and_then(Json::as_str);
                 if let (Some(room), Some(link)) = (out.get("room").and_then(Json::as_str), link) {
-                    app.collab_invites.insert(room.to_string(), link.to_string());
+                    app.collab_invites.insert((plugin.to_string(), room.to_string()), link.to_string());
                 }
             }
             Err(e) => app.alert(e),
