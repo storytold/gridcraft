@@ -1305,9 +1305,7 @@ impl Session {
 
     /// Reverts data-model edits newest first, whether they came from one group or several.
     fn revert_dax(&mut self, changes: &mut [daxstate::Change]) {
-        if !changes.is_empty()
-            && self.dax_snapshots.last().is_some_and(|snapshot| snapshot.is_none())
-        {
+        if !changes.is_empty() && self.dax_snapshots.last().is_some_and(|snapshot| snapshot.is_none()) {
             let snapshot = self.dax_snapshot();
             if let Some(slot) = self.dax_snapshots.last_mut() {
                 *slot = Some(snapshot);

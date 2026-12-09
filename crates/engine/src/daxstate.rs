@@ -137,8 +137,6 @@ pub(crate) struct Writes {
     deferred: HashMap<u64, Vec<Change>>,
 }
 
-
-
 /// Whether two keys refer to overlapping model entities, so a rollback of one may have to wait
 /// for a write to the other. View toggles and unrelated entities do not overlap.
 fn overlaps(a: &Key, b: &Key) -> bool {
@@ -146,20 +144,21 @@ fn overlaps(a: &Key, b: &Key) -> bool {
         return true;
     }
     match a {
-        Key::Table(t) => matches!(b, Key::Table(x) if x == t)
-            || matches!(b, Key::ColumnType(x, _) if x == t)
-            || matches!(b, Key::TableDate(x) if x == t)
-            || matches!(b, Key::ColumnMeta(x, _) if x == t),
-        Key::ColumnType(t, _) => matches!(b, Key::Table(x) if x == t)
-            || matches!(b, Key::ColumnType(x, _) if x == t)
-            || matches!(b, Key::ColumnMeta(x, _) if x == t),
+        Key::Table(t) => {
+            matches!(b, Key::Table(x) if x == t)
+                || matches!(b, Key::ColumnType(x, _) if x == t)
+                || matches!(b, Key::TableDate(x) if x == t)
+                || matches!(b, Key::ColumnMeta(x, _) if x == t)
+        }
+        Key::ColumnType(t, _) => {
+            matches!(b, Key::Table(x) if x == t) || matches!(b, Key::ColumnType(x, _) if x == t) || matches!(b, Key::ColumnMeta(x, _) if x == t)
+        }
         Key::Measure(m) => matches!(b, Key::Measure(x) if x == m),
         Key::Relationship(r) => matches!(b, Key::Relationship(x) if x == r),
-        Key::TableDate(t) => matches!(b, Key::Table(x) if x == t)
-            || matches!(b, Key::TableDate(x) if x == t),
-        Key::ColumnMeta(t, _) => matches!(b, Key::Table(x) if x == t)
-            || matches!(b, Key::ColumnType(x, _) if x == t)
-            || matches!(b, Key::ColumnMeta(x, _) if x == t),
+        Key::TableDate(t) => matches!(b, Key::Table(x) if x == t) || matches!(b, Key::TableDate(x) if x == t),
+        Key::ColumnMeta(t, _) => {
+            matches!(b, Key::Table(x) if x == t) || matches!(b, Key::ColumnType(x, _) if x == t) || matches!(b, Key::ColumnMeta(x, _) if x == t)
+        }
         _ => a == b,
     }
 }
