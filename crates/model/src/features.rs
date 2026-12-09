@@ -1336,7 +1336,8 @@ pub struct SparklineGroup {
 pub enum SparklineAxis {
     Individual,
     Group,
-    Custom(f64),
+    /// An explicit custom axis can omit its manual bound in XLSX.
+    Custom(Option<f64>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

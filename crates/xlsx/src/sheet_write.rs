@@ -358,11 +358,13 @@ fn write_sparkline_axis(s: &mut String, attribute: &str, manual: &str, axis: Opt
     let kind = match axis {
         Some(SparklineAxis::Individual) => "individual",
         Some(SparklineAxis::Group) => "group",
-        Some(SparklineAxis::Custom(value)) if value.is_finite() => {
-            let _ = write!(s, r#" {manual}="{}""#, num(value));
+        Some(SparklineAxis::Custom(bound)) => {
+            if let Some(value) = bound.filter(|value| value.is_finite()) {
+                let _ = write!(s, r#" {manual}="{}""#, num(value));
+            }
             "custom"
         }
-        _ => return,
+        None => return,
     };
     let _ = write!(s, r#" {attribute}="{kind}""#);
 }

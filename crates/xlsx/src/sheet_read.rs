@@ -1171,7 +1171,7 @@ fn read_sparkline_group(cx: &Ctx<'_>, group: &El, sheet: &mut Sheet) {
     let axis = |kind, manual| match group.attr(kind) {
         Some("individual") => Some(SparklineAxis::Individual),
         Some("group") => Some(SparklineAxis::Group),
-        Some("custom") => group.attr_f64(manual).map(SparklineAxis::Custom),
+        Some("custom") => Some(SparklineAxis::Custom(group.attr_f64(manual))),
         _ => None,
     };
     let empty = match group.attr("displayEmptyCellsAs") {

@@ -61,7 +61,17 @@ fn sparkline_group_members_and_display_settings_survive_xlsx_save() {
     let zero = r#"type="column" displayEmptyCellsAs="zero" displayHidden="0""#;
     let hidden = r#"minAxisType="custom" manualMin="-2.5" maxAxisType="custom" manualMax="12" displayHidden="1""#;
     let default = r#"displayEmptyCellsAs="gap""#;
-    let groups = [(grouped, &[2, 3][..]), (grouped, &[4][..]), (zero, &[5][..]), (hidden, &[6][..]), (default, &[7][..])];
+    let custom_min = r#"minAxisType="custom" maxAxisType="individual""#;
+    let custom_max = r#"minAxisType="individual" maxAxisType="custom""#;
+    let groups = [
+        (grouped, &[2, 3][..]),
+        (grouped, &[4][..]),
+        (zero, &[5][..]),
+        (hidden, &[6][..]),
+        (default, &[7][..]),
+        (custom_min, &[8][..]),
+        (custom_max, &[9][..]),
+    ];
     let mut nodes = String::new();
     use std::fmt::Write as _;
     for (attrs, rows) in groups {
