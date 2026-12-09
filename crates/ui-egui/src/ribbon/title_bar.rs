@@ -192,12 +192,18 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
             // The hosting page's Close (craft-live: Nextcloud shows no close button).
             let host_close = app.services.close.is_some();
             let close_w = if host_close { 28.0 + gap } else { 0.0 };
-            // The right-to-left layout reserves the window controls first: they are not free space.
-            let controls_w = if app.window_controls { 3.0 * CONTROL_W } else { 0.0 };
-            let free = rect.right() - 8.0 - controls_w - close_w - share_w - gap - chat_w - left_end - gap - title_min;
+            // Fullscreen frameless windows don't draw the custom controls (see `window_frame`).
+            let show_controls = app.window_controls && !fullscreen;
+            let controls_w = if show_controls { 3.0 * CONTROL_W } else { 0.0 };
+            let mandatory_right = rect.right() - 8.0 - controls_w - close_w - share_w - gap - chat_w;
+            // Optional controls must not push the right group so close to the center that the
+            // centered title gets less than its minimum width on that side.
+            let free = (mandatory_right - left_end - gap - title_min)
+                .min(rect.center().x + title_min / 2.0 + gap - mandatory_right)
+                .max(0.0);
             let plan = plan_title_right(free, gap, people);
             let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if app.window_controls {
+                if show_controls {
                     ui.add_space(3.0 * CONTROL_W);
                 }
                 ui.add_space(8.0);
