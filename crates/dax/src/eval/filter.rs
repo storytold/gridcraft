@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use crate::ast::Literal;
-use crate::value::{folded_key, relationship_key};
+use crate::value::{distinct_key, folded_key, relationship_key};
 
 use super::support::{eval_table as support_eval_table, frame_for, total_order};
 use super::*;
@@ -1767,15 +1767,21 @@ fn natural_join(left: TableValue, right: TableValue) -> Result<TableValue, EvalE
     let extra: Vec<usize> = (0..right.columns.len()).filter(|right_index| !common.iter().any(|(_, index)| index == right_index)).collect();
     let mut columns = left.columns.clone();
     columns.extend(extra.iter().map(|index| right.columns[*index].clone()));
+    // Index the right rows by their common keys using the join's equality rule. Two scans with
+    // disjoint keys no longer compare every pair; a key with many matches still hits the cap.
+    let mut index: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
+    for (right_index, right_row) in right.rows.iter().enumerate() {
+        let key: Vec<ScalarKey> =
+            common.iter().map(|(_, right_column)| right_row.get(*right_column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+        index.entry(key).or_default().push(right_index);
+    }
     let mut rows = Vec::new();
     for left_row in &left.rows {
-        for right_row in &right.rows {
-            let matches = common.iter().all(|(left_index, right_index)| {
-                left_row.get(*left_index).zip(right_row.get(*right_index)).is_some_and(|(left, right)| values_equal(left, right))
-            });
-            if !matches {
-                continue;
-            }
+        let key: Vec<ScalarKey> =
+            common.iter().map(|(left_column, _)| left_row.get(*left_column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+        let Some(indices) = index.get(&key) else { continue };
+        for &right_index in indices {
+            let right_row = &right.rows[right_index];
             let mut row = left_row.clone();
             row.extend(extra.iter().map(|index| right_row.get(*index).cloned().unwrap_or(Scalar::Blank)));
             rows.push(row);

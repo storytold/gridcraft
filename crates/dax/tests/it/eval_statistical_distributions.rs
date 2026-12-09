@@ -294,6 +294,29 @@ mod inner {
     }
 
     #[test]
+    fn linest_skips_dropped_predictors_in_the_intercept_error() {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Huge".into(),
+            columns: vec![
+                ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Decimal(1e155), Scalar::Integer(0)],
+                vec![Scalar::Decimal(1e155), Scalar::Integer(1)],
+                vec![Scalar::Decimal(1e155), Scalar::Integer(2)],
+            ],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("LINEST(Huge[Y], Huge[X])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("LINEST evaluates");
+        close(cell(&table, "StandardErrorIntercept"), (1.0f64 / 3.0).sqrt());
+    }
+
+    #[test]
     fn linest_without_intercept() {
         let table = eval_table("LINEST(Sales[Amount], Sales[Quantity], FALSE)").expect("LINEST evaluates");
         close(cell(&table, "Slope1"), 2.326_666_666_666_666_7);

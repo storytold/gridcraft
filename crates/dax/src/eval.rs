@@ -536,7 +536,7 @@ pub struct Evaluator<'a> {
     /// index). It lives on the `Evaluator`, so it is built once per evaluation and cannot leak
     /// across models — a thread-local would survive a second evaluation on the same stack.
     #[allow(dead_code)] // the family that fills it (a corpus statistic) ships in its own slice
-    memo: std::sync::Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
+    memo: std::sync::Mutex<BTreeMap<&'static str, Box<dyn std::any::Any + Send>>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -559,29 +559,26 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(None) })
+        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(BTreeMap::new()) })
     }
 
     /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
     ///
     /// A family that needs an expensive statistic once per evaluation (a corpus, an index) stores
     /// it here. `T` is cloned out of the slot, so `with` cannot deadlock on the lock; a slot
-    /// written for another tag is replaced.
+    /// written for another tag is kept in its own slot, so caches do not evict one another.
     #[allow(dead_code)]
     pub(crate) fn memoized<T: 'static + Send + Clone, R>(&self, tag: &'static str, build: impl FnOnce() -> T, with: impl FnOnce(&T) -> R) -> R {
         let cached = {
             let slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-            match slot.as_ref() {
-                Some((existing, value)) if *existing == tag => value.downcast_ref::<T>().cloned(),
-                _ => None,
-            }
+            slot.get(tag).and_then(|value| value.downcast_ref::<T>().cloned())
         };
         let value = match cached {
             Some(value) => value,
             None => {
                 let built = build();
                 let mut slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-                *slot = Some((tag, Box::new(built.clone())));
+                slot.insert(tag, Box::new(built.clone()));
                 built
             }
         };
@@ -2946,5 +2943,21 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "BLANK" => Ok(Scalar::Blank),
         "ERROR" => Err(EvalError::new(arg(0)?.to_text())),
         _ => Err(EvalError::not_implemented(name)),
+    }
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+
+    #[test]
+    fn memo_slots_are_keyed_by_tag() {
+        let model = DataModel { tables: Vec::new(), relationships: Vec::new(), measures: Vec::new() };
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let make = || std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<usize, usize>::new()));
+        let first = evaluator.memoized("parent_child_path", make, |value| std::sync::Arc::clone(value));
+        let _ = evaluator.memoized("textsimilarity", make, |value| std::sync::Arc::clone(value));
+        let again = evaluator.memoized("parent_child_path", make, |value| std::sync::Arc::clone(value));
+        assert!(std::sync::Arc::ptr_eq(&first, &again), "a second tag must not evict the first cache");
     }
 }

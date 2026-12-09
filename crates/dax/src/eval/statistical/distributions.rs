@@ -731,11 +731,18 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let intercept_se = if constant {
         let mut quadratic = 0.0;
         for (i, left) in x_bar.iter().enumerate() {
+            if dropped.get(i).copied().unwrap_or(true) {
+                continue;
+            }
             for (j, right) in x_bar.iter().enumerate() {
+                if dropped.get(j).copied().unwrap_or(true) {
+                    continue;
+                }
                 quadratic += left * right * inverse.get(i).and_then(|row| row.get(j)).copied().unwrap_or(0.0);
             }
         }
-        Some((variance * (1.0 / nf + quadratic)).max(0.0).sqrt())
+        let value = variance * (1.0 / nf + quadratic);
+        value.is_finite().then(|| value.max(0.0).sqrt())
     } else {
         None
     };

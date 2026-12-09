@@ -1844,6 +1844,16 @@ mod inner {
     }
 
     #[test]
+    fn filtercluster_indexes_disjoint_scan_keys() {
+        // Two 50,000-row scans with no common key cannot pair; the old nested scan compared
+        // 2.5 billion pairs before returning no rows.
+        let table =
+            eval_table("FILTERCLUSTER(Sales[Region], \"\", GENERATESERIES(1, 50000), GENERATESERIES(50001, 100000))").expect("disjoint large scans");
+        assert!(table.rows.is_empty());
+        assert_eq!(table.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["Region"]);
+    }
+
+    #[test]
     fn filtercluster_restricts_the_outer_apply() {
         // The cluster keeps only the East group; its restriction must restrict the outer apply's group
         // domain instead of being ignored, so West is not emitted.

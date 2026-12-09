@@ -320,10 +320,18 @@ fn keyword_pattern_matches(pattern: &str, text: &str) -> bool {
 }
 
 /// Greedy wildcard matcher with single-star backtracking: linear in practice, never recursive.
+/// Retry work is capped so a long near-match cannot spend quadratic comparisons in one call.
+const MAX_WILDCARD_MATCH_WORK: usize = 1_000_000;
+
 fn wildcard_match(pattern: &[char], text: &[char]) -> bool {
     let (mut pattern_index, mut text_index) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
+    let mut work = 0usize;
     while text_index < text.len() {
+        work += 1;
+        if work > MAX_WILDCARD_MATCH_WORK {
+            return false;
+        }
         // A `*` in the pattern is always a wildcard, even where the text has a literal `*`.
         if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
             star = Some((pattern_index, text_index));

@@ -215,6 +215,14 @@ mod inner {
     }
 
     #[test]
+    fn keyword_match_bounds_retry_work() {
+        // Ten thousand leading `a`s followed by `b` against twenty thousand `a`s used to restart
+        // the suffix match after each failure; the bounded matcher returns promptly.
+        assert_eq!(scalar("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000))"), Scalar::Boolean(false));
+        assert_eq!(scalar("KEYWORDMATCH(\"bike\", \"Mountain Bike\")"), Scalar::Boolean(true));
+    }
+
+    #[test]
     fn rownumber_numbers_rows_in_order() {
         // Amount order: 10, 20, 20, 30, 40. Row numbers preserve the relation's row order for ties:
         // [1, 4, 2, 5, 3] sums to 15.

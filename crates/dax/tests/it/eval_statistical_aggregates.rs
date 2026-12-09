@@ -385,6 +385,14 @@ mod inner {
     }
 
     #[test]
+    fn sample_accepts_a_bare_order_after_an_omitted_direction() {
+        // Region has no direction; ASC belongs to Amount. The numeric spelling binds the same way.
+        let bare = eval_table("SAMPLE(4, Sales, Sales[Region], Sales[Amount], ASC)").expect("bare order keyword");
+        let numeric = eval_table("SAMPLE(4, Sales, Sales[Region], Sales[Amount], 1)").expect("numeric order");
+        assert_eq!(bare.rows, numeric.rows);
+    }
+
+    #[test]
     fn sample_keeps_source_column_origins() {
         let sampled = eval_table("SAMPLE(2, SUMMARIZE(Sales, Sales[Amount]), 1)").expect("sampled summary");
         assert_eq!(sampled.column_origin(0), Some((0, 1)));
