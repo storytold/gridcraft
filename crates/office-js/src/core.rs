@@ -65,18 +65,20 @@ impl OfficeError {
     }
 }
 
-/// A table rename queued in one batch, reversed if the host rejects that batch.
-struct SpeculativeRename {
+/// One table rename operation. Replaying the operations the host has not rejected rebuilds the
+/// mappings, so an earlier rejection rebases any later rename that chained from it.
+struct RenameOp {
     from: String,
     to: String,
-    undo: RenameUndo,
-    /// The cache entry moved from the old path to the new one, with both paths.
-    moved: (Path, Path, Map<String, Json>),
+    rejected: bool,
 }
 
-enum RenameUndo {
-    Added,
-    Changed { entry_from: String, previous_to: String, new_to: String },
+/// A rename made in one batch, with the cache entry it moved, reversed if that batch fails.
+struct SpeculativeRename {
+    op: usize,
+    old_path: Path,
+    new_path: Path,
+    moved: Map<String, Json>,
 }
 
 /// Loads waiting for a sync's answer: the action's index, the object's path — and the
@@ -106,6 +108,8 @@ pub struct Ctx {
     latest_write: HashMap<String, u64>,
     /// Table renames queued in the batch being built; moved to `Pending` on `take()`.
     batch_renames: Vec<SpeculativeRename>,
+    /// Every speculative rename, kept so later rejections can be replayed against the log.
+    rename_log: Vec<RenameOp>,
     /// Table names renamed through the library (`from` → `to`), so a proxy obtained under an
     /// old name keeps working: its later actions use the current name.
     renames: Vec<(String, String)>,
@@ -167,7 +171,9 @@ impl Ctx {
             && let Some(old) = renamed_table(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
         {
-            let undo = self.note_rename(&old, new);
+            let op = self.rename_log.len();
+            self.rename_log.push(RenameOp { from: old, to: new.to_string(), rejected: false });
+            self.rebuild_renames();
             // The object is known by its new name from now on: move the properties loaded under
             // the old one, so a proxy obtained before the rename keeps reading them.
             let mut new_path = path.to_vec();
@@ -178,7 +184,7 @@ impl Ctx {
             }
             let moved = self.cache.remove(&key(path)).unwrap_or_default();
             self.cache.entry(key(&new_path)).or_default().extend(moved.clone());
-            self.batch_renames.push(SpeculativeRename { from: old, to: new.to_string(), undo, moved: (path.to_vec(), new_path.clone(), moved) });
+            self.batch_renames.push(SpeculativeRename { op, old_path: path.to_vec(), new_path: new_path.clone(), moved });
             renamed_to = Some(new_path);
         }
         let cache_path = renamed_to.as_deref().unwrap_or(path);
@@ -190,40 +196,29 @@ impl Ctx {
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
 
-    /// Records `old` → `new`, chaining a rename of a name already renamed, and how to undo it.
-    fn note_rename(&mut self, old: &str, new: &str) -> RenameUndo {
-        if let Some(entry) = self.renames.iter_mut().rev().find(|(_, to)| to == old) {
-            let undo = RenameUndo::Changed { entry_from: entry.0.clone(), previous_to: entry.1.clone(), new_to: new.to_string() };
-            entry.1 = new.to_string();
-            return undo;
+    /// Rebuilds the name mappings from every rename the host has not rejected, in queue order.
+    fn rebuild_renames(&mut self) {
+        let mut renames = Vec::new();
+        for op in self.rename_log.iter().filter(|o| !o.rejected) {
+            if let Some(entry) = renames.iter_mut().rev().find(|(_, to)| to == &op.from) {
+                entry.1 = op.to.clone();
+            } else {
+                if renames.len() >= 1_000 {
+                    renames.remove(0);
+                }
+                renames.push((op.from.clone(), op.to.clone()));
+            }
         }
-        if self.renames.len() >= 1_000 {
-            self.renames.remove(0);
-        }
-        self.renames.push((old.to_string(), new.to_string()));
-        RenameUndo::Added
+        self.renames = renames;
     }
 
-    /// Reverses a rename the host refused: the old proxy gets the old name and its properties,
-    /// without taking back anything written under the new name after this batch.
-    fn undo_rename(&mut self, rename: &SpeculativeRename) {
-        match &rename.undo {
-            RenameUndo::Added => {
-                if let Some(i) = self.renames.iter().rposition(|(from, to)| from == &rename.from && to == &rename.to) {
-                    self.renames.remove(i);
-                }
-            }
-            RenameUndo::Changed { entry_from, previous_to, new_to } => {
-                if let Some(entry) = self.renames.iter_mut().rev().find(|(from, to)| from == entry_from && to == new_to) {
-                    entry.1 = previous_to.clone();
-                }
-            }
-        }
-        let (old_path, new_path, moved) = &rename.moved;
-        let new_key = key(new_path);
+    /// Puts the properties a refused rename moved back under the original table, without
+    /// taking back anything written under the new name after this batch.
+    fn restore_moved(&mut self, rename: &SpeculativeRename) {
+        let new_key = key(&rename.new_path);
         let mut empty = false;
         if let Some(entry) = self.cache.get_mut(&new_key) {
-            for (prop, value) in moved {
+            for (prop, value) in &rename.moved {
                 if entry.get(prop) == Some(value) {
                     entry.remove(prop);
                 }
@@ -233,8 +228,8 @@ impl Ctx {
         if empty {
             self.cache.remove(&new_key);
         }
-        let old_entry = self.cache.entry(key(old_path)).or_default();
-        for (prop, value) in moved {
+        let old_entry = self.cache.entry(key(&rename.old_path)).or_default();
+        for (prop, value) in &rename.moved {
             old_entry.entry(prop.clone()).or_insert_with(|| value.clone());
         }
     }
@@ -315,10 +310,16 @@ impl Ctx {
                 // The host rolled the batch back: what the assignments queued speculatively (and
                 // what earlier loads had confirmed) is no longer what the workbook holds. Newer
                 // queued writes are not affected; they apply (or roll back) with their own sync.
-                // A refused rename never happened in the host: the original name and the
-                // properties moved with it come back before this batch's writes are undone.
+                // Only this batch's renames were refused. Replaying the rest keeps a later
+                // rename that chained from them without restoring an intermediate name.
+                for rename in &pending.renames {
+                    if let Some(op) = self.rename_log.get_mut(rename.op) {
+                        op.rejected = true;
+                    }
+                }
+                self.rebuild_renames();
                 for rename in pending.renames.iter().rev() {
-                    self.undo_rename(rename);
+                    self.restore_moved(rename);
                 }
                 for (_, path, prop, set_gen) in &pending.sets {
                     // A later set to the same path and property (queued while this sync was in
@@ -559,6 +560,40 @@ mod tests {
         c.load(&sales, &["values".into()]);
         let (actions, _) = c.take();
         assert_eq!(actions[0]["path"], json!(sales), "later actions do not target the other table");
+    }
+
+    #[test]
+    fn rejected_rename_chains_do_not_restore_an_intermediate_name() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        // Batch A renames Sales → Revenue, then batch B chains from that speculative name.
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, a) = c.take();
+        c.set(&revenue, "name", json!("Final"));
+        let (_, b) = c.take();
+        let rejection = json!({"error": {"code": "GeneralException", "message": "duplicate table name"}});
+        c.apply(a, &rejection).unwrap_err();
+        assert_eq!(c.with_current_names(&sales), sales, "A's rejection removes its mapping");
+        c.apply(b, &rejection).unwrap_err();
+        assert_eq!(c.with_current_names(&sales), sales, "B's rejection must not restore Revenue");
+    }
+
+    #[test]
+    fn a_later_rename_survives_an_earlier_rejection() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, a) = c.take();
+        c.set(&revenue, "name", json!("Final"));
+        let (_, b) = c.take();
+        c.apply(a, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        c.apply(b, &json!({"results": [null]})).unwrap();
+        assert_eq!(c.with_current_names(&sales), sales, "the failed rename stays undone");
+        assert_eq!(c.with_current_names(&revenue), child(&tables, method("getItem", vec![json!("Final")])), "the successful chain stays");
     }
 
     #[test]
