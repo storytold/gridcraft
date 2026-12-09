@@ -53,7 +53,12 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let h = if collapsed { 34.0 } else { 34.0 + 92.0 };
     // A contextual tab exists only while its object is selected (Excel hides Table Design once the
     // cell leaves the table); a remembered one that is gone would draw an empty ribbon.
-    if CONTEXTUAL_TABS.contains(&app.ui.ribbon_tab.as_str()) && !contextual_tabs(app).contains(&app.ui.ribbon_tab.as_str()) {
+    let selected = app.ui.ribbon_tab.clone();
+    if CONTEXTUAL_TABS.contains(&selected.as_str())
+        && !contextual_tabs(app).contains(&selected.as_str())
+        && crate::plugin_ui::groups(&selected).is_empty()
+        && !crate::developer_ui::has_book_groups(app, &selected)
+    {
         app.ui.ribbon_tab = "Home".to_string();
     }
     egui::Panel::top("ribbon")
@@ -75,12 +80,25 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         tabs.push("Developer");
                     }
                     let plugin_tabs = crate::plugin_ui::extra_tabs();
-                    tabs.extend(plugin_tabs.iter().map(String::as_str));
-                    // The workbook's own tabs (its ribbon buttons that run macros).
+                    for name in &plugin_tabs {
+                        let name = name.as_str();
+                        if !tabs.iter().any(|tab| tab.eq_ignore_ascii_case(name)) {
+                            tabs.push(name);
+                        }
+                    }
                     let book_tabs = crate::developer_ui::book_tabs(app, &tabs);
-                    tabs.extend(book_tabs.iter().map(String::as_str));
+                    for name in &book_tabs {
+                        let name = name.as_str();
+                        if !tabs.iter().any(|tab| tab.eq_ignore_ascii_case(name)) {
+                            tabs.push(name);
+                        }
+                    }
                     let ctx_tabs = contextual_tabs(app);
-                    tabs.extend(ctx_tabs.iter());
+                    for name in &ctx_tabs {
+                        if !tabs.iter().any(|tab| tab.eq_ignore_ascii_case(name)) {
+                            tabs.push(name);
+                        }
+                    }
                     if !tabs.contains(&app.ui.ribbon_tab.as_str()) {
                         app.ui.ribbon_tab = "Home".to_string();
                     }
@@ -157,6 +175,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                         let tab = app.ui.ribbon_tab.clone();
+                        let table_design_active = contextual_tabs(app).contains(&"Table Design");
                         match tab.as_str() {
                             "Home" => home(app, ui),
                             "Insert" => insert(app, ui),
@@ -168,7 +187,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             "View" => view(app, ui),
                             "Automate" => automate(app, ui),
                             "Developer" if crate::developer_ui::visible() => crate::developer_ui::ribbon(app, ui),
-                            "Table Design" => table_design(app, ui),
+                            "Table Design" if table_design_active => table_design(app, ui),
                             "Chart Design" => chart_design(app, ui),
                             crate::paper_view::TAB => crate::paper_view::ribbon_tab(app, ui),
                             // A tab a plugin added (or one whose plugin was just unloaded).
