@@ -44,6 +44,7 @@ use title_bar::{TITLE_BAR_H, TITLE_CONTROL_H};
 use view::view;
 
 pub const TABS: &[&str] = &["Home", "Insert", "Draw", "Page Layout", "Formulas", "Data", "Review", "View", "Automate"];
+const RIBBON_TABS_ROW: &str = "ribbon_tabs";
 const _: () = assert!(TITLE_CONTROL_H < TITLE_BAR_H, "title-bar controls keep a margin above and below");
 
 /// Draws the ribbon tabs and the active tab's horizontally scrollable card, resetting an unavailable contextual tab to Home.
@@ -63,54 +64,60 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             // Tabs row.
             let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.add_space(8.0);
-                    if app.chrome.file_tab {
-                        file_menu(app, ui);
-                    }
-                    let mut tabs: Vec<&str> = TABS.to_vec();
-                    let ctx_tabs = contextual_tabs(app);
-                    tabs.extend(ctx_tabs.iter());
-                    for tab in tabs {
-                        let active = app.ui.ribbon_tab == tab;
-                        let contextual = ctx_tabs.contains(&tab);
-                        let font = theme::ui_font(13.5);
-                        let label = app.ui.language.tr_tab(tab);
-                        let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
-                        let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
-                        if resp.hovered() && !active {
-                            ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
+                scroll_ribbon_row(ui, &t, RIBBON_TABS_ROW, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.add_space(8.0);
+                        if app.chrome.file_tab {
+                            file_menu(app, ui);
                         }
-                        let color = if contextual {
-                            t.accent
-                        } else if active {
-                            t.text
-                        } else {
-                            t.text_dim
-                        };
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if active { theme::ui_bold(13.5) } else { font }, color);
-                        if active {
-                            let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(20.0, 40.0), 3.0));
-                            ui.painter().rect_filled(ul, 1.5, t.accent);
-                        }
-                        if resp.clicked() {
-                            if active && !collapsed {
-                                app.ui.ribbon_collapsed = true;
+                        let mut tabs: Vec<&str> = TABS.to_vec();
+                        let ctx_tabs = contextual_tabs(app);
+                        tabs.extend(ctx_tabs.iter());
+                        for tab in tabs {
+                            let active = app.ui.ribbon_tab == tab;
+                            let contextual = ctx_tabs.contains(&tab);
+                            let font = theme::ui_font(13.5);
+                            let label = app.ui.language.tr_tab(tab);
+                            let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
+                            let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label));
+                            if resp.hovered() && !active {
+                                ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
+                            }
+                            if resp.has_focus() {
+                                ui.painter().rect_stroke(r.shrink2(vec2(2.0, 3.0)), 5.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+                            }
+                            let color = if contextual {
+                                t.accent
+                            } else if active {
+                                t.text
                             } else {
-                                app.ui.ribbon_tab = tab.to_string();
-                                app.ui.ribbon_collapsed = false;
+                                t.text_dim
+                            };
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if active { theme::ui_bold(13.5) } else { font }, color);
+                            if active {
+                                let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(20.0, 40.0), 3.0));
+                                ui.painter().rect_filled(ul, 1.5, t.accent);
+                            }
+                            if resp.clicked() {
+                                if active && !collapsed {
+                                    app.ui.ribbon_collapsed = true;
+                                } else {
+                                    app.ui.ribbon_tab = tab.to_string();
+                                    app.ui.ribbon_collapsed = false;
+                                }
+                            }
+                            if resp.double_clicked() {
+                                app.ui.ribbon_collapsed = !collapsed;
+                            }
+                            if app.keytips.prefix() == Some("")
+                                && let Some(sequence) = keytip_table::tab_sequence(tab)
+                            {
+                                keytip(app, ui, sequence, pos2(r.center().x, r.bottom() - 1.0));
                             }
                         }
-                        if resp.double_clicked() {
-                            app.ui.ribbon_collapsed = !collapsed;
-                        }
-                        if app.keytips.prefix() == Some("")
-                            && let Some(sequence) = keytip_table::tab_sequence(tab)
-                        {
-                            keytip(app, ui, sequence, pos2(r.center().x, r.bottom() - 1.0));
-                        }
-                    }
+                    });
                 });
             });
             if collapsed {
@@ -130,20 +137,12 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 // One scroll state per tab: a tab opened after scrolling another starts at its
                 // left edge, and a tab keeps its own offset while others are used.
                 let tab = app.ui.ribbon_tab.clone();
-                let mut area = egui::ScrollArea::horizontal()
-                    .id_salt(("ribbon_scroll", tab.as_str()))
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-                // egui 0.37 keeps `ScrollArea`'s offset private; `scroll_offset` is the supported
-                // way to move it. An arrow click records the requested offset for the next frame.
-                // Expire it if this tab stops rendering, rather than replaying it much later.
-                if let Some((frame, x)) = ui.ctx().data_mut(|d| d.remove_temp::<(u64, f32)>(RibbonOverflow::scroll_target_id(tab.as_str())))
-                    && ui.ctx().cumulative_frame_nr().saturating_sub(frame) <= 1
-                {
-                    area = area.horizontal_scroll_offset(x);
-                }
-                let scroll = area.show(ui, |ui| {
+                let overflow = scroll_ribbon_row(ui, &t, &tab, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                        // Groups have a fixed height. Let their labels take their natural
+                        // width and scroll the row instead of wrapping into extra lines.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         match app.ui.ribbon_tab.as_str() {
                             "Home" => home(app, ui),
                             "Insert" => insert(app, ui),
@@ -161,7 +160,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         }
                     });
                 });
-                scroll_arrows(ui, &t, tab.as_str(), scroll);
+                ui.ctx().data_mut(|d| d.insert_temp(RibbonOverflow::id(), overflow));
             });
         });
 }
@@ -203,9 +202,18 @@ impl RibbonOverflow {
     }
 }
 
-/// When the tab's groups are wider than the card, arrows at its edges scroll them (horizontal wheel or
-/// trackpad input over the card still does too).
-fn scroll_arrows(ui: &mut Ui, t: &Tokens, tab: &str, scroll: egui::scroll_area::ScrollAreaOutput<()>) {
+/// The tab strip and each tab's groups scroll independently. Arrows move the row on the next
+/// frame through the scroll area's public offset setter.
+fn scroll_ribbon_row(ui: &mut Ui, t: &Tokens, row: &str, draw: impl FnOnce(&mut Ui)) -> RibbonOverflow {
+    let target_id = RibbonOverflow::scroll_target_id(row);
+    let mut area =
+        egui::ScrollArea::horizontal().id_salt(("ribbon_scroll", row)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some((frame, x)) = ui.ctx().data_mut(|d| d.remove_temp::<(u64, f32)>(target_id))
+        && ui.ctx().cumulative_frame_nr().saturating_sub(frame) <= 1
+    {
+        area = area.horizontal_scroll_offset(x);
+    }
+    let scroll = area.show(ui, draw);
     let inner = scroll.inner_rect;
     let max = (scroll.content_size.x - inner.width()).max(0.0);
     let overflow = RibbonOverflow {
@@ -215,10 +223,13 @@ fn scroll_arrows(ui: &mut Ui, t: &Tokens, tab: &str, scroll: egui::scroll_area::
         content_height: scroll.content_size.y,
         visible_height: inner.height(),
     };
-    ui.ctx().data_mut(|d| d.insert_temp(RibbonOverflow::id(), overflow));
     if !overflow.overflows() {
-        return;
+        return overflow;
     }
+    let (left_label, right_label) =
+        if row == RIBBON_TABS_ROW { ("Scroll ribbon tabs left", "Scroll ribbon tabs right") } else { ("Scroll ribbon left", "Scroll ribbon right") };
+    let lang = crate::i18n::current(ui.ctx());
+    let arrow_width = 24.0;
     let step = (inner.width() * 0.6).max(60.0);
     let mut target = None;
     for (left, show) in [(true, overflow.offset > 0.5), (false, overflow.offset < max - 0.5)] {
@@ -226,25 +237,27 @@ fn scroll_arrows(ui: &mut Ui, t: &Tokens, tab: &str, scroll: egui::scroll_area::
             continue;
         }
         let r = if left {
-            Rect::from_min_size(inner.left_top(), vec2(18.0, inner.height()))
+            Rect::from_min_size(inner.left_top(), vec2(arrow_width, inner.height()))
         } else {
-            Rect::from_min_size(pos2(inner.right() - 18.0, inner.top()), vec2(18.0, inner.height()))
+            Rect::from_min_size(pos2(inner.right() - arrow_width, inner.top()), vec2(arrow_width, inner.height()))
         };
-        let resp = ui.interact(r, ui.scope_id().with(("ribbon_scroll_arrow", left)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("ribbon_scroll_arrow", row, left)), Sense::click());
         ui.painter().rect_filled(r, 4.0, if resp.hovered() { t.hover } else { t.ribbon });
-        ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
+        let border = if resp.has_focus() { t.accent } else { t.ribbon_border };
+        ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
         icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), if left { Icon::Left } else { Icon::Right }, t.text);
-        let name = if left { "Scroll ribbon left" } else { "Scroll ribbon right" };
+        let name = lang.tr(if left { left_label } else { right_label });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        if resp.on_hover_text(crate::i18n::current(ui.ctx()).tr(name)).clicked() {
+        if resp.on_hover_text(name).clicked() {
             target = Some(if left { overflow.offset - step } else { overflow.offset + step });
         }
     }
     if let Some(x) = target {
         let frame = ui.ctx().cumulative_frame_nr();
-        ui.ctx().data_mut(|d| d.insert_temp(RibbonOverflow::scroll_target_id(tab), (frame, x.clamp(0.0, max))));
+        ui.ctx().data_mut(|d| d.insert_temp(target_id, (frame, x.clamp(0.0, max))));
         ui.ctx().request_repaint();
     }
+    overflow
 }
 
 /// The File tab opens the Backstage view (New, Open, Info, Save As, Print, Export, Options…), like
