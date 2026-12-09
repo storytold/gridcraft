@@ -57,3 +57,93 @@ finding is refuted with evidence (or with the existing test that pins it).
     `crates/chart/src/render/frame.rs:49-58` rejects a divisor unless every
     visible tick and the step survive division, and `tick_text` at `:72-78`
     only scales labels with an accepted divisor.
+
+## Batch 2 (findings 11–20 of the 50-item backlog)
+
+11. **Align the title picture with the rotated y-axis title.** Refuted:
+    `crates/chart/src/render/frame.rs:105-110` calls `ctx.text_picture_rotated(..., -PI / 2.0)`
+    with the same anchor and size as the rotated `Prim::Text` below it; unrotated titles use the
+    horizontal path.
+12. **Place default bar labels beyond the value end on reversed axes.** Refuted:
+    `crates/chart/src/render/cartesian.rs:684-708` anchors to `pt` and selects offset/alignment
+    from `pt` versus `pb` in both branches.
+13. **Keep area shadows out of the series fill pass.** Refuted:
+    `crates/chart/src/render/cartesian.rs:580` pushes the whole area run (backdrop, pattern,
+    overlay) into `ctx.pattern_ranges`, and `crates/chart/src/render/lines.rs:387` skips exactly
+    those indices in `style_series`.
+14. **Apply the point colour to the original stroke.** Refuted:
+    `crates/chart/src/render/lines.rs:328-370` rewrites the existing `Prim::Line` with its width,
+    dash and phase, rather than painting a solid overlay.
+15. **Share the marker limit across both passes.** Refuted:
+    `crates/chart/src/render/lines.rs:269-325` draws both passes through one `MarkerBudget`.
+16. **Clip the hatch stroke to the fill boundary.** Fixed: the expanded stroke quad is clipped
+    to the convex piece before emission (`render/pattern.rs` `tile_motifs`), with a regression
+    test asserting no stroke escapes a sloped edge.
+17. **Split an area strip where it crosses its baseline.** Fixed: `area_prims` now splits the
+    bowtie at the segment crossing into two convex triangles; regression test bounds painted
+    area to the real 50-unit strip instead of the 100-unit bowtie.
+18. **Leave actual holes in dense percentage patterns.** Fixed: dense `pct*` tiles emit a ring
+    of eight foreground quads around the octagonal hole instead of painting a full square and
+    covering the hole with a transparent overlay. Raster test checks ~90% coverage with a
+    transparent background.
+19. **Reset the legend box as well as its text.** Refuted:
+    `crates/ui-egui/src/chart_tools.rs:47` assigns `format.legend = Default::default()` before
+    removing the text role; `resetting_the_legend_clears_its_box_as_well_as_its_text` pins it.
+20. **Restore a visible width when the user selects an outline color.** Fixed: `set_line` now
+    replaces zero widths with the element default; regression test covers every element and
+    verifies positive widths are kept.
+
+## Batch 3 (findings 21–30)
+
+21. **Use the rendered title state in Current Selection.** Fixed: `chart_tools::title_is_rendered`
+    mirrors the renderer's non-empty-title/sole-series-name rule and is shared by the ribbon and
+    keyboard selectors; test `title_choices_follow_the_rendered_title`.
+22. **Write the border width used by column and bar series.** Fixed: `set_line`/`clear_line` take
+    the chart kind and manage `border_width` for bar-like series while line series keep only
+    `line_width`; test `a_bar_outline_uses_the_width_the_renderer_reads`.
+23. **Include series ownership in the cache size estimate.** Refuted (already fixed):
+    `crates/ui-egui/src/chartcache.rs:75` entry estimate charges `drawing.owners`.
+24. **Require sampled category labels in the reversed-bar test.** Fixed: the test now asserts
+    `label_y` is non-empty before its thinning assertions.
+25. **Assert that each bar shadow paints before its bar.** Refuted (already fixed):
+    `crates/chart/src/tests/effects.rs:172-179` compares the shadow and bar positions.
+26. **Check that the crop keeps the right half of the source.** Refuted (already fixed):
+    `crates/chart/src/tests/picture.rs:204-220` asserts source `[0.5, 0, 1, 1]`.
+27. **Assert stock ownership for each geometry type.** Fixed: the stock test now requires
+    vertical High-Low stems to belong to series 0 and horizontal Close ticks to series 2.
+28. **Check that cache hits preserve series ownership.** Fixed: corpus test compares `owners` on
+    both the miss and the hit.
+29. **Seed a gradient before testing replacement by Pattern Fill.** Fixed: the test selects
+    Gradient Fill, takes its baseline, then selects Pattern Fill.
+30. **Respect the picture clip when hit-testing.** Fixed: `clipped_picture_contains` requires a
+    click inside the painter's clip polygon; regression test covers clipped and unclipped images.
+
+## Batch 4 (findings 31–40)
+
+31. **Measure chart text with the font used to paint it.** Fixed: `Measure::text_width_styled`
+    and `Ctx::fit_styled` use the effective typeface; `EguiMeasure` overrides with `text_font`.
+32. **Do not resolve chart data again on every selected paint.** Fixed: the selected-paint path
+    resolves only for a series selection or a cache miss; `needs_selected_data` test pins it.
+33. **Skip axis titles that the chart does not render.** Fixed: keyboard and ribbon selectors
+    share `axis_titles_rendered`, excluding Radar; regression test added.
+34. **Render only the visible rows in the point pickers.** Fixed: both pickers use an All toggle
+    and a bounded numeric `DragValue`; range test covers index 65,535.
+35. **Distinguish No Effects from inherited text effects.** Fixed: the No Effects button is
+    hidden when the local block is default and only the chart-wide effects supply a shadow.
+36. **List histogram bins, not source observations, as label points.** Fixed: the picker uses
+    `gridcraft_chart::histogram_label_count`; test `a_histogram_label_picker_uses_bins_not_source_values`.
+37. **Report translated label and enabled state for Alt Text inputs.** Fixed: widget info uses
+    the translated visible label and `ui.is_enabled()`.
+38–39. **Effect transparency and chart-scoped Custom units.** Refuted (already fixed in
+    `75ae57360`): `panes.rs` converts `opacity = 100 - transparency` for shadow/glow/reflection
+    and `display_units_id` keys by chart and axis.
+40. **Validate the image before replacing the existing fill.** Fixed: `chart_picture_from_path`
+    performs a bounded decode and rejects truncated images; test writes a signature-only PNG.
+
+## Not yet worked (41–50)
+
+41, 43, 48 and 50 are already fixed by earlier commits (`788cc55e3`, `75ae57360`,
+`2d2d87f80`/`40ad331fb`, `40ad331fb`). Open at this head: 42 (picture cell-placement selected
+state), 44 (translate disabled-reason tooltips), 45 (outside press closes both chart menus),
+46 (ChartEx legend overlay preference), 47 (native theme-colour fill overrides), 49 (compute
+series ranks once).

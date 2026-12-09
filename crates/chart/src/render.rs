@@ -27,6 +27,7 @@ mod trend;
 
 use cartesian::{cartesian, scatter};
 use frame::{Bx, axis_titles, chart_title, on};
+pub use kinds::histogram_label_count;
 use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
 use legend::draw_legend;
 pub use legend::{ChartLabels, Swatch, legend_entries, legend_entries_with};
@@ -223,6 +224,12 @@ impl Ctx<'_> {
         let w = self.m.text_width(s, size, bold);
         if w.is_finite() { w.max(0.0) } else { 0.0 }
     }
+    /// Width with the text style that will be painted, for titles whose typeface is explicit.
+    fn tw_styled(&self, s: &str, size: f32, bold: bool, format: &gridcraft_model::ChartTextFormat) -> f32 {
+        let w = self.m.text_width_styled(s, size, bold, format);
+        if w.is_finite() { w.max(0.0) } else { 0.0 }
+    }
+
     /// `s` shortened with an ellipsis to fit `maxw`; empty when not even one character fits.
     ///
     /// Binary search over the number of kept characters (at most 400 are tried), about nine
@@ -238,7 +245,14 @@ impl Ctx<'_> {
     /// [`Self::fit`] with the weight of the text that will be painted (`text_role` reads the same
     /// role's `bold` flag), so a bold string is never fitted as if it were regular weight.
     fn fit_weight(&self, s: &str, size: f32, maxw: f32, bold: bool) -> String {
-        if self.tw_weight(s, size, bold) <= maxw {
+        self.fit_impl(s, size, maxw, |t| self.tw_weight(t, size, bold))
+    }
+    /// Like [`Self::fit_weight`], using the painted typeface when the text role sets one.
+    fn fit_styled(&self, s: &str, size: f32, maxw: f32, bold: bool, format: &gridcraft_model::ChartTextFormat) -> String {
+        self.fit_impl(s, size, maxw, |t| self.tw_styled(t, size, bold, format))
+    }
+    fn fit_impl(&self, s: &str, _size: f32, maxw: f32, width: impl Fn(&str) -> f32) -> String {
+        if width(s) <= maxw {
             return s.to_string();
         }
         // Byte offset where each of the first 400 characters starts; a prefix of `k` characters
@@ -250,7 +264,7 @@ impl Ctx<'_> {
             let mut t = String::with_capacity(end + 3);
             t.push_str(s.get(..end).unwrap_or(""));
             t.push('…');
-            self.tw_weight(&t, size, bold) <= maxw
+            width(&t) <= maxw
         };
         if s.contains('\n') {
             let k = (1..=top).rev().find(|&k| fits(k));
@@ -673,7 +687,8 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {
         let size = ctx.font_size("title", TITLE_SIZE.min(h * 0.12)).max(4.0);
-        let t = ctx.fit(&t, size, area.w);
+        let format = chart.format.text_style("title");
+        let t = ctx.fit_styled(&t, size, area.w, format.bold.unwrap_or(false), &format);
         ctx.text_role("title", w / 2.0, area.y, &t, size, TEXT, HAlign::Center, VAlign::Top);
         let used = size * 1.3 + 4.0;
         area.y += used;

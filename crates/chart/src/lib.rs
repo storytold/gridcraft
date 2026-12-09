@@ -33,8 +33,8 @@ pub const MAX_PICTURE_DECODE_BYTES: u64 = 512 * 1024 * 1024;
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
 pub use render::{
-    ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_drawing, render_drawing_with_labels, render_with_labels,
-    supports_trendline,
+    ChartLabels, Swatch, histogram_label_count, legend_entries, legend_entries_with, render, render_drawing, render_drawing_with_labels,
+    render_with_labels, supports_trendline,
 };
 pub use resolve::{default_palette, has_volatile_series, resolve, series_color};
 pub use sparkline::render_sparkline;
@@ -166,6 +166,12 @@ impl Drawing {
 /// Measures text width (the UI passes real font metrics; tests use a fixed-width approximation).
 pub trait Measure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32;
+
+    /// Width in the format the text will actually be painted with. Implementations without font
+    /// style fall back to [`Self::text_width`].
+    fn text_width_styled(&self, text: &str, size: f32, bold: bool, _format: &gridcraft_model::ChartTextFormat) -> f32 {
+        self.text_width(text, size, bold)
+    }
 }
 
 /// Fixed-width approximation: `0.55 × size` per character (bold 10% wider).

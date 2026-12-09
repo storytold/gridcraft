@@ -351,6 +351,8 @@ mod tests {
             let second = cache.get(d.uid, &d.wb, d.wb.active_sheet.get(), i, (1.0, 1.0), || panic!("must be a hit"));
             assert_eq!(&first.prims, &expect.prims, "{:?}: built entry", ch.kind);
             assert_eq!(&second.prims, &expect.prims, "{:?}: cached entry", ch.kind);
+            assert_eq!(&first.owners, &expect.owners, "{:?}: built entry keeps series owners", ch.kind);
+            assert_eq!(&second.owners, &expect.owners, "{:?}: cached entry keeps series owners", ch.kind);
         }
         assert_eq!(cache.builds, 8);
     }

@@ -111,36 +111,58 @@ pub(crate) fn set_fill(format: &mut ChartFormat, element: ChartElement, color: [
     true
 }
 
-/// Sets the selected element's outline colour; returns whether the element has a modelled outline.
-pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
+/// A zero width hides a stroke even when its colour is set. Restore the default in that case.
+fn visible_width(current: Option<f32>, default: f32) -> Option<f32> {
+    Some(current.filter(|width| *width > 0.0).unwrap_or(default))
+}
+
+/// Bar and column series paint their outline from `border_width`; connecting lines use `line_width`.
+fn has_bar_outline(kind: ChartKind) -> bool {
+    matches!(
+        kind,
+        ChartKind::ColumnClustered
+            | ChartKind::ColumnStacked
+            | ChartKind::ColumnStacked100
+            | ChartKind::BarClustered
+            | ChartKind::BarStacked
+            | ChartKind::BarStacked100
+            | ChartKind::Waterfall
+            | ChartKind::Funnel
+    )
+}
+
+pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [u8; 4], kind: ChartKind) -> bool {
     match element {
         ChartElement::ChartArea => {
             format.chart_area.border = Some(color);
-            format.chart_area.border_width.get_or_insert(1.0);
+            format.chart_area.border_width = visible_width(format.chart_area.border_width, 1.0);
         }
         ChartElement::PlotArea => {
             format.plot_area.border = Some(color);
-            format.plot_area.border_width.get_or_insert(1.0);
+            format.plot_area.border_width = visible_width(format.plot_area.border_width, 1.0);
         }
         ChartElement::Series(i) => {
             let series = format.series.entry(i).or_default();
             series.line_color = Some(color);
-            series.line_width.get_or_insert(2.25);
+            series.line_width = visible_width(series.line_width, 2.25);
+            if has_bar_outline(kind) {
+                series.border_width = visible_width(series.border_width, 1.0);
+            }
             series.no_line = false;
         }
         ChartElement::XAxis => {
             format.x_axis.line.color = Some(color);
-            format.x_axis.line.width.get_or_insert(1.0);
+            format.x_axis.line.width = visible_width(format.x_axis.line.width, 1.0);
         }
         ChartElement::YAxis => {
             format.y_axis.line.color = Some(color);
-            format.y_axis.line.width.get_or_insert(1.0);
+            format.y_axis.line.width = visible_width(format.y_axis.line.width, 1.0);
         }
         ChartElement::Gridlines => {
-            format.horizontal_gridline.color = Some(color);
-            format.horizontal_gridline.width.get_or_insert(1.0);
-            format.vertical_gridline.color = Some(color);
-            format.vertical_gridline.width.get_or_insert(1.0);
+            for stroke in [&mut format.horizontal_gridline, &mut format.vertical_gridline] {
+                stroke.color = Some(color);
+                stroke.width = visible_width(stroke.width, 1.0);
+            }
         }
         _ => return false,
     }
@@ -148,7 +170,7 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
 }
 
 /// Removes the selected element's outline, when the element has a modelled one.
-pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement) -> bool {
+pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement, kind: ChartKind) -> bool {
     match element {
         ChartElement::ChartArea => {
             format.chart_area.border = None;
@@ -162,6 +184,9 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement) -> boo
             let series = format.series.entry(i).or_default();
             series.no_line = true;
             series.line_color = None;
+            if has_bar_outline(kind) {
+                series.border_width = Some(0.0);
+            }
         }
         ChartElement::XAxis => {
             format.x_axis.line.color = None;
@@ -189,23 +214,37 @@ pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, co
     true
 }
 
+/// Whether the renderer draws a title: an explicit non-empty title, or the sole series' name.
+pub(crate) fn title_is_rendered(chart: &Chart, names: &[String]) -> bool {
+    chart.title.as_deref().is_some_and(|title| !title.trim().is_empty())
+        || (chart.title.is_none()
+            && chart.series.len() == 1
+            && names.first().map_or_else(|| chart.series[0].name.as_deref().is_some_and(|n| !n.trim().is_empty()), |name| !name.trim().is_empty()))
+}
+
+/// The renderer dispatches these kinds before `axis_titles`, so they draw no axis titles.
+pub(crate) fn axis_titles_rendered(kind: ChartKind) -> bool {
+    !matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Radar)
+}
+
 /// Chart elements offered by Current Selection, in the keyboard-navigation order.
 pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl Fn(&str) -> String) -> Vec<(ChartElement, String)> {
     let mut choices = vec![
         (ChartElement::ChartArea, translate(ChartElement::ChartArea.label())),
         (ChartElement::PlotArea, translate(ChartElement::PlotArea.label())),
     ];
-    if chart.title.is_some() {
+    if title_is_rendered(chart, names) {
         choices.push((ChartElement::Title, translate(ChartElement::Title.label())));
     }
-    let has_axes = !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
+    let has_axes = axis_titles_rendered(chart.kind)
+        && !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
     if has_axes {
         choices.push((ChartElement::XAxis, translate(ChartElement::XAxis.label())));
         choices.push((ChartElement::YAxis, translate(ChartElement::YAxis.label())));
-        if chart.x_title.is_some() {
+        if chart.x_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
             choices.push((ChartElement::XAxisTitle, translate(ChartElement::XAxisTitle.label())));
         }
-        if chart.y_title.is_some() {
+        if chart.y_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
             choices.push((ChartElement::YAxisTitle, translate(ChartElement::YAxisTitle.label())));
         }
         if chart.gridlines || chart.format.vertical_gridlines {
@@ -290,5 +329,65 @@ mod tests {
         reset_element_format(&mut format, ChartElement::Legend);
         assert_eq!(format.legend, Default::default());
         assert!(!format.text.contains_key("legend"));
+    }
+
+    #[test]
+    fn choosing_an_outline_colour_restores_a_hidden_width() {
+        let mut format = ChartFormat::default();
+        format.chart_area.border_width = Some(0.0);
+        format.plot_area.border_width = Some(0.0);
+        format.x_axis.line.width = Some(0.0);
+        format.y_axis.line.width = Some(0.0);
+        format.horizontal_gridline.width = Some(0.0);
+        format.vertical_gridline.width = Some(0.0);
+        format.series.entry(0).or_default().line_width = Some(0.0);
+        for element in [
+            ChartElement::ChartArea,
+            ChartElement::PlotArea,
+            ChartElement::Series(0),
+            ChartElement::XAxis,
+            ChartElement::YAxis,
+            ChartElement::Gridlines,
+        ] {
+            assert!(set_line(&mut format, element, [1, 2, 3, 255], ChartKind::ColumnClustered));
+        }
+        assert_eq!(format.chart_area.border_width, Some(1.0));
+        assert_eq!(format.plot_area.border_width, Some(1.0));
+        assert_eq!(format.x_axis.line.width, Some(1.0));
+        assert_eq!(format.y_axis.line.width, Some(1.0));
+        assert_eq!(format.horizontal_gridline.width, Some(1.0));
+        assert_eq!(format.vertical_gridline.width, Some(1.0));
+        assert_eq!(format.series[&0].line_width, Some(2.25));
+
+        format.chart_area.border_width = Some(2.5);
+        assert!(set_line(&mut format, ChartElement::ChartArea, [4, 5, 6, 255], ChartKind::ColumnClustered));
+        assert_eq!(format.chart_area.border_width, Some(2.5), "an existing positive width is kept");
+    }
+
+    #[test]
+    fn a_bar_outline_uses_the_width_the_renderer_reads() {
+        let mut format = ChartFormat::default();
+        format.series.entry(0).or_default().border_width = Some(0.0);
+        assert!(set_line(&mut format, ChartElement::Series(0), [1, 2, 3, 255], ChartKind::ColumnClustered));
+        assert_eq!(format.series[&0].border_width, Some(1.0));
+        assert!(clear_line(&mut format, ChartElement::Series(0), ChartKind::ColumnClustered));
+        assert_eq!(format.series[&0].border_width, Some(0.0));
+
+        let mut line = ChartFormat::default();
+        assert!(set_line(&mut line, ChartElement::Series(0), [1, 2, 3, 255], ChartKind::Line));
+        assert_eq!(line.series[&0].border_width, None, "a connecting line has no bar outline");
+    }
+
+    #[test]
+    fn title_choices_follow_the_rendered_title() {
+        let mut chart = Chart::default();
+        chart.series.push(gridcraft_engine::model::Series { name: Some("Sales".into()), ..Default::default() });
+        let names = vec!["Sales".to_string()];
+        let choices = element_choices(&chart, &names, |label| label.to_string());
+        assert!(choices.iter().any(|(element, _)| *element == ChartElement::Title), "a one-series chart draws its series name");
+
+        chart.title = Some(String::new());
+        let choices = element_choices(&chart, &names, |label| label.to_string());
+        assert!(!choices.iter().any(|(element, _)| *element == ChartElement::Title), "an empty title hides it");
     }
 }

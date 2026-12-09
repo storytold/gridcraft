@@ -497,6 +497,8 @@ fn text_fill_offers_gradient_on_the_text_role() {
 fn choosing_pattern_fill_writes_the_preset_and_colours_in_one_chart_set() {
     let (mut h, id) = open_pane();
     open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    assert!(chart_format(&h, id).chart_area.gradient.is_some(), "a gradient is seeded before replacement");
     let sets = chart_set_count(&h);
     click_fill_radio(&mut h, "Pattern Fill");
     let pattern = chart_format(&h, id).chart_area.pattern.expect("the chart area takes a pattern");

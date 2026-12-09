@@ -27,14 +27,8 @@ const EPS: f32 = 1e-4;
 /// A foreground motif in tile coordinates.
 #[derive(Clone)]
 enum Motif {
-    Line {
-        a: [f32; 2],
-        b: [f32; 2],
-        width: f32,
-    },
+    Line { a: [f32; 2], b: [f32; 2], width: f32 },
     Fill(Vec<[f32; 2]>),
-    /// A hole punched in a `Fill`: painted in the pattern's background colour afterwards.
-    BackFill(Vec<[f32; 2]>),
 }
 
 /// One generator: tile size, tile overshoot of the motifs, and the motifs inside a tile.
@@ -59,7 +53,6 @@ impl Spec {
             .map(|m| match m {
                 Motif::Line { a, b, width } => Motif::Line { a: at(*a), b: at(*b), width: width * s },
                 Motif::Fill(pts) => Motif::Fill(pts.iter().copied().map(at).collect()),
-                Motif::BackFill(pts) => Motif::BackFill(pts.iter().copied().map(at).collect()),
             })
             .collect();
         Spec { tw: self.tw * s, th: self.th * s, margin: self.margin * s, motifs }
@@ -104,11 +97,17 @@ pub(crate) fn area_prims(top: &[[f32; 2]], base: &[[f32; 2]], pattern: &ChartPat
     if outline.len() < 3 {
         return None;
     }
-    // Two triangles per top/base quad: each is convex, so the motif clip always applies.
+    // A strip crossing its baseline is a bowtie: triangulating the whole quad paints motifs on
+    // the wrong side of the crossing. Split it at the intersection into two convex triangles.
     let mut pieces = Vec::with_capacity((n - 1) * 2);
     for i in 0..n - 1 {
-        triangle(&mut pieces, top[i], top[i + 1], base[i + 1]);
-        triangle(&mut pieces, top[i], base[i + 1], base[i]);
+        if let Some(x) = segment_cross(top[i], top[i + 1], base[i], base[i + 1]) {
+            triangle(&mut pieces, top[i], x, base[i]);
+            triangle(&mut pieces, top[i + 1], x, base[i + 1]);
+        } else {
+            triangle(&mut pieces, top[i], top[i + 1], base[i + 1]);
+            triangle(&mut pieces, top[i], base[i + 1], base[i]);
+        }
     }
     if pieces.is_empty() {
         return None;
@@ -229,8 +228,22 @@ fn dot_motif(cx: f32, cy: f32, r: f32) -> Motif {
     Motif::Fill(octagon(cx, cy, r))
 }
 
-fn hole_motif(cx: f32, cy: f32, r: f32) -> Motif {
-    Motif::BackFill(octagon(cx, cy, r))
+/// The foreground ring of a dense preset: eight convex quads between the octagonal hole and the
+/// tile edges. The hole is left unpainted, so a transparent background stays transparent.
+fn ring_motifs(cx: f32, cy: f32, r: f32, half: f32) -> Vec<Motif> {
+    let hole = octagon(cx, cy, r);
+    (0..8)
+        .map(|k| {
+            let a = hole[k];
+            let b = hole[(k + 1) % 8];
+            let outer = |p: [f32; 2]| {
+                let d = [p[0] - cx, p[1] - cy];
+                let s = half / d[0].abs().max(d[1].abs());
+                [cx + d[0] * s, cy + d[1] * s]
+            };
+            Motif::Fill(vec![a, b, outer(b), outer(a)])
+        })
+        .collect()
 }
 
 /// A dot lattice whose foreground covers about `percent` of the surface, as DrawingML defines the
@@ -243,8 +256,7 @@ fn dots(tile: f32, percent: f32) -> Spec {
         Spec { tw: tile, th: tile, margin: r + 1.0, motifs: vec![dot_motif(tile / 2.0, tile / 2.0, r)] }
     } else {
         let hole = (((100.0 - percent) / 100.0 * tile * tile) / OCTAGON).sqrt();
-        let square = vec![[0.0, 0.0], [tile, 0.0], [tile, tile], [0.0, tile]];
-        Spec { tw: tile, th: tile, margin: 1.0, motifs: vec![Motif::Fill(square), hole_motif(tile / 2.0, tile / 2.0, hole)] }
+        Spec { tw: tile, th: tile, margin: 1.0, motifs: ring_motifs(tile / 2.0, tile / 2.0, hole, tile / 2.0) }
     }
 }
 
@@ -571,6 +583,10 @@ fn tile_motifs(
                     Motif::Line { a, b, width } => {
                         let (a, b) = translate_line(*a, *b, tx, ty);
                         let Some(mb) = line_bbox(a, b, *width) else { continue };
+                        // The rasteriser expands a line to its full stroke width. Clip that
+                        // expanded quad, not just its centreline, or a hatch near a sloped edge
+                        // paints into the neighbouring plot. Lines away from the edge stay lines.
+                        let stroke = stroke_quad(a, b, *width);
                         for (piece, pb) in pieces.iter().zip(piece_bounds) {
                             *tests += 1;
                             if *tests > MAX_PATTERN_TESTS {
@@ -579,10 +595,23 @@ fn tile_motifs(
                             if !mb.overlaps(*pb) {
                                 continue;
                             }
+                            let clipped_stroke = stroke.as_ref().map(|quad| clip_to(piece, quad));
+                            let bleeds = match (&stroke, &clipped_stroke) {
+                                (Some(quad), Some(clipped)) => poly_area(clipped).abs() < poly_area(quad).abs() - EPS,
+                                _ => false,
+                            };
                             if let Some((p0, p1)) = clip_segment(a, b, piece)
                                 && distance(p0, p1) > EPS
                             {
-                                out.push(Prim::Line { pts: vec![p0, p1], color: pattern.foreground, width: *width, dash: false });
+                                if bleeds {
+                                    if let Some(pts) = clipped_stroke
+                                        && pts.len() >= 3
+                                    {
+                                        out.push(Prim::Polygon { pts, fill: pattern.foreground, stroke: None });
+                                    }
+                                } else {
+                                    out.push(Prim::Line { pts: vec![p0, p1], color: pattern.foreground, width: *width, dash: false });
+                                }
                                 if out.len() - base >= MAX_PATTERN_PRIMS {
                                     return false;
                                 }
@@ -609,31 +638,46 @@ fn tile_motifs(
                             }
                         }
                     }
-                    Motif::BackFill(tile) => {
-                        let pts: Vec<[f32; 2]> = tile.iter().map(|p| translate(*p, tx, ty)).collect();
-                        let Some(mb) = bounds(&pts) else { continue };
-                        for (piece, pb) in pieces.iter().zip(piece_bounds) {
-                            *tests += 1;
-                            if *tests > MAX_PATTERN_TESTS {
-                                return false;
-                            }
-                            if !mb.overlaps(*pb) {
-                                continue;
-                            }
-                            let clipped = clip_to(piece, &pts);
-                            if clipped.len() >= 3 {
-                                out.push(Prim::Polygon { pts: clipped, fill: pattern.background, stroke: None });
-                                if out.len() - base >= MAX_PATTERN_PRIMS {
-                                    return false;
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
     }
     true
+}
+
+fn poly_area(pts: &[[f32; 2]]) -> f32 {
+    (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f32>()
+        / 2.0
+}
+
+/// The rectangle a line becomes once the rasteriser expands it to its stroke width.
+fn stroke_quad(a: [f32; 2], b: [f32; 2], width: f32) -> Option<Vec<[f32; 2]>> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    if !len.is_finite() || len <= EPS {
+        return None;
+    }
+    let n = [-d[1] / len * width / 2.0, d[0] / len * width / 2.0];
+    Some(vec![[a[0] + n[0], a[1] + n[1]], [b[0] + n[0], b[1] + n[1]], [b[0] - n[0], b[1] - n[1]], [a[0] - n[0], a[1] - n[1]]])
+}
+
+/// The proper crossing of two segments, where a rising area edge meets a falling baseline.
+fn segment_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> Option<[f32; 2]> {
+    let r = [b[0] - a[0], b[1] - a[1]];
+    let s = [d[0] - c[0], d[1] - c[1]];
+    let den = r[0] * s[1] - r[1] * s[0];
+    if den.abs() <= EPS {
+        return None;
+    }
+    let q = [c[0] - a[0], c[1] - a[1]];
+    let t = (q[0] * s[1] - q[1] * s[0]) / den;
+    let u = (q[0] * r[1] - q[1] * r[0]) / den;
+    (t > EPS && t < 1.0 - EPS && u > EPS && u < 1.0 - EPS).then(|| [a[0] + t * r[0], a[1] + t * r[1]])
 }
 
 fn translate(p: [f32; 2], tx: f32, ty: f32) -> [f32; 2] {
@@ -723,4 +767,57 @@ fn clip_segment(a: [f32; 2], b: [f32; 2], poly: &[[f32; 2]]) -> Option<([f32; 2]
     }
     let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
     Some((at(t0), at(t1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pat(preset: &str, background: Rgba) -> ChartPattern {
+        ChartPattern { preset: preset.into(), foreground: [255, 0, 0, 255], background }
+    }
+
+    #[test]
+    fn a_hatch_near_a_sloped_edge_is_clipped_at_full_stroke_width() {
+        let piece = vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]];
+        let spec = Spec { tw: 100.0, th: 100.0, margin: 0.0, motifs: vec![line_motif([0.0, 100.0], [100.0, 0.0], 8.0)] };
+        let pb = bounds(&piece).expect("piece bounds");
+        let mut out = Vec::new();
+        let mut tests = 0;
+        assert!(tile_motifs(&[piece.clone()], &[pb], &spec, &pat("horz", [0, 0, 0, 0]), 0.0, 0.0, 100.0, 100.0, 1, 1, &mut out, &mut tests));
+        assert!(!out.is_empty(), "the hatch is drawn");
+        for prim in &out {
+            let quad = match prim {
+                Prim::Line { pts, width, .. } => stroke_quad(pts[0], pts[1], *width),
+                Prim::Polygon { pts, .. } => Some(pts.clone()),
+                other => panic!("unexpected hatch primitive: {other:?}"),
+            };
+            let Some(quad) = quad else { continue };
+            let clipped = clip_to(&piece, &quad);
+            assert!((poly_area(&clipped) - poly_area(&quad)).abs() < EPS, "no stroke escapes the area: {prim:?}");
+        }
+    }
+
+    #[test]
+    fn an_area_strip_that_crosses_its_baseline_does_not_paint_the_bowtie() {
+        let prims =
+            area_prims(&[[0.0, 0.0], [10.0, 10.0]], &[[0.0, 10.0], [10.0, 0.0]], &pat("pct90", [200, 210, 220, 255])).expect("crossing strip");
+        let painted: f32 = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, fill, .. } if *fill == [255, 0, 0, 255] => Some(poly_area(pts).abs()),
+                _ => None,
+            })
+            .sum();
+        assert!(painted <= 50.0 + 1e-3, "motifs stay inside the 50-unit strip, not the 100-unit bowtie: {painted}");
+    }
+
+    #[test]
+    fn a_dense_percent_pattern_leaves_its_holes_transparent() {
+        let pattern = pat("pct90", [0, 0, 0, 0]);
+        let prims = rect_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &pattern, Vec::new());
+        let pixels = crate::raster::rasterize(&prims, 100, 100, [0, 0, 0, 0]);
+        let painted = pixels.chunks_exact(4).filter(|px| px[3] > 0).count();
+        assert!((8_500..=9_500).contains(&painted), "pct90 paints about 90% with real holes: {painted}");
+    }
 }

@@ -46,6 +46,13 @@ fn histogram_bins(vals: &[f64], f: &Fmt) -> Option<(Vec<String>, Vec<usize>)> {
     Some((labels, counts))
 }
 
+/// Number of label positions a histogram actually renders: one per bin, not one per source value.
+pub fn histogram_label_count(data: &ChartData) -> usize {
+    let Some(s) = data.series.first() else { return 0 };
+    let vals: Vec<f64> = s.values.iter().flatten().copied().collect();
+    histogram_bins(&vals, &Fmt::new("General")).map_or(vals.len(), |(labels, _)| labels.len())
+}
+
 pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let Some(s) = data.series.first() else { return };
     let vals: Vec<f64> = s.values.iter().flatten().copied().collect();

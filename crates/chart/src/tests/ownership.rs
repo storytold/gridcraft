@@ -122,6 +122,8 @@ fn stock_primitives_belong_to_the_series_that_drew_them() {
     let drawing = render_drawing(&c, &data, 480.0, 320.0, &ApproxMeasure);
     let stock = [0x40, 0x40, 0x40, 255];
     let mut owners = std::collections::BTreeSet::new();
+    let mut stems = std::collections::BTreeSet::new();
+    let mut ticks = std::collections::BTreeSet::new();
     for (i, p) in drawing.prims.iter().enumerate() {
         let stock_prim = match p {
             Prim::Line { color, .. } => *color == stock,
@@ -129,11 +131,23 @@ fn stock_primitives_belong_to_the_series_that_drew_them() {
             Prim::Circle { fill: Some(f), .. } => *f == stock,
             _ => false,
         };
-        if stock_prim {
-            owners.insert(drawing.owner(i));
+        if !stock_prim {
+            continue;
+        }
+        let owner = drawing.owner(i);
+        owners.insert(owner);
+        if let Prim::Line { pts, .. } = p
+            && pts.len() >= 2
+        {
+            if (pts[0][0] - pts[1][0]).abs() < 0.5 {
+                stems.insert(owner);
+            }
+            if (pts[0][1] - pts[1][1]).abs() < 0.5 {
+                ticks.insert(owner);
+            }
         }
     }
-    assert!(owners.contains(&Some(0)), "the high-low line belongs to the High series: {owners:?}");
-    assert!(owners.contains(&Some(2)), "the candle belongs to the Close series: {owners:?}");
+    assert_eq!(stems, std::collections::BTreeSet::from([Some(0)]), "vertical high-low stems belong to High");
+    assert_eq!(ticks, std::collections::BTreeSet::from([Some(2)]), "horizontal close ticks belong to Close");
     assert!(!owners.contains(&None), "every stock primitive has an owner: {owners:?}");
 }

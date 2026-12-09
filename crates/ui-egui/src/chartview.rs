@@ -121,7 +121,7 @@ fn geometry_bounds(prim: &Prim) -> Option<Rect> {
 fn element_bounds(
     painter: &Painter,
     chart: &gridcraft_engine::model::Chart,
-    data: &gridcraft_chart::ChartData,
+    data: Option<&gridcraft_chart::ChartData>,
     drawing: &Drawing,
     element: ChartElement,
     fallback: Rect,
@@ -141,6 +141,7 @@ fn element_bounds(
         }
         // Nothing recorded an owner (a chart the renderer draws without series geometry): match the
         // series' colours, which is what the pane did before primitives carried ownership.
+        let Some(data) = data else { return owned };
         let colors = series_colors(chart, data, i);
         return drawing.prims.iter().fold(Rect::NOTHING, |all, primitive| {
             let (color, rect) = match primitive {
@@ -259,7 +260,7 @@ fn element_bounds(
 fn refresh_element_bounds(
     painter: &Painter,
     chart: &gridcraft_engine::model::Chart,
-    data: &gridcraft_chart::ChartData,
+    data: Option<&gridcraft_chart::ChartData>,
     drawing: &Drawing,
     element: ChartElement,
     previous: Rect,
@@ -274,7 +275,7 @@ fn refresh_element_bounds(
 fn selected_element_bounds(
     painter: &Painter,
     chart: &gridcraft_engine::model::Chart,
-    data: &gridcraft_chart::ChartData,
+    data: Option<&gridcraft_chart::ChartData>,
     drawing: &Drawing,
 ) -> Option<(ChartElement, Rect)> {
     let element = selected_element(painter.ctx(), chart.id);
@@ -292,6 +293,38 @@ fn selected_element_bounds(
     }
     painter.ctx().data_mut(|d| d.insert_temp(id, (element, bounds)));
     Some((element, bounds))
+}
+
+/// Whether the selected-paint path must resolve series formulas again.
+fn needs_selected_data(element: ChartElement, cached_bounds: bool) -> bool {
+    matches!(element, ChartElement::Series(_)) || !cached_bounds
+}
+
+#[cfg(test)]
+mod selection_data_tests {
+    use super::{ChartElement, needs_selected_data};
+
+    #[test]
+    fn a_cached_chart_area_selection_does_not_resolve_series_formulas() {
+        assert!(!needs_selected_data(ChartElement::ChartArea, true));
+        assert!(needs_selected_data(ChartElement::ChartArea, false));
+        assert!(needs_selected_data(ChartElement::Series(0), true), "a series still needs its colours");
+    }
+}
+
+/// A picture's own box is not its hit region when the painter clips it to a polygon.
+fn clipped_picture_contains(clip: Option<&[[f32; 2]]>, bounds: Rect, p: Pos2) -> bool {
+    if !bounds.contains(p) {
+        return false;
+    }
+    let Some(pts) = clip.filter(|pts| pts.len() >= 3) else { return true };
+    let mut inside = false;
+    for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)).take(pts.len()) {
+        if (a[1] > p.y) != (b[1] > p.y) && p.x < (b[0] - a[0]) * (p.y - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// Hit test the primitives actually painted, including point markers, bars, lines and labels.
@@ -432,7 +465,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             // A picture-filled bar is an image rather than a coloured rect: it selects through the
             // series that drew it. A background picture has no owner, so it stays the chart area's.
-            Prim::Image { .. } if bounds.contains(p.to_pos2()) => {
+            Prim::Image { clip, .. } if clipped_picture_contains(clip.as_deref(), bounds, p.to_pos2()) => {
                 if let Some(i) = drawing.owner(index) {
                     return remember(ChartElement::Series(i));
                 }
@@ -586,6 +619,11 @@ struct EguiMeasure<'a> {
 impl gridcraft_chart::Measure for EguiMeasure<'_> {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         let font = if bold { theme::ui_bold(size * self.z) } else { theme::ui_font(size * self.z) };
+        self.painter.layout_no_wrap(text.to_string(), font, Color32::BLACK).size().x / self.z.max(0.01)
+    }
+
+    fn text_width_styled(&self, text: &str, size: f32, bold: bool, format: &gridcraft_engine::model::ChartTextFormat) -> f32 {
+        let font = text_font(format, size * self.z, bold);
         self.painter.layout_no_wrap(text.to_string(), font, Color32::BLACK).size().x / self.z.max(0.01)
     }
 }
@@ -1238,12 +1276,17 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let drawing = chart_drawing(app, p, geo.z, wb, si, ci, ch);
         paint_prims(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &drawing.prims, geo.z);
         if app.selected_chart() == Some(ch.id) {
-            let data = gridcraft_chart::resolve(wb, si, ch);
-            if let Some((element, bounds)) = selected_element_bounds(p, ch, &data, &drawing) {
-                let bounds = refresh_element_bounds(p, ch, &data, &drawing, element, bounds);
+            let element = selected_element(p.ctx(), ch.id);
+            let cached = p.ctx().data(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", ch.id))));
+            let cached = cached.is_some_and(|(e, rect)| e == element && rect.is_finite());
+            // A cached drawing and a cached selection box need no formula evaluation: only a
+            // series selection (which needs its point colours) or a fresh bounds calculation do.
+            let data = needs_selected_data(element, cached).then(|| gridcraft_chart::resolve(wb, si, ch));
+            if let Some((element, bounds)) = selected_element_bounds(p, ch, data.as_ref(), &drawing) {
+                let bounds = refresh_element_bounds(p, ch, data.as_ref(), &drawing, element, bounds);
                 let overlay = p.with_clip_rect(r);
                 if let ChartElement::Series(index) = element {
-                    let colors = series_colors(ch, &data, index);
+                    let colors = data.as_ref().map(|data| series_colors(ch, data, index)).unwrap_or_default();
                     let marks = series_selection_marks(&drawing, &colors, index);
                     paint_series_selection(&overlay, &marks, r.min, geo.z);
                 } else {
@@ -1657,7 +1700,7 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{Drawing, Prim, Rect, SeriesSelectionMark, merge_tiles, pos2, series_selection_marks, vec2};
+    use super::{Drawing, Prim, Rect, SeriesSelectionMark, clipped_picture_contains, merge_tiles, pos2, series_selection_marks, vec2};
     use std::sync::Arc;
 
     fn bar(x: f32, color: [u8; 4]) -> Prim {
@@ -1777,6 +1820,20 @@ mod selection_tests {
         assert!(matches!(marks[0], SeriesSelectionMark::Shape(_)));
         assert!(matches!(marks[1], SeriesSelectionMark::Shape(_)));
         assert_eq!(marks[2..], [SeriesSelectionMark::Point(egui::pos2(10.0, 20.0)), SeriesSelectionMark::Point(egui::pos2(20.0, 25.0)),]);
+    }
+}
+
+#[cfg(test)]
+mod picture_hit_tests {
+    use super::{Rect, clipped_picture_contains, pos2, vec2};
+
+    #[test]
+    fn a_clipped_picture_is_only_selected_inside_its_clip() {
+        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(20.0, 20.0));
+        let clip = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert!(clipped_picture_contains(Some(&clip), bounds, pos2(5.0, 5.0)));
+        assert!(!clipped_picture_contains(Some(&clip), bounds, pos2(15.0, 15.0)), "a click outside the painted clip misses");
+        assert!(clipped_picture_contains(None, bounds, pos2(15.0, 15.0)), "an unclipped picture keeps its box test");
     }
 }
 

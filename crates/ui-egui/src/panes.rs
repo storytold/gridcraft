@@ -11,6 +11,28 @@ use gridcraft_engine::model::{
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
 
+/// A point index the model can address, or 0 for the whole series.
+fn point_pick_value(count: usize, all: bool, typed: usize) -> usize {
+    if all { 0 } else { typed.clamp(1, count.max(1)) }
+}
+
+/// A numeric picker: a combo listing 65,535 rows would build them all on every open frame.
+fn point_picker(ui: &mut Ui, count: usize, mut picked: usize) -> usize {
+    ui.horizontal(|ui| {
+        ui.label(crate::widgets::tr(ui, "Point"));
+        let mut all = picked == 0;
+        if ui.checkbox(&mut all, crate::widgets::tr(ui, "All")).clicked() {
+            picked = point_pick_value(count, all, picked.max(1));
+        }
+        if !all {
+            let mut typed = picked.clamp(1, count.max(1)) as u32;
+            ui.add(egui::DragValue::new(&mut typed).range(1..=(count.max(1) as u32)).speed(1.0));
+            picked = point_pick_value(count, false, typed as usize);
+        }
+    });
+    picked
+}
+
 /// Series appearance and trendline controls within the selected element's existing UI scope.
 fn chart_series_controls(
     app: &mut SheetApp,
@@ -45,15 +67,7 @@ fn chart_series_controls(
             picked = 0;
         }
         ui.horizontal(|ui| {
-            ui.label(crate::widgets::tr(ui, "Point"));
-            ComboBox::from_id_salt(("chart_series_point", id, i))
-                .selected_text(if picked == 0 { "All".to_string() } else { format!("Point {picked}") })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
-                    for n in 1..=point_count {
-                        ui.selectable_value(&mut picked, n, format!("Point {n}"));
-                    }
-                });
+            picked = point_picker(ui, point_count, picked);
         });
         point = picked;
         ui.ctx().data_mut(|d| d.insert_temp(key, picked));
@@ -440,7 +454,7 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     ui.label(crate::widgets::tr(ui, "Title"));
     let title_id = egui::Id::unique(("gridcraft.alt_title", id));
     let title = format.alt_title.clone().unwrap_or_default();
-    if let Some(text) = alt_text_field(ui, title_id, &title, "Alt text title", None) {
+    if let Some(text) = alt_text_field(ui, title_id, &title, &crate::widgets::tr(ui, "Title"), None) {
         format.alt_title = (!text.is_empty()).then_some(text);
         changed = true;
     }
@@ -453,7 +467,7 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     // A decorative object carries no description: disable the field rather than accepting text
     // that this pane (and the model) would silently discard on commit.
     ui.add_enabled_ui(!decorative, |ui| {
-        if let Some(text) = alt_text_field(ui, description_id, &description, "Alt text description", Some(5)) {
+        if let Some(text) = alt_text_field(ui, description_id, &description, &crate::widgets::tr(ui, "Description"), Some(5)) {
             format.alt_description = (!text.is_empty()).then_some(text);
             changed = true;
         }
@@ -498,7 +512,7 @@ fn alt_text_field(ui: &mut Ui, id: egui::Id, current: &str, label: &str, rows: O
     };
     let response = ui.add(edit.id(id).desired_width(f32::INFINITY));
     let enter = rows.is_some() && response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), label));
     let mut committed = None;
     // Only an actual edit commits: a focus change alone must not spend an undo step.
     if enter {
@@ -1028,6 +1042,46 @@ mod label_position_tests {
     }
 }
 
+#[cfg(test)]
+mod text_effects_tests {
+    use super::can_clear_effects;
+    use gridcraft_engine::model::{ChartEffects, ChartShadow};
+
+    #[test]
+    fn no_effects_is_hidden_while_the_shadow_is_only_inherited() {
+        let base = ChartEffects { outer_shadow: Some(ChartShadow::default()), ..Default::default() };
+        assert!(!can_clear_effects(&base, &ChartEffects::default()));
+        assert!(can_clear_effects(&base, &base));
+        assert!(can_clear_effects(&ChartEffects::default(), &ChartEffects::default()));
+    }
+}
+
+#[cfg(test)]
+mod point_picker_tests {
+    use super::point_pick_value;
+
+    #[test]
+    fn a_numeric_point_picker_keeps_high_indexes_in_range() {
+        assert_eq!(point_pick_value(65_535, true, 1), 0, "All selects the whole series");
+        assert_eq!(point_pick_value(65_535, false, 60_000), 60_000);
+        assert_eq!(point_pick_value(65_535, false, 70_000), 65_535, "the maximum stays reachable");
+    }
+}
+
+#[cfg(test)]
+mod picture_validation_tests {
+    use super::chart_picture_from_path;
+
+    #[test]
+    fn a_signature_only_picture_is_rejected_before_it_replaces_a_fill() {
+        let path = std::env::temp_dir().join(format!("4934-truncated-{}.png", std::process::id()));
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").expect("write the truncated picture");
+        let error = chart_picture_from_path(path.to_str().expect("utf8 path")).expect_err("a signature is not a picture");
+        std::fs::remove_file(&path).ok();
+        assert!(error.contains("decoded"), "the caller reports a decode failure: {error}");
+    }
+}
+
 /// The Custom-mode temp key belongs to one chart and axis: `x`/`y` alone would leak the choice
 /// into another chart whose pane is open later.
 fn display_units_id(chart: u32, horizontal: bool) -> egui::Id {
@@ -1163,7 +1217,14 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     let label_point_count = if selected == ChartElement::DataLabels {
         app.session
             .active()
-            .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.iter().map(|series| series.values.len()).max().unwrap_or(0))
+            .map(|d| {
+                let data = gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart);
+                if chart.kind == gridcraft_engine::model::ChartKind::Histogram {
+                    gridcraft_chart::histogram_label_count(&data)
+                } else {
+                    data.series.iter().map(|series| series.values.len()).max().unwrap_or(0)
+                }
+            })
             .unwrap_or(0)
             .min(u16::MAX as usize)
     } else {
@@ -1177,15 +1238,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             picked = 0;
         }
         ui.horizontal(|ui| {
-            ui.label(crate::widgets::tr(ui, "Point"));
-            ComboBox::from_id_salt(("chart_data_label_point", id))
-                .selected_text(if picked == 0 { "All".to_string() } else { format!("Point {picked}") })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
-                    for n in 1..=label_point_count {
-                        ui.selectable_value(&mut picked, n, format!("Point {n}"));
-                    }
-                });
+            picked = point_picker(ui, label_point_count, picked);
         });
         ui.ctx().data_mut(|d| d.insert_temp(key, picked));
         label_point = picked;
@@ -1218,8 +1271,15 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         if category == 1 {
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
                 21 => {
+                    // A default local effects block still inherits the chart-wide text effects,
+                    // so "No Effects" cannot clear an inherited shadow: do not offer it.
+                    let clear = crate::chart_tools::text_role(selected).map_or(true, |role| {
+                        let base = format.text.get("chart").map(|t| t.effects.clone()).unwrap_or_default();
+                        let local = format.text.get(role).map(|t| t.effects.clone()).unwrap_or_default();
+                        can_clear_effects(&base, &local)
+                    });
                     if let Some(text) = chart_element_text(&mut format, selected, label_point) {
-                        changed |= chart_effects_controls(ui, &mut text.effects);
+                        changed |= chart_effects_controls(ui, &mut text.effects, clear);
                     } else {
                         chart_disabled_section(ui, "Text Effects", "Text effects are not modelled for this element.");
                     }
@@ -1255,7 +1315,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
             };
             if let Some(effects) = effects {
-                changed |= chart_effects_controls(ui, effects);
+                changed |= chart_effects_controls(ui, effects, true);
             } else {
                 chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
             }
@@ -1730,11 +1790,17 @@ fn chart_reflection_preset(size_y: f32) -> ChartReflection {
 /// The Effects page, in Excel's order: presets, shadow (outer then inner), glow, soft edges,
 /// reflection and blur. Every control mutates the caller's cloned block, so the pane's tail turns
 /// one edit into one `chart.set`.
-fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
+/// A default local block inherits the chart-wide effects; writing it as "No Effects" would not
+/// remove an inherited shadow.
+fn can_clear_effects(base: &ChartEffects, local: &ChartEffects) -> bool {
+    !(local.is_default() && !base.is_default())
+}
+
+fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects, can_clear: bool) -> bool {
     let mut changed = false;
     chart_section(ui, "Presets", |ui| {
         ui.horizontal_wrapped(|ui| {
-            if ui.button(crate::widgets::tr(ui, "No Effects")).clicked() {
+            if can_clear && ui.button(crate::widgets::tr(ui, "No Effects")).clicked() {
                 *effects = ChartEffects::default();
                 changed = true;
             }
@@ -2170,6 +2236,19 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
 fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), String> {
     let bytes = std::fs::read(path).map_err(|error| format!("The picture could not be read: {error}"))?;
     let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP or TIFF picture.".to_string())?;
+    // A signature alone passes the MIME check but cannot be decoded: reject it before the pane
+    // clears the existing fill. Bound allocations so a huge payload cannot exhaust memory here.
+    let format = match mime {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/gif" => image::ImageFormat::Gif,
+        "image/bmp" => image::ImageFormat::Bmp,
+        _ => image::ImageFormat::Tiff,
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes));
+    reader.set_format(format);
+    reader.limits(image::Limits { max_alloc: Some(32 * 1024 * 1024), ..Default::default() });
+    reader.decode().map_err(|error| format!("The picture could not be decoded: {error}"))?;
     let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Picture").to_string();
     Ok((ChartPictureFill { data: std::sync::Arc::new(bytes), mime: mime.to_string(), ..Default::default() }, name))
 }

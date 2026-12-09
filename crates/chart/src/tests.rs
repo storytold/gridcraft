@@ -455,6 +455,7 @@ fn reversed_bar_category_gridlines_follow_the_sampled_category_labels() {
             _ => None,
         })
         .collect();
+    assert!(!label_y.is_empty(), "category labels must actually be rendered before checking their count");
     assert!(label_y.len() < category_count, "the tall category list should exercise label thinning");
     assert_eq!(grid_y.len(), label_y.len());
     for y in label_y {
@@ -4199,4 +4200,39 @@ fn a_series_local_point_delete_leaves_other_series_labels_alone() {
     let label = |si, value, name| crate::render::point_label(&c, si, 0, value, "0", name, None, None);
     assert!(label(0, 1.0, "A").is_none(), "the first series deletes point 0");
     assert!(label(1, 2.0, "B").is_some_and(|l| l.text == "2"), "the second series keeps its own point 0");
+}
+
+#[derive(Default)]
+struct WideFontMeasure;
+
+impl crate::Measure for WideFontMeasure {
+    fn text_width(&self, text: &str, size: f32, _bold: bool) -> f32 {
+        text.chars().count() as f32 * size * 0.5
+    }
+
+    fn text_width_styled(&self, text: &str, size: f32, bold: bool, format: &gridcraft_model::ChartTextFormat) -> f32 {
+        if format.name.is_some() { self.text_width(text, size, bold) * 8.0 } else { self.text_width(text, size, bold) }
+    }
+}
+
+#[test]
+fn a_title_with_an_explicit_typeface_is_fitted_with_that_font() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = Some("A very long title with an explicit typeface".into());
+    c.legend = LegendPos::None;
+    c.format.text.insert("title".into(), gridcraft_model::ChartTextFormat { name: Some("Wide".into()), ..Default::default() });
+    let prims = render(&c, &sample(ChartKind::ColumnClustered), 120.0, 100.0, &WideFontMeasure);
+    let text = prims.iter().find_map(|p| match p {
+        Prim::Text { role, text, .. } if role == "title" => Some(text.as_str()),
+        _ => None,
+    });
+    assert!(text.is_some_and(|t| t.contains('…')), "the painted wide font must decide the fit: {text:?}");
+}
+
+#[test]
+fn a_histogram_label_picker_uses_bins_not_source_values() {
+    let vals = [1.0, 2.0, 3.0, 4.0];
+    let data = ChartData { series: vec![series("h", &vals, [10, 20, 30, 255], ChartKind::Histogram)], ..Default::default() };
+    let count = crate::histogram_label_count(&data);
+    assert!(count > 0 && count < vals.len(), "four observations render {count} bin labels");
 }

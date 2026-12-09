@@ -5,7 +5,7 @@
 
 use egui::{Key, Modifiers};
 use gridcraft_engine::core::{CellRef, RangeRef};
-use gridcraft_engine::model::Sheet;
+use gridcraft_engine::model::{ChartKind, Sheet};
 use serde_json::{Value as Json, json};
 
 use crate::SheetApp;
@@ -339,18 +339,20 @@ pub(crate) fn altgr_text(ctx: &egui::Context, m: Modifiers, mac: bool) -> bool {
 
 fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate::chartview::ChartElement> {
     use crate::chartview::ChartElement;
-    use gridcraft_engine::model::{ChartKind, LegendPos};
+    use gridcraft_engine::model::LegendPos;
     let mut elements = vec![ChartElement::ChartArea, ChartElement::PlotArea];
-    if chart.title.is_some() {
+    let names: Vec<String> = chart.series.iter().map(|s| s.name.clone().unwrap_or_default()).collect();
+    if crate::chart_tools::title_is_rendered(chart, &names) {
         elements.push(ChartElement::Title);
     }
-    let has_axes = !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
+    let has_axes = crate::chart_tools::axis_titles_rendered(chart.kind)
+        && !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
     if has_axes {
         elements.extend([ChartElement::XAxis, ChartElement::YAxis]);
-        if chart.x_title.is_some() {
+        if chart.x_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
             elements.push(ChartElement::XAxisTitle);
         }
-        if chart.y_title.is_some() {
+        if chart.y_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
             elements.push(ChartElement::YAxisTitle);
         }
         if chart.gridlines || chart.format.vertical_gridlines {
@@ -559,5 +561,24 @@ mod chart_cycle_tests {
         assert!(chart_selection_widget(&ctx, 7).is_none(), "the closed pane's combo is gone");
         chart_selection_focus(&ctx, 7);
         assert_eq!(ctx.memory(|memory| memory.focused()), None, "a widget the pane no longer draws must not be focused");
+    }
+}
+
+#[cfg(test)]
+mod chart_element_tests {
+    use super::*;
+    use crate::chartview::ChartElement;
+
+    #[test]
+    fn a_radar_chart_does_not_offer_axis_titles_it_never_draws() {
+        let mut chart = gridcraft_engine::model::Chart::default();
+        chart.kind = ChartKind::Radar;
+        chart.x_title = Some("Categories".into());
+        let elements = chart_selection_elements(&chart);
+        assert!(!elements.contains(&ChartElement::XAxisTitle), "radar dispatches before axis_titles");
+
+        chart.kind = ChartKind::ColumnClustered;
+        let elements = chart_selection_elements(&chart);
+        assert!(elements.contains(&ChartElement::XAxisTitle), "a titled column chart still draws it");
     }
 }
