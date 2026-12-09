@@ -448,6 +448,9 @@ pub struct Plugin {
     /// Results of non-volatile functions by name, arguments and calling workbook: the value, and
     /// whether it holds explicit blanks.
     cache: Mutex<HashMap<String, (Value, bool)>>,
+    /// Incremented whenever an invalidation clears this plugin's cache, so a reply computed
+    /// before it is not stored afterwards.
+    invalidated: std::sync::atomic::AtomicU64,
     /// Off: listed, but its functions, commands and ribbon and menu items are gone.
     enabled: std::sync::atomic::AtomicBool,
     /// Where it was installed from (`.craft-source.json`), for plugins installed from GitHub.
@@ -484,6 +487,7 @@ impl Plugin {
             state: Mutex::new((State::Idle, 0)),
             starting: Mutex::new(()),
             cache: Mutex::new(HashMap::new()),
+            invalidated: std::sync::atomic::AtomicU64::new(0),
             enabled: std::sync::atomic::AtomicBool::new(true),
             source: install::read_source(&dir),
             dir,
@@ -825,6 +829,7 @@ impl Plugin {
             }
             return v.clone();
         }
+        let generation = self.invalidated.load(std::sync::atomic::Ordering::SeqCst);
         let timeout = Duration::from_millis(decl.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, MAX_TIMEOUT_MS));
         match self.request("functions/call", json!({"name": decl.name, "args": args_json, "document": document}), timeout) {
             Ok(result) => {
@@ -834,10 +839,12 @@ impl Plugin {
                 }
                 if let Some(k) = key {
                     let mut cache = lock(&self.cache);
-                    if cache.len() >= CACHE_LIMIT {
-                        cache.clear();
+                    if self.invalidated.load(std::sync::atomic::Ordering::SeqCst) == generation {
+                        if cache.len() >= CACHE_LIMIT {
+                            cache.clear();
+                        }
+                        cache.insert(k, (v.clone(), blanks));
                     }
-                    cache.insert(k, (v.clone(), blanks));
                 }
                 v
             }
@@ -1309,14 +1316,22 @@ fn remove(id: &str) -> bool {
 
 /// Plugin folders to load at startup: each folder in [`PATH_ENV`], then `extra`. A folder holding
 /// `plugin.json` is one plugin; otherwise each of its subfolders holding one is.
-pub fn discover(extra: &[PathBuf]) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = std::env::var_os(PATH_ENV).map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
-    roots.extend(extra.iter().cloned());
+/// Whether `root` itself or one of its immediate children holds a plugin manifest.
+pub fn yields_plugins(root: &Path) -> bool {
+    let is_plugin = |p: &Path| p.join(MANIFEST).is_file() || p.join(office::MANIFEST_FILE).is_file();
+    if is_plugin(root) {
+        return true;
+    }
+    std::fs::read_dir(root).ok().is_some_and(|mut it| it.any(|e| e.ok().map(|e| is_plugin(&e.path())).unwrap_or(false)))
+}
+
+/// Scans `roots` (and only `roots`) for plugin folders.
+pub fn discover_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in roots {
         let is_plugin = |p: &Path| p.join(MANIFEST).is_file() || p.join(office::MANIFEST_FILE).is_file();
         if is_plugin(&root) {
-            out.push(root);
+            out.push(root.clone());
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&root) else { continue };
@@ -1325,6 +1340,13 @@ pub fn discover(extra: &[PathBuf]) -> Vec<PathBuf> {
         out.extend(dirs);
     }
     out
+}
+
+/// Scans `GRIDCRAFT_PLUGIN_PATH` plus `extra`.
+pub fn discover(extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = std::env::var_os(PATH_ENV).map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    roots.extend(extra.iter().cloned());
+    discover_roots(&roots)
 }
 
 /// Loads every plugin [`discover`] finds; failures are returned (and logged), not fatal.
@@ -1373,6 +1395,7 @@ pub fn invalidate(plugin_id: &str, names: Option<&[String]>) -> Result<Vec<Strin
     }
     {
         let mut cache = lock(&plugin.cache);
+        plugin.invalidated.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let prefixes: Vec<String> = names.iter().map(|n| format!("{n}\u{0}")).collect();
         cache.retain(|k, _| !prefixes.iter().any(|p| k.starts_with(p.as_str())));
     }

@@ -511,7 +511,10 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
                     && !name.chars().next().is_some_and(|c| c.is_ascii_digit());
                 if ui.add_enabled(valid && !macro_name_taken(&w.list, &name), egui::Button::new("Create")).clicked() {
                     // A new Sub at the end of Module1, opened in the editor.
-                    edit = Some(create_macro(app, &name, &mut w.error));
+                    match create_macro(app, &name) {
+                        Ok(module) => edit = Some(module),
+                        Err(e) => w.error = Some(e),
+                    }
                 }
                 if ui.button("Close").clicked() {
                     close = true;
@@ -541,7 +544,7 @@ fn macro_name_taken(list: &[Json], name: &str) -> bool {
 }
 
 /// Adds `Sub name()` to Module1 (made when missing); the module's name.
-fn create_macro(app: &mut SheetApp, name: &str, error: &mut Option<String>) -> String {
+fn create_macro(app: &mut SheetApp, name: &str) -> Result<String, String> {
     let module = "Module1".to_string();
     let existing = app
         .session
@@ -553,10 +556,8 @@ fn create_macro(app: &mut SheetApp, name: &str, error: &mut Option<String>) -> S
         .map(|t| format!("{}\r\n\r\n", t.trim_end()))
         .unwrap_or_default();
     let source = format!("{existing}Sub {name}()\r\n\r\nEnd Sub\r\n");
-    if let Err(e) = app.session.run("developer.saveModule", json!({"name": module, "source": source})) {
-        *error = Some(e);
-    }
-    module
+    app.session.run("developer.saveModule", json!({"name": module, "source": source}))?;
+    Ok(module)
 }
 
 fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {

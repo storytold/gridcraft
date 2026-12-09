@@ -179,6 +179,9 @@ fn take_plugins(args: Vec<String>) -> Result<(Vec<String>, Vec<std::path::PathBu
         if !d.exists() {
             return Err(format!("--plugin {}: no such folder", d.display()));
         }
+        if !gridcraft_engine::plugin::yields_plugins(d) {
+            return Err(format!("--plugin {}: no plugin found in it", d.display()));
+        }
     }
     Ok((rest, dirs))
 }

@@ -265,7 +265,10 @@ impl Ctx {
             let Some(Json::Object(props)) = results.get(i) else { continue };
             // A load result queued before an assignment of the same property must not overwrite
             // it: the assignment is newer. One queued after the assignment does.
-            let overridden = |p: &str| pending.sets.iter().any(|(j, sp, spr)| spr == p && sp == &path && *j > i);
+            let overridden = |p: &str| {
+                pending.sets.iter().any(|(j, sp, spr)| spr == p && sp == &path && *j > i)
+                    || self.sets.iter().any(|(_, sp, spr)| spr == p && sp == &path)
+            };
             let mut props = props.clone();
             props.retain(|p, _| !overridden(p));
             // A collection's items become objects of their own: `worksheets.items[0].name`.
@@ -347,13 +350,29 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 /// `Office.context.requirements.isSetSupported(name, minVersion)`.
 pub fn is_set_supported(name: &str, min: Option<&str>) -> bool {
     let Some((_, have)) = SUPPORTED_SETS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else { return false };
-    let want = min.map(version).unwrap_or((1, 1));
-    want <= *have
+    let want = match min {
+        None | Some("") => (1, 1, 0),
+        Some(v) => match version(v) { Some(w) => w, None => return false },
+    };
+    want <= (have.0, have.1, 0)
 }
 
-fn version(v: &str) -> (u32, u32) {
-    let mut parts = v.trim().split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-    (parts.next().unwrap_or(1), parts.next().unwrap_or(0))
+/// Mirror of `gridcraft_plugin::version::Version::parse`: returns `None` for anything the host
+/// would reject (malformed input), so the two implementations agree.
+fn version(v: &str) -> Option<(u32, u32, u32)> {
+    let s = v.trim();
+    if s.is_empty() || s.len() > 64 { return None; }
+    let s = s.split_once('+').map_or(s, |(c, _)| c);
+    let core = s.split_once('-').map_or(s, |(c, _)| c);
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 { return None; }
+    let mut out = [0u32; 3];
+    for (i, p) in parts.iter().enumerate() {
+        if i >= 3 { break; }
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || (p.len() > 1 && p.starts_with('0')) { return None; }
+        out[i] = p.parse().ok()?;
+    }
+    Some((out[0], out[1], out[2]))
 }
 
 #[cfg(test)]

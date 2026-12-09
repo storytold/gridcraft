@@ -364,7 +364,10 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             }
             (Obj::Table(i, t), Step::Method { m, .. }) if m == "getRange" => Obj::Range(*i, table_range(s, *i, *t)?.0),
             (Obj::Table(i, t), Step::Method { m, .. }) if m == "getHeaderRowRange" => {
-                let (r, _, _) = table_range(s, *i, *t)?;
+                let (r, header, _) = table_range(s, *i, *t)?;
+                if !header {
+                    return Err(OfficeError("ItemNotFound", "the table has no header row".into()));
+                }
                 Obj::Range(*i, rows_of(r, r.start.row, r.start.row))
             }
             (Obj::Table(i, t), Step::Method { m, .. }) if m == "getDataBodyRange" => {
@@ -408,7 +411,11 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
                     match m.as_str() {
                         "getCell" => shifted(r, arg_i64(a, 0)?, arg_i64(a, 1)?, 1, 1)?,
                         "getOffsetRange" => shifted(r, arg_i64(a, 0)?, arg_i64(a, 1)?, h, w)?,
-                        "getResizedRange" => shifted(r, 0, 0, h + arg_i64(a, 0)?, w + arg_i64(a, 1)?)?,
+                        "getResizedRange" => {
+                            let height = h.checked_add(arg_i64(a, 0)?).ok_or_else(|| invalid("the range is too large"))?;
+                            let width = w.checked_add(arg_i64(a, 1)?).ok_or_else(|| invalid("the range is too large"))?;
+                            shifted(r, 0, 0, height, width)?
+                        }
                         "getRow" => shifted(r, arg_i64(a, 0)?, 0, 1, w)?,
                         "getColumn" => shifted(r, 0, arg_i64(a, 0)?, h, 1)?,
                         "getEntireRow" => RangeRef::rows(r.start.row, r.end.row),
@@ -815,7 +822,8 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
             let name = value.as_str().ok_or_else(|| invalid("a worksheet's name is text"))?;
             let old = sheet_names(s).get(*i).cloned().unwrap_or_default();
             run(s, "sheet.rename", json!({"sheet": i, "name": name}))?;
-            renamed(s, &old, name);
+            let committed = sheet_names(s).get(*i).cloned().unwrap_or_else(|| name.to_string());
+            renamed(s, &old, &committed);
         }
         (Obj::Name(i), "formula" | "refersTo") => {
             let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
@@ -874,7 +882,12 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
         (Obj::Range(i, r), "clear") => {
             // As in Office.js, a specific mode clears only that; only "All" (or no argument)
             // clears everything. An unknown mode is an error, not a clear-everything.
-            let id = match arg_str(args, 0).unwrap_or("All") {
+            let mode = match args.first() {
+                None | Some(Json::Null) => "All",
+                Some(Json::String(m)) => m.as_str(),
+                Some(other) => return Err(invalid(format!("`{other}` isn't a clear mode (All, Formats, Contents, Hyperlinks, Comments)"))),
+            };
+            let id = match mode {
                 "All" => "edit.clearAll",
                 "Formats" => "edit.clearFormats",
                 "Contents" => "edit.clearContents",

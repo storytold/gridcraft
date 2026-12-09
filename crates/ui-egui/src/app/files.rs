@@ -113,7 +113,7 @@ impl SheetApp {
     /// forced hidden UI pass from saving the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
         let dirty_xlsx =
-            self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx") || p.ends_with(".xlsm")));
+            self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| { let l = p.to_ascii_lowercase(); l.ends_with(".xlsx") || l.ends_with(".xlsm") }));
         // A workbook saved since an agent changed it is the person's again.
         #[cfg(not(target_arch = "wasm32"))]
         {

@@ -749,7 +749,11 @@ fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
 /// a command per cell. `range` is the grid's bounding range; `formats` has its shape.
 fn number_formats(s: &mut Session, p: &Json, formats: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
-    let r = target_ranges(s, p)?.first().copied().unwrap_or_default();
+    let ranges = target_ranges(s, p)?;
+    if ranges.len() > 1 {
+        return Err(bad("home.numberFormat", "one range at a time"));
+    }
+    let r = ranges.first().copied().unwrap_or_default();
     let rows = formats.as_array().ok_or_else(|| bad("home.numberFormat", "`formats` must be rows of format codes"))?;
     if rows.len() != r.height() as usize {
         return Err(bad("home.numberFormat", format!("`formats` needs {} rows, the range's height", r.height())));

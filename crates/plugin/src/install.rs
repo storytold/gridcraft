@@ -144,7 +144,10 @@ pub fn pick_asset(names: &[String], os: &str, arch: &str) -> Option<usize> {
         let names_os = ALL_OS.iter().any(|o| has(os_tokens(o)));
         let names_arch = ALL_ARCH.iter().any(|a| has(arch_tokens(a)));
         let score = if !names_os {
-            1
+            if names_arch && !has(arch_tokens(arch)) {
+                continue; // explicit architecture mismatch, even without an OS
+            }
+            if has(arch_tokens(arch)) { 2 } else { 1 }
         } else if !has(os_tokens(os)) {
             continue;
         } else if has(arch_tokens(arch)) {
@@ -183,11 +186,11 @@ fn open_zip(zip_bytes: &[u8]) -> Result<OpenedZip<'_>, String> {
     let (index, manifest_path) = manifest_at.ok_or_else(|| format!("no {MANIFEST} in the download: is this a GridCraft plugin?"))?;
     let prefix = manifest_path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut text = String::new();
-    zip.by_index(index)
-        .map_err(|e| e.to_string())?
-        .take(crate::MAX_MANIFEST_BYTES)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{MANIFEST}: {e}"))?;
+    let n = zip.by_index(index).map_err(|e| e.to_string())?.take(crate::MAX_MANIFEST_BYTES + 1).read_to_string(&mut text);
+    if text.len() > crate::MAX_MANIFEST_BYTES as usize {
+        return Err(format!("{MANIFEST}: larger than {} bytes", crate::MAX_MANIFEST_BYTES));
+    }
+    n.map_err(|e| format!("{MANIFEST}: {e}"))?;
     let manifest = Manifest::parse(&text)?;
     Ok((zip, manifest, prefix))
 }

@@ -219,6 +219,10 @@ pub struct DocState {
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
     pub read_only_source: Option<String>,
+    /// The file this workbook was opened from, even when it has no save path of its own
+    /// (read-only, encrypted, imported): its name is what `documentOpened` and plugin
+    /// `functions/call`'s `document` carry, so the two agree for the first calculation.
+    pub open_source: Option<String>,
     /// Whether the scripts stored in this workbook may run (`automate.runScript`). A workbook
     /// that arrives already carrying scripts (opened from a file) starts untrusted until the
     /// user trusts it in this session (`automate.trustScripts`); one with no scripts starts
@@ -384,6 +388,7 @@ impl DocState {
             unlocked_ranges: vec![],
             content_kind: None,
             read_only_source: None,
+            open_source: None,
             scripts_trusted,
             trust,
             touched: None,
@@ -423,8 +428,9 @@ impl DocState {
 
     /// The document as plugin functions are told (protocol 2.2): its file, name and session id.
     pub fn calling_document(&self) -> gridcraft_calc::external::CallingDocument {
+        let path = self.path.as_deref().or(self.open_source.as_deref()).map(cmd::plugins::absolute_path);
         gridcraft_calc::external::CallingDocument {
-            path: self.path.as_deref().map(cmd::plugins::absolute_path),
+            path,
             name: self.display_title(),
             id: self.session_id(),
         }

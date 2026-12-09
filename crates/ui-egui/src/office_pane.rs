@@ -247,13 +247,13 @@ pub struct Panes {
 /// Most function commands waiting at once (more are refused).
 const MAX_CALLS: usize = 100;
 
-fn key(plugin: &str, pane: Option<&str>, url: &str) -> String {
-    format!("{plugin}#{}", pane.unwrap_or(url))
+fn key(plugin: &str, kind: &str, id: &str) -> String {
+    format!("{plugin}#{kind}#{id}")
 }
 
 /// Opens (or brings forward) an add-in's task pane.
 pub fn open(app: &mut SheetApp, plugin: String, title: String, url: String, pane: Option<String>) {
-    let k = key(&plugin, pane.as_deref(), &url);
+    let k = key(&plugin, "pane", pane.as_deref().unwrap_or(&url));
     match app.office.open.iter().position(|p| p.key == k) {
         Some(i) => {
             if let Some(p) = app.office.open.get_mut(i) {
@@ -271,7 +271,7 @@ pub fn open(app: &mut SheetApp, plugin: String, title: String, url: String, pane
 /// Runs an add-in's function command in a page with no pane: loads its function file (hidden)
 /// and, once the library there is ready, calls the function with `event.source.id` = `control`.
 pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: String, control: String) {
-    let k = key(&plugin, Some("functions"), &url);
+    let k = key(&plugin, "function", &url);
     let Some(host) = app.services.office.as_mut() else {
         app.message = Some(("Office Add-in".into(), "Office add-ins need the GridCraft desktop app on macOS or Windows.".into()));
         return;
@@ -550,7 +550,23 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     for i in gone.into_iter().rev() {
         close(app, i);
     }
-    let covered = app.backstage.is_some() || app.dialog.is_some();
+    // Hidden function pages of inactive add-ins: close their host views and drop their calls/readiness.
+    let gone_keys: Vec<String> = app
+        .office
+        .function_pages
+        .iter()
+        .filter(|(_, plugin, _)| !gridcraft_engine::plugin::get(plugin).is_some_and(|q| q.active()))
+        .map(|(k, _, _)| k.clone())
+        .collect();
+    for k in gone_keys {
+        if let Some(host) = app.services.office.as_mut() {
+            host.close(&k);
+        }
+        app.office.ready.remove(&k);
+        app.office.calls.retain(|c| c.key != k);
+        app.office.function_pages.retain(|(fk, _, _)| *fk != k);
+    }
+    let covered = app.backstage.is_some() || app.dialog.is_some() || app.message.is_some();
     let current = app.office.open.get(app.office.current).cloned();
     let Some(pane) = current else {
         hide_shown(app);

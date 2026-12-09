@@ -548,6 +548,16 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     None => return err(format!("{plugin} has no task pane command")),
                 },
             };
+            // `office.open` only opens task panes; function commands go through `plugins.run`.
+            let plugin_info = gridcraft_engine::plugin::get(plugin);
+            let office = plugin_info.as_ref().and_then(|p| p.manifest.office.clone());
+            let is_taskpane = office
+                .as_ref()
+                .and_then(|o| o.commands.get(&command))
+                .is_some_and(|c| matches!(c, gridcraft_engine::plugin::office::OfficeCommand::ShowTaskpane { .. }));
+            if !is_taskpane {
+                return err(format!("{command} doesn't open a task pane"));
+            }
             match app.run("plugins.run", json!({"plugin": plugin, "command": command})) {
                 Ok(mut r) => {
                     if let Some(o) = r.as_object_mut() {

@@ -48,6 +48,16 @@ struct Queued {
     bytes: usize,
 }
 
+/// The queue, with a running byte total so pushes and drains don't re-sum every time.
+struct Queue {
+    items: std::collections::VecDeque<Queued>,
+    bytes: usize,
+}
+
+impl Default for Queue {
+    fn default() -> Self { Self { items: std::collections::VecDeque::default(), bytes: 0 } }
+}
+
 fn bytes_of(incoming: &Incoming) -> usize {
     match incoming {
         Incoming::Message(m) => m.to_string().len() + 24,
@@ -56,8 +66,8 @@ fn bytes_of(incoming: &Incoming) -> usize {
     }
 }
 
-fn queue() -> &'static Mutex<VecDeque<Queued>> {
-    static Q: LazyLock<Mutex<VecDeque<Queued>>> = LazyLock::new(Default::default);
+fn queue() -> &'static Mutex<Queue> {
+    static Q: LazyLock<Mutex<Queue>> = LazyLock::new(Default::default);
     &Q
 }
 
@@ -65,29 +75,46 @@ pub(crate) fn push(plugin: &str, incoming: Incoming) {
     let mut q = crate::lock(queue());
     let bytes = bytes_of(&incoming);
     // Full either by count or by bytes: the oldest goes first.
-    while q.len() >= MAX_QUEUED || q.iter().map(|m| m.bytes).sum::<usize>() + bytes > MAX_QUEUED_BYTES {
-        let Some(old) = q.pop_front() else { break };
+    while q.items.len() >= MAX_QUEUED || q.bytes + bytes > MAX_QUEUED_BYTES {
+        let Some(old) = q.items.pop_front() else { break };
+        q.bytes = q.bytes.saturating_sub(old.bytes);
         log::warn!("plugin {}: the app isn't taking pushed messages; the oldest was dropped", old.pushed.plugin);
     }
-    q.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming }, bytes });
+    q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming }, bytes });
+    q.bytes = q.bytes.saturating_add(bytes);
 }
 
 /// Everything pushed since the last call, oldest first.
 pub fn take() -> Vec<Pushed> {
-    crate::lock(queue()).drain(..).map(|m| m.pushed).collect()
+    let mut q = crate::lock(queue());
+    let out = q.items.drain(..).map(|m| m.pushed).collect();
+    q.bytes = 0;
+    out
 }
 
 /// Takes only `plugin`'s messages (tests, and hosts that serve one plugin at a time).
 pub fn take_for(plugin: &str) -> Vec<Pushed> {
     let mut q = crate::lock(queue());
-    let (mine, rest): (VecDeque<Queued>, VecDeque<Queued>) = q.drain(..).partition(|m| m.pushed.plugin == plugin);
-    *q = rest;
+    let mut mine = VecDeque::new();
+    let mut rest = VecDeque::new();
+    for m in q.items.drain(..) {
+        if m.pushed.plugin == plugin {
+            mine.push_back(m);
+        } else {
+            rest.push_back(m);
+        }
+    }
+    // recompute total for remaining
+    let mut total = 0usize;
+    for m in &rest { total = total.saturating_add(m.bytes); }
+    q.items = rest;
+    q.bytes = total;
     mine.into_iter().map(|m| m.pushed).collect()
 }
 
 /// Whether anything is waiting.
 pub fn pending() -> bool {
-    !crate::lock(queue()).is_empty()
+    !crate::lock(queue()).items.is_empty()
 }
 
 /// Counts messages per second and says when a plugin floods.
@@ -131,7 +158,7 @@ mod tests {
         let kept = take();
         assert!(kept.len() < 300, "{} kept", kept.len());
         let total: usize = kept.iter().map(|p| bytes_of(&p.incoming)).sum();
-        assert!(total <= MAX_QUEUED_BYTES + bytes_of(&Incoming::Message(one_mib)), "{total} bytes kept");
+        assert!(total <= MAX_QUEUED_BYTES, "{total} bytes kept");
     }
 
     #[test]

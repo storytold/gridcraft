@@ -830,6 +830,9 @@ impl<'h> Evaluator<'h> {
             };
             values.push(v);
         }
+        // The blanks of an argument's add-in call are the argument's, not this call's:
+        // only what this call itself returns decides whether the formula keeps blanks.
+        let _ = crate::external::swap_blanks(false);
         Ev::V(f.call(&values))
     }
 

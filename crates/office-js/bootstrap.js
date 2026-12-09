@@ -126,9 +126,11 @@
   // ---------------------------------------------------------------- the globals
 
   var waiting = [];
+  var started = false;
   var startError = null;
   var associations = [];
   function failQueued(why) {
+    started = true;
     var queued = waiting.splice(0);
     queued.forEach(function (call) { call(why); });
   }
@@ -136,7 +138,11 @@
     return function () {
       var args = arguments;
       // A stand-in call after startup already failed rejects at once; before it, the call is
-      // held for the library (or rejected with the failure, whichever comes first).
+      // held for the library (or rejected with the failure, whichever comes first). Once the
+      // library has been adopted, later calls go straight through to it.
+      if (started) {
+        try { return Promise.resolve(get().apply(null, args)); } catch (e) { return Promise.reject(e); }
+      }
       return new Promise(function (resolve, reject) {
         if (startError) { reject(new Error(startError)); return; }
         waiting.push(function (why) {
@@ -211,6 +217,7 @@
       associations.splice(0).forEach(function (a) {
         try { office.actions.associate(a[0], a[1]); } catch (e) { console.error(e); }
       });
+      started = true;
       waiting.splice(0).forEach(function (call) { call(); });
     }).catch(function (e) {
       startError = describe(e);

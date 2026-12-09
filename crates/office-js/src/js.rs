@@ -615,10 +615,11 @@ impl TableColumnCollection {
 
 impl TableColumnCollection {
     fn columns(&self) -> Result<Vec<Json>, JsValue> {
+        let path = self.table.ctx.borrow().with_current_names(&self.table.path);
         self.table
             .ctx
             .borrow()
-            .get(&self.table.path, "columns")
+            .get(&path, "columns")
             .and_then(|v| v.as_array().cloned())
             .ok_or_else(|| js_error(&OfficeError::not_loaded("columns")))
     }
@@ -978,7 +979,10 @@ fn finish(callback: Option<Function>, options: JsValue, r: Result<JsValue, Offic
 async fn document_call(method_name: &str, args: Vec<Json>) -> Result<Json, OfficeError> {
     let answer = send(vec![json!({"op": "call", "path": [prop("document")], "method": method_name, "args": args})]).await?;
     let results = crate::core::results(&answer)?;
-    Ok(results.first().cloned().unwrap_or(Json::Null))
+    if results.len() != 1 {
+        return Err(OfficeError::new("GeneralException", format!("the host answered {} results for 1 action", results.len())));
+    }
+    Ok(results[0].clone())
 }
 
 fn document() -> Object {
@@ -1137,7 +1141,13 @@ fn settings() -> Object {
             }
             let all = SETTINGS.with(|s| Json::Object(s.borrow().clone()));
             let r = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save", "args": [all]})]).await {
-                Ok(answer) => crate::core::results(&answer).map(|_| JsValue::UNDEFINED),
+                Ok(answer) => {
+                    let r = crate::core::results(&answer)?;
+                    if r.len() != 1 {
+                        return Err(OfficeError::new("GeneralException", format!("the host answered {} results for 1 action", r.len())));
+                    }
+                    Ok(JsValue::UNDEFINED)
+                }
                 Err(e) => Err(e),
             };
             finish(cb, options, r);

@@ -21,7 +21,7 @@ use super::{CommandSpec, always, bad, cmd, str_param};
 use crate::{EngineError, Result, Session, UiRequest};
 
 /// Largest `vbaProject.bin` a plugin may write.
-const MAX_PROJECT: usize = 64 << 20;
+const MAX_PROJECT: usize = 45 << 20; // 45 MiB of project is 60 MiB of base64, leaving room in the 64 MiB JSON line for the request around it.
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -150,7 +150,7 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
         "host/vbaProject/set" => {
             let b64 = params.get("base64").and_then(Json::as_str).ok_or_else(|| fail("`base64` is required".into()))?;
             if b64.len() > MAX_PROJECT / 3 * 4 + 8 {
-                return Err(fail("the project is larger than 64 MiB".into()));
+                return Err(fail(format!("the project is larger than {} MiB", MAX_PROJECT >> 20)));
             }
             let bytes = crate::io::base64_decode(b64).ok_or_else(|| fail("invalid base64".into()))?;
             let d = s.active_mut().ok_or_else(|| fail("no workbook is open".into()))?;
@@ -179,17 +179,18 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
 /// requests run are one step of `id` (their own undo and journal entries are dropped), and a
 /// failure takes them back.
 fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) -> Result<Json> {
-    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len()));
+    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
     let journal_len = s.journal.len();
     let r = call_macros(plugin, method, params, &mut |m, p| host_call(s, plugin, m, p));
     s.journal.truncate(journal_len);
-    if let Some((uid, wb, sel, undo_len)) = before
+    if let Some((uid, wb, sel, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         d.undo.truncate(undo_len);
         if r.is_err() {
             d.wb = wb;
             d.selection = sel;
+            d.redo = redo;
             d.calc.rebuild(&d.wb);
         }
     }
@@ -494,7 +495,7 @@ fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
         .collect();
     let (plugin, _) = macro_plugin(ID, p)?;
     let code = call(s, ID, &plugin, "macros/record", json!({"steps": steps}))?;
-    let source = code.get("source").and_then(Json::as_str).unwrap_or("").to_string();
+    let source = code.get("source").and_then(Json::as_str).ok_or_else(|| bad(ID, "macros/record returned no `source`"))?.to_string();
     // The new macro goes at the end of the module (Module1 by default), as Excel records it.
     let module = str_param(p, "module").unwrap_or("Module1").to_string();
     let existing = call(s, ID, &plugin, "macros/modules", json!({}))?;

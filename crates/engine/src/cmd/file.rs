@@ -107,6 +107,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
+    doc.open_source = str_param(p, "path").map(str::to_string);
     if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
@@ -160,13 +161,8 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     // Macros need a macro-enabled format: Book.xlsx is saved as Book.xlsm (the .xlsx is left alone).
     let asked = path.clone();
     let path = crate::io::macro_enabled_path(&s.doc()?.wb, &asked).unwrap_or(path);
-    if path != asked {
-        let name = |p: &str| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string();
-        s.ui_requests.push(crate::UiRequest::Message(format!(
-            "This workbook has macros, which a {} file can't hold, so it was saved as {}.",
-            std::path::Path::new(&asked).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase(),
-            name(&path)
-        )));
+    let redirected = path != asked;
+    if redirected {
         // The redirected target may be an unrelated file the user never named: never replace it
         // silently.
         let own = s.active().and_then(|d| d.path.clone());
@@ -185,10 +181,12 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         None => crate::io::save_bytes(wb, &path)?,
     };
     crate::io::write_file(&path, &bytes)?;
+    // Capture what we need from `d` before releasing the borrow.
+    let distinct_disclosed = d.distinct_disclosed.clone();
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
     // since a Distinct Count added after an earlier save is still unreported.
     let distinct = distinct_count_fields(wb);
-    let distinct_notice = kind == Some(crate::io::FileKind::Xlsx) && distinct.iter().any(|f| !d.distinct_disclosed.contains(f));
+    let distinct_notice = kind == Some(crate::io::FileKind::Xlsx) && distinct.iter().any(|f| !distinct_disclosed.contains(f));
     if kind == Some(crate::io::FileKind::Xlsx) {
         d.distinct_disclosed = distinct;
     }
@@ -203,6 +201,14 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
+    }
+    if redirected {
+        let name = |p: &str| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string();
+        s.ui_requests.push(crate::UiRequest::Message(format!(
+            "This workbook has macros, which a {} file can't hold, so it was saved as {}.",
+            std::path::Path::new(&asked).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase(),
+            name(&path)
+        )));
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));

@@ -110,7 +110,7 @@ pub fn parse_buttons(bytes: &[u8]) -> Ribbon {
                 label: tab.attr("label").unwrap_or("").to_string(),
                 groups: Vec::new(),
             };
-            for group in tab.kids("group").take(MAX_RIBBON_ITEMS) {
+            for group in tab.kids("group").filter(|g| g.flag("visible", true)).take(MAX_RIBBON_ITEMS) {
                 let mut g = RibbonGroup {
                     id: group.attr("id").or(group.attr("idQ")).unwrap_or("").to_string(),
                     label: group.attr("label").unwrap_or("").to_string(),
@@ -145,7 +145,7 @@ fn collect(e: &El, out: &mut Vec<RibbonButton>, depth: usize) {
                 }
                 out.push(b);
             }
-        } else {
+        } else if c.flag("visible", true) {
             collect(c, out, depth + 1);
         }
     }

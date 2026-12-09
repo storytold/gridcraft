@@ -213,16 +213,35 @@ fn parse_xml(text: &str) -> Result<Node, String> {
                 }
             }
             Event::GeneralRef(r) => {
-                // `&amp;` and friends inside text.
+                // `&amp;` and friends inside text, plus numeric character references.
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(match r.as_ref() {
-                        "amp" => "&",
-                        "lt" => "<",
-                        "gt" => ">",
-                        "quot" => "\"",
-                        "apos" => "'",
-                        _ => "",
-                    });
+                    let refname = r.as_ref();
+                    let decoded: String = match refname {
+                        "amp" => "&".into(),
+                        "lt" => "<".into(),
+                        "gt" => ">".into(),
+                        "quot" => "\"".into(),
+                        "apos" => "'".into(),
+                        s if s.starts_with('#') => {
+                            let body = &s[1..];
+                            let code = if let Some(hex) = body.strip_prefix('x').or_else(|| body.strip_prefix('X')) {
+                                u32::from_str_radix(hex, 16).ok()
+                            } else {
+                                body.parse::<u32>().ok()
+                            };
+                            match code.and_then(char::from_u32) {
+                                Some(c) => c.to_string(),
+                                None => return Err(format!("{MANIFEST_FILE}: invalid character reference &{refname};")),
+                            }
+                        }
+                        s => return Err(format!("{MANIFEST_FILE}: unknown entity &{s};")),
+                    };
+                    top.text.push_str(&decoded);
+                }
+            }
+            Event::CData(c) => {
+                if let Some(top) = stack.last_mut() {
+                    top.text.push_str(c.as_ref());
                 }
             }
             Event::Eof => break,
@@ -278,7 +297,10 @@ fn tab_of(office_tab: &str) -> String {
 
 fn https_url(s: &str) -> Option<String> {
     let s = s.trim();
-    (s.starts_with("https://") && s.len() <= MAX_URL && !s.contains(char::is_whitespace)).then(|| s.to_string())
+    if s.len() > MAX_URL || s.contains(char::is_whitespace) {
+        return None;
+    }
+    crate::office::https_origin(s).map(|_| s.to_string())
 }
 
 /// The manifest schema's `<Id>`: a GUID in 8-4-4-4-12 form (case-insensitive).
@@ -395,25 +417,31 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
             .child("Requirements")
             .and_then(|r| r.child("Sets"))
             .map(|s| {
+                if s.children("Set").count() > MAX_REQUIREMENTS {
+                    return Err(format!("{MANIFEST_FILE}: at most {MAX_REQUIREMENTS} requirement sets"));
+                }
                 let default = s.attr("DefaultMinVersion").unwrap_or("1.1").to_string();
-                s.children("Set")
+                Ok(s.children("Set")
                     .filter_map(|n| Some((n.attr("Name")?.trim().to_string(), n.attr("MinVersion").unwrap_or(&default).trim().to_string())))
                     .filter(|(name, _)| !name.is_empty() && name.len() <= 128)
-                    .take(MAX_REQUIREMENTS)
-                    .collect()
+                    .collect())
             })
+            .transpose()?
             .unwrap_or_default(),
         methods: app
             .child("Requirements")
             .and_then(|r| r.child("Methods"))
             .map(|m| {
-                m.children("Method")
+                if m.children("Method").count() > MAX_REQUIREMENTS {
+                    return Err(format!("{MANIFEST_FILE}: at most {MAX_REQUIREMENTS} requirement methods"));
+                }
+                Ok(m.children("Method")
                     .filter_map(|n| n.attr("Name"))
                     .map(|n| n.trim().to_string())
                     .filter(|n| !n.is_empty() && n.len() <= 128)
-                    .take(MAX_REQUIREMENTS)
-                    .collect()
+                    .collect())
             })
+            .transpose()?
             .unwrap_or_default(),
         icon_url: https_url(&app.child_value("IconUrl")).unwrap_or_default(),
         commands: BTreeMap::new(),
@@ -603,3 +631,16 @@ pub enum Action {
 
 /// Most actions one sync may carry.
 pub const MAX_ACTIONS: usize = 10_000;
+
+
+/// The origin (`https://host[:port]`) of an `https://` URL, or `None` when it has none.
+pub fn https_origin(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.is_empty() || authority.starts_with(':') || authority.contains(char::is_whitespace) {
+        return None;
+    }
+    let authority = authority.strip_suffix(":443").unwrap_or(authority).to_ascii_lowercase();
+    Some(format!("https://{authority}"))
+}

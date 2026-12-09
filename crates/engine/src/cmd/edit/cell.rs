@@ -277,7 +277,11 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
     };
     // `literal: true` is the older spelling of `parse: false`; it also keeps a leading `=` as
     // text instead of entering a formula.
-    let literal = bool_param(p, "literal").unwrap_or(false);
+    let literal = match p.get("literal") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(b)) => *b,
+        Some(other) => return Err(bad("range.setValues", format!("literal {other}: true or false"))),
+    };
     if rows.len() > MAX_ROWS as usize {
         return Err(bad("range.setValues", "too many rows"));
     }

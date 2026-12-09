@@ -51,7 +51,13 @@ impl Library {
             dirs.push(dir.join("office-js"));
             dirs.push(dir.join("../Resources/office-js"));
         }
-        let dir = dirs.into_iter().find(|d| d.join("office_js.js").is_file() && d.join("office_js_bg.wasm").is_file())?;
+        let dir = match dirs.into_iter().find(|d| d.join("office_js.js").is_file() && d.join("office_js_bg.wasm").is_file() && d.join("bootstrap.js").is_file()) {
+            Some(d) => d,
+            None => {
+                log::warn!("Office add-ins: no directory has all of office_js.js, office_js_bg.wasm and bootstrap.js (set GRIDCRAFT_OFFICE_JS to a complete build)");
+                return None;
+            }
+        };
         let glue = std::fs::read_to_string(dir.join("office_js.js")).ok()?;
         let wasm = std::fs::read(dir.join("office_js_bg.wasm")).ok()?;
         let bootstrap = std::fs::read_to_string(dir.join("bootstrap.js")).unwrap_or_default();

@@ -366,6 +366,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
             }
             plugin::dialog::Content::Form { fields } => {
+                egui::ScrollArea::vertical().max_height((ui.available_height() - 80.0).max(120.0)).show(ui, |ui| {
                 egui::Grid::new("plugin_dialog_form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     for (i, f) in fields.iter().enumerate() {
                         ui.label(egui::RichText::new(&f.label).color(t.text));
@@ -398,15 +399,19 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                 ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
                             }
                             Some(FieldValue::Check(b)) => {
-                                ui.checkbox(b, "");
+                                let label = f.label.clone();
+                                let r = ui.checkbox(b, "");
+                                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::CheckBox, true, &label));
                             }
                             Some(FieldValue::Choice(c)) => {
                                 let shown = f.options.iter().find(|(id, _)| id == c).map(|(_, l)| l.clone()).unwrap_or_default();
-                                egui::ComboBox::from_id_salt(("plugin_dialog_choice", i)).selected_text(shown).width(280.0).show_ui(ui, |ui| {
+                                let label = f.label.clone();
+                                let r = egui::ComboBox::from_id_salt(("plugin_dialog_choice", i)).selected_text(shown).width(280.0).show_ui(ui, |ui| {
                                     for (id, label) in &f.options {
                                         ui.selectable_value(c, id.clone(), label);
                                     }
                                 });
+                                r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
                             }
                             None => {
                                 ui.label("");
@@ -415,6 +420,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.end_row();
                     }
                 });
+                }); // scroll area
             }
             plugin::dialog::Content::Message => {}
         }
@@ -439,7 +445,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                 }
             }
         });
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !egui::Popup::is_any_open(ctx) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             action = DialogAction::Close;
         }
     });
@@ -629,6 +635,10 @@ impl Install {
 /// Runs `job` on a thread; its outcome is picked up by [`poll_install`].
 fn spawn(app: &mut SheetApp, job: impl FnOnce() -> Result<Done, String> + Send + 'static) {
     let st = &mut app.plugin_install;
+    if st.pending.is_some() {
+        st.outcome = Some(Err("Another install is already running.".into()));
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -845,7 +855,7 @@ pub fn install_row(app: &mut SheetApp, ui: &mut Ui) {
             ui.add(egui::Label::new(text).wrap());
             ui.weak(lang.tr("The add-ins that need the installed version are blocked until it suits them again."));
             ui.horizontal(|ui| {
-                if ui.button(lang.tr("Install Anyway")).clicked()
+                if ui.add_enabled(!app.plugin_install.busy(), egui::Button::new(lang.tr("Install Anyway"))).clicked()
                     && let Some((fetched, _)) = app.plugin_install.confirm_update.take()
                 {
                     match plugin::install::install_dir() {
