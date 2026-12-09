@@ -7,7 +7,7 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
             .journal
             .iter()
             .skip(start)
-            .filter(|(id, _)| !id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()))
+            .filter(|(id, _)| !id.starts_with("automate.") && !id.starts_with("dataModel.") && !crate::record::NOT_RECORDED.contains(&id.as_str()))
             .map(|(id, p)| json!({"command": id, "params": p}))
             .collect();
         let name = str_param(p, "name").map(str::to_string).unwrap_or_else(|| format!("Script {}", start));

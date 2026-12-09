@@ -3,6 +3,7 @@
 
 use egui::accesskit::Role;
 use egui::{Event, Key};
+use egui_kittest::kittest::NodeT as _;
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_ui_egui::SheetApp;
@@ -254,6 +255,7 @@ fn date_table_and_sort_by_column_wire_relationships_and_validation() {
     assert!(click(&mut h, "Region"));
     assert!(click(&mut h, "Design"));
     assert!(seen(&h, "Mark as Date Table") || seen(&h, "Mark as\nDate Table"), "the disabled control is still shown");
+    assert!(h.get_all_by_label_contains("Mark as").any(|node| node.accesskit_node().is_disabled()), "the invalid mark is disabled");
     assert!(values(&h)["model"]["tables"][0]["date_column"].is_null(), "Sales was not marked");
 
     // Sort by Column goes through the Sales↔Regions relationship: West (SortKey 1) comes first.

@@ -548,23 +548,38 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
-/// Byte positions of the decimal placeholders after the decimal point (format codes are ASCII).
+/// True when a format-code byte sits outside a quoted literal (`"..."`).
+fn outside_quotes(text: &str, at: usize) -> bool {
+    text.as_bytes()[..at].iter().filter(|&&byte| byte == b'"').count() % 2 == 0
+}
+
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
     head.get(dot + 1..)
-        .map(|rest| rest.char_indices().filter(|(_, c)| matches!(c, '0' | '#' | '?')).map(|(index, _)| dot + 1 + index).collect())
+        .map(|rest| {
+            rest.char_indices()
+                .filter(|(index, c)| matches!(c, '0' | '#' | '?') && outside_quotes(head, dot + 1 + index))
+                .map(|(index, _)| dot + 1 + index)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// One more decimal place in the first format section.
 fn increase_decimal(head: &mut String) {
-    match head.find('.') {
+    let dot = head.char_indices().find(|(index, c)| *c == '.' && outside_quotes(head, *index)).map(|(index, _)| index);
+    match dot {
         Some(dot) => {
             let digits = decimal_digits(head, dot);
             let at = digits.last().map(|index| index + 1).unwrap_or(dot + 1);
             head.insert(at, '0');
         }
         None => {
-            let at = head.rfind(['0', '#', '?']).map(|index| index + 1).unwrap_or(head.len());
+            let at = head
+                .char_indices()
+                .rev()
+                .find(|(index, c)| matches!(c, '0' | '#' | '?') && outside_quotes(head, *index))
+                .map(|(index, _)| index + 1)
+                .unwrap_or(head.len());
             head.insert_str(at, ".0");
         }
     }
@@ -573,7 +588,9 @@ fn increase_decimal(head: &mut String) {
 /// One fewer decimal place in the first format section; at zero places the decimal point goes too,
 /// as Excel does.
 fn decrease_decimal(head: &mut String) {
-    let Some(dot) = head.find('.') else { return };
+    let Some(dot) = head.char_indices().find(|(index, c)| *c == '.' && outside_quotes(head, *index)).map(|(index, _)| index) else {
+        return;
+    };
     let digits = decimal_digits(head, dot);
     let Some(&last) = digits.last() else { return };
     head.remove(last);
@@ -738,6 +755,12 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
 }
 
 fn load(s: &mut Session, p: &Json) -> Result<Json> {
+    // A path and inline model text are two different sources; a replayed journal entry must not
+    // silently load a different model from the one that was opened.
+    let has_path = p.get("path").is_some_and(|path| !path.is_null());
+    if has_path && (p.get("json").is_some() || p.get("model").is_some()) {
+        return Err(EngineError::Other("dataModel.load takes either `path` or inline `json`/`model`, not both".into()));
+    }
     // Native hosts pass a path; browser hosts pass the JSON text or object they read from the
     // file picker (wasm has no filesystem).
     let text = if let Some(json) = p.get("json").and_then(Json::as_str) {
@@ -806,9 +829,10 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
         if s.dax_view.show_implicit_measures {
             let matches: Vec<_> =
                 implicit_measure_list(model, &s.dax_metadata).into_iter().filter(|entry| entry.name.eq_ignore_ascii_case(measure)).collect();
-            let implicit = if selector.is_some() {
-                None
-            } else if matches.len() == 1 {
+            if selector.is_some() {
+                return Err(EngineError::Other(format!("no implicit measure `{measure}` for that table and column")));
+            }
+            let implicit = if matches.len() == 1 {
                 matches.into_iter().next()
             } else if !matches.is_empty() {
                 return Err(EngineError::Other(format!("ambiguous implicit measure `{measure}`; pass its table and column")));
@@ -906,15 +930,17 @@ fn edit_model(s: &Session, cmd: &str) -> Result<DataModel> {
 /// must still allow one of them to be repaired.
 fn unbindable_measures(model: &DataModel) -> BTreeSet<String> {
     let binder = Binder::new(model);
-    if binder.dependency_graph().is_err() {
-        return BTreeSet::from(["*cycle*".to_string()]);
-    }
-    model
+    let cycle = binder.dependency_graph().is_err();
+    let broken: BTreeSet<String> = model
         .measures
         .iter()
         .filter(|measure| measure.expr.as_ref().is_none_or(|expr| binder.bind_expression(expr).is_err()))
         .map(|measure| measure.name.to_ascii_lowercase())
-        .collect()
+        .collect();
+    if cycle && broken.is_empty() {
+        return BTreeSet::from(["*cycle*".to_string()]);
+    }
+    broken
 }
 
 /// Rejects an edit that introduces a broken formula, but allows repairing one broken measure in a
@@ -1071,6 +1097,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         model.measures[index].name = new_name.to_string();
+        validate_evaluable(&before, &model, CMD, new_name)?;
     }
     if p.get("formula").is_some() {
         let formula = required_str(p, CMD, "formula")?;
@@ -1599,7 +1626,11 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
                 Scalar::Boolean(flag) => Scalar::Currency(if flag { 10_000 } else { 0 }),
                 other => other,
             },
-            _ => old,
+            ModelType::String => match old {
+                Scalar::Blank => old,
+                other => Scalar::String(scalar_text(&other)),
+            },
+            ModelType::DateTime => old,
         };
         if converted != previous {
             values[column_index] = converted;

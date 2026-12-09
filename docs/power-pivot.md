@@ -8,7 +8,7 @@ The model is **session state**: `dataModel.load` takes a JSON model as `path` (a
 host reads), `json` (the JSON text) or `model` (an already-parsed model object) — browser hosts
 use `json` or `model`, since wasm has no filesystem. Measure and relationship edits update the
 engine session only. They are not written to the workbook and are not undoable — the one
-exception is `dataModel.createPivot`. When the workbook already has `xl/model/item.data`, it
+exception is `dataModel.createPivot`, and only in the PivotTable Fields slice where that command is registered: when the workbook already has `xl/model/item.data`, it
 writes the session model's measures that have a home table into that part before attaching the
 PivotTable's cache. Measures without a home table are not written, and nothing is written when
 the workbook has no such part.
@@ -162,7 +162,7 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | `dataModel.deleteMeasure` | `{name}` | status |
 | `dataModel.addRelationship` | `{from_table, from_column, to_table, to_column, bidirectional?, inactive?}` | status |
 | `dataModel.deleteRelationship` | `{from_table, from_column, to_table, to_column}` | status |
-| `dataModel.view` | `{table, show_hidden?}` | `{columns, rows, text_rows, row_numbers, hidden, sort, filters, truncated}` (view state; at most 5,000 rows, `truncated` says more exist) |
+| `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, rows, text_rows, row_numbers, hidden, sort, filters, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page) |
 | `dataModel.find` | `{query, table?, column?, case?}` | `{matches: [{table, column, row, value}], truncated}` (at most 500 matches; `truncated` says more exist) |
 | `dataModel.sortTable` | `{table, column, descending?}` | view state (session only) |
 | `dataModel.clearSort` | `{table}` | view state (session only) |
@@ -260,4 +260,4 @@ window without that slice does not register them.
 DAX support is partial: the catalog parses 484 functions. The evaluator core handles the aggregation
 functions before dispatch, then the families linked in `crates/dax/src/eval.rs`'s `FAMILIES`, and finally a
 scalar fallback of its own (`DATE`, `POWER`, …) for names no linked family claims; a call into a family that
-is not linked therefore ends in the `not implemented` fallback. With every family linked, all 484 evaluate.
+is not linked therefore ends in the `not implemented` fallback only when the evaluator core has no scalar implementation for that name. With every family linked, all 484 evaluate.

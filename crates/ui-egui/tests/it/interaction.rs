@@ -2049,7 +2049,7 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     h.run_steps(2);
     {
         let d = h.state().dialog.as_ref().unwrap();
-        assert_eq!(d.values["overlay"], json!(""));
+        assert_eq!(d.values["overlay"], json!(""), "error: {:?}", d.values["error"]);
         let measures = d.values["model"]["measures"].as_array().unwrap();
         assert_eq!(measures[1]["formula"], json!("SUM(Sales[Amount]) * 3"));
         assert!(measures[1]["format"].is_null(), "a blank format clears the measure format");
@@ -2260,6 +2260,7 @@ fn power_pivot_open_model_browses_a_json_file() {
     // Canceling the dialog drops its inbox: the late pick cannot load a model later.
     click_button(&mut h, "Cancel");
     h.run_steps(2);
+    assert!(h.query_by_label("Browse…").is_none(), "Cancel closes the overlay");
     let canceled = requests.lock().unwrap().pop().unwrap();
     click_button(&mut h, "Open Model…");
     h.run_steps(2);

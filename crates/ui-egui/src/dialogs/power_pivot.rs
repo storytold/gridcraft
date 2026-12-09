@@ -255,7 +255,7 @@ fn power_pivot_functions_panel(ctx: &egui::Context, d: &mut Dialog) {
             }
             ui.horizontal_wrapped(|ui| {
                 for candidate in LIBRARY_CATEGORIES {
-                    if ui.add(egui::Button::selectable(category == *candidate, egui::RichText::new(*candidate).small())).clicked() {
+                    if ui.add(egui::Button::selectable(category == *candidate, egui::RichText::new(tr(ui, candidate)).small())).clicked() {
                         d.values.insert("fnCategory".into(), json!(candidate));
                     }
                 }
@@ -582,6 +582,7 @@ fn power_pivot_button_enabled(ui: &mut egui::Ui, icon: Icon, label: &str, enable
 /// Runs a `dataModel.*` command from the window and caches the status it returns. A failed
 /// command stays in the window as its error, like the other dialogs.
 fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -> bool {
+    let previous = d.values.get("model").cloned().unwrap_or(Json::Null);
     match app.session.run(id, params) {
         Ok(result) => {
             if result.get("loaded").is_some() {
@@ -593,6 +594,8 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                         d.values.insert("showImplicit".into(), json!(show));
                     }
                 }
+                power_pivot_reconcile_measure(&previous, &result, d);
+                d.values.insert("validateReport".into(), Json::Null);
                 d.values.insert("model".into(), result);
             }
             d.values.insert("error".into(), json!(""));
@@ -752,6 +755,7 @@ fn power_pivot_toggle(ui: &mut egui::Ui, t: &theme::Tokens, icon: Icon, label: &
 /// A compact stacked toggle, used by View/Calculations so the full Home ribbon fits.
 fn power_pivot_small_toggle(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, tip: &str) -> egui::Response {
     let t = theme::Tokens::get(ui.ctx());
+    let label = tr(ui, label);
     let galley = ui.painter().layout_no_wrap(label.to_string(), theme::ui_font(11.0), t.text);
     let width = (21.0 + galley.size().x).max(96.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click());
@@ -1976,6 +1980,7 @@ fn power_pivot_open_measure_dialog(d: &mut Dialog, mode: &str) {
         d.values.insert("newMeasureFormat".into(), json!(format));
         d.values.insert("newMeasureTable".into(), json!(if measure_table.is_empty() { table } else { measure_table }));
         d.values.insert("measureDialogTarget".into(), json!(name));
+        d.values.insert("measureDialogModel".into(), d.values.get("model").cloned().unwrap_or(Json::Null));
     } else {
         d.values.insert("newMeasureName".into(), json!(""));
         d.values.insert("newMeasureFormula".into(), json!(""));
@@ -2071,13 +2076,22 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
                         }
                     },
                 );
-                if crate::widgets::icon_button(ui, Icon::Close, t.text_dim, "Cancel (X): clear the formula", vec2(22.0, 20.0)).clicked() {
+                let cancel = crate::widgets::icon_button(ui, Icon::Close, t.text_dim, "Cancel (X): clear the formula", vec2(22.0, 20.0));
+                let cancel_name = tr(ui, "Cancel formula").to_string();
+                cancel.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, cancel_name.as_str()));
+                if cancel.clicked() {
                     clear = true;
                 }
-                if crate::widgets::icon_button(ui, Icon::Check, t.accent, "Enter (✓): evaluate the formula", vec2(22.0, 20.0)).clicked() {
+                let enter = crate::widgets::icon_button(ui, Icon::Check, t.accent, "Enter (✓): evaluate the formula", vec2(22.0, 20.0));
+                let enter_name = tr(ui, "Evaluate formula").to_string();
+                enter.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, enter_name.as_str()));
+                if enter.clicked() {
                     evaluate = true;
                 }
-                if crate::widgets::icon_button(ui, Icon::Function, t.text_dim, "Insert Function (fx)", vec2(22.0, 20.0)).clicked() {
+                let function = crate::widgets::icon_button(ui, Icon::Function, t.text_dim, "Insert Function (fx)", vec2(22.0, 20.0));
+                let function_name = tr(ui, "Insert function").to_string();
+                function.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, function_name.as_str()));
+                if function.clicked() {
                     functions = true;
                 }
                 let width = ui.available_width();
@@ -2085,6 +2099,9 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
                     ui.add_sized([width, 22.0], egui::TextEdit::singleline(&mut formula).frame(egui::Frame::NONE).hint_text("SUM(Sales[Amount])"));
                 if response.changed() {
                     d.values.insert("formula".into(), json!(formula));
+                    d.values.insert("implicitMeasure".into(), json!(""));
+                    d.values.insert("implicitTable".into(), json!(""));
+                    d.values.insert("implicitColumn".into(), json!(""));
                 }
                 if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     evaluate = true;
@@ -2295,7 +2312,7 @@ fn power_pivot_overlay(ctx: &egui::Context, app: &mut SheetApp, d: &mut Dialog, 
         _ => "Power Pivot",
     };
     let mut close = false;
-    egui::Window::new(title)
+    egui::Window::new(crate::i18n::current(ctx).tr(title))
         .id(egui::Id::unique("power_pivot_overlay"))
         .collapsible(false)
         .resizable(false)
@@ -2854,8 +2871,8 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
 /// relationship (`dataModel.sortByColumn`).
 fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog, t: &theme::Tokens, close: &mut bool) {
     let table = power_pivot_current_table(d);
-    let key_columns = power_pivot_table_columns(d, &table);
     let connected = power_pivot_connected_tables(d, &table);
+    let key_columns: Vec<String> = connected.iter().filter_map(|other| power_pivot_relationship_key(d, &table, other)).collect();
     if key_columns.is_empty() || connected.is_empty() {
         ui.label(egui::RichText::new(tr(ui, "This table has no relationship to sort through.")).italics().color(t.text_dim));
         if ui.button(tr(ui, "Close")).clicked() {
@@ -3001,7 +3018,11 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         }
     });
     if submit {
-        let outcome = if update {
+        let model_changed =
+            update && d.values.get("measureDialogModel").cloned().unwrap_or(Json::Null) != d.values.get("model").cloned().unwrap_or(Json::Null);
+        let outcome = if model_changed {
+            Err("The model changed while this draft was open. Reopen Update Measure.".to_string())
+        } else if update {
             let target = d.values.get("measureDialogTarget").and_then(Json::as_str).unwrap_or("").to_string();
             if target.is_empty() {
                 Err("Select a measure in the Calculation Area first.".to_string())
