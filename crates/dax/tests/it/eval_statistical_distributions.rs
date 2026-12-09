@@ -138,6 +138,21 @@ mod inner {
     }
 
     #[test]
+    fn beta_density_keeps_extreme_shape_identity() {
+        // B(1, b) = 1/b, even when b is so large that 1 + b rounds to b.
+        close(number("BETA.DIST(0, 1, 1e16, FALSE)"), 1e16);
+        close(number("BETA.DIST(1, 1e16, 1, FALSE)"), 1e16);
+    }
+
+    #[test]
+    fn t_inverse_handles_a_far_tail_with_one_degree_of_freedom() {
+        // The Cauchy quantile is tan(pi*(1/2 - p)); bisection capped at 1e60 cannot reach it.
+        let value = number("T.INV(1e-80, 1)");
+        assert!(value.is_finite(), "{value}");
+        close(value / -3.183_098_861_837_907e79, 1.0);
+    }
+
+    #[test]
     fn chi_squared_distribution_and_inverse() {
         close(number("CHISQ.DIST(2.5, 10, TRUE)"), 0.009_124_279_218_395_273);
         close(number("CHISQ.DIST(2.5, 10, FALSE)"), 0.014_572_387_535_613_511);

@@ -502,6 +502,63 @@ mod inner {
     }
 
     #[test]
+    fn an_inner_filter_replaces_an_inherited_tuple_column() {
+        let grid = ModelTable {
+            name: "Grid".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Integer(10)],
+                vec![Scalar::Integer(2), Scalar::Integer(10)],
+                vec![Scalar::Integer(2), Scalar::Integer(20)],
+            ],
+        };
+        let mut model = model();
+        model.tables.push(grid);
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message).expect("evaluates")
+        };
+        // The outer TREATAS pins (A=1,B=10); the inner A=2 overrides only A, keeping B=10.
+        assert_eq!(run(r#"CALCULATE(CALCULATE(COUNTROWS(Grid), Grid[A] = 2), TREATAS(ROW("X",1,"Y",10), Grid[A], Grid[B]))"#), Scalar::Integer(1));
+    }
+
+    #[test]
+    fn a_general_filter_table_uses_each_columns_origin() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).map_err(|error| error.message).expect("evaluates")
+        };
+        // FILTER keeps both target origins even though the table has no single lineage.
+        assert_eq!(run(r#"CALCULATE(COUNTROWS(A), FILTER(TREATAS(ROW("X",1,"Y",2), A[K], B[K]), TRUE()))"#), Scalar::Integer(1));
+        assert_eq!(run(r#"CALCULATE(COUNTROWS(B), FILTER(TREATAS(ROW("X",1,"Y",2), A[K], B[K]), TRUE()))"#), Scalar::Integer(1));
+    }
+
+    #[test]
     fn allexcept_projects_a_tuple_filter_onto_the_kept_columns() {
         // The tuple filter on (A, B) keeps the `A = 1` restriction when only A is kept, so the
         // row (1, 2) is admitted and (2, 1) is not.

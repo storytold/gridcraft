@@ -865,6 +865,14 @@ fn ln_gamma(x: f64) -> f64 {
 }
 
 fn ln_beta(a: f64, b: f64) -> f64 {
+    // `a + b` rounds to the larger shape for extreme values, so the two log-gamma terms cancel
+    // to zero. The beta identities B(1, b) = 1/b and B(a, 1) = 1/a are exact and avoid that.
+    if a == 1.0 {
+        return -b.ln();
+    }
+    if b == 1.0 {
+        return -a.ln();
+    }
     ln_gamma(a) + ln_gamma(b) - ln_gamma(a + b)
 }
 
@@ -1188,6 +1196,12 @@ fn t_pdf(t: f64, freedom: f64) -> f64 {
 fn t_inv_upper(q: f64, freedom: f64) -> f64 {
     if q >= 0.5 {
         return 0.0;
+    }
+    // A Cauchy (one degree of freedom) has the closed-form quantile tan(pi*(1/2 - q)).
+    // For a tiny tail, `0.5 - q` rounds to 0.5; use cot(pi*q) instead so the magnitude survives.
+    if freedom == 1.0 {
+        let tail = PI * q;
+        return if tail < 1.0e-8 { 1.0 / tail.tan() } else { (PI * (0.5 - q)).tan().abs() };
     }
     invert(|t| t_upper(t, freedom), q, 0.0, 1.0, 1e60)
 }

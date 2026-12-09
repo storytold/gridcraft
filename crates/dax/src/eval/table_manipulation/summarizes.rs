@@ -744,8 +744,13 @@ fn eval_in_group(
     group_filters: &FilterContext,
     grouping_scope: &[(usize, usize)],
 ) -> Result<Scalar, EvalError> {
-    let mut inner =
-        Context { filters: group_filters.clone(), rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: Some(grouping_scope.to_vec()) };
+    let mut inner = Context {
+        filters: group_filters.clone(),
+        rows: Vec::new(),
+        vars: ctx.vars.clone(),
+        grouping_scope: Some(grouping_scope.to_vec()),
+        depth: ctx.depth,
+    };
     ev.eval(expression, &mut inner)
 }
 
@@ -1542,7 +1547,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 .filter(|(index, _)| !rolled.contains(index))
                 .map(|(_, column)| (column.table, column.column))
                 .collect();
-            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: Some(grouping_scope) };
+            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: Some(grouping_scope), depth: ctx.depth };
             let mut expression_values = Vec::with_capacity(parsed.expressions.len());
             for (_, expression, _) in &parsed.expressions {
                 expression_values.push(ev.eval(expression, &mut inner)?);
@@ -2100,7 +2105,7 @@ mod tests {
             measures: Vec::new(),
         };
         let evaluator = Evaluator::new(&model).expect("evaluator");
-        let ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, depth: 0 };
         let columns = vec![
             ColumnRef { table: 0, column: 0, name: "Region".into(), derived: None },
             ColumnRef { table: 0, column: 1, name: "Product".into(), derived: None },

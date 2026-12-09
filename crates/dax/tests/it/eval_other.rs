@@ -287,6 +287,31 @@ mod inner {
     }
 
     #[test]
+    fn measure_references_cannot_exhaust_evaluation_depth() {
+        // Every measure is parser- and binder-valid, but the nested binary expression in each one
+        // multiplies the recursion of the 200-measure reference chain.
+        let mut measures = Vec::new();
+        for index in 0..200 {
+            let formula = if index == 0 {
+                "1".to_string()
+            } else {
+                let mut expression = format!("[M{}]", index - 1);
+                for _ in 0..120 {
+                    expression.push_str(" + 1");
+                }
+                expression
+            };
+            measures.push(gridcraft_dax::model::Measure { name: format!("M{index}"), formula, table: None, format: None, expr: None });
+        }
+        let mut model = model();
+        model.measures = measures;
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let error = evaluator.evaluate_measure("M199", gridcraft_dax::FilterContext::default()).expect_err("measure depth is bounded");
+        assert!(error.to_string().contains("nested too deeply"), "{error}");
+    }
+
+    #[test]
     fn rownumber_rejects_an_identity_that_matches_several_rows() {
         // Two identical rows cannot be told apart, and ROWNUMBER numbers rows individually: picking
         // the first match would silently number both rows 1. RANK keeps the tie, where both rows rank

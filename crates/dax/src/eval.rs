@@ -286,6 +286,32 @@ impl FilterContext {
             _ => values,
         };
         self.filters.insert((table, column), merged);
+        // A single-column argument also overrides that column inside inherited tuple groups.
+        // Project it out while keeping the restriction on every other column of the group; a
+        // group whose only column was overridden disappears instead of rejecting every row.
+        let Some(groups) = self.tuples.get_mut(&table) else { return };
+        let Some(inherited_groups) = inherited.tuples.get(&table) else { return };
+        groups.retain_mut(|group| {
+            if !group.columns.contains(&column) {
+                return true;
+            }
+            let inherited_shape: BTreeSet<usize> = group.columns.iter().copied().collect();
+            let from_inherited = inherited_groups.iter().any(|source| project_onto(source, &inherited_shape).as_ref() == Some(group));
+            if !from_inherited {
+                return true;
+            }
+            let keep: BTreeSet<usize> = group.columns.iter().copied().filter(|candidate| *candidate != column).collect();
+            match project_onto(group, &keep) {
+                Some(projected) if !projected.columns.is_empty() => {
+                    *group = projected;
+                    true
+                }
+                _ => false,
+            }
+        });
+        if groups.is_empty() {
+            self.tuples.remove(&table);
+        }
     }
 
     /// Keeps only the filters on the columns `keep` names and drops every other filter on
@@ -619,13 +645,13 @@ impl<'a> Evaluator<'a> {
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
         visual::reset_budget();
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, depth: 0 };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
         visual::reset_budget();
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, depth: 0 };
         self.eval_table(expr, &mut ctx)
     }
 
@@ -644,11 +670,23 @@ impl<'a> Evaluator<'a> {
     ) -> Result<Scalar, EvalError> {
         visual::reset_budget();
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope, depth: 0 };
         self.eval_measure(index, &mut ctx)
     }
 
+    /// Total expression depth on the current measure-reference path. The parser bounds a single
+    /// expression, but a measure can reference another from inside a deeply nested expression.
     pub(crate) fn eval(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Scalar, EvalError> {
+        if ctx.depth >= MAX_EVAL_DEPTH {
+            return Err(EvalError::new(format!("evaluation is nested too deeply (limit {MAX_EVAL_DEPTH})")));
+        }
+        ctx.depth += 1;
+        let result = self.eval_inner(expr, ctx);
+        ctx.depth -= 1;
+        result
+    }
+
+    fn eval_inner(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Scalar, EvalError> {
         match expr {
             BoundExpr::Literal(literal) => Ok(literal_value(literal)),
             BoundExpr::Column { table, column } => self.column_value(*table, *column, ctx),
@@ -717,7 +755,7 @@ impl<'a> Evaluator<'a> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
         let filters = self.transitioned_filters(ctx);
         // A measure keeps the grouping scope it is called from.
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
+        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone(), depth: ctx.depth };
         self.eval(expr, &mut inner)
     }
 
@@ -1189,7 +1227,8 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, &inherited, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner =
+                    Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone(), depth: ctx.depth };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -1357,7 +1396,8 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, &inherited, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner =
+                    Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone(), depth: ctx.depth };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => {
@@ -2175,31 +2215,37 @@ impl<'a> Evaluator<'a> {
                 // slicer); filters on other tables and filters a sibling argument installed keep
                 // applying, and the row scan intersects the sibling groups with this one.
                 let table = self.eval_table(expr, ctx)?;
-                let Some(table_index) = table.lineage else {
-                    return Err(EvalError::new("CALCULATE table filter has no source table"));
-                };
-                let mut positions = Vec::new();
-                let mut columns = Vec::new();
+                // A table filter can carry a separate origin for each column (TREATAS across
+                // unrelated tables, FILTER over such a table). Group by those origins: a single
+                // table-wide lineage is only the fallback for plain model projections.
+                let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
                 for (position, column) in table.columns.iter().enumerate() {
-                    // A table expression may expose a subset/reordering of the model columns
-                    // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
-                    let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
-                    positions.push(position);
-                    columns.push(model_column);
+                    if let Some((model_table, model_column)) = table.column_origin(position) {
+                        by_table.entry(model_table).or_default().push((position, model_column));
+                    } else if let Some(table_index) = table.lineage
+                        && let Some(model_column) = self.model.column_index(table_index, &column.name)
+                    {
+                        by_table.entry(table_index).or_default().push((position, model_column));
+                    }
                 }
-                if columns.len() > 1 {
-                    // A multi-column filter table is a set of rows, so its columns stay together:
-                    // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`. Only inherited
-                    // filters on the supplied columns give way; a filter on a column the table
-                    // does not expose keeps applying.
-                    filters.replace_columns(inherited, table_index, &columns);
-                    let rows = table.rows.iter().map(|row| positions.iter().filter_map(|position| row.get(*position)).map(distinct_key).collect());
-                    filters.push_tuples(table_index, columns, rows)?;
-                } else if let Some((position, model_column)) = positions.first().zip(columns.first()) {
-                    // `set_argument` replaces the filter this column inherited but keeps a
-                    // sibling argument's filter, and leaves every other column alone.
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
-                    filters.set_argument(inherited, table_index, *model_column, keys);
+                if by_table.is_empty() {
+                    return Err(EvalError::new("CALCULATE table filter has no source table"));
+                }
+                for (table_index, entries) in by_table {
+                    let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
+                    if columns.len() > 1 {
+                        // A multi-column filter table is a set of rows, so its columns stay together:
+                        // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`.
+                        filters.replace_columns(inherited, table_index, &columns);
+                        let rows =
+                            table.rows.iter().map(|row| entries.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
+                        filters.push_tuples(table_index, columns, rows)?;
+                    } else if let Some((position, model_column)) = entries.first() {
+                        // `set_argument` replaces the filter this column inherited but keeps a
+                        // sibling argument's filter, and leaves every other column alone.
+                        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                        filters.set_argument(inherited, table_index, *model_column, keys);
+                    }
                 }
                 Ok(())
             }
@@ -2426,6 +2472,11 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// A whole evaluation may nest expression nodes and measure references. The parser's depth limit
+/// applies to one expression only, so this bound keeps a chain of bounded measures from exhausting
+/// the thread stack.
+const MAX_EVAL_DEPTH: usize = 4_096;
+
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
@@ -2435,6 +2486,8 @@ pub(crate) struct Context {
     /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`
     /// and the time-intelligence totals read it.
     pub(crate) grouping_scope: Option<Vec<(usize, usize)>>,
+    /// Expression recursion depth on the current path, including nested measure references.
+    pub(crate) depth: usize,
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
