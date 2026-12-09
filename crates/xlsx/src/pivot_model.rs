@@ -419,7 +419,14 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
     // reader's XML-node budget would be written but refused when the workbook is read back
     // (CodeRabbit, #3412).
     let axis_elements = |fields: usize, members: &[Vec<ModelPivotScalar>]| -> usize {
-        let tuples = members.iter().take(fields).fold(1usize, |acc, list| acc.saturating_mul(list.len().max(1)));
+        let lists: Vec<usize> = members.iter().take(fields).map(|list| list.len()).collect();
+        if lists.is_empty() || lists.contains(&0) {
+            return 0;
+        }
+        let tuples = lists.iter().fold(1usize, |acc, c| acc.saturating_mul(*c));
+        if tuples > MAX_ITEMS {
+            return 0;
+        }
         tuples.saturating_mul(fields.saturating_add(1))
     };
     let nodes = axis_elements(spec.row_fields.len(), &spec.row_members).saturating_add(axis_elements(spec.column_fields.len(), &spec.column_members));
@@ -1784,7 +1791,11 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             .rels
             .iter()
             .find(|rel| !rel.external && rel.rel_type == rel_uri(REL_PIVOT_CACHE))
-            .map(|rel| rel.target.trim_start_matches('/').to_string());
+            .map(|rel| rel.target.trim_start_matches('/').to_string())
+            .or_else(|| {
+                let cache_id = table_xml.attr_u32("cacheId")?;
+                registered_caches(kept?).iter().find(|(id, _)| *id == cache_id).map(|(_, target)| target.trim_start_matches('/').to_string())
+            });
         let Some(cache_part) = cache_part else {
             report.warn(format!("PivotTable {} has no cache; skipped", part.name));
             continue;
@@ -2232,8 +2243,9 @@ fn read_table(
             spec.filters.push(ModelPivotFilter {
                 field,
                 include_blank: allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)),
-                // A page field naming no member and no item is Excel's `(All)`.
-                all: allowed.is_empty() && member.is_none(),
+                // A page field naming no member and no item is Excel's `(All)`. An explicit
+                // selection that could not be recovered is not `(All)`.
+                all: allowed.is_empty() && member.is_none() && page.attr("item").is_none() && !multi,
                 allowed: allowed.into_iter().filter(|v| !matches!(v, ModelPivotScalar::Blank)).collect(),
             });
         }
