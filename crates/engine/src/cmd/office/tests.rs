@@ -572,3 +572,25 @@ fn a_settings_save_for_another_workbook_is_refused() {
     assert_eq!(after["results"][0], json!({}), "the other workbook's settings were untouched");
     assert!(gridcraft_plugin::unload(&id));
 }
+
+#[test]
+fn a_failed_sync_keeps_the_redo_stack() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000a", "ReadWriteDocument");
+    let mut s = session();
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let redo = s.active().unwrap().redo.len();
+    assert!(redo > 0, "the undone edit must be available to redo");
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": range("Sheet1", "A1"), "prop": "values", "value": [[9]]},
+            {"op": "set", "path": range("Nowhere", "A1"), "prop": "values", "value": [[9]]},
+        ]),
+    );
+    assert!(out.get("error").is_some(), "{out}");
+    assert_eq!(s.active().unwrap().redo.len(), redo, "a rejected batch must not clear Redo");
+    assert!(gridcraft_plugin::unload(&id));
+}

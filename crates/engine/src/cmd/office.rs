@@ -99,6 +99,17 @@ thread_local! {
     static SETTINGS_IN_BATCH: std::cell::RefCell<Option<HashMap<String, Json>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Whether a token can be registered without evicting another workbook's alias.
+fn can_remember(s: &Session, token: &str) -> bool {
+    let uid = s.active().map(|d| d.uid).unwrap_or(0);
+    let key = token.chars().take(64).collect::<String>();
+    let store = match added_store().lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    store.len() < MAX_ADDED || store.contains_key(&(uid, key))
+}
+
 fn remember_added(s: &Session, token: &str, name: &str) {
     let uid = s.active().map(|d| d.uid).unwrap_or(0);
     let key = token.chars().take(64).collect::<String>();
@@ -106,12 +117,10 @@ fn remember_added(s: &Session, token: &str, name: &str) {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    if store.len() >= MAX_ADDED {
-        store.clear();
-    }
     store.insert((uid, key.clone()), name.to_string());
     ADDED_IN_BATCH.with(|b| b.borrow_mut().push((uid, key)));
 }
+
 
 /// Removes what the failed batch added, so the store matches the rolled-back workbook.
 fn drop_added_in_batch() {
@@ -1021,7 +1030,13 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
             }
             let name = out.get("name").and_then(Json::as_str).unwrap_or_default().to_string();
             // The library's proxy for an unnamed worksheet finds it by this token (`getAdded`).
-            if let Some(token) = args.get(1).and_then(|o| o.get("token")).and_then(Json::as_str) {
+            let token = args.get(1).and_then(|o| o.get("token")).and_then(Json::as_str);
+            if let Some(token) = token
+                && !can_remember(s, token)
+            {
+                return Err(OfficeError("GeneralException", "too many worksheet aliases are registered".into()));
+            }
+            if let Some(token) = token {
                 remember_added(s, token, &name);
             }
             Ok(json!({"name": name}))
