@@ -18,23 +18,107 @@ fn copied(wb: &Workbook, range: &str) -> String {
     range_html(wb, 0, r, &crate::display::range_text(wb, 0, r)).unwrap()
 }
 
+/// Isolate each native save fixture and clean it on normal return or unwinding. Set
+/// `GRIDCRAFT_RETAIN_TEST_FIXTURES` to retain diagnostics on workstations that forbid cleanup.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_fixture(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("gridcraft-save-{label}-"))
+        .disable_cleanup(std::env::var_os("GRIDCRAFT_RETAIN_TEST_FIXTURES").is_some())
+        .tempdir()
+        .unwrap()
+}
+
+/// New saves inherit the process umask just like an ordinary newly created file.
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn new_workbook_save_keeps_default_creation_permissions() {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let fixture = save_fixture("new-permissions");
+    let reference = fixture.path().join("ordinary.txt");
+    // The save asks for 0644; the reference asks for the same, so both meet the same umask.
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&reference).unwrap();
+    let saved = fixture.path().join("synthetic.xlsx");
+    write_file(saved.to_str().unwrap(), b"synthetic workbook bytes").unwrap();
+    let expected = std::fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+    let actual = std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
+    assert_eq!(actual, expected, "a new save must use the save creation mode (0644) after umask");
+    assert_eq!(std::fs::read(saved).unwrap(), b"synthetic workbook bytes");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(unix)]
 #[test]
-fn save_fails_upfront_when_the_temp_name_is_taken() {
-    // Another local user who can write the directory must not be able to point the
-    // save's predictable temporary name at their own file: creation is exclusive.
-    let dir = std::env::temp_dir().join(format!("gridcraft-fs-safety-temp-name-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn stale_temporary_file_does_not_block_save_or_get_removed() {
+    let fixture = save_fixture("stale");
+    let dir = fixture.path();
+    let stale = dir.join("book.xlsx.sctmp");
+    std::fs::write(&stale, b"stale contents").unwrap();
+    let dest = dir.join("book.xlsx");
+    write_file(dest.to_str().unwrap(), b"new").unwrap();
+    assert_eq!(std::fs::read(dest).unwrap(), b"new");
+    assert_eq!(std::fs::read(stale).unwrap(), b"stale contents");
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn planted_temporary_symlink_does_not_block_save_or_modify_its_target() {
+    let fixture = save_fixture("planted");
+    let dir = fixture.path();
     let victim = dir.join("victim.txt");
     std::fs::write(&victim, b"original").unwrap();
     let dest = dir.join("book.xlsx");
-    std::os::unix::fs::symlink(&victim, dir.join("book.xlsx.sctmp")).unwrap();
-    let err = write_file(dest.to_str().unwrap(), b"new").unwrap_err();
-    assert_eq!(std::fs::read(&victim).unwrap(), b"original");
-    assert!(!dir.join("book.xlsx").exists(), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let planted = dir.join("book.xlsx.sctmp");
+    std::os::unix::fs::symlink(&victim, &planted).unwrap();
+    write_file(dest.to_str().unwrap(), b"new").unwrap();
+    assert_eq!(std::fs::read(victim).unwrap(), b"original");
+    assert_eq!(std::fs::read(dest).unwrap(), b"new");
+    assert!(std::fs::symlink_metadata(planted).unwrap().file_type().is_symlink());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn atomic_save_uses_the_pinned_parent_after_a_directory_swap() {
+    let fixture = save_fixture("parent-swap");
+    let dir = fixture.path();
+    for sub in ["allowed/sub", "outside"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::write(dir.join("outside/book.xlsx"), b"outside sentinel").unwrap();
+    let roots = crate::file_access::AutomationRoots::new(None, Some(&dir.join("allowed"))).unwrap();
+    let dest = dir.join("allowed/sub/book.xlsx");
+    let (parent, name) = crate::file_access::write_parent(dest.to_str().unwrap(), roots.as_deref()).unwrap();
+    std::fs::rename(dir.join("allowed/sub"), dir.join("allowed/retained-sub")).unwrap();
+    std::os::unix::fs::symlink(dir.join("outside"), dir.join("allowed/sub")).unwrap();
+    atomic_write(&parent, &name, b"inside saved", parent.metadata(&name)).unwrap();
+    assert_eq!(std::fs::read(dir.join("outside/book.xlsx")).unwrap(), b"outside sentinel");
+    assert_eq!(std::fs::read(dir.join("allowed/retained-sub/book.xlsx")).unwrap(), b"inside saved");
+    assert_eq!(std::fs::read_dir(dir.join("outside")).unwrap().count(), 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn simultaneous_atomic_saves_do_not_share_temporary_names() {
+    let fixture = save_fixture("parallel");
+    let dir = fixture.path();
+    let destination = dir.join("book.xlsx");
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for n in 0..8u8 {
+            let destination = &destination;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                write_file(destination.to_str().unwrap(), &[n; 64]).unwrap();
+            });
+        }
+    });
+    let saved = std::fs::read(destination).unwrap();
+    assert_eq!(saved.len(), 64);
+    assert!(saved.iter().all(|v| *v == saved[0]));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -67,15 +151,17 @@ fn save_keeps_the_destination_access_restrictions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Without the old group, a saved file keeps the old owner and other bits and nothing for a group.
+/// Without the old group, a saved file keeps the restrictive temporary mode.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(unix)]
 #[test]
-fn restored_mode_drops_the_group_and_special_bits_when_the_group_is_lost() {
-    assert_eq!(super::restored_mode(0o100_664, true), 0o664);
-    assert_eq!(super::restored_mode(0o100_664, false), 0o604);
-    assert_eq!(super::restored_mode(0o102_444, false), 0o404, "an original read-only file stays read-only, setgid is dropped");
-    assert_eq!(super::restored_mode(0o104_755, false), 0o705, "setuid is dropped");
+fn restored_mode_keeps_restrictive_permissions_when_the_group_is_lost() {
+    assert_eq!(super::restored_mode(0o100_664, true), Some(0o664));
+    assert_eq!(super::restored_mode(0o100_664, false), None);
+    assert_eq!(super::restored_mode(0o102_444, false), None, "leave the restrictive temporary mode; do not copy setgid");
+    assert_eq!(super::restored_mode(0o104_755, false), None, "do not copy setuid or other-class access");
+    assert_eq!(super::restored_mode(0o100_604, false), None, "members of a lost group must not gain the old other-class read access");
+    assert_eq!(super::restored_mode(0o100_604, true), Some(0o604));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -409,16 +495,19 @@ fn full_sync_tolerates_only_unsupported_errors() {
 }
 
 /// Apple's ENOTSUP is 45 (EOPNOTSUPP is 102), and std maps only the latter to
-/// `ErrorKind::Unsupported`: F_FULLFSYNC refused with ENOTSUP must still save. Elsewhere 45 is
-/// another error (EL2NSYNC on Linux) and stays a failed save.
+/// `ErrorKind::Unsupported`: F_FULLFSYNC refused with ENOTSUP must still save. On Linux, 45 is
+/// EL2NSYNC and stays a failed save. On FreeBSD and other BSDs, 45 is ENOTSUP (the same value as
+/// EOPNOTSUPP), so this host's std reports `ErrorKind::Unsupported` and the flush is tolerated
+/// even when the `apple` flag is false — which is the real helper's behaviour on those systems.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn full_sync_tolerates_apple_enotsup() {
-    use std::io::Error;
+    use std::io::{Error, ErrorKind};
     let enotsup = Error::from_raw_os_error(45);
     assert!(flush_unsupported_on(&enotsup, true, true), "ENOTSUP on Apple");
-    assert!(!flush_unsupported_on(&enotsup, true, false), "45 on other Unix");
-    assert!(!flush_unsupported_on(&enotsup, false, false), "45 on Windows");
+    let host_maps_45_unsupported = enotsup.kind() == ErrorKind::Unsupported;
+    assert_eq!(flush_unsupported_on(&enotsup, true, false), host_maps_45_unsupported, "45 on other Unix");
+    assert_eq!(flush_unsupported_on(&enotsup, false, false), host_maps_45_unsupported, "45 on Windows");
     assert!(flush_unsupported_on(&Error::from_raw_os_error(25), true, true), "ENOTTY on Apple");
     assert!(!flush_unsupported_on(&Error::from_raw_os_error(5), true, true), "EIO on Apple");
     assert!(!flush_unsupported_on(&Error::from_raw_os_error(28), true, true), "ENOSPC on Apple");
@@ -513,6 +602,80 @@ fn csv_save_keeps_the_separator_it_was_opened_with() {
     let tabs = "a\tb\r\n1\t2\r\n";
     let (wb, _) = open_bytes("tabs.csv", tabs.as_bytes()).unwrap();
     assert_eq!(String::from_utf8(save_bytes(&wb, "tabs.csv").unwrap()).unwrap(), tabs);
+}
+
+#[test]
+fn csv_without_trailing_fields_and_fresh_exports_keep_their_used_bounds() {
+    use gridcraft_core::Value;
+
+    for source in ["a;b\r\nc;d\r\n", "a;;b\r\nc;;d\r\n"] {
+        let (wb, _) = open_bytes("source.csv", source.as_bytes()).unwrap();
+        assert_eq!(save_bytes(&wb, "source.csv").unwrap(), source.as_bytes());
+    }
+    let mut fresh = Workbook::new();
+    let sh = fresh.sheet_mut(0).unwrap();
+    sh.set_value(CellRef::new(0, 0), Value::text("a"));
+    sh.set_value(CellRef::new(0, 2), Value::text("c"));
+    assert_eq!(save_bytes(&fresh, "fresh.csv").unwrap(), b"a,,c\r\n");
+    assert_eq!(save_bytes(&fresh, "fresh.tsv").unwrap(), b"a\t\tc\r\n");
+}
+
+/// #1446: File › Open honours Excel's `sep=` first line; saved again, the file opens in the same
+/// columns. A `.txt` file is read with tabs, so its `sep=` line stays data.
+#[test]
+fn csv_open_honours_a_sep_line_and_saves_a_file_that_reopens_in_columns() {
+    let (wb, _) = open_bytes("parts.csv", b"sep=|\r\nPart|Note\r\n1|a,b\r\n").unwrap();
+    let sh = wb.sheet(0).unwrap();
+    let text = |a: &str| sh.value(CellRef::parse(a).unwrap()).as_text().map(str::to_string);
+    assert_eq!((text("A1"), text("B1"), text("B2")), (Some("Part".into()), Some("Note".into()), Some("a,b".into())));
+    let saved = save_bytes(&wb, "parts.csv").unwrap();
+    assert_eq!(String::from_utf8(saved.clone()).unwrap(), "Part,Note\r\n1,\"a,b\"\r\n");
+    let (again, _) = open_bytes("parts.csv", &saved).unwrap();
+    assert_eq!(again.sheet(0).unwrap().value(CellRef::parse("B2").unwrap()).as_text(), Some("a,b"));
+    // `sep=;` keeps its semicolons, as a semicolon file does.
+    let (semi, _) = open_bytes("semi.csv", b"sep=;\r\na;b\r\n").unwrap();
+    assert_eq!(save_bytes(&semi, "semi.csv").unwrap(), b"a;b\r\n");
+    let (txt, _) = open_bytes("list.txt", b"sep=|\r\na\tb\r\n").unwrap();
+    assert_eq!(txt.sheet(0).unwrap().value(CellRef::new(0, 0)).as_text(), Some("sep=|"));
+}
+
+/// A first cell that reads like a `sep=` line needs one of its own only in a CSV. A `.tsv` is read
+/// with tabs given, so a `sep=` line there would come back as an extra row above the data.
+#[test]
+fn csv_save_names_its_delimiter_when_reopening_would_pick_another() {
+    let cells = |wb: &Workbook| {
+        let sh = wb.sheet(0).unwrap();
+        (0..2).map(|c| sh.value(CellRef::new(0, c)).as_text().map(str::to_string)).collect::<Vec<_>>()
+    };
+    // Read with `;`; saved, `a,b` loses its quotes and the line has one comma and one semicolon,
+    // which detection alone would read as comma-separated.
+    let (wb, _) = open_bytes("tie.csv", b"sep=;\r\n\"a,b\";x\r\n").unwrap();
+    let saved = save_bytes(&wb, "tie.csv").unwrap();
+    assert_eq!(saved, b"sep=;\r\na,b;x\r\n");
+    assert_eq!(cells(&open_bytes("tie.csv", &saved).unwrap().0), [Some("a,b".into()), Some("x".into())]);
+    // `|` is saved as commas; semicolons in the values would make detection pick `;`.
+    let (wb, _) = open_bytes("pipe.csv", b"sep=|\r\na;b;c|d;e;f\r\n").unwrap();
+    let saved = save_bytes(&wb, "pipe.csv").unwrap();
+    assert_eq!(saved, b"sep=,\r\na;b;c,d;e;f\r\n");
+    assert_eq!(cells(&open_bytes("pipe.csv", &saved).unwrap().0), [Some("a;b;c".into()), Some("d;e;f".into())]);
+}
+
+#[test]
+fn tsv_save_writes_no_sep_line_and_reopens_in_place() {
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("sep=;"));
+    sh.set_value(CellRef::new(1, 0), gridcraft_core::Value::text("x"));
+    let saved = save_bytes(&wb, "list.tsv").unwrap();
+    assert_eq!(saved, b"sep=;\r\nx\r\n");
+    let (again, _) = open_bytes("list.tsv", &saved).unwrap();
+    let text = |r: u32| again.sheet(0).unwrap().value(CellRef::new(r, 0)).as_text().map(str::to_string);
+    assert_eq!((text(0), text(1)), (Some("sep=;".into()), Some("x".into())));
+    // Saved as CSV, the same sheet keeps its protective line, which reading drops again.
+    let csv = save_bytes(&wb, "list.csv").unwrap();
+    assert_eq!(csv, b"sep=,\r\nsep=;\r\nx\r\n");
+    let (again, _) = open_bytes("list.csv", &csv).unwrap();
+    assert_eq!(again.sheet(0).unwrap().value(CellRef::new(0, 0)).as_text(), Some("sep=;"));
 }
 
 #[test]
@@ -1038,4 +1201,86 @@ fn the_merge_index_holds_a_bounded_number_of_cells() {
     assert_eq!(merge_index(&sh, rect).map(|m| m.len()), Some(1_000_000));
     sh.merges = vec![RangeRef::new(CellRef::new(0, 0), CellRef::new(1_000_000, 0))];
     assert!(merge_index(&sh, rect).is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn desktop_save_rejects_file_names_spelled_as_directories() {
+    let fixture = save_fixture("trailing-separator");
+    let file = fixture.path().join("book.xlsx");
+    std::fs::write(&file, b"original").unwrap();
+    for suffix in ["", ".", ".."] {
+        let spelling = format!("{}{}{suffix}", file.display(), std::path::MAIN_SEPARATOR);
+        assert!(crate::file_access::unconfined(|| write_file(&spelling, b"new")).is_err());
+    }
+    assert_eq!(std::fs::read(file).unwrap(), b"original");
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn desktop_save_replaces_a_valid_relative_symlink_and_keeps_the_target_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = save_fixture("desktop-alias");
+    let parent = fixture.path().join("sub");
+    std::fs::create_dir(&parent).unwrap();
+    let target = fixture.path().join("original.xlsx");
+    std::fs::write(&target, b"original").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = parent.join("book.xlsx");
+    std::os::unix::fs::symlink("../original.xlsx", &alias).unwrap();
+    crate::file_access::unconfined(|| write_file(alias.to_str().unwrap(), b"new")).unwrap();
+    assert!(std::fs::symlink_metadata(&alias).unwrap().is_file());
+    assert_eq!(std::fs::read(&alias).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(alias).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(target).unwrap(), b"original");
+}
+
+/// A target inside the write root can still be outside a narrower retained parent handle.
+/// Metadata refusal must not replace its symlink with a more widely readable saved copy.
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn failed_destination_metadata_does_not_widen_a_saved_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = save_fixture("metadata-refused");
+    let selected = fixture.path().join("selected");
+    std::fs::create_dir_all(selected.join("sub")).unwrap();
+    let private = selected.join("private.xlsx");
+    std::fs::write(&private, b"private sentinel").unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = selected.join("sub/book.xlsx");
+    std::os::unix::fs::symlink("../private.xlsx", &alias).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(None, Some(&selected)).unwrap();
+    let result = crate::file_access::confine(roots.as_ref(), || write_file(alias.to_str().unwrap(), b"new saved copy"));
+    assert!(result.is_err(), "a refused metadata lookup cannot be treated as a new file");
+    assert!(std::fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&private).unwrap(), b"private sentinel");
+    assert_eq!(std::fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+    // Also refuse a leaf whose target disappeared after an earlier path check.
+    let dangling = selected.join("sub/lost.xlsx");
+    std::os::unix::fs::symlink("missing.xlsx", &dangling).unwrap();
+    let dir = cap_std::fs::Dir::open_ambient_dir(selected.join("sub"), cap_std::ambient_authority()).unwrap();
+    assert!(atomic_write(&dir, std::ffi::OsStr::new("lost.xlsx"), b"new saved copy", dir.metadata("lost.xlsx")).is_err());
+    assert!(std::fs::symlink_metadata(dangling).unwrap().file_type().is_symlink());
+}
+
+#[test]
+fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // Saved and opened as GridCraft JSON, with the sheet list emptied in between: the reset to a
+    // new workbook carries the text defaults across with the macros.
+    let mut saved = Workbook::new();
+    saved.text_defaults.asian = gridcraft_model::ScriptDefault {
+        language: Some("ja".into()),
+        country: Some("JP".into()),
+        font: Some("Noto Sans CJK JP".into()),
+        ..Default::default()
+    };
+    saved.macros.push(gridcraft_model::Macro { name: "Totals".into(), ..Default::default() });
+    let mut v: serde_json::Value = serde_json::from_slice(&save_bytes(&saved, "book.json")?)?;
+    v["sheets"] = serde_json::json!([]);
+    let (wb, warnings) = open_bytes("book.json", v.to_string().as_bytes())?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!wb.sheets.is_empty(), "a workbook without sheets opens as a new one");
+    assert_eq!(wb.text_defaults, saved.text_defaults);
+    assert_eq!(wb.macros, saved.macros);
+    Ok(())
 }
