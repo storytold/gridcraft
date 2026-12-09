@@ -208,13 +208,34 @@ fn ribbon_paste_arrow_opens_options_without_pasting() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.query_by_label("Paste Values").is_none());
-    assert!(h.get_by_role_and_label(Role::Button, OPTIONS).is_focused());
-    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("D5").unwrap());
 
+    h.get_by_role_and_label(Role::Button, "Paste").click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_none());
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("D6").unwrap());
+
+    h.state_mut().run("selection.set", json!({"cell": "D4"})).unwrap();
     h.state_mut().run("edit.copy", json!({"range": "A1"})).unwrap();
+    h.get_by_role_and_label(Role::Button, OPTIONS).focus();
+    h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_none());
+    assert!(h.get_by_role_and_label(Role::Button, OPTIONS).is_focused());
     assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
     h.get_by_label("Paste Values").click();
     h.run_steps(3);
     assert_eq!(value_at(&h, "D4"), Some(Value::from("Name")));

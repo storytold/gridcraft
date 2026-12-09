@@ -23,11 +23,7 @@ const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("₽ Russian", "_-[$₽-419]* #,##0.00_-;-[$₽-419]* #,##0.00_-;_-[$₽-419]* \"-\"??_-;_-@_-"),
 ];
 
-/// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
-pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    let st = active_style(app);
-    // Clipboard
+fn paste_menu(app: &mut SheetApp, ui: &mut Ui) {
     let (paste, paste_arrow) = big_split_button(ui, Icon::Paste, "Paste", "Paste");
     for sequence in
         keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["edit.paste", "edit.pasteSpecial", "dialog:pasteSpecial"])
@@ -39,7 +35,13 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     }
     let paste_keys = matches!(app.keytips.prefix(), Some("HV" | "E"));
     let context_click = paste.secondary_clicked() || paste_arrow.secondary_clicked();
-    let menu = egui::Popup::menu(&paste_arrow).open_memory(popup_command(paste_keys || context_click, paste_arrow.clicked())).show(|ui| {
+    let arrow_clicked = paste_arrow.clicked();
+    let focus_id = paste_arrow.id.with("return_focus_to_arrow");
+    if paste_keys || context_click || arrow_clicked {
+        let keyboard_opened = arrow_clicked && !paste_keys && !context_click && !paste_arrow.clicked_by(egui::PointerButton::Primary);
+        ui.ctx().data_mut(|data| data.insert_temp(focus_id, keyboard_opened));
+    }
+    let menu = egui::Popup::menu(&paste_arrow).open_memory(popup_command(paste_keys || context_click, arrow_clicked)).show(|ui| {
         menu_items(
             app,
             ui,
@@ -57,7 +59,17 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     });
     let menu_open = menu.is_some_and(|menu| {
         if ui.input(|input| input.key_pressed(Key::Escape)) && app.keytips.prefix().is_none() {
-            paste_arrow.request_focus();
+            if ui.ctx().data(|data| data.get_temp::<bool>(focus_id)).unwrap_or(false) {
+                paste_arrow.request_focus();
+            } else {
+                // The grid takes over when there is no other focused widget.
+                ui.memory_mut(|memory| {
+                    if let Some(focused) = memory.focused() {
+                        memory.surrender_focus(focused);
+                    }
+                });
+                let _ = crate::framework::consume_escape(ui.ctx());
+            }
         }
         !menu.response.should_close()
     });
@@ -65,6 +77,14 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
         node.set_has_popup(egui::accesskit::HasPopup::Menu);
         node.set_expanded(menu_open);
     });
+}
+
+/// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
+pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let st = active_style(app);
+    // Clipboard
+    paste_menu(app, ui);
     ui.vertical(|ui| {
         let __k = icon_button(ui, Icon::Cut, t.text, "Cut", vec2(26.0, 23.0));
         control_keytip(app, ui, &__k, "edit.cut");
