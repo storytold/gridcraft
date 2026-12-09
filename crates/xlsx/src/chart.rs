@@ -3620,7 +3620,13 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
     if let Some(italic) = style.italic {
         let _ = write!(attrs, " i=\"{}\"", u8::from(italic));
     }
-    if style.caps {
+    if style.has_caps {
+        if style.caps {
+            attrs.push_str(" cap=\"all\"");
+        } else {
+            attrs.push_str(" cap=\"none\"");
+        }
+    } else if style.caps {
         attrs.push_str(" cap=\"all\"");
     }
     let mut inner = String::new();
@@ -3650,6 +3656,7 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
         || style.bold.is_some()
         || style.italic.is_some()
         || style.caps
+        || style.has_caps
         || style.color.is_some()
         || style.gradient.is_some()
         || style.pattern.is_some()
