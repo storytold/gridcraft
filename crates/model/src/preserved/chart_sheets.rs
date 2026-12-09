@@ -8,13 +8,14 @@ use std::sync::Arc;
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{
-    CHART_SHEET_RELATIONSHIPS, MAX_PRESERVED_BYTES, MAX_PRESERVED_PART_BYTES, MAX_PRESERVED_PARTS, Preserved, PreservedPart, PreservedRel,
-    PreservedSheet, REWRITTEN_RELATIONSHIPS,
-};
+use super::{MAX_PRESERVED_BYTES, MAX_PRESERVED_PART_BYTES, MAX_PRESERVED_PARTS, Preserved, PreservedPart, PreservedRel, PreservedSheet};
 
 const MAX_RELS: usize = 10_000;
 const MAX_CHAIN: usize = 16;
+
+const TRANSITIONAL_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
+const CHART_SHEET_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,11 +114,11 @@ fn parts_with_limits<'de, D: Deserializer<'de>>(deserializer: D, count_limit: us
     deserializer.deserialize_seq(Parts { count_limit, byte_limit })
 }
 
-/// The writer uses package-relative names. Aliases, relationship parts and traversal are not
-/// native payload parts; relationships are emitted separately from their validated owners.
+/// Native chart parts use package-relative names without aliases. Relationship parts are
+/// emitted separately from their validated owners.
 fn key(name: &str) -> Option<String> {
     let safe = !name.is_empty()
-        && !name.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '?' | '#'))
+        && !name.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '?' | '#' | '%'))
         && name.split('/').all(|s| !s.is_empty() && s != "." && s != ".." && !s.eq_ignore_ascii_case("_rels"))
         && !name.to_ascii_lowercase().ends_with(".rels")
         && !name.eq_ignore_ascii_case("[Content_Types].xml");
@@ -133,22 +134,59 @@ fn rels_valid(rels: &[PreservedRel]) -> bool {
                 && !r.target.is_empty()
                 && ![&r.id, &r.rel_type, &r.target].iter().any(|s| s.chars().any(char::is_control))
                 && ids.insert(r.id.as_str())
-                && (r.external || {
-                    let kind = r.rel_type.rsplit('/').next().unwrap_or("");
-                    key(&r.target).is_some()
-                        && (!REWRITTEN_RELATIONSHIPS.iter().any(|k| k.eq_ignore_ascii_case(kind))
-                            || CHART_SHEET_RELATIONSHIPS.iter().any(|k| k.eq_ignore_ascii_case(kind)))
-                })
         })
 }
 
 fn chart_sheet_rel(rel: &PreservedRel) -> bool {
-    !rel.external
-        && [
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet",
-            "http://purl.oclc.org/ooxml/officeDocument/relationships/chartsheet",
-        ]
-        .contains(&rel.rel_type.as_str())
+    !rel.external && office_kind(&rel.rel_type) == Some("chartsheet")
+}
+
+fn office_kind(rel_type: &str) -> Option<&str> {
+    rel_type.strip_prefix(TRANSITIONAL_REL).or_else(|| rel_type.strip_prefix(STRICT_REL))
+}
+
+/// The native projection keeps only typed chart content in its package folders.
+fn chart_part_matches(rel_type: &str, name: &str, content_type: &str) -> bool {
+    let kind = office_kind(rel_type).or(match rel_type {
+        "http://schemas.microsoft.com/office/2014/relationships/chartEx" => Some("chartEx"),
+        "http://schemas.microsoft.com/office/2011/relationships/chartStyle" => Some("chartStyle"),
+        "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle" => Some("chartColorStyle"),
+        _ => None,
+    });
+    let Some(kind) = kind else { return false };
+    let in_charts = name.starts_with("xl/charts/");
+    let in_drawings = name.starts_with("xl/drawings/");
+    let (owned, expected_type) = match kind {
+        "chartsheet" => (name.starts_with("xl/chartsheets/"), CHART_SHEET_TYPE),
+        "drawing" => (in_drawings, "application/vnd.openxmlformats-officedocument.drawing+xml"),
+        "chart" => (in_charts, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"),
+        "chartEx" => (in_charts, "application/vnd.ms-office.chartex+xml"),
+        "chartStyle" => (in_charts, "application/vnd.ms-office.chartstyle+xml"),
+        "chartColorStyle" => (in_charts, "application/vnd.ms-office.chartcolorstyle+xml"),
+        "chartUserShapes" => (in_drawings || in_charts, "application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml"),
+        "printerSettings" => (name.starts_with("xl/printersettings/"), "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"),
+        "themeOverride" => (
+            name.starts_with("xl/theme/") && name != "xl/theme/theme1.xml",
+            "application/vnd.openxmlformats-officedocument.themeOverride+xml",
+        ),
+        "package" => (name.starts_with("xl/embeddings/"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "image" => {
+            let is_image = content_type.split_once('/').is_some_and(|(t, s)| t.eq_ignore_ascii_case("image") && !s.is_empty());
+            return name.starts_with("xl/media/") && is_image;
+        }
+        _ => return false,
+    };
+    owned && content_type.eq_ignore_ascii_case(expected_type)
+}
+
+/// Validate every edge, even when its target already appeared elsewhere in the graph.
+fn chart_target(rel: &PreservedRel, parts: &HashMap<String, &Part>) -> Result<String, &'static str> {
+    let target = key(&rel.target).ok_or("invalid internal chart-sheet target")?;
+    let part = parts.get(&target).ok_or("chart-sheet relationship leaves its graph")?;
+    if !chart_part_matches(&rel.rel_type, &target, &part.content_type) {
+        return Err("chart-sheet relationship has an incompatible package part");
+    }
+    Ok(target)
 }
 
 fn sheet_name_valid(name: &str) -> bool {
@@ -198,12 +236,7 @@ impl ChartSheets {
         }
         let mut queue = VecDeque::new();
         for root in &self.rels {
-            let target = key(&root.target).ok_or("invalid chart-sheet target")?;
-            let part = by_name.get(&target).ok_or("missing chart-sheet part")?;
-            if part.content_type != "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml" {
-                return Err("chart-sheet root has another part type");
-            }
-            queue.push_back((target, 0));
+            queue.push_back((chart_target(root, &by_name)?, 0));
         }
         let mut seen = HashSet::new();
         while let Some((name, depth)) = queue.pop_front() {
@@ -215,7 +248,7 @@ impl ChartSheets {
             }
             let part = by_name.get(&name).ok_or("chart-sheet relationship leaves its graph")?;
             for rel in part.rels.iter().filter(|r| !r.external) {
-                queue.push_back((key(&rel.target).ok_or("invalid internal chart-sheet target")?, depth + 1));
+                queue.push_back((chart_target(rel, &by_name)?, depth + 1));
             }
         }
         if seen.len() != self.parts.len() {
@@ -408,6 +441,28 @@ mod tests {
                 part("xl/media/image1.svg", "image/svg+xml", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>", json!([]))
             ]
         })
+    }
+
+    #[test]
+    fn chart_relationships_match_the_owned_part_and_its_content_type() -> Result<(), Box<dyn std::error::Error>> {
+        let graph: ChartSheets = serde_json::from_value(native_graph())?;
+        let parts = graph.parts.iter().map(|part| (key(&part.name).unwrap(), part)).collect();
+        let chart = &graph.parts[2];
+        let style = &chart.rels[0];
+        let image = &chart.rels[1];
+        assert!(chart_target(style, &parts).is_ok());
+        assert!(chart_target(image, &parts).is_ok());
+
+        // An ordinary chart style and a picture have different roles in the same chart.
+        let wrong_type = PreservedRel { target: style.target.clone(), ..image.clone() };
+        assert!(chart_target(&wrong_type, &parts).is_err());
+
+        // Matching media types still need a location owned by that kind of chart part.
+        let image_part = parts.get(&image.target).ok_or("fixture image")?;
+        let style_part = parts.get(&style.target).ok_or("fixture style")?;
+        assert!(!chart_part_matches(&image.rel_type, "xl/charts/preview.svg", &image_part.content_type));
+        assert!(!chart_part_matches(&image.rel_type, &image.target, &style_part.content_type));
+        Ok(())
     }
 
     #[test]
