@@ -23,12 +23,14 @@ fn main() {
         serve();
         return;
     }
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 8] = [
         ("plugin_commands_see_sheets_and_names", plugin_commands_see_sheets_and_names),
         ("functions_recalculate_when_the_plugin_arrives_and_leaves", functions_recalculate_when_the_plugin_arrives_and_leaves),
         ("plugin_commands_are_one_undo_step", plugin_commands_are_one_undo_step),
         ("plugin_commands_see_the_selections_formulas", plugin_commands_see_the_selections_formulas),
         ("a_failing_plugin_command_changes_nothing", a_failing_plugin_command_changes_nothing),
+        ("a_forbidden_plugin_batch_changes_nothing", a_forbidden_plugin_batch_changes_nothing),
+        ("a_bad_open_reply_changes_nothing", a_bad_open_reply_changes_nothing),
         ("plugins_turn_off_and_on_and_the_preferences_remember", plugins_turn_off_and_on_and_the_preferences_remember),
     ];
     for (name, t) in tests {
@@ -48,15 +50,23 @@ fn serve() {
         let result = match msg["method"].as_str() {
             Some("functions/call") => json!({"value": p["args"][0].as_f64().map(|x| json!(x * 2.0)).unwrap_or(json!({"error": "#VALUE!"}))}),
             Some("commands/run") => {
-                let at = p["context"]["active"].as_str().unwrap_or("A1");
-                let mut cmds = vec![
-                    json!({"command": "cell.set", "params": {"cell": at, "input": "one"}}),
-                    json!({"command": "cell.set", "params": {"cell": "C1", "input": "=TESTPLUG.DOUBLE(21)"}}),
-                ];
-                if p["command"] == "broken" {
-                    cmds.push(json!({"command": "no.suchCommand"}));
+                let cmd = p["command"].as_str().unwrap_or("");
+                if cmd == "forbidden" {
+                    json!({"commands": [{"command": "cell.set", "params": {"cell": "A1", "input": "x"}},
+                        {"command": "plugins.list", "params": {}}]})
+                } else if cmd == "badopen" {
+                    json!({"open": {"path": "relative.xlsx"}, "commands": [{"command": "cell.set", "params": {"cell": "A1", "input": "x"}}]})
+                } else {
+                    let at = p["context"]["active"].as_str().unwrap_or("A1");
+                    let mut cmds = vec![
+                        json!({"command": "cell.set", "params": {"cell": at, "input": "one"}}),
+                        json!({"command": "cell.set", "params": {"cell": "C1", "input": "=TESTPLUG.DOUBLE(21)"}}),
+                    ];
+                    if cmd == "broken" {
+                        cmds.push(json!({"command": "no.suchCommand"}));
+                    }
+                    json!({"commands": cmds, "message": "done", "result": {"saw": p["context"]["selection"], "formulas": p["context"]["formulas"], "sheets": p["context"]["sheets"], "names": p["context"]["names"]}})
                 }
-                json!({"commands": cmds, "message": "done", "result": {"saw": p["context"]["selection"], "formulas": p["context"]["formulas"], "sheets": p["context"]["sheets"], "names": p["context"]["names"]}})
             }
             _ => json!({}),
         };
@@ -73,7 +83,8 @@ fn load(s: &mut Session) {
     let manifest = json!({
         "id": PLUGIN, "name": "Engine test", "homepage": "https://example.org/docs", "run": {"command": exe, "args": ["--serve-plugin"]},
         "functions": [{"name": "TESTPLUG.DOUBLE", "minArgs": 1, "maxArgs": 1}],
-        "commands": [{"id": "fill", "label": "Fill"}, {"id": "broken", "label": "Broken"}],
+        "commands": [{"id": "fill", "label": "Fill"}, {"id": "broken", "label": "Broken"},
+            {"id": "forbidden", "label": "Forbidden"}, {"id": "badopen", "label": "Bad open"}],
     });
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
     let info = s.execute("plugins.load", json!({"path": dir})).unwrap();
@@ -88,16 +99,21 @@ fn functions_recalculate_when_the_plugin_arrives_and_leaves() {
     let mut s = Session::new();
     s.new_workbook();
     s.execute("cell.set", json!({"cell": "A1", "input": "=TESTPLUG.DOUBLE(B1)"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Foo", "refersTo": "=TESTPLUG.DOUBLE(21)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=Foo"})).unwrap();
     s.execute("cell.set", json!({"cell": "B1", "input": "4"})).unwrap();
     assert_eq!(value(&s, "A1"), Value::Error(CellError::Name));
+    assert_eq!(value(&s, "D1"), Value::Error(CellError::Name));
     load(&mut s);
     assert_eq!(value(&s, "A1"), Value::number(8.0));
+    assert_eq!(value(&s, "D1"), Value::number(42.0), "a call inside a defined name is recalculated too");
     s.execute("cell.set", json!({"cell": "B1", "input": "5"})).unwrap();
     assert_eq!(value(&s, "A1"), Value::number(10.0));
     let listed = s.execute("home.addIns", json!({})).unwrap();
     assert!(listed["addIns"].as_array().unwrap().iter().any(|p| p["id"] == PLUGIN));
     s.execute("plugins.unload", json!({"id": PLUGIN})).unwrap();
     assert_eq!(value(&s, "A1"), Value::Error(CellError::Name));
+    assert_eq!(value(&s, "D1"), Value::Error(CellError::Name), "the defined name loses the plugin's function too");
     assert!(s.execute("plugins.unload", json!({"id": PLUGIN})).is_err());
 }
 
@@ -164,6 +180,26 @@ fn a_failing_plugin_command_changes_nothing() {
     assert_eq!(s.active().unwrap().undo.len(), undo);
     assert!(s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "nope"})).is_err());
     assert!(s.execute("plugins.run", json!({})).is_err());
+    s.execute("plugins.unload", json!({"id": PLUGIN})).unwrap();
+}
+
+fn a_forbidden_plugin_batch_changes_nothing() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s);
+    let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "forbidden"})).unwrap_err().to_string();
+    assert!(e.contains("can't run"), "{e}");
+    assert_eq!(value(&s, "A1"), Value::Empty, "the rejected batch restores the pre-host workbook");
+    s.execute("plugins.unload", json!({"id": PLUGIN})).unwrap();
+}
+
+fn a_bad_open_reply_changes_nothing() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s);
+    let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "badopen"})).unwrap_err().to_string();
+    assert!(e.contains("isn't absolute"), "{e}");
+    assert_eq!(value(&s, "A1"), Value::Empty);
     s.execute("plugins.unload", json!({"id": PLUGIN})).unwrap();
 }
 

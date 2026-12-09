@@ -380,7 +380,7 @@ fn recalc_users_with(s: &mut Session, names: &[String], keep_saved: bool) {
     for d in s.docs.iter_mut() {
         let uses = d.wb.sheets.iter().any(|sh| {
             sh.cells.iter().any(|(_, cell)| cell.formula.as_ref().is_some_and(|f| calls.iter().any(|c| f.text.to_ascii_uppercase().contains(c))))
-        });
+        }) || d.wb.names.iter().any(|n| calls.iter().any(|c| n.formula.to_ascii_uppercase().contains(c)));
         if uses {
             let clean = keep_saved && !d.is_dirty();
             let doc = d.calling_document();
@@ -547,6 +547,22 @@ fn context(s: &Session) -> Json {
     ctx
 }
 
+/// What a plugin saw before it ran: the pre-host workbook, selection and history. Host writes and
+/// the returned command batch are one step; every failure path restores this exact baseline.
+type HostBaseline = (u64, Arc<crate::model::Workbook>, crate::Selection, usize, Vec<crate::HistoryEntry>);
+
+fn restore_before_host(s: &mut Session, baseline: &Option<HostBaseline>) {
+    if let Some((uid, wb, sel, undo_len, redo)) = baseline
+        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == *uid)
+    {
+        d.undo.truncate(*undo_len);
+        d.redo = redo.clone();
+        d.wb = wb.clone();
+        d.selection = sel.clone();
+        d.calc.rebuild(&d.wb);
+    }
+}
+
 fn run(s: &mut Session, p: &Json) -> Result<Json> {
     const ID: &str = "plugins.run";
     let plugin = str_param(p, "plugin").ok_or_else(|| bad(ID, "missing `plugin`"))?;
@@ -554,22 +570,13 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
     // The plugin may read and write the workbook while it works (`host/sync`, protocol 1.1); that
     // and its answer's commands are one step (below).
-    let before_host = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len()));
+    let before_host = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
     let journal_at = s.journal.len();
     let ctx = context(s);
     let reply = gridcraft_plugin::run_command_with(plugin, command, params, ctx, &mut |m, p| super::developer::host_call(s, plugin, m, p));
-    // A batch that fails later must also undo the workbook writes the plugin made while it ran.
-    let host_writes = if reply.as_ref().is_ok_and(|r| !r.commands.is_empty()) { before_host.clone() } else { None };
     s.journal.truncate(journal_at);
-    if let Some((uid, wb, sel, undo_len)) = before_host
-        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
-    {
-        d.undo.truncate(undo_len);
-        if reply.is_err() {
-            d.wb = wb;
-            d.selection = sel;
-            d.calc.rebuild(&d.wb);
-        }
+    if reply.is_err() {
+        restore_before_host(s, &before_host);
     }
     let reply = reply.map_err(|e| bad(ID, e))?;
     // A file the plugin asks to open must be one GridCraft can open; otherwise the command fails
@@ -577,14 +584,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(o) = &reply.open
         && let Err(e) = check_open(o)
     {
-        if let Some((uid, wb, sel, undo_len)) = host_writes
-            && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
-        {
-            d.undo.truncate(undo_len);
-            d.wb = wb;
-            d.selection = sel;
-            d.calc.rebuild(&d.wb);
-        }
+        restore_before_host(s, &before_host);
         return Err(bad(ID, format!("{plugin} › {command}: {e}")));
     }
     // An Office add-in's command opens its task pane or calls its function: nothing runs here.
@@ -601,11 +601,11 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"ran": 0, "office": office}));
     }
     if let Some((id, _)) = reply.commands.iter().find(|(id, _)| id.starts_with("plugins.")) {
+        restore_before_host(s, &before_host);
         return Err(bad(ID, format!("a plugin command can't run `{id}`")));
     }
     // The engine commands run as one step: their own undo and journal entries are dropped (this
     // command's entry covers them), and if one fails the workbook goes back to how it was.
-    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len()));
     let journal_len = s.journal.len();
     let mut failure = None;
     for (id, params) in &reply.commands {
@@ -615,26 +615,15 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     s.journal.truncate(journal_len);
-    if failure.is_some()
-        && let Some((uid, wb, sel, undo_len)) = host_writes
-        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+    if failure.is_none()
+        && let Some((uid, _, _, undo_len, _)) = &before_host
+        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == *uid)
     {
-        // The batch's own restore covers the commands it ran; this one covers the writes the
-        // plugin made through `host/sync` before it returned the batch.
-        d.undo.truncate(undo_len);
-        d.wb = wb;
-        d.selection = sel;
-        d.calc.rebuild(&d.wb);
+        // The nested commands' entries are covered by this command's single step.
+        d.undo.truncate(*undo_len);
     }
-    if let Some((uid, wb, sel, undo_len)) = before
-        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
-    {
-        d.undo.truncate(undo_len);
-        if failure.is_some() {
-            d.wb = wb;
-            d.selection = sel;
-            d.calc.rebuild(&d.wb);
-        }
+    if failure.is_some() {
+        restore_before_host(s, &before_host);
     }
     if let Some(why) = failure {
         return Err(bad(ID, format!("{plugin} › {command} failed, nothing was changed: {why}")));
