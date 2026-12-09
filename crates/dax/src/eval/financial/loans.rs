@@ -120,13 +120,24 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         }
         return Ok(-(pv + fv) / nper);
     }
-    let factor = growth(rate, nper);
-    let annuity = growth_minus_one(rate, nper);
-    if annuity == 0.0 {
-        return Err(division_by_zero(name));
-    }
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
-    Ok(-(rate * (pv * factor + fv)) / (advance_factor * annuity))
+    let factor = growth(rate, nper);
+    if factor.is_finite() {
+        let annuity = growth_minus_one(rate, nper);
+        if annuity == 0.0 {
+            return Err(division_by_zero(name));
+        }
+        Ok(-(rate * (pv * factor + fv)) / (advance_factor * annuity))
+    } else {
+        // The forward growth factor overflowed; divide it out and use the inverse (discount)
+        // factor, which underflows to zero safely instead of poisoning the quotient.
+        let discount = growth(rate, -nper);
+        let annuity = -growth_minus_one(rate, -nper);
+        if annuity == 0.0 {
+            return Err(division_by_zero(name));
+        }
+        Ok(-(rate * (pv + fv * discount)) / (advance_factor * annuity))
+    }
 }
 
 fn fv(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -321,7 +332,7 @@ fn arrear_interest_prefix(rate: f64, nper: f64, end: f64, pv: f64, pmt: f64) -> 
     if end <= 0.0 {
         return 0.0;
     }
-    if rate < 0.01 {
+    if (rate * end).abs() < 0.01 {
         let series = growth_minus_one(rate, end) / rate;
         // `series` is close to `end` at tiny rates, so the combined form subtracts two large
         // values. Splitting it into `-pv*rate*series - pmt*(series - end)` keeps both small.
@@ -346,7 +357,7 @@ fn advance_interest_prefix(rate: f64, nper: f64, end: f64, pv: f64, pmt: f64) ->
     if end <= 1.0 {
         return 0.0;
     }
-    if rate < 0.01 {
+    if (rate * (end - 1.0)).abs() < 0.01 {
         let periods = end - 1.0;
         let series = growth_minus_one(rate, periods) / rate;
         // `(1+r)*series - periods = (series - periods) + ((1+r)^periods - 1)`; each part is small at
@@ -594,7 +605,7 @@ fn effect(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     if periods < 1.0 || nominal <= 0.0 {
         return Err(invalid(name, "nominal_rate must be positive and npery at least 1"));
     }
-    decimal(name, (1.0 + nominal / periods).powf(periods) - 1.0)
+    decimal(name, (periods * (nominal / periods).ln_1p()).exp_m1())
 }
 
 fn nominal(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
@@ -604,7 +615,7 @@ fn nominal(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     if periods < 1.0 || effective <= 0.0 {
         return Err(invalid(name, "effect_rate must be positive and npery at least 1"));
     }
-    decimal(name, ((effective + 1.0).powf(1.0 / periods) - 1.0) * periods)
+    decimal(name, (effective.ln_1p() / periods).exp_m1() * periods)
 }
 
 fn sln(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {

@@ -1305,9 +1305,15 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("DATATABLE rows must be a table constructor"));
                 };
                 let mut columns = Vec::new();
+                let mut types = Vec::new();
                 for pair in args[..args.len() - 1].chunks(2) {
                     if let Some(BoundExpr::Literal(Literal::String(name))) = pair.first() {
                         columns.push(TableColumn { name: name.clone() });
+                        if let Some(BoundExpr::Literal(Literal::String(ty))) = pair.get(1) {
+                            types.push(ty.clone());
+                        } else {
+                            types.push(String::new());
+                        }
                     }
                 }
                 let mut out = Vec::new();
@@ -1317,6 +1323,9 @@ impl<'a> Evaluator<'a> {
                     let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else {
                         return Err(EvalError::new("DATATABLE rows must be tuples or table constructors"));
                     };
+                    if !columns.is_empty() && values.len() != columns.len() {
+                        return Err(EvalError::new("DATATABLE row has the wrong number of values"));
+                    }
                     // DAX documents the data values as constants: they "cannot refer to columns,
                     // tables, relationships, or anything else". A cell that names model data
                     // would read the active row, so the result would depend on the row context,
@@ -1328,7 +1337,29 @@ impl<'a> Evaluator<'a> {
                             ));
                         }
                     }
-                    out.push(values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?);
+                    let mut row_values = Vec::with_capacity(values.len());
+                    for (i, value) in values.iter().enumerate() {
+                        let evaluated = self.eval(value, ctx)?;
+                        if evaluated.is_blank() {
+                            row_values.push(evaluated);
+                            continue;
+                        }
+                        if i < types.len() {
+                            let ty = &types[i];
+                            let converted = match ty.as_str() {
+                                "INTEGER" => evaluated.to_number().map(|n| Scalar::Integer(n as i64)),
+                                "DOUBLE" | "DECIMAL" | "CURRENCY" => evaluated.to_number().map(Scalar::Decimal),
+                                "BOOLEAN" => evaluated.to_bool().map(Scalar::Boolean),
+                                "STRING" | "TEXT" => Some(Scalar::String(evaluated.to_text())),
+                                "DATETIME" | "DATE" => evaluated.to_number().map(Scalar::DateTime),
+                                _ => Some(evaluated),
+                            };
+                            row_values.push(converted.ok_or_else(|| EvalError::new(format!("DATATABLE cell is not a {ty}")))?);
+                        } else {
+                            row_values.push(evaluated);
+                        }
+                    }
+                    out.push(row_values);
                 }
                 Ok(TableValue::new(columns, out))
             }
