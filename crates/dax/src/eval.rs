@@ -255,7 +255,8 @@ impl FilterContext {
             if row.len() != columns.len() {
                 return Err(EvalError::new("a multi-column filter row needs one value per column"));
             }
-            values.push(row);
+            // Normalize caller-supplied keys to the same decimal/lowercase form the model rows use.
+            values.push(row.into_iter().map(|key| crate::value::folded_key(&key)).collect());
         }
         let group = TupleGroup { columns, rows: values.into_iter().collect() };
         // An `ALLEXCEPT` that arrived earlier keeps only some of the columns: the filter is
