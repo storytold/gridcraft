@@ -31,6 +31,7 @@ type BookRibbon = (u64, usize, RibbonTabs, bool);
 pub struct DevState {
     pub macros: Option<MacrosWindow>,
     pub editor: Option<Editor>,
+    pub confirm_discard_editor: bool,
     pub security: bool,
     pub buttons: Option<ButtonsWindow>,
     /// The workbook's ribbon as last read.
@@ -71,6 +72,8 @@ pub struct Module {
 
 #[derive(Default)]
 pub struct Editor {
+    /// The workbook whose modules were loaded into this editor.
+    pub doc: Option<u64>,
     pub modules: Vec<Module>,
     pub current: usize,
     pub text: String,
@@ -402,7 +405,13 @@ pub fn open_macros(app: &mut SheetApp) {
 }
 
 pub fn open_editor(app: &mut SheetApp, module: Option<&str>) {
+    let uid = app.session.active().map(|d| d.uid);
+    if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && (e.dirty || e.modules.iter().any(|m| m.dirty))) {
+        // Reopening the editor for the same workbook must not discard its drafts.
+        return;
+    }
     let mut e = Editor::default();
+    e.doc = uid;
     match app.session.run("developer.modules", json!({})) {
         Ok(r) => {
             e.modules = r
@@ -571,6 +580,7 @@ fn create_macro(app: &mut SheetApp, name: &str) -> Result<String, String> {
 fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut e) = app.dev.editor.take() else { return };
     let mut open = true;
+    let bound = e.doc.is_none_or(|uid| app.session.active().is_some_and(|d| d.uid == uid));
     let title = format!("{} — {}", app.ui.language.tr("Visual Basic"), app.session.active().map(|d| d.display_title()).unwrap_or_default());
     egui::Window::new(title)
         .id(egui::Id::unique("dev_editor"))
@@ -581,7 +591,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(e.dirty, egui::Button::new("Save"))
+                    .add_enabled(e.dirty && bound, egui::Button::new("Save"))
                     .on_hover_text("Saves the module into the workbook (save the workbook as .xlsm to keep it)")
                     .clicked()
                 {
@@ -604,7 +614,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 ui.separator();
                 ui.add(egui::TextEdit::singleline(&mut e.new_module).hint_text("Module2").desired_width(120.0));
                 let valid = !e.new_module.trim().is_empty() && !e.modules.iter().any(|m| m.name.eq_ignore_ascii_case(e.new_module.trim()));
-                if ui.add_enabled(valid, egui::Button::new("Insert Module")).clicked() {
+                if ui.add_enabled(valid && bound, egui::Button::new("Insert Module")).clicked() {
                     let name = e.new_module.trim().to_string();
                     let source = format!("Attribute VB_Name = \"{name}\"\r\n");
                     match app.session.run("developer.saveModule", json!({"name": name, "source": source})) {
@@ -616,7 +626,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                 }
                 let standard = e.modules.get(e.current).is_some_and(|m| m.kind == "standard");
-                if ui.add_enabled(standard, egui::Button::new("Remove Module")).clicked()
+                if ui.add_enabled(standard && bound, egui::Button::new("Remove Module")).clicked()
                     && let Some(name) = e.modules.get(e.current).map(|m| m.name.clone())
                 {
                     match app.session.run("developer.deleteModule", json!({"name": name})) {
@@ -672,7 +682,27 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
             });
         });
-    if open {
+    if !open && (e.dirty || e.modules.iter().any(|m| m.dirty)) {
+        // Closing the window would drop unsaved text: ask before doing that.
+        open = true;
+        app.dev.confirm_discard_editor = true;
+    }
+    let mut discard = false;
+    if app.dev.confirm_discard_editor {
+        egui::Modal::new(egui::Id::unique("dev_discard")).show(ctx, |ui| {
+            ui.label("This workbook has unsaved module edits. Discard them?");
+            ui.horizontal(|ui| {
+                if ui.button("Keep editing").clicked() {
+                    app.dev.confirm_discard_editor = false;
+                }
+                if ui.button("Discard drafts").clicked() {
+                    app.dev.confirm_discard_editor = false;
+                    discard = true;
+                }
+            });
+        });
+    }
+    if open && !discard {
         app.dev.editor = Some(e);
     }
 }
@@ -763,3 +793,17 @@ mod tests {
         assert!(!macro_name_taken(&list, "foobar"));
     }
 }
+
+    #[test]
+    fn opening_the_editor_for_the_same_workbook_keeps_its_draft() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let uid = s.active().unwrap().uid;
+        let mut app = SheetApp::new(s, crate::Services::default());
+        app.dev.editor = Some(Editor { doc: Some(uid), text: "draft".into(), dirty: true, ..Editor::default() });
+        open_editor(&mut app, None);
+        assert_eq!(app.dev.editor.as_ref().unwrap().text, "draft", "reopening does not reload over a draft");
+        app.session.execute("file.new", json!({})).unwrap();
+        open_editor(&mut app, None);
+        assert_ne!(app.dev.editor.as_ref().unwrap().text, "draft", "a different workbook loads its own modules");
+    }

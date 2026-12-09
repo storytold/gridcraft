@@ -2002,6 +2002,9 @@ impl gridcraft_ui_egui::office_pane::OfficeHost for FakeHost {
     fn take_messages(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.0.borrow_mut().inbox)
     }
+    fn discard_messages(&mut self, key: &str) {
+        self.0.borrow_mut().inbox.retain(|(k, _)| k != key);
+    }
     fn reply(&mut self, key: &str, json: &str) {
         self.0.borrow_mut().replies.push((key.into(), json.into()));
     }

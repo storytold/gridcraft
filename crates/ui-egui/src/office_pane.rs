@@ -38,6 +38,11 @@ pub trait OfficeHost {
     fn load_hidden(&mut self, key: &str, url: &str);
     /// The messages pages sent since the last call: (key, JSON).
     fn take_messages(&mut self) -> Vec<(String, String)>;
+    /// Drops messages still queued for `key`: they belong to a page that is being closed, not to
+    /// a later page that happens to reuse the same logical key.
+    fn discard_messages(&mut self, key: &str) {
+        let _ = key;
+    }
     /// Answers the page for `key` (`__craftOfficeReply(json)`).
     fn reply(&mut self, key: &str, json: &str);
     /// Calls the library's `globalThis.<entry>(json)` in the page for `key`
@@ -474,6 +479,7 @@ fn close(app: &mut SheetApp, i: usize) {
     }
     let pane = app.office.open.remove(i);
     if let Some(host) = app.services.office.as_mut() {
+        host.discard_messages(&pane.key);
         host.close(&pane.key);
     }
     app.office.ready.remove(&pane.key);

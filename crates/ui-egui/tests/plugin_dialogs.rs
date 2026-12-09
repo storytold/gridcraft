@@ -101,7 +101,8 @@ fn a_multiline_code_field_keeps_its_lines() {
         "fields": [{"id": "code", "label": "R code", "value": "x <- 1", "multiline": true, "code": true, "rows": 6}]
     }))
     .unwrap();
-    app.plugin_dialog = Some(gridcraft_ui_egui::plugin_ui::DialogState::new("org.gridcraft.test-dialogs", dialog));
+    let uid = app.session.active().map(|d| d.uid);
+    app.plugin_dialog = Some(gridcraft_ui_egui::plugin_ui::DialogState::new("org.gridcraft.test-dialogs", dialog, uid));
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut SheetApp| {
             let ctx = ui.ctx().clone();

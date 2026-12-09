@@ -43,6 +43,9 @@ impl OfficeHost for FakeHost {
     fn take_messages(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.0.borrow_mut().inbox)
     }
+    fn discard_messages(&mut self, key: &str) {
+        self.0.borrow_mut().inbox.retain(|(k, _)| k != key);
+    }
     fn reply(&mut self, _key: &str, _json: &str) {}
     fn call(&mut self, _key: &str, _entry: &str, _json: &str) {}
     fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
@@ -290,4 +293,19 @@ fn the_router_matches_answers_to_their_page_and_call() {
     // A script with quotes and newlines stays one string literal.
     let s = office_pane::eval_script(7, "a = \"x\";\n'</script>'");
     assert!(s.contains(r#"(0,eval)("a = \"x\";\n'</script>'")"#), "{s}");
+}
+
+#[test]
+fn closing_a_pane_discards_its_queued_messages() {
+    let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let id = load();
+    let web = Rc::new(RefCell::new(Web::default()));
+    let mut app = app_with(Some(Box::new(FakeHost(web.clone()))));
+    let ctx = egui::Context::default();
+    let opened = done(control::handle(&mut app, &ctx, "office.open", &json!({"plugin": id})));
+    let key = opened["result"]["pane"].as_str().unwrap().to_string();
+    web.borrow_mut().inbox.push((key.clone(), r#"{"id":9,"actions":[]}"#.into()));
+    assert!(office_pane::close_key(&mut app, &key));
+    assert!(web.borrow().inbox.is_empty(), "a queued request from the closed page must not reach its replacement");
+    assert!(gridcraft_engine::plugin::unload(&id));
 }

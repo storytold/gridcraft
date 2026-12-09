@@ -304,6 +304,14 @@ impl OfficeHost for Host {
         // `office.eval` answers go to their callers; the rest to the pane.
         self.0.borrow_mut().evals.route(messages)
     }
+    fn discard_messages(&mut self, key: &str) {
+        let inbox = self.0.borrow().inbox.clone();
+        let mut q = match inbox.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        q.retain(|(k, _)| k != key);
+    }
     fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let mut inner = self.0.borrow_mut();
         if !inner.views.get(key).is_some_and(|v| !v.closed) {

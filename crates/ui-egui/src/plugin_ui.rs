@@ -161,7 +161,7 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
             app.status_message = Some((m.to_string(), crate::now_ms()));
         }
         match plugin::dialog::Dialog::parse(d) {
-            Ok(dialog) => app.plugin_dialog = Some(DialogState::new(plugin, dialog)),
+            Ok(dialog) => app.plugin_dialog = Some(DialogState::new(plugin, dialog, app.session.active().map(|d| d.uid))),
             Err(e) => app.alert(e),
         }
     }
@@ -183,6 +183,8 @@ pub enum FieldValue {
 pub struct DialogState {
     pub plugin: String,
     pub dialog: plugin::dialog::Dialog,
+    /// The workbook whose command opened the dialog.
+    pub doc: Option<u64>,
     /// The list's filter text.
     pub filter: String,
     /// The selected items (indices into the list), in the order they were picked.
@@ -191,7 +193,7 @@ pub struct DialogState {
 }
 
 impl DialogState {
-    pub fn new(plugin: &str, dialog: plugin::dialog::Dialog) -> DialogState {
+    pub fn new(plugin: &str, dialog: plugin::dialog::Dialog, doc: Option<u64>) -> DialogState {
         let values = match &dialog.content {
             plugin::dialog::Content::Form { fields } => fields
                 .iter()
@@ -207,7 +209,7 @@ impl DialogState {
                 .collect(),
             _ => Vec::new(),
         };
-        DialogState { plugin: plugin.to_string(), dialog, filter: String::new(), selected: Vec::new(), values }
+        DialogState { plugin: plugin.to_string(), dialog, doc, filter: String::new(), selected: Vec::new(), values }
     }
 
     /// The selected items' ids.
@@ -281,6 +283,10 @@ enum DialogAction {
 /// close it.
 pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut st) = app.plugin_dialog.take() else { return };
+    if st.doc.is_some_and(|uid| app.session.active().is_none_or(|d| d.uid != uid)) {
+        // The workbook changed since the dialog opened: its values belong to the old one.
+        return;
+    }
     let lang = app.ui.language;
     let t = crate::theme::Tokens::get(ctx);
     let mut action = DialogAction::Keep;
@@ -297,18 +303,29 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
             ui.add_space(6.0);
         }
         let popup_before = egui::Popup::is_any_open(ctx);
-        match st.dialog.content.clone() {
-            plugin::dialog::Content::List { items, multi } => {
-                if items.len() > plugin::dialog::FILTER_AFTER {
+        let (list, form) = match &st.dialog.content {
+            plugin::dialog::Content::List { items, multi } => (Some((items.len(), *multi)), None),
+            plugin::dialog::Content::Form { fields } => (None, Some(fields.clone())),
+            plugin::dialog::Content::Message => (None, None),
+        };
+        if let Some((item_count, multi)) = list {
+            let visible = st.visible();
+            // Copy only rows the viewport may show: a 10,000-row list of 4,096-byte ids would
+            // move tens of MiB per frame before `show_rows` limits painting.
+            let rows: Vec<_> = match &st.dialog.content {
+                plugin::dialog::Content::List { items, .. } => visible.iter().filter_map(|&i| items.get(i).cloned()).collect(),
+                _ => Vec::new(),
+            };
+                if item_count > plugin::dialog::FILTER_AFTER {
                     ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(lang.tr("Filter")).desired_width(f32::INFINITY));
                     ui.add_space(4.0);
                 }
-                let visible = st.visible();
                 let row_h = 26.0;
                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.input_border)).fill(t.input_bg).show(ui, |ui| {
                     egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show_rows(ui, row_h, visible.len(), |ui, range| {
-                        for &i in visible.get(range).unwrap_or(&[]) {
-                            let Some(it) = items.get(i) else { continue };
+                        for slot in range {
+                            let Some(&i) = visible.get(slot) else { continue };
+                            let Some(it) = rows.get(slot) else { continue };
                             let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
                             let on = st.selected.contains(&i);
                             if on {
@@ -365,8 +382,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                         }
                     });
                 });
-            }
-            plugin::dialog::Content::Form { fields } => {
+        } else if let Some(fields) = &form {
                 egui::ScrollArea::vertical().max_height((ui.available_height() - 80.0).max(120.0)).show(ui, |ui| {
                 egui::Grid::new("plugin_dialog_form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     for (i, f) in fields.iter().enumerate() {
@@ -423,8 +439,6 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
                 }); // scroll area
             }
-            plugin::dialog::Content::Message => {}
-        }
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let has_command = st.dialog.command.is_some();
