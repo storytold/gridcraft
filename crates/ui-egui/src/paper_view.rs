@@ -198,6 +198,8 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache) -> Vec<gr
             rows,
             cols,
         });
+        // Peers' selections, cursors and edit highlights belong on the page content too.
+        crate::collab_ui::paint_remote(&pc, geo, sh, app, rows, cols);
     }
     quads
 }

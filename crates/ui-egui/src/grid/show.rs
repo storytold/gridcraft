@@ -232,9 +232,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings);
         paint_freeze_handles(&painter, &geo, sh, &app.grid.drag, &t);
     }
-    if geo.paper.is_none() {
-        crate::collab_ui::paint_remote_tags(&painter, &geo, sh, app, &quads);
-    }
+    crate::collab_ui::paint_remote_tags(&painter, &geo, sh, app, &quads);
     crate::outline::paint(&painter, &geo, sh, &t);
     if geo.rtl {
         let mirror_to = painter.add(egui::Shape::Noop);
