@@ -1070,6 +1070,35 @@ fn file_version_and_calc_features_survive_a_save() {
     }
 }
 
+#[test]
+fn only_empty_timeline_cache_markers_are_silently_discarded() {
+    // Synthetic workbook based on the timelineCacheRefs extension in [MS-XLSX] §2.2.4.11.
+    let timeline_uri = "{D0CA8CA8-9F24-4464-BF8E-62219DCF47F9}";
+    let x15 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
+    let sheet = format!(r#"<worksheet xmlns="{NS_MAIN}"><sheetData/></worksheet>"#);
+    let workbook_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml")]);
+    for (payload, warns) in [
+        ("", false),
+        (" \n ", false),
+        (r#"<x15:timelineCacheRefs><x15:timelineCacheRef r:id="rId2"/></x15:timelineCacheRefs>"#, true),
+    ] {
+        let workbook = format!(
+            r#"<workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><extLst><ext uri="{timeline_uri}" xmlns:x15="{x15}">{payload}</ext></extLst></workbook>"#,
+        );
+        let bytes = make_zip(&[
+            ("[Content_Types].xml", super::CT.as_bytes()),
+            ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+            ("xl/workbook.xml", workbook.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ]);
+        let (wb, report) = read_xlsx(&bytes).unwrap();
+        assert_eq!(report.warnings.iter().any(|warning| warning.contains(timeline_uri)), warns, "{:?}", report.warnings);
+        let saved = write_xlsx(&wb).unwrap();
+        assert!(!Unpacked::new(&saved).text("xl/workbook.xml").contains(timeline_uri));
+    }
+}
+
 const LOGO: &[u8] = b"\x89PNG\r\n\x1a\n letterhead logo";
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n footer signature";
 const HF_VML: &str = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout><v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"/><v:shape id="LH" o:spid="_x0000_s1025" type="#_x0000_t75" style="position:absolute;margin-left:0;margin-top:0;width:120pt;height:40pt;z-index:1"><v:imagedata o:relid="rId1" o:title="logo"/><o:lock v:ext="edit" rotation="t"/></v:shape><v:shape id="CF" o:spid="_x0000_s1026" type="#_x0000_t75" style="position:absolute;margin-left:0;margin-top:0;width:80pt;height:20pt;z-index:2"><v:imagedata o:relid="rId2" o:title="signature"/><o:lock v:ext="edit" rotation="t"/></v:shape></xml>"##;

@@ -7,8 +7,8 @@
 //! caches and lists, timelines, the data model, PivotTable caches, Google Sheets custom data with
 //! its `r:id`) are left out: GridCraft rewrites or drops what they point at. Extensions GridCraft
 //! models itself (x14 conditional formats, data validations, sparklines) are read into the model
-//! and written by the sheet writer, never kept here. Every other extension is dropped and counted
-//! in a read warning.
+//! and written by the sheet writer, never kept here. Empty timeline-cache markers are ignored.
+//! Every other extension is dropped and counted in a read warning.
 //!
 //! Kept extensions go into the owner's [`Preserved`] as elements of slot `"ext"`: the workbook's
 //! are written by `write.rs`, a sheet's after the extensions the sheet writer emits, skipping any
@@ -36,6 +36,9 @@ const NS_X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/
 const NS_XLWCV: &str = "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion";
 /// Excel for Mac 2011 extensions; older files use the namespace itself as the URI.
 const NS_MX: &str = "http://schemas.microsoft.com/office/mac/excel/2008/main";
+
+/// The workbook's timelineCacheRefs extension ([MS-XLSX] §2.2.4.11).
+const TIMELINE_CACHE_REFS_URI: &str = "{D0CA8CA8-9F24-4464-BF8E-62219DCF47F9}";
 
 /// The workbook extension listing the calculation features the saved values were computed with.
 /// Excel needs it, with `<fileVersion>`, to trust the saved values (#799).
@@ -181,6 +184,11 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, libreoffice_
     let mut lost = vec![];
     for ext in list.kids("ext") {
         let u = uri(ext);
+        // Some exporters leave the marker behind after removing the timelines. An ext
+        // with only the URI contains no references, so there is nothing to warn about.
+        if u.eq_ignore_ascii_case(TIMELINE_CACHE_REFS_URI) && ext.attrs.len() == 1 && ext.children.is_empty() && ext.text.trim().is_empty() {
+            continue;
+        }
         if kept.iter().any(|k| k.eq_ignore_ascii_case(u)) {
             continue;
         }
