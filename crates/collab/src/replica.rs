@@ -1547,11 +1547,20 @@ impl Replica {
         if ch.chat {
             wb.chat = Arc::new(crate::chat::read(&txn));
         }
+        // A display suffix from an earlier projection must never be reused as a shared name:
+        // after a concurrent rename/deletion it would disagree with a newcomer's fresh read.
+        let shared_names: HashMap<String, String> = proj
+            .iter()
+            .filter_map(|p| {
+                let root = txn.get_map(root_name(&p.id).as_str())?;
+                out_str(root.get(&txn, "name")).map(|n| (p.id.clone(), n.to_string()))
+            })
+            .collect();
         drop(txn);
-        // Unique names (concurrent adds can give two sheets one name): later ones get a suffix.
         let mut taken = HashSet::new();
-        for sh in sheets.iter_mut() {
-            let name = unique_name(&sh.name, &taken);
+        for (i, sh) in sheets.iter_mut().enumerate() {
+            let base = proj.get(i).and_then(|p| shared_names.get(&p.id)).map_or(sh.name.as_str(), String::as_str);
+            let name = unique_name(base, &taken);
             if name != sh.name {
                 Arc::make_mut(sh).name = name.clone();
             }

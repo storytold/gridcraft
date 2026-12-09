@@ -51,11 +51,20 @@ fn entry<T: ReadTxn>(txn: &T, m: &MapRef) -> Option<ChatMessage> {
     })
 }
 
-/// The chat readers see.
 pub fn read<T: ReadTxn>(txn: &T) -> Chat {
-    let cleared = txn.get_map(META).and_then(|m| ms(m.get(txn, "clearedAt")));
+    let meta = txn.get_map(META);
+    let cleared = meta.as_ref().and_then(|m| ms(m.get(txn, "clearedAt")));
+    let cleared_ids: Vec<String> = meta
+        .as_ref()
+        .and_then(|m| string(m.get(txn, "clearedIds")))
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default();
     let Some(arr) = txn.get_array(ROOT) else { return Chat::sanitized(cleared, []) };
-    let entries: Vec<ChatMessage> = arr.iter(txn).filter_map(|v| if let Out::YMap(m) = v { entry(txn, &m) } else { None }).collect();
+    let entries: Vec<ChatMessage> = arr
+        .iter(txn)
+        .filter_map(|v| if let Out::YMap(m) = v { entry(txn, &m) } else { None })
+        .filter(|m| !cleared_ids.contains(&m.id))
+        .collect();
     Chat::sanitized(cleared, entries)
 }
 
@@ -120,7 +129,17 @@ pub fn write_diff(txn: &mut TransactionMut, base: &Chat, cur: &Chat) {
             }
         }
         if let Some(c) = cur.cleared_at {
-            txn.get_or_insert_map(META).insert(txn, "clearedAt", num(c));
+            let meta = txn.get_or_insert_map(META);
+            meta.insert(txn, "clearedAt", num(c));
+            let mut removed: Vec<String> = string(meta.get(txn, "clearedIds"))
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .unwrap_or_default();
+            for m in &base.messages {
+                if !cur.messages.iter().any(|c| c.id == m.id) && !removed.contains(&m.id) {
+                    removed.push(m.id.clone());
+                }
+            }
+            meta.insert(txn, "clearedIds", Json::Array(removed.into_iter().map(Json::String).collect()).to_string().as_str());
         }
         for m in &cur.messages {
             push(txn, m);
