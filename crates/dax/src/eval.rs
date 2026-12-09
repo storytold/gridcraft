@@ -2955,9 +2955,9 @@ mod memo_tests {
         let model = DataModel { tables: Vec::new(), relationships: Vec::new(), measures: Vec::new() };
         let evaluator = Evaluator::new(&model).expect("evaluator");
         let make = || std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<usize, usize>::new()));
-        let first = evaluator.memoized("parent_child_path", make, |value| std::sync::Arc::clone(value));
-        let _ = evaluator.memoized("textsimilarity", make, |value| std::sync::Arc::clone(value));
-        let again = evaluator.memoized("parent_child_path", make, |value| std::sync::Arc::clone(value));
+        let first = evaluator.memoized("parent_child_path", make, std::sync::Arc::clone);
+        let _ = evaluator.memoized("textsimilarity", make, std::sync::Arc::clone);
+        let again = evaluator.memoized("parent_child_path", make, std::sync::Arc::clone);
         assert!(std::sync::Arc::ptr_eq(&first, &again), "a second tag must not evict the first cache");
     }
 }

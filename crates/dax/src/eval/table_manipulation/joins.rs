@@ -105,6 +105,8 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table))
 }
 
+/// A later table's output schema and the model column each output column came from.
+type ScanSchema = (Vec<TableColumn>, Vec<Option<(usize, usize)>>);
 /// `GENERATE`/`GENERATEALL`: evaluates the second table expression in the row context of every
 /// first-table row. `GENERATE` drops rows whose second table is empty; `GENERATEALL` keeps them
 /// with blanks in the second table's columns.
@@ -129,7 +131,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     // The second table's schema is the same for every row. Take it from the first evaluation that
     // produced columns (an empty result still carries its columns), together with the origins of
     // those columns: a derived table keeps its identity across `GENERATE`.
-    let mut schema: Option<(Vec<TableColumn>, Vec<Option<(usize, usize)>>)> = None;
+    let mut schema: Option<ScanSchema> = None;
     for (_, right) in &evaluated {
         if right.columns.is_empty() {
             continue;
