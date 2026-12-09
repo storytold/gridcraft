@@ -262,6 +262,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "macros" => crate::macro_ui::macros_dialog(app, ui, &mut d, &mut open),
                 "collabShare" => crate::collab_ui::share_dialog(app, ui, &mut d, &mut confirm, &mut open),
                 "addIns" => {
+                    // Share sends people here to install a transport; offer the same installer
+                    // the Options › Add-ins page uses.
+                    crate::plugin_ui::install_row(app, ui);
+                    ui.add_space(4.0);
                     let plugins = d.result.as_ref().and_then(Json::as_array);
                     if plugins.is_none_or(|plugins| plugins.is_empty()) {
                         ui.label("No add-ins are installed.");
