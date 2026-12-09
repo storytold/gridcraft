@@ -336,6 +336,36 @@ fn edit_label_point<T>(
     }
 }
 
+/// Group-level point settings override the chart's label defaults before a series-point edit.
+fn inherited_label_point_options(format: &gridcraft_engine::model::ChartFormat, index: u16) -> gridcraft_engine::model::ChartDataLabels {
+    let mut options = format.data_label_options.clone().unwrap_or_default();
+    options.points.clear();
+    if let Some(group) = format.data_label_options.as_ref().and_then(|o| o.points.get(&index)) {
+        if let Some(v) = group.show_value {
+            options.show_value = v;
+        }
+        if let Some(v) = group.show_series_name {
+            options.show_series_name = v;
+        }
+        if let Some(v) = group.show_category_name {
+            options.show_category_name = v;
+        }
+        if let Some(v) = group.show_percentage {
+            options.show_percentage = v;
+        }
+        if let Some(v) = group.show_legend_key {
+            options.show_legend_key = v;
+        }
+        if group.position.is_some() {
+            options.position = group.position.clone();
+        }
+        if group.number_format.is_some() {
+            options.number_format = group.number_format.clone();
+        }
+    }
+    options
+}
+
 /// The marker-shape dropdown shared by series and point formatting.
 fn chart_marker_picker(ui: &mut Ui, id_salt: &str, marker: &mut Option<String>) -> bool {
     let old = marker.clone();
@@ -1457,35 +1487,8 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 }
                 ChartElement::DataLabels if page == 1 => {
                     if label_point > 0 {
-                        let mut inherited_options = format.data_label_options.clone().unwrap_or_default();
-                        inherited_options.points.clear();
                         let index = (label_point.saturating_sub(1)) as u16;
-                        // The group point is the layer between chart options and the series
-                        // override; resolve it before editing so the first click has the effect
-                        // the renderer will show.
-                        if let Some(group) = format.data_label_options.as_ref().and_then(|o| o.points.get(&index)) {
-                            if let Some(v) = group.show_value {
-                                inherited_options.show_value = v;
-                            }
-                            if let Some(v) = group.show_series_name {
-                                inherited_options.show_series_name = v;
-                            }
-                            if let Some(v) = group.show_category_name {
-                                inherited_options.show_category_name = v;
-                            }
-                            if let Some(v) = group.show_percentage {
-                                inherited_options.show_percentage = v;
-                            }
-                            if let Some(v) = group.show_legend_key {
-                                inherited_options.show_legend_key = v;
-                            }
-                            if group.position.is_some() {
-                                inherited_options.position = group.position.clone();
-                            }
-                            if group.number_format.is_some() {
-                                inherited_options.number_format = group.number_format.clone();
-                            }
-                        }
+                        let mut inherited_options = inherited_label_point_options(&format, index);
                         changed |= edit_label_point(&mut format, label_point, label_series_target, |spec| {
                             let index = (label_point.saturating_sub(1)) as u16;
                             inherited_options.points.insert(index, spec.clone());
