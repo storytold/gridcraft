@@ -804,6 +804,7 @@ fn paint_ink(p: &Painter, pts: &[Pos2], sp: &gridcraft_engine::model::Shape, ink
 /// `color` is the brush's own colour, opaque: the brush's opacity is applied here, as the
 /// committed ink applies it. `width` is the width along the stroke, `across` the width across
 /// it (a Pencil and a Highlighter are broader than they are wide).
+#[allow(clippy::too_many_arguments)] // one argument per brush property, shared by every paint path
 pub(crate) fn paint_brush(
     p: &Painter,
     pts: &[Pos2],
@@ -884,6 +885,7 @@ pub(crate) fn ink_pressure_widths_at(idx: &[usize], width: f32, pressure: &[u16]
 /// bounded number of shapes a frame; without it this branch allocates four vertices per point per
 /// frame for every long textured stroke. The taper samples the recorded pressure at the points
 /// that survive, so decimating does not flatten the brush.
+#[allow(clippy::too_many_arguments)] // the mesh needs the stroke, brush and texture geometry
 pub(crate) fn textured_mesh(
     pts: &[Pos2],
     width: f32,
