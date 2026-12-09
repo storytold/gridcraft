@@ -123,6 +123,7 @@ fn language_reorders_only_the_han_faces() {
     assert_eq!(
         keys(HanOrder::Japanese),
         [
+            "sys-latin",
             "sys-cjk-han-ja",
             "sys-cjk-han-zh",
             "sys-cjk-hangul",
@@ -146,6 +147,7 @@ fn language_reorders_only_the_han_faces() {
     assert_eq!(
         keys(HanOrder::Chinese),
         [
+            "sys-latin",
             "sys-cjk-han-zh",
             "sys-cjk-han-ja",
             "sys-cjk-hangul",

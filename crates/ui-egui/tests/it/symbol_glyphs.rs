@@ -82,6 +82,24 @@ fn bundled_symbols_cover_the_rest_of_the_interface() {
 }
 
 #[test]
+/// The explicit Latin Extended fallback covers U+1E9E (ẞ) and U+1EF1 (ự) in both the UI and cell
+/// families. Without an installed face the gap is printed and the check is skipped: no tofu.
+fn latin_extended_fallback_covers_sharp_s_and_vietnamese() {
+    if !theme::latin_face_installed() {
+        eprintln!(
+            "skipped Latin Extended coverage: no DejaVu Sans, Noto Sans or Carlito installed; \
+             the bundled faces stop at Latin-1"
+        );
+        return;
+    }
+    let ctx = themed();
+    for family in [FontFamily::Name(theme::UI.into()), FontFamily::Name(theme::CELL.into())] {
+        let missing = missing(&ctx, "ẞự", family.clone());
+        assert!(missing.is_empty(), "the Latin Extended fallback has no real glyph in {family:?} for {missing:?}");
+    }
+}
+
+#[test]
 /// U+10FFFD is the only tofu probe and does not resolve in either family.
 fn unknown_codepoint_is_the_tofu_probe_not_a_symbol() {
     // A private-use code point no font covers. This is the only place that relies on the
