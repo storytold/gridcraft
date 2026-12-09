@@ -51,12 +51,7 @@ pub fn resolve(wb: &Workbook, text: &str, default_sheet: usize) -> Result<(usize
 }
 
 /// [`resolve`], visiting each defined name it follows along the alias chain, in order.
-pub fn resolve_with_names(
-    wb: &Workbook,
-    text: &str,
-    default_sheet: usize,
-    mut visit: impl FnMut(&DefinedName),
-) -> Result<(usize, RangeRef), String> {
+pub fn resolve_with_names(wb: &Workbook, text: &str, default_sheet: usize, mut visit: impl FnMut(&DefinedName)) -> Result<(usize, RangeRef), String> {
     resolve_inner(wb, text, default_sheet, 0, &mut visit)
 }
 
