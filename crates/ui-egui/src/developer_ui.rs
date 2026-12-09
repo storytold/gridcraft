@@ -191,7 +191,7 @@ fn book(app: &mut SheetApp) -> RibbonRead {
 
 /// The workbook's own tabs (not GridCraft's or a plugin's), for the tab row.
 pub fn book_tabs(app: &mut SheetApp, shown: &[&str]) -> Vec<String> {
-    book(app).0.iter().map(|(n, _)| n.clone()).filter(|n| !shown.iter().any(|s| s.eq_ignore_ascii_case(n)) && n != "Developer").collect()
+    book(app).0.iter().map(|(n, _)| n.clone()).filter(|n| !shown.iter().any(|s| s.eq_ignore_ascii_case(n))).collect()
 }
 
 /// Whether the workbook has groups on `tab`.

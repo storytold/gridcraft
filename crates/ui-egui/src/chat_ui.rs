@@ -240,7 +240,11 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         let start = i + off;
         let len = text.get(start..).map(|r| r.find(char::is_whitespace).unwrap_or(r.len())).unwrap_or(0);
         let mut end = start + len;
-        while end > start && text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| ".,;:!?)]}'\"".contains(c)) {
+        while end > start
+            && (text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| ".,;:!?}]}'\"".contains(c))
+                || (text.get(..end).and_then(|s| s.chars().next_back()) == Some(')')
+                    && !text.get(start..end).is_some_and(|s| s.contains('('))))
+        {
             end -= text.get(..end).and_then(|s| s.chars().next_back()).map(char::len_utf8).unwrap_or(1);
         }
         if end > start + 8 {
@@ -568,5 +572,12 @@ mod tests {
         let l: Vec<&str> = links(t).iter().map(|(a, b)| &t[*a..*b]).collect();
         assert_eq!(l, ["https://example.org/a?b=c", "http://x.io/y"]);
         assert!(links("no links: https:// alone").is_empty());
+    }
+
+    #[test]
+    fn links_keep_balanced_closing_delimiters() {
+        let t = "https://example.org/Function_(mathematics)";
+        let l: Vec<&str> = links(t).iter().map(|(a, b)| &t[*a..*b]).collect();
+        assert_eq!(l, [t]);
     }
 }

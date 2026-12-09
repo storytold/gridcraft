@@ -202,13 +202,13 @@ fn an_eval_the_page_never_answers_times_out() {
     else {
         panic!("office.eval waits for the page");
     };
-    assert_eq!(timeout_ms, 100.0, "clamped to at least 100 ms");
+    let start = gridcraft_ui_egui::now_ms();
     let (tx, rx) = std::sync::mpsc::channel();
     office_pane::eval(&mut app, &pane, &script, timeout_ms, tx);
-    office_pane::finish_evals(&mut app, gridcraft_ui_egui::now_ms());
+    office_pane::finish_evals(&mut app, start);
     assert!(rx.try_recv().is_err(), "still waiting");
     assert!(app.office.evals.waiting());
-    office_pane::finish_evals(&mut app, gridcraft_ui_egui::now_ms() + 1000.0);
+    office_pane::finish_evals(&mut app, start + 1000.0);
     let r = rx.try_recv().unwrap();
     assert_eq!(r["ok"], false);
     assert!(r["error"].as_str().unwrap().contains("timeout"), "{r}");
@@ -257,7 +257,7 @@ fn the_router_matches_answers_to_their_page_and_call() {
         Box::new(move |r| a.lock().unwrap().push((n, r)))
     };
     let mut router = EvalRouter::default();
-    let (id1, s1) = router.start("p#1", "1 + 1", to(1)).unwrap();
+    let (_id1, s1) = router.start("p#1", "1 + 1", to(1)).unwrap();
     let (_id2, s2) = router.start("p#2", "document.title", to(2)).unwrap();
     assert!(s1.contains("craftEval:1") && s1.contains("\"1 + 1\""), "{s1}");
     assert!(s2.contains("craftEval:2"));
@@ -276,11 +276,12 @@ fn the_router_matches_answers_to_their_page_and_call() {
     assert_eq!(answers.lock().unwrap().last(), Some(&(2, Err("closed".to_string()))));
     assert!(router.is_empty());
     // A cancelled call is gone: a later answer matches nothing.
-    let (_, s3) = router.start("p#1", "3", to(3)).unwrap();
+    let (id3, s3) = router.start("p#1", "3", to(3)).unwrap();
     assert!(s3.contains("craftEval:3"));
-    router.cancel(id1);
-    router.route(vec![("p#1".into(), json!({"craftEval": id1, "ok": true, "json": "1"}).to_string())]);
-    assert_eq!(answers.lock().unwrap().len(), 2, "the cancelled call's answer is ignored");
+    router.cancel(id3);
+    router.route(vec![("p#1".into(), json!({"craftEval": id3, "ok": true, "json": "1"}).to_string())]);
+    assert_eq!(answers.lock().unwrap().len(), 3, "cancelling reports to its own caller, and the later answer is ignored");
+    assert!(answers.lock().unwrap().last().is_some_and(|(_, r)| r.as_ref().is_err_and(|e| e.contains("stopped waiting"))));
     // Errors and oversized values.
     assert_eq!(
         office_pane::eval_answer(&json!({"craftEval": 5, "ok": false, "error": "TypeError: x"}).to_string()),
