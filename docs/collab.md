@@ -332,9 +332,10 @@ and renews it every 15 s; a peer not heard from for 30 s is gone.
   it first, so offline edits made before a crash aren't lost. Leaving deletes the file.
 - **Viewers** (`role: view`) can't edit; anything that changes their workbook goes back to the
   room's state.
-- **Limits.** An update is at most 16 MiB before base64 (a larger local change is announced with
-  `sync1` so peers fetch it; a larger remote one is refused), awareness 64 KiB, 16 rooms per
-  transport, one room per workbook.
+- **Limits.** An update is at most 16 MiB before base64; a larger local change is announced with
+  `sync1` so peers fetch it, and a larger remote one is refused. Recovery files store whole-room
+  snapshots and do not bypass this limit: a change above 16 MiB is not recovered from them.
+  Awareness is 64 KiB, 16 rooms per transport, one room per workbook.
 
 ## Tests
 

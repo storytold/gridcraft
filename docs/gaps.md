@@ -178,7 +178,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [hardware-parity.md](hardware-parity.md)
 
 ### 21. Automation and add-ins (F)
-- VBA out of scope (dropped on open, #6); no Office Scripts compatibility. Plugin host landed
+- VBA is out of scope (#6); valid VBA projects are retained on open and written back to `.xlsm`/`.xltm`, but not executed. No Office Scripts compatibility. Plugin host landed
   (out-of-process plugins over JSON-RPC: custom functions, commands, ribbon groups and tabs,
   right-click menu items, Automate › Add-ins, turning plugins off and on in File › Options,
   installing from a GitHub repository;
