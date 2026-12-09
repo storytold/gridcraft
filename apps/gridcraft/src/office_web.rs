@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gridcraft_ui_egui::office_pane::{EvalReply, EvalRouter, OfficeHost};
-use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{Rect, WebView, WebViewBuilder};
 
@@ -108,7 +108,7 @@ fn https_origin(url: &str) -> Option<String> {
     }
     // `https://host:443` and `https://host` are the same origin, and hosts are case-insensitive
     // while the manifest may write `Addin.Example` where web-view navigations give `addin.example`.
-    let authority = authority.strip_suffix(":443").unwrap_or(authority).to_ascii_lowercase();
+    let authority = authority.strip_suffix(":0443").or_else(|| authority.strip_suffix(":443")).unwrap_or(authority).to_ascii_lowercase();
     Some(format!("https://{authority}"))
 }
 
@@ -156,9 +156,10 @@ impl Host {
         inner.views.retain(|_, v| !v.closed);
         let mut failed = Vec::new();
         for (key, view) in inner.views.iter_mut() {
+            let scale = _pixels_per_point.max(1.0);
             let bounds = Rect {
-                position: LogicalPosition::new(f64::from(view.rect.min.x), f64::from(view.rect.min.y)).into(),
-                size: LogicalSize::new(f64::from(view.rect.width().max(1.0)), f64::from(view.rect.height().max(1.0))).into(),
+                position: PhysicalPosition::new((view.rect.min.x * scale).round() as i32, (view.rect.min.y * scale).round() as i32).into(),
+                size: PhysicalSize::new((view.rect.width().max(1.0) * scale).round() as u32, (view.rect.height().max(1.0) * scale).round() as u32).into(),
             };
             if view.webview.is_none() {
                 let k = key.clone();

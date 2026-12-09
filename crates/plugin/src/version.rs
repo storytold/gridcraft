@@ -308,6 +308,9 @@ impl Range {
             }
             r.bounds.extend(desugar(op, &p).ok_or_else(bad)?);
         }
+        if r.bounds.is_empty() {
+            r.any = true;
+        }
         Ok(r)
     }
 

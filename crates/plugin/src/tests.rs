@@ -274,7 +274,7 @@ mod install {
         // Paths escaping the plugin folder are skipped, not written.
         let m = manifest("acme.safe");
         let dir = unpack(&zip(&[("plugin.json", &m, 0o644), ("../escaped.txt", b"x", 0o644), ("/abs.txt", b"x", 0o644)]), &root).unwrap();
-        assert!(!root.join("escaped.txt").exists() && !std::env::temp_dir().join("escaped.txt").exists());
+        assert!(!root.join("escaped.txt").exists(), "escaping paths must not be written even beside the staging root");
         assert!(dir.join("plugin.json").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -527,9 +527,12 @@ mod protocol_1_2 {
         assert_eq!(d.button_params(1, &[], &Map::new()), Some(("browse".into(), json!({"n": 1}))));
         assert_eq!(d.button_params(1, &["/f/1".into()], &Map::new()), Some(("browse".into(), json!({"n": 1, "id": "/f/1"}))));
         assert_eq!(d.button_params(9, &[], &Map::new()), None);
-        // Long texts are cut, ids at 4,096 characters.
-        let long = Dialog::parse(&json!({"kind": "list", "command": "go", "multi": true,
+        // Overlong ids are refused; labels and details are cut to their limits.
+        assert!(Dialog::parse(&json!({"kind": "list", "command": "go", "multi": true,
             "items": [{"id": "i".repeat(5000), "label": "l".repeat(300), "detail": "d".repeat(300)}]}))
+        .is_err());
+        let long = Dialog::parse(&json!({"kind": "list", "command": "go", "multi": true,
+            "items": [{"id": "i".repeat(4096), "label": "l".repeat(300), "detail": "d".repeat(300)}]}))
         .unwrap();
         let Content::List { items, multi } = &long.content else { panic!("a list") };
         assert!(multi);

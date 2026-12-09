@@ -283,9 +283,8 @@ for line in sys.stdin:
 
 **The plugin asks the host while it works.** While GridCraft waits for its answer to a request
 (`commands/run`, `macros/run`…), a plugin may send requests of its own on standard output — JSON-RPC
-requests with its own ids — and read GridCraft's answers on standard input before it goes on. Each
-answer starts the request's timeout again. Everything these requests change is part of the same
-undoable step, and is taken back if the plugin's answer is an error.
+requests with its own ids — and read GridCraft's answers on standard input before it goes on. One
+deadline covers the whole request: an answer does not restart the timeout. Everything these requests change is part of the same
 
 | Request | Params | Answer |
 |---|---|---|

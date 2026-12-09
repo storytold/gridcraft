@@ -284,7 +284,7 @@ fn own_blockers(n: &Node, host: &HostInfo) -> Vec<Blocker> {
             out.push(Blocker::new(Some(f.trim()), Kind::Feature, f.trim(), None, format!("Needs `{}`, which this {app} doesn't have", f.trim())));
         }
     }
-    for r in &n.requires.addins {
+    for r in n.requires.required() {
         if r.range().is_err() {
             out.push(Blocker::new(
                 Some(&r.id),

@@ -181,3 +181,8 @@ fn ranges_describe_themselves() {
     assert!(!Range::parse("^1").unwrap().allows_prereleases());
     assert!(Range::parse(">=1.0.0-rc.1").unwrap().allows_prereleases());
 }
+
+#[test]
+fn a_list_of_only_wildcards_is_any_version() {
+    assert!(Range::parse("*, *").unwrap().is_any());
+}
