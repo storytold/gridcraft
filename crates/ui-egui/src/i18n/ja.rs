@@ -8,6 +8,7 @@
 
 /// English label → Japanese, the shared reference set.
 pub(super) const CORE: &[(&str, &str)] = &[
+    ("Change Shape is not available for a chart", "グラフでは図形の変更は使用できません"),
     ("Diagram", "図解"),
     ("Decorative Text", "装飾文字"),
     ("Chart|Series", "系列"),

@@ -705,8 +705,8 @@ fn draw_bar_series(
                 Some("right") => (mid, TEXT, HAlign::Left, VAlign::Middle),
                 _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
                 // Screen-space direction from the baseline to the value end, not the value's sign.
-                _ if pt < pb => (pt - 2.0, TEXT, HAlign::Center, VAlign::Top),
-                _ => (pt + 2.0, TEXT, HAlign::Center, VAlign::Bottom),
+                _ if pt < pb => (pt - 2.0, TEXT, HAlign::Center, VAlign::Bottom),
+                _ => (pt + 2.0, TEXT, HAlign::Center, VAlign::Top),
             };
             let x = match label.position {
                 Some("left") => x - g.bw / 2.0 - 2.0,

@@ -418,6 +418,12 @@ pub(super) fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
 
 /// The right-click menu of a chart, picture, shape, slicer or form control (Edit Text and Assign
 /// Action for a button, and Format Control, before Delete).
+/// An outside press dismisses the chart menu even while a submenu is open: the submenu closes on
+/// release, and a press outside the chart menu itself must not need a second click.
+fn outside_press_dismisses(pressed: bool, inside_chart_menu: bool) -> bool {
+    pressed && !inside_chart_menu
+}
+
 pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let Some((at, kind, id)) = app.grid.object_menu else { return };
     let mut close = false;
@@ -461,11 +467,12 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     });
     if close
         || crate::framework::escape_pressed(ui.ctx())
-        || (ui.input(|i| i.pointer.any_pressed())
-            && !egui::Popup::is_any_open(ui.ctx())
-            && !resp.response.contains_pointer()
-            && !resp.response.hovered()
-            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
+        || outside_press_dismisses(
+            ui.input(|i| i.pointer.any_pressed()),
+            resp.response.contains_pointer()
+                || resp.response.hovered()
+                || ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| resp.response.rect.contains(p)),
+        )
     {
         app.grid.object_menu = None;
     }
@@ -608,4 +615,16 @@ fn insert_copied_item(app: &SheetApp) -> Option<(&'static str, &'static str)> {
 pub(super) fn is_checkbox(sh: &Sheet, app: &SheetApp) -> bool {
     let Some(d) = app.session.active() else { return false };
     d.wb.styles.get(sh.style_id(d.selection.active)).num_fmt.as_str() == "checkbox"
+}
+
+#[cfg(test)]
+mod menu_dismissal_tests {
+    use super::outside_press_dismisses;
+
+    #[test]
+    fn an_outside_press_closes_the_menu_with_a_submenu_open() {
+        assert!(outside_press_dismisses(true, false));
+        assert!(!outside_press_dismisses(true, true));
+        assert!(!outside_press_dismisses(false, false));
+    }
 }

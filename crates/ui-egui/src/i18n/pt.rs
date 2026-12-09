@@ -6,6 +6,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
         "Linear Trend" => "Tendência Linear",
         "Growth Trend" => "Tendência de Crescimento",
+        "Change Shape is not available for a chart" => "Alterar forma não está disponível para um gráfico",
         "Diagram" => "Diagrama",
         "Decorative Text" => "Texto decorativo",
         "Chart|Series" => "Série",

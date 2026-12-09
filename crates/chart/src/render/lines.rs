@@ -313,10 +313,12 @@ pub(super) fn draw_point_markers(
     let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
     for (j, p) in pts.iter().enumerate() {
         let Some(p) = p else { continue };
-        if !inside(p) || !budget.spend() {
+        if !inside(p) {
             continue;
         }
-        if let Some(m) = points::mark(chart, si, j, r, color) {
+        if let Some(m) = points::mark(chart, si, j, r, color)
+            && budget.spend()
+        {
             points::draw_mark(ctx, *p, &m);
         }
     }

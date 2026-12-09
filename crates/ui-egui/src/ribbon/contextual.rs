@@ -1,4 +1,4 @@
-use gridcraft_engine::model::{ObjKind, ObjRef};
+use gridcraft_engine::model::{AnchorMode, ObjKind, ObjRef};
 
 use super::controls::{act, anchor_keytip, control_keytip, keytip, sep, theme_colors};
 use super::galleries::{paint_table_swatch, table_gallery};
@@ -171,20 +171,30 @@ pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
     }
 }
 
+fn anchor_mode_wire(mode: AnchorMode) -> &'static str {
+    match mode {
+        AnchorMode::MoveAndSize => "moveAndSize",
+        AnchorMode::MoveOnly => "moveOnly",
+        AnchorMode::Absolute => "absolute",
+    }
+}
+
 /// Contextual actions available for a selected picture; image editing is still a separate gap.
 pub(super) fn picture_format(app: &mut SheetApp, ui: &mut Ui) {
     let Some(ObjRef { id, .. }) = selected_context_object(app, ObjKind::Image) else { return };
     selection_pane_button(app, ui);
     sep(ui);
+    let current =
+        app.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.images.iter().find(|image| image.id == id)).map(|image| image.anchor.mode);
     let properties = big_button(ui, Icon::Settings, "Cell\nPlacement", "Picture placement relative to cells", true);
     egui::Popup::menu(&properties).show(|ui| {
         for (label, mode) in [
-            ("Move and size with cells", "moveAndSize"),
-            ("Move but don't size with cells", "moveOnly"),
-            ("Don't move or size with cells", "absolute"),
+            ("Move and size with cells", AnchorMode::MoveAndSize),
+            ("Move but don't size with cells", AnchorMode::MoveOnly),
+            ("Don't move or size with cells", AnchorMode::Absolute),
         ] {
-            if ui.button(app.ui.language.tr(label)).clicked() {
-                act(app, "object.setAnchorMode", json!({"kind": "image", "id": id, "mode": mode}));
+            if ui.selectable_label(current == Some(mode), app.ui.language.tr(label)).clicked() {
+                act(app, "object.setAnchorMode", json!({"kind": "image", "id": id, "mode": anchor_mode_wire(mode)}));
                 ui.close();
             }
         }
@@ -280,5 +290,18 @@ mod tests {
         assert_eq!(selected_context_object(&app, ObjKind::Shape), None);
         app.selected_object = None;
         assert_eq!(selected_context_object(&app, ObjKind::Shape), None);
+    }
+}
+
+#[cfg(test)]
+mod anchor_mode_tests {
+    use super::anchor_mode_wire;
+    use gridcraft_engine::model::AnchorMode;
+
+    #[test]
+    fn each_cell_placement_option_keeps_its_command_value() {
+        assert_eq!(anchor_mode_wire(AnchorMode::MoveAndSize), "moveAndSize");
+        assert_eq!(anchor_mode_wire(AnchorMode::MoveOnly), "moveOnly");
+        assert_eq!(anchor_mode_wire(AnchorMode::Absolute), "absolute");
     }
 }

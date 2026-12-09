@@ -922,10 +922,10 @@ mod tests {
             assert!(err.contains("insert.shape"), "{err}");
             assert!(err.contains("must be finite and not negative"), "{err}");
         }
-        assert!(s.doc().unwrap().wb.active().unwrap().objects.is_empty(), "the refused shapes were never stored");
+        assert!(s.doc().unwrap().wb.active().unwrap().shapes.is_empty(), "the refused shapes were never stored");
         // Zero stays valid: a line shape has no height of its own.
         s.execute("insert.shape", json!({"kind": "line", "at": "A1", "width": 100, "height": 0})).unwrap();
         s.execute("insert.shape", json!({"preset": "plaque", "at": "A2", "width": 100, "height": 96})).unwrap();
-        assert_eq!(s.doc().unwrap().wb.active().unwrap().objects.len(), 2);
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes.len(), 2);
     }
 }

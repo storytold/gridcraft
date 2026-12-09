@@ -878,12 +878,20 @@ fn read_format(
         .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
         .collect::<Option<_>>()
         .filter(|_| xml_series.len() == series.len());
+    let mut ranked: Vec<(u32, usize)> = orders.as_ref().map(|orders| orders.iter().copied().zip(0..orders.len()).collect()).unwrap_or_default();
+    ranked.sort_by_key(|(key, ordinal)| (*key, *ordinal));
+    let ranks: Vec<usize> = ranked.into_iter().enumerate().map(|(rank, (_, ordinal))| (rank, ordinal)).fold(
+        vec![0usize; orders.as_ref().map_or(0, Vec::len)],
+        |mut table, (rank, ordinal)| {
+            if let Some(slot) = table.get_mut(ordinal) {
+                *slot = rank;
+            }
+            table
+        },
+    );
     let model_index = |ordinal: usize| -> usize {
         match &orders {
-            Some(orders) => {
-                let key = orders[ordinal];
-                orders.iter().enumerate().filter(|(j, k)| **k < key || (**k == key && *j < ordinal)).count()
-            }
+            Some(orders) => ranks.get(ordinal).copied().unwrap_or(ordinal.min(orders.len().saturating_sub(1))),
             None => ordinal,
         }
     };

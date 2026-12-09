@@ -1267,6 +1267,8 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 | ChartKind::AreaStacked100
                 | ChartKind::Combo
         );
+    // Pie and doughnut have no Cartesian axes, but their series still own fill and point formats.
+    let series_supported = supported || matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut);
     egui::ScrollArea::vertical().id_salt(("chart_properties_scroll", id, selected, category, page)).auto_shrink([false, false]).show(ui, |ui| {
         if category == 1 {
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
@@ -1455,7 +1457,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             .changed();
                     });
                 }
-                ChartElement::Series(i) if supported && i < chart.series.len() => {
+                ChartElement::Series(i) if series_supported && i < chart.series.len() => {
                     changed |= chart_series_controls(app, ui, chart, i, page, &mut format);
                 }
                 ChartElement::ChartArea if page == 0 => {

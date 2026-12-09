@@ -119,7 +119,8 @@ pub(crate) fn point_label<'a>(
     category: Option<&str>,
     percentage: Option<f64>,
 ) -> Option<PointLabel<'a>> {
-    let options = chart.format.data_label_options.as_ref();
+    let series_options = chart.format.series.get(&series_index).and_then(|style| style.data_labels.as_ref());
+    let options = series_options.or_else(|| chart.format.data_label_options.as_ref());
     // A series-local point override wins over the group's entry for that point: deleting point 0
     // in one series must not hide it in another. The group still supplies every other default.
     let point = chart

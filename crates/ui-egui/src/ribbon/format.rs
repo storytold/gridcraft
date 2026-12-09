@@ -37,10 +37,15 @@ pub(super) fn format_tab(app: &mut SheetApp, ui: &mut Ui) {
     group(ui, "Size", GROUP_WIDTHS[6], |ui| size::draw(app, ui, id, &chart));
 }
 
+/// Disabled-button reason shown on hover, in the frame's interface language.
+fn reason_text(ui: &Ui, reason: &str) -> String {
+    crate::i18n::current(ui.ctx()).tr(reason).to_string()
+}
+
 /// A large button that is visibly disabled, with the reason on hover instead of a silent no-op.
 fn disabled_big(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str) {
     let response = ui.add_enabled_ui(false, |ui| big_button(ui, icon, label, tip, false)).inner;
-    let _ = response.on_disabled_hover_text(reason);
+    let _ = response.on_disabled_hover_text(reason_text(ui, reason));
 }
 
 /// A compact (23 px) disabled button stretched to Excel's measured width, with the reason on hover.
@@ -51,15 +56,16 @@ fn disabled_wide(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, 
 /// A disabled button stretched to Excel's measured `size`, with the reason on hover.
 fn disabled_wide_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, dropdown: bool, size: egui::Vec2) {
     let response = ui.add_enabled_ui(false, |ui| wide_button_h(ui, icon, label, tip, dropdown, size.x, size.y)).inner;
-    let _ = response.on_disabled_hover_text(reason);
+    let _ = response.on_disabled_hover_text(reason_text(ui, reason));
 }
 
 /// A disabled split button stretched to Excel's measured width and `height`, with the reason on
 /// both halves.
 fn disabled_wide_split(ui: &mut Ui, icon: Icon, label: &str, tip: &str, reason: &str, width: f32, height: f32) {
     let (main, arrow) = ui.add_enabled_ui(false, |ui| wide_split_button_h(ui, icon, label, tip, width, height)).inner;
-    let _ = main.on_disabled_hover_text(reason);
-    let _ = arrow.on_disabled_hover_text(reason);
+    let text = reason_text(ui, reason);
+    let _ = main.on_disabled_hover_text(text.clone());
+    let _ = arrow.on_disabled_hover_text(text);
 }
 
 /// An explicit palette colour; `None` for an unparseable value.

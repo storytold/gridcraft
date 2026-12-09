@@ -176,8 +176,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     };
     let mut format = root.and_then(crate::chart::read_custom_format).unwrap_or_default();
     if let Some(root) = root {
-        format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| legend.flag("overlay", false));
-        crate::chart::merge_native_surface(&mut format.legend, root.path(&["chart", "legend", "spPr"]));
+        if let Some(legend) = root.path(&["chart", "legend"]) {
+            format.legend_overlay = legend.flag("overlay", false);
+            crate::chart::merge_native_surface(&mut format.legend, legend.child("spPr"));
+        }
         crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
         if let Some(plot) = root.path(&["chart", "plotArea"]) {
             crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"));
@@ -225,14 +227,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             for (i, native_series) in native_series.into_iter().enumerate() {
                 let Some(sp) = native_series.child("spPr") else { continue };
                 let surface = crate::chart::read_surface(Some(sp));
-                if sp.path(&["solidFill", "srgbClr"]).is_none()
-                    && sp.child("noFill").is_none()
-                    && surface.gradient.is_none()
-                    && surface.pattern.is_none()
-                {
+                let native_color = sp.child("solidFill").and_then(dml_color);
+                if native_color.is_none() && sp.child("noFill").is_none() && surface.gradient.is_none() && surface.pattern.is_none() {
                     continue;
                 }
-                let native_color = sp.child("solidFill").and_then(dml_color);
                 let stored = format.series.get(&i);
                 let base_color = stored.and_then(|style| style.base_fill_color);
                 if let Some(base) = base_color {
@@ -243,7 +241,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                         series.color = restored;
                     }
                 }
-                let fill = surface.fill;
+                let fill = native_color.and_then(|color| color.resolve(&Default::default()).map(|[r, g, b]| [r, g, b, 255])).or(surface.fill);
                 let same_as_series = base_color.is_none()
                     && native_color.as_ref() == series.get(i).and_then(|series| series.color.as_ref())
                     && fill.is_none_or(|fill| fill[3] == 255)
