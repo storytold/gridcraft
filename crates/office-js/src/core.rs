@@ -409,7 +409,7 @@ impl Ctx {
             // A rename may have happened since the load was queued: its object's current path is
             // where the properties belong now.
             let path = if self.renames.is_empty() { path } else { self.with_current_names(&path) };
-            let Some(Json::Object(props)) = results.get(i) else { continue };
+            let props = results.get(i).and_then(Json::as_object).ok_or_else(|| OfficeError::new("GeneralException", format!("load {i} has no result object")))?;
             // A load result queued before an assignment of the same property must not overwrite
             // it: the assignment is newer. One queued after the assignment does. A write queued
             // after the batch left the context is newer than every load in it, even if that
@@ -514,9 +514,15 @@ fn version(v: &str) -> Option<(u32, u32, u32)> {
     let s = v.trim();
     if s.is_empty() || s.len() > 64 { return None; }
     let s = s.split_once('+').map_or(s, |(c, _)| c);
-    let core = s.split_once('-').map_or(s, |(c, _)| c);
+    let core = match s.split_once('-') {
+        Some((c, pre)) if !pre.is_empty() => c,
+        Some(_) => return None,
+        None => s,
+    };
     let parts: Vec<&str> = core.split('.').collect();
-    if parts.is_empty() || parts.len() > 4 { return None; }
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
     let mut out = [0u32; 3];
     for (i, p) in parts.iter().enumerate() {
         if i >= 3 { break; }
@@ -763,6 +769,17 @@ mod tests {
         assert!(!is_set_supported("WordApi", Some("1.1")));
         assert!(is_set_supported("AddinCommands", Some("1.1")) && !is_set_supported("AddinCommands", Some("1.3")));
         assert!(is_set_supported("DocumentEvents", None) && !is_set_supported("DialogApi", Some("1.1")));
+        assert!(!is_set_supported("ExcelApi", Some("1.4.0.1")) && !is_set_supported("ExcelApi", Some("1.4-")));
+    }
+
+    #[test]
+    fn malformed_load_results_do_not_silently_pass() {
+        let mut c = Ctx::new();
+        let r = range();
+        c.load(&r, &["values".into()]);
+        let (_, pending) = c.take();
+        let e = c.apply(pending, &json!({"results": [null]})).unwrap_err();
+        assert!(e.message.contains("load 0 has no result object"), "{}", e.message);
     }
 }
 

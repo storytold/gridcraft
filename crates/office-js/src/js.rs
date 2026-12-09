@@ -909,7 +909,7 @@ impl RangeFill {
     }
     /// No fill.
     pub fn clear(&self) {
-        self.p.ctx.borrow_mut().set(&self.p.path, "color", json!("none"));
+        self.p.set("color", &JsValue::from_str("none"));
     }
     pub fn load(&self, props: JsValue) -> RangeFill {
         self.p.load(&props);

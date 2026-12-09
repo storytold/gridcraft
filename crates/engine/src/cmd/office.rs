@@ -93,6 +93,8 @@ thread_local! {
     /// The tokens the batch in progress added; [`run_actions`] drops them when the batch is
     /// rolled back, so the store keeps what the workbook actually shows.
     static ADDED_IN_BATCH: std::cell::RefCell<Vec<(u64, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Renames made in the current batch: reversed when the batch fails.
+    static RENAMED_IN_BATCH: std::cell::RefCell<Vec<(u64, String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Settings saved in the current batch: published only when every action succeeds.
     static SETTINGS_IN_BATCH: std::cell::RefCell<Option<HashMap<String, Json>>> = const { std::cell::RefCell::new(None) };
 }
@@ -158,6 +160,28 @@ fn renamed(s: &Session, old: &str, new: &str) {
             *name = new.to_string();
         }
     }
+    drop(store);
+    RENAMED_IN_BATCH.with(|b| b.borrow_mut().push((uid, old.to_string(), new.to_string())));
+}
+
+/// Reverses token renames from a failed batch, newest first.
+fn drop_renamed_in_batch(s: &Session) {
+    let renames: Vec<(u64, String, String)> = RENAMED_IN_BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    let uid = s.active().map(|d| d.uid).unwrap_or(0);
+    let mut store = match added_store().lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    for (u, old, new) in renames.into_iter().rev() {
+        if u != uid {
+            continue;
+        }
+        for ((su, _), name) in store.iter_mut() {
+            if *su == u && name == &new {
+                *name = old.clone();
+            }
+        }
+    }
 }
 
 fn sync(s: &mut Session, p: &Json) -> Result<Json> {
@@ -178,22 +202,22 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // One step: the commands' own undo and journal entries are dropped (this command's entry
     // covers them), and if one fails the workbook goes back to how it was.
-    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len()));
+    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.sheet_selections.clone(), d.undo.len(), d.redo.clone()));
     let journal_len = s.journal.len();
     let (results, failure) = match run_actions(s, addin, office.permissions, &actions) {
         Ok(r) => (r, None),
         Err(e) => (Vec::new(), Some(e)),
     };
     s.journal.truncate(journal_len);
-    if let Some((uid, wb, sel, undo_len)) = before
+    if let Some((uid, wb, sel, selections, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         d.undo.truncate(undo_len);
-        if failure.is_some() {
             d.wb = wb;
             d.selection = sel;
+            d.sheet_selections = selections;
             d.calc.rebuild(&d.wb);
-        }
+            d.redo = redo;
     }
     match failure {
         // A failed sync is an answer the task pane reads (the promise rejects), not a command error.
@@ -206,6 +230,7 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
 /// as `{code, message, action}`. The caller makes them one step (and takes them back on failure).
 pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, actions: &[Action]) -> std::result::Result<Vec<Json>, Json> {
     ADDED_IN_BATCH.with(|b| b.borrow_mut().clear());
+    RENAMED_IN_BATCH.with(|b| b.borrow_mut().clear());
     SETTINGS_IN_BATCH.with(|b| *b.borrow_mut() = None);
     let mut results = Vec::with_capacity(actions.len());
     for (i, a) in actions.iter().enumerate() {
@@ -214,6 +239,7 @@ pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, action
             Err(OfficeError(code, message)) => {
                 // The caller takes the workbook back; the token store follows it.
                 drop_added_in_batch();
+                drop_renamed_in_batch(s);
                 drop_settings_in_batch();
                 return Err(json!({"code": code, "message": message, "action": i}));
             }
@@ -408,7 +434,7 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             (Obj::Table(i, t), Step::Method { m, .. }) if m == "getDataBodyRange" => {
                 let (r, header, totals) = table_range(s, *i, *t)?;
                 let first = r.start.row + u32::from(header);
-                let last = r.end.row.saturating_sub(u32::from(totals));
+                let last = r.end.row.checked_sub(u32::from(totals)).ok_or_else(|| OfficeError("ItemNotFound", "the table has no data rows yet".into()))?;
                 // A header-only table has no data body: an empty answer, not the header cell
                 // (a read would show the column names as data, a write would overwrite them).
                 if first > last {
@@ -458,9 +484,13 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
                         "getColumn" => shifted(r, 0, arg_i64(a, 0)?, h, 1)?,
                         "getEntireRow" => RangeRef::rows(r.start.row, r.end.row),
                         "getEntireColumn" => RangeRef::cols(r.start.col, r.end.col),
-                        "getUsedRange" | "getUsedRangeOrNullObject" => {
+                        "getUsedRange" => {
                             let used = s.active().and_then(|d| d.wb.sheets.get(*i)).and_then(|sh| sh.used_range());
                             used.and_then(|u| u.intersection(&r)).unwrap_or(RangeRef::cell(r.start))
+                        }
+                        "getUsedRangeOrNullObject" => {
+                            let used = s.active().and_then(|d| d.wb.sheets.get(*i)).and_then(|sh| sh.used_range());
+                            used.and_then(|u| u.intersection(&r)).ok_or_else(|| OfficeError("ItemNotFound", "the range has no used cells".into()))?
                         }
                         other => return Err(OfficeError("NotImplemented", format!("Range.{other}() isn't supported yet"))),
                     },
@@ -842,6 +872,9 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
                     // One command for the whole grid: a per-cell command on a large range would
                     // issue up to a million commands (and undo entries) on one sync.
                     let codes = grid(*r, value)?;
+                    if codes.as_array().is_some_and(|rows| rows.iter().filter_map(Json::as_array).flatten().any(|v| !v.is_string())) {
+                        return Err(invalid("numberFormat grid elements are text"));
+                    }
                     run(s, "home.numberFormat", json!({"range": address(s, *i, *r), "formats": codes}))?;
                 }
                 _ => return Err(invalid("numberFormat is text, or rows of text")),

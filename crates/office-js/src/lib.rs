@@ -13,9 +13,10 @@
 //! - answer `{"id": n, "results": [...]}` or `{"id": n, "error": {"code", "message", "action"}}`,
 //!   delivered with `globalThis.__craftOfficeReply(json)`.
 //!
-//! [`core`] is the batching and the cache of loaded properties (plain Rust, tested natively);
-//! the JavaScript side (`js`, wasm only) is the globals and proxy classes. What isn't covered
-//! throws an error with code `NotImplemented`.
+//! the JavaScript side (`js`, wasm only) is the globals and proxy classes. APIs that aren't covered
+//! report failures through their own channel: callbacks pass an error object with code `NotSupported`
+//! (`goToByIdAsync`), while promise-returning methods reject with `NotImplemented`
+//! (`Office.addin.showAsTaskpane`). Neither throws synchronously.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
