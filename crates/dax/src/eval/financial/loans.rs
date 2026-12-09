@@ -176,7 +176,11 @@ fn present_value(name: &str, rate: f64, nper: f64, pmt: f64, fv: f64, advance: b
     } else {
         // Inverse growth overflowed; fall back to the forward factor when it is finite.
         let factor = growth(rate, nper);
-        if factor != 0.0 && factor.is_finite() { Ok(-(fv + pmt * advance_factor * growth_minus_one(rate, nper) / rate) / factor) } else { Ok(result) }
+        if factor != 0.0 && factor.is_finite() {
+            // Regroup so the constant term survives when `growth_minus_one` rounds to -1:
+            // `(factor - 1) / rate == factor / rate - 1 / rate`.
+            Ok(-(fv - pmt * advance_factor / rate) / factor - pmt * advance_factor / rate)
+        } else { Ok(result) }
     }
 }
 

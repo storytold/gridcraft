@@ -1314,7 +1314,9 @@ impl<'a> Evaluator<'a> {
                 for row in rows {
                     // The documented brace form parses each row as a table constructor; the
                     // parenthesized form is a tuple.
-                    let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else { continue };
+                    let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else {
+                        return Err(EvalError::new("DATATABLE rows must be tuples or table constructors"));
+                    };
                     // DAX documents the data values as constants: they "cannot refer to columns,
                     // tables, relationships, or anything else". A cell that names model data
                     // would read the active row, so the result would depend on the row context,

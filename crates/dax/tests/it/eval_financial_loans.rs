@@ -486,6 +486,7 @@ fn pr3410_coderabbit_edge_cases() {
         Ok(Scalar::Decimal(value)) => assert!(value.is_finite(), "PV should stay finite, got {value}"),
         other => panic!("expected finite PV, got {other:?}"),
     }
+    assert_close(number("PV(-0.5, 1050, 1, -2)"), 2.0, "PV fallback constant term");
     let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1.7976931348623157e308, 44927.0 }, { -1.7976931348623157e308, 44927.0 } }), [Amount], [Date], 0)"#;
     assert_close(number(source), 0.0, "large-magnitude XNPV cancellation");
     let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -100, 44927.0 }, { 50, 45292.0 }, { 100, 446427.0 } }), [Amount], [Date], -0.5)"#;
