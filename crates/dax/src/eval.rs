@@ -1349,9 +1349,9 @@ impl<'a> Evaluator<'a> {
                             let ty = &types[i];
                             let converted = match ty.as_str() {
                                 "INTEGER" => match evaluated {
-                                Scalar::Integer(n) => Some(Scalar::Integer(n)),
-                                _ => evaluated.to_number().map(|n| Scalar::Integer(n as i64)),
-                            },
+                                    Scalar::Integer(n) => Some(Scalar::Integer(n)),
+                                    _ => evaluated.to_number().map(|n| Scalar::Integer(n as i64)),
+                                },
                                 "DOUBLE" | "DECIMAL" | "CURRENCY" => evaluated.to_number().map(Scalar::Decimal),
                                 "BOOLEAN" => evaluated.to_bool().map(Scalar::Boolean),
                                 "STRING" | "TEXT" => Some(Scalar::String(evaluated.to_text())),
