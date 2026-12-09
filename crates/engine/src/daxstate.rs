@@ -137,6 +137,33 @@ pub(crate) struct Writes {
     deferred: HashMap<u64, Vec<Change>>,
 }
 
+
+
+/// Whether two keys refer to overlapping model entities, so a rollback of one may have to wait
+/// for a write to the other. View toggles and unrelated entities do not overlap.
+fn overlaps(a: &Key, b: &Key) -> bool {
+    if matches!(a, Key::Model | Key::Metadata) || matches!(b, Key::Model | Key::Metadata) {
+        return true;
+    }
+    match a {
+        Key::Table(t) => matches!(b, Key::Table(x) if x == t)
+            || matches!(b, Key::ColumnType(x, _) if x == t)
+            || matches!(b, Key::TableDate(x) if x == t)
+            || matches!(b, Key::ColumnMeta(x, _) if x == t),
+        Key::ColumnType(t, _) => matches!(b, Key::Table(x) if x == t)
+            || matches!(b, Key::ColumnType(x, _) if x == t)
+            || matches!(b, Key::ColumnMeta(x, _) if x == t),
+        Key::Measure(m) => matches!(b, Key::Measure(x) if x == m),
+        Key::Relationship(r) => matches!(b, Key::Relationship(x) if x == r),
+        Key::TableDate(t) => matches!(b, Key::Table(x) if x == t)
+            || matches!(b, Key::TableDate(x) if x == t),
+        Key::ColumnMeta(t, _) => matches!(b, Key::Table(x) if x == t)
+            || matches!(b, Key::ColumnType(x, _) if x == t)
+            || matches!(b, Key::ColumnMeta(x, _) if x == t),
+        _ => a == b,
+    }
+}
+
 impl Writes {
     /// Stamps `changes` as the writes they make: each becomes the write its entity holds, and
     pub(crate) fn record(&mut self, changes: &mut [Change]) {
@@ -159,6 +186,8 @@ impl Writes {
     pub(crate) fn mark_permanent(&mut self, writes: &[Change]) {
         for change in writes {
             self.permanent.insert(change.write);
+            // Permanent writes can never be rolled back, so their payloads are no longer needed.
+            self.history.remove(&change.write);
         }
     }
 
@@ -190,7 +219,11 @@ impl Writes {
                     .history
                     .iter()
                     .filter(|(id, later)| {
-                        **id > change.write && later.key != change.key && self.current.get(&later.key) == Some(id) && !self.permanent.contains(id)
+                        **id > change.write
+                            && later.key != change.key
+                            && overlaps(&change.key, &later.key)
+                            && self.current.get(&later.key) == Some(id)
+                            && !self.permanent.contains(id)
                     })
                     .max_by_key(|(id, _)| **id)
                     .map(|(id, _)| *id);
@@ -211,6 +244,8 @@ impl Writes {
             if let Some(waiting) = self.deferred.remove(&change.write) {
                 queue.extend(waiting);
             }
+            // This write has been reverted, so its payload is no longer needed as a blocker.
+            self.history.remove(&change.write);
         }
     }
 }

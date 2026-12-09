@@ -880,6 +880,8 @@ impl Session {
                 // no group open survives it — and the workbook above is restored whole, so the
                 // model has to agree with it again (eliets2, #3412).
                 self.restore_dax_after_panic();
+                // Consume the panicking command's snapshot frame so the caller's frame stays intact.
+                let _ = self.dax_snapshots.pop();
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
@@ -1303,6 +1305,14 @@ impl Session {
 
     /// Reverts data-model edits newest first, whether they came from one group or several.
     fn revert_dax(&mut self, changes: &mut [daxstate::Change]) {
+        if !changes.is_empty()
+            && self.dax_snapshots.last().is_some_and(|snapshot| snapshot.is_none())
+        {
+            let snapshot = self.dax_snapshot();
+            if let Some(slot) = self.dax_snapshots.last_mut() {
+                *slot = Some(snapshot);
+            }
+        }
         changes.sort_unstable_by_key(|change| std::cmp::Reverse(change.write));
         for change in changes.iter() {
             self.dax_writes.revert(change, &mut self.dax_model, &mut self.dax_metadata, &mut self.dax_view);

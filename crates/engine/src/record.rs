@@ -108,6 +108,7 @@ impl Recorder {
         }
         let size = serde_json::to_vec(&step).map_or(0, |v| v.len());
         if self.bytes.saturating_add(size) <= RECORD_MAX_BYTES {
+            self.bytes = self.bytes.saturating_add(size);
             let owner = step.doc;
             self.steps.push(step);
             self.seqs.push(self.next_seq);
