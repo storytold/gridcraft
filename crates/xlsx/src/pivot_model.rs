@@ -831,7 +831,7 @@ fn axis_item_cache(
     };
     for (position, row) in labels.iter().enumerate() {
         let first = row.first().and_then(Option::as_deref).unwrap_or("");
-        let grand = first.to_ascii_lowercase().starts_with("grand total");
+        let grand = first.eq_ignore_ascii_case("Grand Total") || first.to_ascii_lowercase().starts_with("grand total | ");
         let indexes: Vec<u32> = (0..field_indices.len())
             .map(|field| {
                 let list = members
