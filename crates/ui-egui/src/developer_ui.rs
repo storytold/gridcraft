@@ -285,6 +285,22 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut close = false;
     let (tabs, editable) = book(app);
     let mut remove = None;
+    let lang = app.ui.language;
+    let buttons_note = lang.tr("Buttons that run this workbook's macros. They are saved with the workbook, and Excel shows them too.").to_string();
+    let no_buttons = lang.tr("No buttons yet.").to_string();
+    let remove_label = lang.tr("Remove").to_string();
+    let new_button = lang.tr("New button").to_string();
+    let macro_label = lang.tr("Macro:").to_string();
+    let type_name = lang.tr("or type a name: Module1.Go").to_string();
+    let label_label = lang.tr("Label:").to_string();
+    let macro_name_hint = lang.tr("the macro's name").to_string();
+    let tab_label = lang.tr("Tab:").to_string();
+    let new_tab_hint = lang.tr("or a new tab's name").to_string();
+    let group_label = lang.tr("Group:").to_string();
+    let picture_label = lang.tr("Picture:").to_string();
+    let small_button = lang.tr("Small button (three to a column)").to_string();
+    let add = lang.tr("Add").to_string();
+    let close_label = lang.tr("Close").to_string();
     egui::Window::new(app.ui.language.tr("Ribbon Buttons"))
         .id(egui::Id::unique("dev_buttons"))
         .collapsible(false)
@@ -292,12 +308,12 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
         .default_width(480.0)
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.weak("Buttons that run this workbook's macros. They are saved with the workbook, and Excel shows them too.");
+            ui.weak(&buttons_note);
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_min_width(440.0);
                 egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                     if tabs.iter().all(|(_, g)| g.is_empty()) {
-                        ui.weak("No buttons yet.");
+                        ui.weak(&no_buttons);
                     }
                     for (tab, groups) in tabs.iter() {
                         for g in groups {
@@ -305,7 +321,7 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("{tab} › {} › {}", g.label, b.label));
                                     ui.weak(format!("runs {}", b.on_action));
-                                    if editable && ui.small_button("Remove").clicked() {
+                                    if editable && ui.small_button(&remove_label).clicked() {
                                         remove = Some(b.id.clone());
                                     }
                                 });
@@ -322,9 +338,9 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
                 return;
             }
             ui.add_space(4.0);
-            ui.strong("New button");
+            ui.strong(&new_button);
             egui::Grid::new("dev_button_form").num_columns(2).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
-                ui.label("Macro:");
+                ui.label(&macro_label);
                 egui::ComboBox::from_id_salt("dev_button_macro").selected_text(w.macro_name.clone()).width(260.0).show_ui(ui, |ui| {
                     for m in &w.macros {
                         ui.selectable_value(&mut w.macro_name, m.clone(), m);
@@ -332,12 +348,12 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
                 ui.end_row();
                 ui.label("");
-                ui.add(egui::TextEdit::singleline(&mut w.macro_name).hint_text("or type a name: Module1.Go").desired_width(260.0));
+                ui.add(egui::TextEdit::singleline(&mut w.macro_name).hint_text(&type_name).desired_width(260.0));
                 ui.end_row();
-                ui.label("Label:");
-                ui.add(egui::TextEdit::singleline(&mut w.label).hint_text("the macro's name").desired_width(260.0));
+                ui.label(&label_label);
+                ui.add(egui::TextEdit::singleline(&mut w.label).hint_text(&macro_name_hint).desired_width(260.0));
                 ui.end_row();
-                ui.label("Tab:");
+                ui.label(&tab_label);
                 egui::ComboBox::from_id_salt("dev_button_tab").selected_text(w.tab.clone()).width(260.0).show_ui(ui, |ui| {
                     for t in ["Macros", "Home", "Insert", "Page Layout", "Formulas", "Data", "Review", "View", "Developer"] {
                         ui.selectable_value(&mut w.tab, t.to_string(), app.ui.language.tr(t));
@@ -345,12 +361,12 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
                 ui.end_row();
                 ui.label("");
-                ui.add(egui::TextEdit::singleline(&mut w.tab).hint_text("or a new tab's name").desired_width(260.0));
+                ui.add(egui::TextEdit::singleline(&mut w.tab).hint_text(&new_tab_hint).desired_width(260.0));
                 ui.end_row();
-                ui.label("Group:");
+                ui.label(&group_label);
                 ui.add(egui::TextEdit::singleline(&mut w.group).desired_width(260.0));
                 ui.end_row();
-                ui.label("Picture:");
+                ui.label(&picture_label);
                 ui.horizontal(|ui| {
                     for (name, icon) in PICTURES {
                         let on = w.image == *name;
@@ -361,11 +377,11 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
                 });
                 ui.end_row();
                 ui.label("");
-                ui.checkbox(&mut w.small, "Small button (three to a column)");
+                ui.checkbox(&mut w.small, &small_button);
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                if ui.add_enabled(!w.macro_name.trim().is_empty(), egui::Button::new("Add")).clicked() {
+                if ui.add_enabled(!w.macro_name.trim().is_empty(), egui::Button::new(&add)).clicked() {
                     let params = json!({"macro": w.macro_name.trim(), "label": w.label.trim(), "tab": w.tab.trim(), "group": w.group.trim(), "image": w.image, "large": !w.small});
                     match app.session.run("developer.addRibbonButton", params) {
                         Ok(_) => {
@@ -375,7 +391,7 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
                         Err(e) => w.error = Some(e),
                     }
                 }
-                if ui.button("Close").clicked() {
+                if ui.button(&close_label).clicked() {
                     close = true;
                 }
             });
@@ -467,6 +483,15 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut edit: Option<String> = None;
     let mut to_ribbon: Option<String> = None;
     let enabled = gridcraft_engine::cmd::developer::macros_allowed(&app.session);
+    let lang = app.ui.language;
+    let disabled = lang.tr("Macros are disabled for this workbook. Enable Content in the message bar, or change Macro Security.").to_string();
+    let macro_name = lang.tr("Macro name:").to_string();
+    let empty_macros = lang.tr("This workbook has no macros yet: type a name and Create.").to_string();
+    let run = lang.tr("Run").to_string();
+    let edit_label = lang.tr("Edit").to_string();
+    let add_ribbon = lang.tr("Add to Ribbon…").to_string();
+    let create = lang.tr("Create").to_string();
+    let close_label = lang.tr("Close").to_string();
     egui::Window::new(app.ui.language.tr("Macros"))
         .id(egui::Id::unique("dev_macros"))
         .collapsible(false)
@@ -475,17 +500,17 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
         .open(&mut open)
         .show(ctx, |ui| {
             if !enabled {
-                ui.label(RichText::new("Macros are disabled for this workbook. Enable Content in the message bar, or change Macro Security.").weak());
+                ui.label(RichText::new(&disabled).weak());
             }
             ui.horizontal(|ui| {
-                ui.label("Macro name:");
+                ui.label(&macro_name);
                 ui.add(egui::TextEdit::singleline(&mut w.new_name).desired_width(260.0));
             });
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_min_size(vec2(420.0, 180.0));
                 egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                     if w.list.is_empty() {
-                        ui.weak("This workbook has no macros yet: type a name and Create.");
+                        ui.weak(&empty_macros);
                     }
                     for (i, m) in w.list.iter().enumerate() {
                         let name = m.get("name").and_then(Json::as_str).unwrap_or("");
@@ -499,7 +524,7 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
             let chosen = w.list.get(w.selected).and_then(|m| m.get("name")).and_then(Json::as_str).map(str::to_string);
             let chosen_plugin = w.list.get(w.selected).and_then(|m| m.get("plugin")).and_then(Json::as_str).map(str::to_string);
             ui.horizontal(|ui| {
-                if ui.add_enabled(enabled && chosen.is_some(), egui::Button::new("Run")).clicked()
+                if ui.add_enabled(enabled && chosen.is_some(), egui::Button::new(&run)).clicked()
                     && let Some(name) = &chosen
                 {
                     let mut params = json!({"name": name});
@@ -511,26 +536,26 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
                         Err(e) => w.error = Some(e),
                     }
                 }
-                if ui.add_enabled(chosen.is_some(), egui::Button::new("Edit")).clicked()
+                if ui.add_enabled(chosen.is_some(), egui::Button::new(&edit_label)).clicked()
                     && let Some(m) = w.list.get(w.selected)
                 {
                     edit = m.get("module").and_then(Json::as_str).map(str::to_string);
                 }
-                if ui.add_enabled(chosen.is_some(), egui::Button::new("Add to Ribbon…")).clicked() {
+                if ui.add_enabled(chosen.is_some(), egui::Button::new(&add_ribbon)).clicked() {
                     to_ribbon = chosen.clone();
                 }
                 let name = w.new_name.trim().to_string();
                 let valid = !name.is_empty()
                     && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                     && !name.chars().next().is_some_and(|c| c.is_ascii_digit());
-                if ui.add_enabled(valid && !macro_name_taken(&w.list, &name), egui::Button::new("Create")).clicked() {
+                if ui.add_enabled(valid && !macro_name_taken(&w.list, &name), egui::Button::new(&create)).clicked() {
                     // A new Sub at the end of Module1, opened in the editor.
                     match create_macro(app, &name) {
                         Ok(module) => edit = Some(module),
                         Err(e) => w.error = Some(e),
                     }
                 }
-                if ui.button("Close").clicked() {
+                if ui.button(&close_label).clicked() {
                     close = true;
                 }
             });
@@ -582,6 +607,17 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut open = true;
     let bound = e.doc.is_none_or(|uid| app.session.active().is_some_and(|d| d.uid == uid));
     let title = format!("{} — {}", app.ui.language.tr("Visual Basic"), app.session.active().map(|d| d.display_title()).unwrap_or_default());
+    let lang = app.ui.language;
+    let save = lang.tr("Save").to_string();
+    let save_hint = lang.tr("Saves the module into the workbook (save the workbook as .xlsm to keep it)").to_string();
+    let run_macro = lang.tr("Run Macro…").to_string();
+    let insert_module = lang.tr("Insert Module").to_string();
+    let remove_module = lang.tr("Remove Module").to_string();
+    let modules = lang.tr("Modules").to_string();
+    let no_code = lang.tr("No code yet: Insert Module.").to_string();
+    let discard_question = lang.tr("This workbook has unsaved module edits. Discard them?").to_string();
+    let keep_editing = lang.tr("Keep editing").to_string();
+    let discard_drafts = lang.tr("Discard drafts").to_string();
     egui::Window::new(title)
         .id(egui::Id::unique("dev_editor"))
         .collapsible(false)
@@ -591,8 +627,8 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(e.dirty && bound, egui::Button::new("Save"))
-                    .on_hover_text("Saves the module into the workbook (save the workbook as .xlsm to keep it)")
+                    .add_enabled(e.dirty && bound, egui::Button::new(&save))
+                    .on_hover_text(&save_hint)
                     .clicked()
                 {
                     let name = e.modules.get(e.current).map(|module| module.name.clone()).unwrap_or_else(|| "Module1".into());
@@ -608,13 +644,13 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                         Err(err) => e.error = Some(err),
                     }
                 }
-                if ui.button("Run Macro…").clicked() {
+                if ui.button(&run_macro).clicked() {
                     open_macros(app);
                 }
                 ui.separator();
                 ui.add(egui::TextEdit::singleline(&mut e.new_module).hint_text("Module2").desired_width(120.0));
                 let valid = !e.new_module.trim().is_empty() && !e.modules.iter().any(|m| m.name.eq_ignore_ascii_case(e.new_module.trim()));
-                if ui.add_enabled(valid && bound, egui::Button::new("Insert Module")).clicked() {
+                if ui.add_enabled(valid && bound, egui::Button::new(&insert_module)).clicked() {
                     let name = e.new_module.trim().to_string();
                     let source = format!("Attribute VB_Name = \"{name}\"\r\n");
                     match app.session.run("developer.saveModule", json!({"name": name, "source": source})) {
@@ -626,7 +662,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                 }
                 let standard = e.modules.get(e.current).is_some_and(|m| m.kind == "standard");
-                if ui.add_enabled(standard && bound, egui::Button::new("Remove Module")).clicked()
+                if ui.add_enabled(standard && bound, egui::Button::new(&remove_module)).clicked()
                     && let Some(name) = e.modules.get(e.current).map(|m| m.name.clone())
                 {
                     match app.session.run("developer.deleteModule", json!({"name": name})) {
@@ -650,9 +686,9 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);
-                    ui.weak("Modules");
+                    ui.weak(&modules);
                     if e.modules.is_empty() {
-                        ui.weak("No code yet: Insert Module.");
+                        ui.weak(&no_code);
                     }
                     let mut pick = None;
                     for (i, m) in e.modules.iter().enumerate() {
@@ -690,12 +726,12 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
     let mut discard = false;
     if app.dev.confirm_discard_editor {
         egui::Modal::new(egui::Id::unique("dev_discard")).show(ctx, |ui| {
-            ui.label("This workbook has unsaved module edits. Discard them?");
+            ui.label(&discard_question);
             ui.horizontal(|ui| {
-                if ui.button("Keep editing").clicked() {
+                if ui.button(&keep_editing).clicked() {
                     app.dev.confirm_discard_editor = false;
                 }
-                if ui.button("Discard drafts").clicked() {
+                if ui.button(&discard_drafts).clicked() {
                     app.dev.confirm_discard_editor = false;
                     discard = true;
                 }
@@ -713,6 +749,11 @@ fn security_window(app: &mut SheetApp, ctx: &egui::Context) {
     }
     let mut open = true;
     let level = app.session.prefs.macro_security.clone();
+    let lang = app.ui.language;
+    let disable_all = lang.tr("Disable all macros").to_string();
+    let prompt = lang.tr("Disable macros with notification (enable them per workbook)").to_string();
+    let enable_all = lang.tr("Enable all macros (not recommended: a macro is a program)").to_string();
+    let close_label = lang.tr("Close").to_string();
     egui::Window::new(app.ui.language.tr("Macro Security"))
         .id(egui::Id::unique("dev_security"))
         .collapsible(false)
@@ -720,16 +761,16 @@ fn security_window(app: &mut SheetApp, ctx: &egui::Context) {
         .open(&mut open)
         .show(ctx, |ui| {
             for (value, text) in [
-                ("disable", "Disable all macros"),
-                ("prompt", "Disable macros with notification (enable them per workbook)"),
-                ("enable", "Enable all macros (not recommended: a macro is a program)"),
+                ("disable", disable_all.as_str()),
+                ("prompt", prompt.as_str()),
+                ("enable", enable_all.as_str()),
             ] {
                 if ui.radio(level == value, text).clicked() {
                     app.run_or_alert("developer.macroSecurity", json!({"level": value}));
                 }
             }
             ui.add_space(6.0);
-            if ui.button("Close").clicked() {
+            if ui.button(&close_label).clicked() {
                 app.dev.security = false;
             }
         });
