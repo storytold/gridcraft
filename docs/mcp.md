@@ -89,8 +89,9 @@ root that file can't be saved either.
 Add `"--in", "/home/me/books/budget.xlsx"` to the arguments to start with a workbook open.
 
 **The open window.** Turn on File › Options › Agents › Let AI agents use this window in GridCraft
-(with the suite's `AI-MCP` flag on, the ArtCraft Launcher's AI agents switch instead), then register plain `gridcraft-cli mcp` (no `--headless`) by its absolute path: the client starts
-it, and it finds the open window through `agent-connection.json` on every tool call
+(with the suite's `AI-MCP` flag on, the ArtCraft Launcher's AI agents switch instead), then register `gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR` (no `--headless`)
+by its absolute path. Always give both folders: the window itself uses its agent folders, and the
+command's folders apply whenever it serves a session without a window. The client starts it, and it finds the open window through `agent-connection.json` on every tool call
 ([agents in the open window](#agents-in-the-open-window)). While agents may not use the window it
 serves a session without a window instead.
 
@@ -99,7 +100,7 @@ serves a session without a window instead.
   "mcpServers": {
     "gridcraft": {
       "command": "/home/me/.cargo/bin/gridcraft-cli",
-      "args": ["mcp"]
+      "args": ["mcp", "--automation-read-root", "/home/me/books", "--automation-write-root", "/home/me/books/out"]
     }
   }
 }
