@@ -102,6 +102,33 @@ fn wrap_text_keeps_dates_on_one_line_in_the_grid() {
 }
 
 #[test]
+fn wrap_takes_precedence_over_shrink_to_fit_for_dates_in_the_grid() {
+    let h = harness(|s| {
+        s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1:B1", "code": "mm/dd/yyyy"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"wrap": true, "shrink": true}}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"shrink": true}}})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:B", "width": 30})).unwrap();
+    });
+    let a1 = cell_rect(&h, "A1");
+    let b1 = cell_rect(&h, "B1");
+    let hashes = h.output().shapes.iter().any(|shape| {
+        let Shape::Text(text) = &shape.shape else { return false };
+        let shown = text.galley.text();
+        !shown.is_empty()
+            && shown.chars().all(|ch| ch == '#')
+            && text.visual_bounding_rect().intersect(shape.clip_rect).intersect(a1).is_positive()
+    });
+    assert!(hashes, "the cell with Wrap Text and Shrink to Fit shows hashes");
+    let full_date = h.output().shapes.iter().any(|shape| {
+        let Shape::Text(text) = &shape.shape else { return false };
+        let bounds = text.visual_bounding_rect();
+        text.galley.text() == "12/07/2026" && b1.contains_rect(bounds) && shape.clip_rect.expand(1.0).contains_rect(bounds)
+    });
+    assert!(full_date, "the equally narrow cell with Shrink to Fit alone shows the full date");
+}
+
+#[test]
 fn rotated_wrapped_dates_fit_the_row_height_in_the_grid() {
     for (angle, radians) in [("up", -std::f32::consts::FRAC_PI_2), ("down", std::f32::consts::FRAC_PI_2)] {
         let h = harness(|s| {

@@ -424,7 +424,8 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let fill_char = fill_char.map(|(ch, pos)| (ch, pos.saturating_sub(text.get(..pos).map_or(0, |s| s.matches(['\n', '\r']).count()))));
     // Shrink to fit: too-wide content is drawn in a smaller font so it fits the cell (or the
     // merged area): it neither spills, nor is clipped, nor turns into ####.
-    let small = (st.align.shrink && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
+    // Wrap Text takes precedence even for values that stay on one line.
+    let small = (st.align.shrink && !st.align.wrap && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
         .then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent))
         .flatten();
     let shrunk = small.is_some();
