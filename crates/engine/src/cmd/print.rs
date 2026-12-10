@@ -413,9 +413,9 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
             pr.fit_to = Some((fit_w.unwrap_or(cw), fit_h.unwrap_or(ch)));
         }
         match fit_page {
-            Some(true) => pr.fit_to = Some((1, 1)),
+            Some(true) if fit_w.is_none() && fit_h.is_none() => pr.fit_to = Some((1, 1)),
             Some(false) => pr.fit_to = None,
-            None => {}
+            Some(true) | None => {}
         }
         for (i, v) in flags {
             if let Some(v) = v {

@@ -53,6 +53,41 @@ impl SheetViewMode {
     }
 }
 
+/// Zooms remembered for the individual worksheet views by XLSX.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetViewZooms {
+    pub normal: Option<u16>,
+    pub page_layout: Option<u16>,
+    pub page_break_preview: Option<u16>,
+}
+
+impl SheetViewZooms {
+    pub fn get(self, mode: SheetViewMode) -> Option<u16> {
+        match mode {
+            SheetViewMode::Normal => self.normal,
+            SheetViewMode::PageLayout => self.page_layout,
+            SheetViewMode::PageBreakPreview => self.page_break_preview,
+        }
+    }
+
+    pub fn remember(&mut self, mode: SheetViewMode, zoom: u16) {
+        match mode {
+            SheetViewMode::Normal => self.normal = Some(zoom),
+            SheetViewMode::PageLayout => self.page_layout = Some(zoom),
+            SheetViewMode::PageBreakPreview => self.page_break_preview = Some(zoom),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Workbooks without separate saved zooms continue to share their current zoom across views.
+    pub fn is_independent(self) -> bool {
+        [self.normal, self.page_layout, self.page_break_preview].into_iter().flatten().nth(1).is_some()
+    }
+}
+
 /// A sheet's identity while the app runs, for what must follow one sheet (an open cell draft): a
 /// sheet made new (added, inserted, copied, read from a file or from JSON) gets a fresh one, and it
 /// stays with the sheet through renames, moves and the copies undo keeps. Never saved.
@@ -96,6 +131,10 @@ pub struct Sheet {
     #[serde(skip)]
     pub file_id: u32,
     pub cells: CellStore,
+    /// Imported CSV width when empty trailing fields extend beyond the used range.
+    /// This constrains CSV saves without making empty fields into cells.
+    #[serde(skip)]
+    pub csv_min_columns: u32,
     /// Static pictures are sparse rich content. Ordinary cells carry no picture pointer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "picture_map")]
     pub cell_pictures: BTreeMap<CellRef, Arc<CellPicture>>,
@@ -109,6 +148,9 @@ pub struct Sheet {
     pub rows: BTreeMap<u32, LineInfo>,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
     pub default_col_width: f32,
+    /// The XLSX default column width when saving the pixel value would change or omit it.
+    #[serde(skip)]
+    pub xlsx_default_col_width: Option<f64>,
     pub default_row_height: f32,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
@@ -169,6 +211,8 @@ pub struct Sheet {
     /// Normal, Page Layout or Page Break Preview.
     #[serde(default)]
     pub view: SheetViewMode,
+    #[serde(default, skip_serializing_if = "SheetViewZooms::is_empty")]
+    pub view_zooms: SheetViewZooms,
     /// Unmodelled file content of this sheet kept for saving (form controls, OLE objects, query
     /// tables). Goes away with the sheet; not in JSON.
     #[serde(skip)]
@@ -196,12 +240,14 @@ impl Sheet {
             uid: SheetUid::fresh(),
             file_id: 0,
             cells: CellStore::new(),
+            csv_min_columns: 0,
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
             cols: BTreeMap::new(),
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
+            xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
             merges: vec![],
             freeze: None,
@@ -236,6 +282,7 @@ impl Sheet {
             view_active: CellRef::default(),
             view_top_left: CellRef::default(),
             view: SheetViewMode::Normal,
+            view_zooms: SheetViewZooms::default(),
             preserved: None,
         }
     }

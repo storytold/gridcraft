@@ -12,8 +12,8 @@ use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRe
 use gridcraft_formula::Expr;
 use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, EditRange, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo,
-    NoteBox, NoteCorner, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn,
-    Validation, ValidationKind, XmlColumnPr,
+    NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table,
+    TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
 };
 
 use crate::IoError;
@@ -21,7 +21,7 @@ use crate::fmla::{from_file, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
-use crate::tables::{col_width_to_px, paper_name, pt_to_px};
+use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
 use crate::xml::{self, El};
 
 mod parts;
@@ -308,6 +308,9 @@ fn apply_craft_sheet_part(
             let px = col_width_to_px(w);
             if px > 0.0 {
                 sheet.default_col_width = px;
+                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
+                    sheet.xlsx_default_col_width = Some(w);
+                }
             }
         } else if let Some(b) = fmt.base_col_width {
             let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
@@ -464,6 +467,10 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
         info.custom = c.custom_width && !c.best_fit;
         if c.custom_width || px != sheet.default_col_width {
             info.size = Some(px);
+            // Canonical widths need no extra metadata: the existing conversion already retains them.
+            if (0.0..=255.0).contains(&w) && px_to_col_width(px) != w {
+                info.xlsx_width = Some(w);
+            }
         }
     }
     info.hidden = c.hidden;
@@ -540,8 +547,17 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     sheet.show_outline_symbols = v.show_outline_symbols.unwrap_or(true);
     sheet.right_to_left = v.right_to_left.unwrap_or(false);
     sheet.view = v.view.as_deref().and_then(gridcraft_model::SheetViewMode::parse).unwrap_or_default();
-    if let Some(z) = v.zoom_scale {
-        sheet.zoom = z.clamp(10, 400) as u16;
+    let saved_percent = |percent: Option<u32>| percent.filter(|z| (10..=400).contains(z)).map(|z| z as u16);
+    sheet.view_zooms = gridcraft_model::SheetViewZooms {
+        normal: saved_percent(v.zoom_scale_normal),
+        page_layout: saved_percent(v.zoom_scale_page_layout_view),
+        page_break_preview: saved_percent(v.zoom_scale_sheet_layout_view),
+    };
+    sheet.zoom = v.zoom_scale.map(|z| z.clamp(10, 400) as u16).or_else(|| sheet.view_zooms.get(sheet.view)).unwrap_or(100);
+    use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};
+    if [Normal, PageLayout, PageBreakPreview].into_iter().any(|mode| mode != sheet.view && sheet.view_zooms.get(mode).is_some()) {
+        // The active view's zoom is also needed when switching back from a remembered view.
+        sheet.view_zooms.remember(sheet.view, sheet.zoom);
     }
     if let Some(c) = v.top_left_cell.as_deref().and_then(CellRef::parse) {
         sheet.view_top_left = c;
@@ -608,6 +624,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             let h = ps.fit_to_height.unwrap_or(1).min(32767) as u16;
             sheet.print.fit_to = Some((w, h));
         }
+        sheet.print.note_print_mode = ps.cell_comments.as_deref().and_then(NotePrintMode::parse);
     }
     if let Some(hf) = &print.header_footer {
         let pr = &mut sheet.print;
