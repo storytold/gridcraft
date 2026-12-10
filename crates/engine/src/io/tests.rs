@@ -1126,6 +1126,10 @@ fn sylk_decodes_escape_n_accented_text() {
         P;P0\\\\\"tail\x1bN\"0.00\r\n\
         P;P\"a\\\" \"tail\x1bN\"0.00\r\n\
         P;P[$\"]\"tail\x1bN\"0.00\r\n\
+        P;P\x1bN[\" ]\x1bN\"0.00\r\n\
+        P;P0\\\x1bN[\" ]\x1bN\"0.00\r\n\
+        P;P\x1bN[\"tail\x1bN\"0.00\r\n\
+        P;P[\x1bN]\"]\"tail\x1bN\"0.00\r\n\
         C;Y1;X1;K\"Gr\x1bNHo\x1bN{e f\x1bNHur K\x1bNHoln\"\r\n\
         C;Y2;X1;K\"Plain ASCII 123\"\r\n\
         C;Y3;X1;K\"caf\x1bNBe \x1bNAa \x1bNKc \x1bNDn \x1bN!\x1bN? \x1bNq\x1bNy\x1bNJa \x1bNx \x1bNMo \x1bNFg\"\r\n\
@@ -1155,6 +1159,17 @@ fn sylk_decodes_escape_n_accented_text() {
         C;Y19;X1;K1\r\n\
         C;Y20;X1;K1\r\n\
         C;Y21;X1;K0;E1*\"tail\x1bN\"\r\n\
+        C;Y22;X1;K0;E'weird\"name'!R1C1&\"tail\x1bN\"\r\n\
+        C;Y23;X1;K0;E'it''s\"name'!R1C1&\"tail\x1bN\"\r\n\
+        C;Y24;X1;K0;E\"a'b\x1bN\"d\"\r\n\
+        F;P8;Y25;X1\r\n\
+        F;P9;Y26;X1\r\n\
+        F;P10;Y27;X1\r\n\
+        F;P11;Y28;X1\r\n\
+        C;Y25;X1;K1\r\n\
+        C;Y26;X1;K1\r\n\
+        C;Y27;X1;K1\r\n\
+        C;Y28;X1;K1\r\n\
         E\r\n";
     let (wb, warnings) = open_bytes("sample.slk", slk).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -1204,6 +1219,22 @@ fn sylk_decodes_escape_n_accented_text() {
     assert_eq!(fmt("A20"), "[$\"]\"tail\x1bN\"0.00");
     // Multiplication `*` before a string literal in a formula is not a number-format fill escape.
     assert_eq!(sh.cell(CellRef::parse("A21").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("1*\"tail\x1bN\""));
+    assert_sylk_sheet_and_bracket_cases(&wb, sh);
+}
+
+fn assert_sylk_sheet_and_bracket_cases(wb: &Workbook, sh: &Sheet) {
+    let formula = |a: &str| sh.cell(CellRef::parse(a).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str());
+    let fmt = |a: &str| wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).num_fmt.0.to_string();
+    // Quotes inside single-quoted sheet identifiers do not open string literals.
+    for (cell, expected) in [("A22", "'weird\"name'!$A$1&\"tail\x1bN\""), ("A23", "'it''s\"name'!$A$1&\"tail\x1bN\""), ("A24", "\"a'b¢d\"")] {
+        assert_eq!(formula(cell), Some(expected), "{cell}");
+    }
+    // Retained unmapped escapes track `[` syntax while mapped escapes stay opaque.
+    for (cell, expected) in
+        [("A25", "\x1bN[\" ]¢0.00"), ("A26", "0\\\x1bN[\" ]¢0.00"), ("A27", "\x1bN[\"tail\x1bN\"0.00"), ("A28", "[⅜\"]\"tail\x1bN\"0.00")]
+    {
+        assert_eq!(fmt(cell), expected, "{cell}");
+    }
 }
 
 /// A FIFO with no writer would block an open forever: it is refused before it is opened.

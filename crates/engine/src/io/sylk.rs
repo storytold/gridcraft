@@ -81,6 +81,7 @@ enum EscapeContext {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SyntaxUnit {
     Quote,
+    SingleQuote,
     EscapedQuote,
     FmtEscape,
     OpenBracket,
@@ -92,13 +93,15 @@ const STATE_OUT: usize = 0;
 const STATE_IN: usize = 1;
 const STATE_ESC: usize = 2;
 const STATE_BRK: usize = 3;
+const STATE_SQ: usize = 4;
 
 /// Decodes SYLK 7-bit ISO/IEC 6937 escape sequences (`\x1bN<byte>`).
 ///
 /// Formulas and number formats carry their own quotes as syntax rather than text: there a `"`
 /// opens and closes a literal, and a `"` right after `\x1bN` may be the quote that closes an
-/// open literal rather than the payload for `¢`. Number formats also have single-character
-/// escapes (`\`, `_`, `*`) and `[...]` brackets outside literals.
+/// open literal rather than the payload for `¢`. Formulas also have single-quoted sheet
+/// identifiers (`'...'`), and number formats have single-character escapes (`\`, `_`, `*`) and
+/// `[...]` brackets outside literals.
 fn decode_sylk_escapes(s: &str, context: EscapeContext) -> Cow<'_, str> {
     if !s.contains('\x1b') {
         return Cow::Borrowed(s);
@@ -141,17 +144,26 @@ fn decode_sylk_escapes(s: &str, context: EscapeContext) -> Cow<'_, str> {
                 continue;
             }
             let b = (code_ch as u8) | 0x80;
-            if let Some(diacritic) = iso6937_diacritic(b) {
+            let retained = if let Some(diacritic) = iso6937_diacritic(b) {
                 decode_diacritic(b, code_ch, diacritic, &mut chars, &mut out);
+                false
             } else if let Some(decoded) = iso6937_single(b) {
                 out.push(decoded);
+                false
             } else {
                 out.push('\x1b');
                 out.push('N');
                 out.push(code_ch);
-            }
+                true
+            };
             if state == STATE_ESC {
                 state = STATE_OUT;
+            }
+            if retained {
+                if context == EscapeContext::Format && code_ch == ']' {
+                    remaining_closes = remaining_closes.saturating_sub(1);
+                }
+                state = step_plain_char(state, code_ch, context, remaining_closes);
             }
         } else {
             if context == EscapeContext::Format && ch == ']' {
@@ -197,13 +209,27 @@ fn decode_diacritic(
 fn step_plain_char(state: usize, ch: char, context: EscapeContext, remaining_closes: usize) -> usize {
     match context {
         EscapeContext::Text => STATE_OUT,
-        EscapeContext::Formula => {
-            if ch == '"' {
-                if state == STATE_IN { STATE_OUT } else { STATE_IN }
-            } else {
-                state
+        EscapeContext::Formula => match state {
+            STATE_IN => {
+                if ch == '"' {
+                    STATE_OUT
+                } else {
+                    STATE_IN
+                }
             }
-        }
+            STATE_SQ => {
+                if ch == '\'' {
+                    STATE_OUT
+                } else {
+                    STATE_SQ
+                }
+            }
+            _ => match ch {
+                '"' => STATE_IN,
+                '\'' => STATE_SQ,
+                _ => STATE_OUT,
+            },
+        },
         EscapeContext::Format => match state {
             STATE_ESC => STATE_OUT,
             STATE_BRK => {
@@ -230,7 +256,37 @@ fn step_plain_char(state: usize, ch: char, context: EscapeContext, remaining_clo
     }
 }
 
-fn scan_syntax_units(s: &str, format: bool) -> (Vec<SyntaxUnit>, usize, usize) {
+fn is_mapped_escape(code_ch: char) -> bool {
+    if !code_ch.is_ascii() || (code_ch as u8) < 0x20 {
+        return false;
+    }
+    let b = (code_ch as u8) | 0x80;
+    iso6937_diacritic(b).is_some() || iso6937_single(b).is_some()
+}
+
+fn push_plain_syntax_unit(units: &mut Vec<SyntaxUnit>, close_brackets: &mut usize, ch: char, context: EscapeContext) {
+    match context {
+        EscapeContext::Text => {}
+        EscapeContext::Formula => match ch {
+            '"' => units.push(SyntaxUnit::Quote),
+            '\'' => units.push(SyntaxUnit::SingleQuote),
+            _ => {}
+        },
+        EscapeContext::Format => match ch {
+            '"' => units.push(SyntaxUnit::Quote),
+            '\\' | '_' | '*' => units.push(SyntaxUnit::FmtEscape),
+            '[' => units.push(SyntaxUnit::OpenBracket),
+            ']' => {
+                units.push(SyntaxUnit::CloseBracket);
+                *close_brackets = close_brackets.saturating_add(1);
+            }
+            _ if units.last() == Some(&SyntaxUnit::FmtEscape) => units.push(SyntaxUnit::Other),
+            _ => {}
+        },
+    }
+}
+
+fn scan_syntax_units(s: &str, context: EscapeContext) -> (Vec<SyntaxUnit>, usize, usize) {
     let mut units = Vec::new();
     let mut escaped_quotes = 0usize;
     let mut close_brackets = 0usize;
@@ -242,21 +298,19 @@ fn scan_syntax_units(s: &str, format: bool) -> (Vec<SyntaxUnit>, usize, usize) {
                 if code_ch == '"' {
                     units.push(SyntaxUnit::EscapedQuote);
                     escaped_quotes = escaped_quotes.saturating_add(1);
-                } else if format && units.last() == Some(&SyntaxUnit::FmtEscape) {
-                    units.push(SyntaxUnit::Other);
+                } else {
+                    if context == EscapeContext::Format && units.last() == Some(&SyntaxUnit::FmtEscape) {
+                        units.push(SyntaxUnit::Other);
+                    }
+                    if !is_mapped_escape(code_ch) {
+                        push_plain_syntax_unit(&mut units, &mut close_brackets, code_ch, context);
+                    }
                 }
+            } else if context == EscapeContext::Format && units.last() == Some(&SyntaxUnit::FmtEscape) {
+                units.push(SyntaxUnit::Other);
             }
-        } else if ch == '"' {
-            units.push(SyntaxUnit::Quote);
-        } else if format && matches!(ch, '\\' | '_' | '*') {
-            units.push(SyntaxUnit::FmtEscape);
-        } else if format && ch == '[' {
-            units.push(SyntaxUnit::OpenBracket);
-        } else if format && ch == ']' {
-            units.push(SyntaxUnit::CloseBracket);
-            close_brackets = close_brackets.saturating_add(1);
-        } else if format && units.last() == Some(&SyntaxUnit::FmtEscape) {
-            units.push(SyntaxUnit::Other);
+        } else {
+            push_plain_syntax_unit(&mut units, &mut close_brackets, ch, context);
         }
     }
     (units, escaped_quotes, close_brackets)
@@ -269,11 +323,11 @@ fn scan_syntax_units(s: &str, format: bool) -> (Vec<SyntaxUnit>, usize, usize) {
 /// literal, preferring the payload on a tie. Counting quotes alone can't tell `"a¢b¢c"` apart
 /// from two literals each ending in an incomplete escape.
 fn escaped_quote_payloads(s: &str, context: EscapeContext) -> (Vec<bool>, usize) {
-    let (units, escaped_quotes, close_brackets) = scan_syntax_units(s, context == EscapeContext::Format);
+    let (units, escaped_quotes, close_brackets) = scan_syntax_units(s, context);
     let last_close = units.iter().rposition(|&u| u == SyntaxUnit::CloseBracket);
     // cost[state]: fewest `¢` escapes outside a literal from the current unit on, ending outside
     // a literal and not inside an unclosed `[` bracket; `None` when no reading closes every literal.
-    let mut next = [Some(0u32), None, Some(0), None];
+    let mut next = [Some(0u32), None, Some(0), None, None];
     let mut payload = vec![true; escaped_quotes];
     let mut eq_idx = escaped_quotes;
     for (k, &unit) in units.iter().enumerate().rev() {
@@ -289,16 +343,18 @@ fn escaped_quote_payloads(s: &str, context: EscapeContext) -> (Vec<bool>, usize)
                     if keep_open { next[STATE_IN] } else { next[STATE_OUT] },
                     next[STATE_OUT].map(|c| c.saturating_add(1)),
                     next[STATE_BRK].map(|c| c.saturating_add(1)),
+                    next[STATE_SQ],
                 ]
             }
-            SyntaxUnit::Quote => [next[STATE_IN], next[STATE_OUT], next[STATE_OUT], next[STATE_BRK]],
-            SyntaxUnit::FmtEscape => [next[STATE_ESC], next[STATE_IN], next[STATE_OUT], next[STATE_BRK]],
+            SyntaxUnit::Quote => [next[STATE_IN], next[STATE_OUT], next[STATE_OUT], next[STATE_BRK], next[STATE_SQ]],
+            SyntaxUnit::SingleQuote => [next[STATE_SQ], next[STATE_IN], next[STATE_OUT], next[STATE_BRK], next[STATE_OUT]],
+            SyntaxUnit::FmtEscape => [next[STATE_ESC], next[STATE_IN], next[STATE_OUT], next[STATE_BRK], next[STATE_SQ]],
             SyntaxUnit::OpenBracket => {
                 let out_next = if last_close.is_some_and(|l| l > k) { next[STATE_BRK] } else { next[STATE_OUT] };
-                [out_next, next[STATE_IN], next[STATE_OUT], next[STATE_BRK]]
+                [out_next, next[STATE_IN], next[STATE_OUT], next[STATE_BRK], next[STATE_SQ]]
             }
-            SyntaxUnit::CloseBracket => [next[STATE_OUT], next[STATE_IN], next[STATE_OUT], next[STATE_OUT]],
-            SyntaxUnit::Other => [next[STATE_OUT], next[STATE_IN], next[STATE_OUT], next[STATE_BRK]],
+            SyntaxUnit::CloseBracket => [next[STATE_OUT], next[STATE_IN], next[STATE_OUT], next[STATE_OUT], next[STATE_SQ]],
+            SyntaxUnit::Other => [next[STATE_OUT], next[STATE_IN], next[STATE_OUT], next[STATE_BRK], next[STATE_SQ]],
         };
     }
     (payload, close_brackets)
