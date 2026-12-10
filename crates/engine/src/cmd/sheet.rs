@@ -789,6 +789,8 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
     }
     // Close the gap the moved lines left behind.
     let (removed, before_dest) = if rows {
+        // A cut moves every source row, including rows a filter hides: this is a structural
+        // delete, not the user Delete command.
         delete_sheet_lines(
             s,
             &json!({"rows": format!("{}:{}", source_lines.start.row as u64 + 1, source_lines.end.row as u64 + 1), "sheet": clip.sheet}),
@@ -798,7 +800,13 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
         )?;
         (source_lines.height(), clip.sheet == sheet && source_lines.start.row < inserted.start.row)
     } else {
-        s.execute("home.deleteColumns", json!({"cols": RangeRef::cols(source_lines.start.col, source_lines.end.col).a1(), "sheet": clip.sheet}))?;
+        delete_sheet_lines(
+            s,
+            &json!({"cols": RangeRef::cols(source_lines.start.col, source_lines.end.col).a1(), "sheet": clip.sheet}),
+            Axis::Cols,
+            false,
+            false,
+        )?;
         (source_lines.width(), clip.sheet == sheet && source_lines.start.col < inserted.start.col)
     };
     let moved = if before_dest {
