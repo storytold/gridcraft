@@ -453,38 +453,53 @@ fn symbols() -> Vec<(String, u32)> {
     v
 }
 
-/// The explicit Latin Extended fallback: DejaVu Sans first (it maps every U+1E00–U+1EFF letter,
-/// including U+1E9E ẞ and Vietnamese U+1EF1 ự), then Noto Sans, then Carlito. The bundled Ubuntu
-/// face and many interface faces stop at Latin-1, so this is not only a fallback for scripts.
+/// One Latin family's candidates: Windows first, then macOS, then the Linux layouts in order.
+/// `variable` is a last variable-font file for the family (Noto ships one).
+#[cfg(not(target_arch = "wasm32"))]
+fn latin_family(win: &str, mac: &[&str], linux: &[&str], variable: Option<&str>) -> Vec<(String, u32)> {
+    let w = windows_fonts();
+    let mut v: Vec<(String, u32)> = vec![(format!("{w}\\{win}"), 0)];
+    v.extend(mac.iter().map(|p| (p.to_string(), 0)));
+    v.extend(in_dirs(&linux_noto_dirs(), linux).into_iter().map(|p| (p, 0)));
+    if let Some(var) = variable {
+        v.push((var.to_string(), 0));
+    }
+    v
+}
+
+/// The explicit Latin Extended fallback: every DejaVu candidate first (it maps all of
+/// U+1E00–U+1EFF, including U+1E9E ẞ and Vietnamese U+1EF1 ự), then every Noto candidate, then
+/// every Carlito candidate. Within each family the order is Windows, macOS, Linux. The bundled
+/// Ubuntu face and many interface faces stop at Latin-1, so this is not only a fallback for scripts.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn latin() -> Vec<(String, u32)> {
-    let mut v = script_fonts(
-        &["DejaVuSans.ttf", "NotoSans-Regular.ttf", "Carlito-Regular.ttf"],
-        &[
-            "/Library/Fonts/DejaVuSans.ttf",
-            "/Library/Fonts/NotoSans-Regular.ttf",
-            "/Library/Fonts/Carlito-Regular.ttf",
-            "/System/Library/Fonts/Supplemental/DejaVuSans.ttf",
-            "/System/Library/Fonts/Supplemental/NotoSans-Regular.ttf",
-            "/System/Library/Fonts/Supplemental/Carlito-Regular.ttf",
-        ],
-        &["DejaVuSans.ttf", "dejavu/DejaVuSans.ttf", "NotoSans-Regular.ttf", "Carlito-Regular.ttf", "crosextra/Carlito-Regular.ttf"],
-        "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+    let mut v = latin_family(
+        "DejaVuSans.ttf",
+        &["/Library/Fonts/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/DejaVuSans.ttf"],
+        &["DejaVuSans.ttf", "dejavu/DejaVuSans.ttf"],
+        None,
     );
-    // Some distributions install DejaVu only in these layouts. Insert them before the variable
-    // Noto candidate so DejaVu keeps its priority over Noto and Carlito.
-    let at = v.len().saturating_sub(1);
-    for (i, path) in [
+    // Some distributions install DejaVu only in these layouts.
+    for path in [
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-    ]
-    .iter()
-    .enumerate()
-    {
-        v.insert(at + i, (path.to_string(), 0));
+    ] {
+        v.push((path.to_string(), 0));
     }
+    v.extend(latin_family(
+        "NotoSans-Regular.ttf",
+        &["/Library/Fonts/NotoSans-Regular.ttf", "/System/Library/Fonts/Supplemental/NotoSans-Regular.ttf"],
+        &["NotoSans-Regular.ttf"],
+        Some("/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf"),
+    ));
+    v.extend(latin_family(
+        "Carlito-Regular.ttf",
+        &["/Library/Fonts/Carlito-Regular.ttf", "/System/Library/Fonts/Supplemental/Carlito-Regular.ttf"],
+        &["Carlito-Regular.ttf", "crosextra/Carlito-Regular.ttf"],
+        None,
+    ));
     // Carlito ships in `crosextra` on Debian/Ubuntu, `google-carlito-fonts` on Fedora and in its
     // own directory on other layouts.
     for root in ["/usr/share/fonts", "/run/host/fonts", "/usr/local/share/fonts", "/run/host/local-fonts"] {

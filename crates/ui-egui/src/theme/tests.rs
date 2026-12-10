@@ -237,6 +237,28 @@ fn hebrew_and_arabic_resolve_before_the_latin_fallback() {
 }
 
 #[test]
+/// The Latin fallback lists every DejaVu candidate before the first Noto candidate, and every Noto
+/// candidate before the first Carlito candidate, whatever the host has installed.
+fn latin_fallback_groups_families_in_preference_order() {
+    let paths: Vec<String> = super::font_fallback::latin().into_iter().map(|(p, _)| p).collect();
+    let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
+    let is_dejavu = |p: &str| file(p) == "dejavusans.ttf";
+    let is_noto = |p: &str| matches!(file(p).as_str(), "notosans-regular.ttf" | "notosans[wght].ttf");
+    let is_carlito = |p: &str| file(p) == "carlito-regular.ttf";
+    let first_noto = paths.iter().position(|p| is_noto(p)).expect("a Noto candidate");
+    let first_carlito = paths.iter().position(|p| is_carlito(p)).expect("a Carlito candidate");
+    assert!(paths.iter().any(|p| is_dejavu(p)), "DejaVu candidates exist");
+    for (i, path) in paths.iter().enumerate() {
+        if is_dejavu(path) {
+            assert!(i < first_noto, "DejaVu candidate after the first Noto candidate: {path}");
+        }
+        if is_noto(path) {
+            assert!(i < first_carlito, "Noto candidate after the first Carlito candidate: {path}");
+        }
+    }
+}
+
+#[test]
 fn cjk_fallback_probes_flatpak_fonts_with_the_correct_locale_faces() {
     // Exercise the candidates the fallback loader actually consumes, not just the directory
     // constant. This must work on CI without an installed CJK font or a Flatpak runtime.
