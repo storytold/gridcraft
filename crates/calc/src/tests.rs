@@ -3795,3 +3795,158 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
 }
+
+#[test]
+fn opt_in_keeps_saved_unavailable_results_and_recalculates_dependents() {
+    use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
+
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "NamedDouble".into(),
+        scope: None,
+        formula: "LAMBDA(x,x*2)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    {
+        let sh = t.wb.sheet_mut(0).unwrap();
+        for (at, formula, value) in [
+            ("B1", "='[2]Output'!A1+A1", Value::Number(39.0)),
+            ("B2", "=_xll.Absent(A1)", Value::text("saved text")),
+            ("B3", "=_xll.Absent(A1)", Value::Bool(true)),
+            ("B4", "=_xll.Absent(A1)", Value::Error(CellError::NA)),
+            ("B5", "=_xll.Absent(A1)", Value::Empty),
+            ("B6", "=LET(d,LAMBDA(x,x*2),d(A1))", Value::Number(88.0)),
+            ("B7", "=MissingFunction(A1)+LET(missingFunction,LAMBDA(x,x),missingFunction(1))", Value::Number(42.0)),
+            ("B8", "=NamedDouble(A1)", Value::Number(99.0)),
+            ("B9", "=1/0", Value::Number(99.0)),
+        ] {
+            sh.cells.set(c(at), Cell { value, ..Cell::formula(Formula::new(formula)) });
+        }
+        sh.cells.set(c("A1"), Cell::value(Value::Number(3.0)));
+        sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+A1")));
+        sh.cells.set(c("C2"), Cell::formula(Formula::new("=FORMULATEXT(B1)")));
+    }
+
+    let mut default = t.wb.clone();
+    Calc::new().recalc_all(&mut default);
+    assert_eq!(default.sheet(0).unwrap().value(c("B2")), Value::Error(CellError::Name));
+
+    let selected = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(
+        selected,
+        [
+            ((0, c("B1")), ExternalWorkbook),
+            ((0, c("B2")), UnknownFunction),
+            ((0, c("B3")), UnknownFunction),
+            ((0, c("B4")), UnknownFunction),
+            ((0, c("B7")), UnknownFunction),
+        ]
+    );
+    assert_eq!(t.num("C1"), 42.0);
+    assert_eq!(t.get("B2"), Value::text("saved text"));
+    assert_eq!(t.get("B3"), Value::Bool(true));
+    assert_eq!(t.get("B4"), Value::Error(CellError::NA));
+    assert_eq!(t.get("B5"), Value::Error(CellError::Name));
+    assert_eq!(t.num("B6"), 6.0);
+    assert_eq!(t.num("B7"), 42.0);
+    assert_eq!(t.num("B8"), 6.0);
+    assert_eq!(t.get("B9"), Value::Error(CellError::Div0));
+    assert!(t.get("C2").display().contains("[2]Output"));
+
+    t.set("A1", "8");
+    assert_eq!(t.num("C1"), 47.0);
+    assert_eq!(t.num("B6"), 16.0);
+    t.set("B1", "=A1*2");
+    assert_eq!(t.num("C1"), 24.0);
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "MissingFunction".into(),
+        scope: None,
+        formula: "LAMBDA(x,x+10)".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("C1"), 24.0);
+    assert_eq!(t.num("B7"), 19.0);
+    assert_eq!(t.get("B2"), Value::text("saved text"));
+}
+
+#[test]
+fn opt_in_recalculates_scalar_if_and_keeps_a_saved_scalar_for_an_unavailable_array() {
+    use crate::SavedFormulaReason::UnknownFunction;
+
+    let mut t = T::new();
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.set_value(c("A1"), Value::Bool(false));
+    for (at, formula, cached) in [("B1", "=IF(A1,AddInFunction(),7)", 13.0), ("B2", "=IF({FALSE,TRUE},AddInFunction(),7)", 23.0)] {
+        sh.cells.set(c(at), Cell { value: Value::Number(cached), ..Cell::formula(Formula::new(formula)) });
+    }
+
+    let mut ordinary = t.wb.clone();
+    let mut normal = Calc::new();
+    normal.recalc_all(&mut ordinary);
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B1")), Value::Number(7.0));
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B2")), Value::Number(7.0));
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("C2")), Value::Error(CellError::Name));
+    ordinary.sheet_mut(0).unwrap().set_value(c("A1"), Value::Bool(true));
+    normal.cells_changed(&mut ordinary, &[(0, c("A1"))]);
+    assert_eq!(ordinary.sheet(0).unwrap().value(c("B1")), Value::Error(CellError::Name));
+
+    let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(retained, [((0, c("B2")), UnknownFunction)]);
+    assert_eq!(t.num("B1"), 7.0);
+    assert_eq!(t.num("B2"), 23.0);
+    t.set("A1", "TRUE");
+    assert_eq!(t.num("B1"), 13.0);
+    t.set("A1", "FALSE");
+    assert_eq!(t.num("B1"), 7.0);
+}
+
+#[test]
+fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
+    use crate::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
+
+    let mut t = T::new();
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.set_value(c("A1"), Value::Bool(false));
+    sh.set_value(c("A2"), Value::Number(7.0));
+    for (at, formula) in [
+        ("B1", "=IF(A1,AddInFunction(),A2)"),
+        ("B2", "=IF(A1,'[2]Output'!A1,A2)"),
+        ("B3", "=IFERROR(AddInFunction(),A2)"),
+        ("B4", "=IFERROR('[2]Output'!A1,A2)"),
+        ("B5", "=IFERROR(AddInFunction(),#NAME?)"),
+        ("B6", "=IFERROR('[2]Output'!A1,#REF!)"),
+        ("B7", "=#NAME?+AddInFunction()"),
+        ("B8", "=#REF!+'[2]Output'!A1"),
+        ("B9", "=IFNA(AddInFunction(),A2)"),
+        ("B10", "=IFNA('[2]Output'!A1,A2)"),
+        ("B11", "=ERROR.TYPE(AddInFunction())"),
+        ("B12", "=ERROR.TYPE('[2]Output'!A1)"),
+        ("B13", "=IF(FALSE,'[2]Output'!A1,A2)"),
+    ] {
+        sh.cells.set(c(at), Cell { value: Value::Number(4.0), ..Cell::formula(Formula::new(formula)) });
+    }
+    sh.cells.set(c("C1"), Cell::formula(Formula::new("=B1+B2")));
+
+    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), [((0, c("B9")), UnknownFunction), ((0, c("B10")), ExternalWorkbook)]);
+    for at in ["B1", "B2", "B3", "B4", "B13"] {
+        assert_eq!(t.num(at), 7.0, "{at}");
+    }
+    for (at, error) in [("B5", CellError::Name), ("B6", CellError::Ref), ("B7", CellError::Name), ("B8", CellError::Ref)] {
+        assert_eq!(t.get(at), Value::Error(error), "{at}");
+    }
+    assert_eq!(t.num("B11"), 5.0);
+    assert_eq!(t.num("B12"), 4.0);
+    assert_eq!(t.num("C1"), 14.0);
+    t.set("A2", "9");
+    assert_eq!(t.num("B13"), 9.0);
+    assert_eq!(t.num("C1"), 18.0);
+    t.set("A1", "TRUE");
+    assert_eq!(t.num("C1"), 8.0);
+    t.set("A2", "11");
+    assert_eq!(t.num("C1"), 8.0);
+    t.set("A1", "FALSE");
+    assert_eq!(t.num("C1"), 22.0);
+}
