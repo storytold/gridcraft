@@ -187,6 +187,53 @@ fn xlsb_scalar_caches_rk_unicode_visibility_and_epochs_survive_xlsx_save() {
     }
 }
 
+/// A legacy array formula's other cells arrive in the stream as plain cached values
+/// (B2 = 6 here): they must not be imported as constants, or they block the array from
+/// filling them again (`#SPILL!` there, `#VALUE!` in the saved cache) — the XLSX reader
+/// imports the members of an array range as empty (#4669).
+#[test]
+fn xlsb_legacy_array_members_import_as_empty() {
+    fn fmla_num(col: u32, cached: f64, rgce: &[u8], rgcb: &[u8]) -> Vec<u8> {
+        let mut data = col.to_le_bytes().to_vec();
+        data.extend([0; 4]);
+        data.extend(cached.to_le_bytes());
+        data.extend([0; 2]); // Formula flags.
+        data.extend((rgce.len() as u32).to_le_bytes());
+        data.extend(rgce);
+        data.extend((rgcb.len() as u32).to_le_bytes());
+        data.extend(rgcb);
+        record(9, &data)
+    }
+    // The anchor's tokens are only `PtgExp` (0x01) to itself: row in `rgce`, column in `rgcb`.
+    let exp = [0x01u8, 0, 0, 0, 0];
+    let mut arr = vec![];
+    for n in [0u32, 1, 1, 1] {
+        // `BrtArrFmla` (426) range rows 0..1, cols 1..1, then its flags byte.
+        arr.extend(n.to_le_bytes());
+    }
+    arr.push(0);
+    // `A1:A2*2`: PtgArea (0x25) rows 0..1, relative cols 0..0, PtgInt 2, PtgMul.
+    let tokens = [0x25u8, 0, 0, 0, 0, 1, 0, 0, 0, 0x00, 0xC0, 0x00, 0xC0, 0x1E, 2, 0, 0x05];
+    arr.extend((tokens.len() as u32).to_le_bytes());
+    arr.extend(tokens);
+    arr.extend(0u32.to_le_bytes());
+
+    let mut data = row(0);
+    data.extend(cell(5, 0, &2.0f64.to_le_bytes())); // A1 = 2
+    data.extend(fmla_num(1, 4.0, &exp, &1u32.to_le_bytes())); // B1, cached 4
+    data.extend(record(426, &arr));
+    data.extend(row(1));
+    data.extend(cell(5, 0, &3.0f64.to_le_bytes())); // A2 = 3
+    data.extend(cell(5, 1, &6.0f64.to_le_bytes())); // B2, the array's cached member value
+    let (wb, _) = read_xlsb(&file(&worksheet(&data, &[]))).unwrap();
+    let sh = &wb.sheets[0];
+    let anchor = sh.cell(CellRef::new(0, 1)).expect("the array anchor is imported");
+    assert_eq!(anchor.formula.as_ref().unwrap().text, "A1:A2*2");
+    assert_eq!(anchor.formula.as_ref().unwrap().array, Some(RangeRef::new(CellRef::new(0, 1), CellRef::new(1, 1))));
+    assert_eq!(sh.value(CellRef::new(1, 1)), Value::Empty, "the member cell's cached value gives way to the array");
+    assert!(sh.cell(CellRef::new(1, 1)).is_none(), "no constant is kept inside the array range");
+}
+
 #[test]
 fn xlsb_extension_blocks_are_skipped_with_strict_boundaries_and_record_framing() {
     let mut data = row(0);

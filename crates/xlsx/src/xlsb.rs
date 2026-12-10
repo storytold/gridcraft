@@ -189,6 +189,32 @@ pub fn read_xlsb(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
             .map_err(map_error)?;
         sheet.merges =
             part.merges.into_iter().map(|r| RangeRef::new(CellRef::new(r.first.row, r.first.col), CellRef::new(r.last.row, r.last.col))).collect();
+        // A legacy array's other cells arrive as plain cached values: keep none of them, as
+        // the XLSX reader does, or the constant blocks the array from filling its range
+        // again (#4669). The scan is bounded like that reader's: past the budget, cached
+        // values stay rather than the import stalling on a hostile sheet.
+        let arrays: Vec<RangeRef> =
+            sheet.cells.iter().filter_map(|(_, c)| c.formula.as_ref().and_then(|f| f.array).filter(|r| !r.is_single())).collect();
+        if !arrays.is_empty() {
+            const MAX_ARRAY_CHECKS: u64 = 16_000_000;
+            let mut checks = 0u64;
+            let mut members = Vec::new();
+            for (pos, c) in sheet.cells.iter() {
+                if c.formula.is_some() || c.py.is_some() {
+                    continue;
+                }
+                checks = checks.saturating_add(arrays.len() as u64);
+                if checks > MAX_ARRAY_CHECKS {
+                    break;
+                }
+                if arrays.iter().any(|r| r.contains(pos) && r.start != pos) {
+                    members.push(pos);
+                }
+            }
+            for pos in members {
+                sheet.remove_cell(pos);
+            }
+        }
         file_to_model.push(Some(wb.sheets.len()));
         wb.sheets.push(Arc::new(sheet));
     }
