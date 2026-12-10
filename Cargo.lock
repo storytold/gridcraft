@@ -1141,6 +1141,11 @@ dependencies = [
 [[package]]
 name = "craft-cfb"
 version = "0.1.0"
+source = "git+https://github.com/ro-legal-docx/craft-libs?rev=6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca#6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca"
+
+[[package]]
+name = "craft-cfb"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
 
 [[package]]
@@ -1344,7 +1349,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
 dependencies = [
  "craft-odf",
- "craft-sheet",
+ "craft-sheet 0.1.0 (git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da)",
  "craft-xml",
  "thiserror 2.0.21",
 ]
@@ -1356,7 +1361,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095b
 dependencies = [
  "aes",
  "base64 0.23.1",
- "craft-cfb",
+ "craft-cfb 0.1.0 (git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da)",
  "craft-xml",
  "getrandom 0.3.4",
  "hmac 0.13.0",
@@ -1468,6 +1473,11 @@ dependencies = [
  "web-sys",
  "web-time",
 ]
+
+[[package]]
+name = "craft-sheet"
+version = "0.1.0"
+source = "git+https://github.com/ro-legal-docx/craft-libs?rev=6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca#6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca"
 
 [[package]]
 name = "craft-sheet"
@@ -1774,10 +1784,10 @@ dependencies = [
 [[package]]
 name = "craft-xls"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
+source = "git+https://github.com/ro-legal-docx/craft-libs?rev=6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca#6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca"
 dependencies = [
- "craft-cfb",
- "craft-sheet",
+ "craft-cfb 0.1.0 (git+https://github.com/ro-legal-docx/craft-libs?rev=6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca)",
+ "craft-sheet 0.1.0 (git+https://github.com/ro-legal-docx/craft-libs?rev=6c8b19fd36ac51e921a7aa1bbaa5a9119cde62ca)",
  "md-5",
  "miniz_oxide 0.9.1",
  "sha1 0.10.7",
@@ -1791,7 +1801,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095b
 dependencies = [
  "craft-drawingml",
  "craft-opc",
- "craft-sheet",
+ "craft-sheet 0.1.0 (git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da)",
  "craft-xml",
  "thiserror 2.0.21",
 ]
@@ -3218,7 +3228,7 @@ dependencies = [
 name = "gridcraft-xlsx"
 version = "0.20.0"
 dependencies = [
- "craft-cfb",
+ "craft-cfb 0.1.0 (git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da)",
  "craft-csv",
  "craft-drawingml",
  "craft-math",
