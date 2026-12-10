@@ -1495,21 +1495,29 @@ fn column_autocomplete_skips_ambiguous_prefixes_and_numbers() {
 #[test]
 fn column_autocomplete_folds_case_beyond_ascii() {
     let mut s = blank();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Ébène"], ["Ébano"], ["ébano"], ["STRAẞENBAHN"]]})).unwrap();
-    s.execute("selection.set", json!({"cell": "A5"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Ébène"], ["Ébano"], ["ébano"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A4"})).unwrap();
     let mut h = harness(s);
     text(&mut h, "éba");
     assert_eq!(completion(&h), ("éba".into(), Some("ébano".into())), "Ébano and ébano are one entry, Ébène doesn't match");
     h.state_mut().cancel_edit();
     text(&mut h, "éb");
     assert_eq!(completion(&h).1, None, "Ébène and Ébano differ past the prefix");
-    h.state_mut().cancel_edit();
-    // "ß" is two bytes, "ẞ" three: the proposed rest starts after the fifth character, not the sixth byte.
-    // ẞ needs the explicit Latin Extended fallback; without one, record the gap and skip this case.
+}
+
+#[test]
+fn column_autocomplete_handles_a_multibyte_uppercase_beyond_ascii() {
+    // ẞ needs the explicit Latin Extended fallback. Check before creating a fixture that stores
+    // it: the strict harness renders the cell and would fail on the missing glyph first.
     if !gridcraft_ui_egui::theme::latin_face_installed() {
         eprintln!("skipped the ẞ autocomplete case: no Latin Extended fallback face installed (DejaVu Sans/Noto Sans/Carlito)");
         return;
     }
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["STRAẞENBAHN"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    let mut h = harness(s);
+    // "ß" is two bytes, "ẞ" three: the proposed rest starts after the fifth character, not the sixth byte.
     text(&mut h, "straß");
     assert_eq!(completion(&h), ("straß".into(), Some("STRAẞENBAHN".into())));
     let painted = h.output().shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.job.text == "ENBAHN"));
