@@ -481,6 +481,11 @@ pub fn number_to_text(n: f64) -> String {
     if n == 0.0 || !n.is_finite() {
         return "0".into();
     }
+    // An integer of at most 15 digits is its own 15-significant-digit text: most number literals
+    // in formulas, printed without formatting the float.
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        return (n as i64).to_string();
+    }
     // Round to 15 significant digits first, then pick decimal or scientific from the rounded
     // magnitude, so 999999999999999.5 reads `1E+15`, never a 16-digit integer.
     let sci = format!("{:.14e}", n);
