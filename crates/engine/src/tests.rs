@@ -1921,6 +1921,48 @@ fn deleting_entire_rows_in_a_filtered_table_keeps_the_filtered_out_rows() {
     assert!(!sh.is_row_hidden(1) && !sh.is_row_hidden(2));
 }
 
+/// A filter saved on the table (as a file stores it, with no sheet AutoFilter) is what the delete
+/// path consults too: the rows it hides survive and the table shrinks only by the rows deleted.
+#[test]
+fn deleting_rows_in_a_table_with_saved_filter_criteria_keeps_the_hidden_rows() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Status", "Note"],
+            ["Edit", "e1"],
+            ["Read-only", "r1"],
+            ["Edit", "e2"],
+            ["Read-only", "r2"],
+            ["Edit", "e3"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B6", "header": true})).unwrap();
+    // As a file stores a table filter: criteria on the table and the rows it hid, no sheet AutoFilter.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["Edit".into()], blanks: false, identities: vec![] })];
+        for row in [2, 4] {
+            sh.rows.entry(row).or_default().hidden = true;
+        }
+    }
+
+    s.execute("selection.set", json!({"range": "A2:B6"})).unwrap();
+    s.execute("home.deleteRows", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].range.a1(), "A1:B3", "only the three visible rows are deleted");
+    assert_eq!(
+        (sh.value(CellRef::new(1, 0)), sh.value(CellRef::new(2, 0))),
+        (Value::from("Read-only"), Value::from("Read-only")),
+        "the rows the saved criteria hid are the only ones left"
+    );
+    assert!(sh.is_row_hidden(1) && sh.is_row_hidden(2), "they stay hidden while the table filter is on");
+    assert!(sh.tables[0].filter.iter().any(|(off, _)| *off == 0), "the saved criterion stays on column A");
+}
+
 /// A selection the filter hides entirely deletes nothing, so it changes neither the sheet nor
 /// copy mode.
 #[test]
