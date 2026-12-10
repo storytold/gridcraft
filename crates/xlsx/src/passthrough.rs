@@ -18,9 +18,8 @@
 //! original chart part with the style, colour and shape parts behind it, together with the chart
 //! as it was read.
 //!
-//! Table-linked query parts are held by the table model because the table part is rewritten.
-//!
-//! Table-linked query parts are held by the table model because the table part is rewritten.
+//! Table-linked query parts stay with their owning table; query definitions and connections are
+//! workbook data, including queries that aren't loaded to a sheet.
 //!
 //! On write, kept parts get fresh part names where needed and new relationship ids; the `r:id`s in
 //! kept XML are rewritten to match. Kept content is conservative:
@@ -69,6 +68,7 @@ pub use read::KeptReader;
 pub use rebase::{SheetKept, rebase_links};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
+pub(crate) use write::write_query_attachment;
 pub use write::{
     KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, workbook_elements, write_kept_chart, write_package_rels, write_workbook,
 };
@@ -113,7 +113,7 @@ const CT_VML: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
 /// Relationship kinds (last segment of the type) kept from the package root.
 const PACKAGE_ROOTS: &[&str] = &["custom-properties", "extensibility", "webextensiontaskpanes"];
 /// Relationship kinds kept from the workbook without a workbook element.
-const WORKBOOK_ROOTS: &[&str] = &["customXml", "connections", "xmlMaps"];
+const WORKBOOK_ROOTS: &[&str] = &["customXml", "xmlMaps"];
 /// Relationship kinds kept from a sheet without a sheet element.
 const SHEET_ROOTS: &[&str] = &["queryTable", "tableSingleCells"];
 /// Sheet relationship kinds that mean the sheet XML may hold elements worth keeping.

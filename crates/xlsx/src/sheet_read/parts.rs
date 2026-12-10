@@ -1,5 +1,7 @@
-use quick_xml::Reader;
+use gridcraft_model::preserved::PreservedQueryTable;
 use quick_xml::events::Event;
+use quick_xml::name::ResolveResult;
+use quick_xml::{NsReader, XmlVersion};
 
 use super::{
     AutoFilter, CellRef, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table, TableColumn,
@@ -42,7 +44,8 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
                 totals_label,
                 formula: c.calculated_formula.as_ref().map(|(f, _)| from_file(f.trim())),
                 unique_name: c.unique_name.clone(),
-                query_field_id: c.query_table_field_id,
+                query_field_id: None,
+                query_source_id: None,
                 xml,
             }
         })
@@ -182,59 +185,122 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
     Some(AutoFilter { range, criteria })
 }
 
-/// Most bytes kept for one table's query table part.
-const MAX_QUERY_TABLE: u64 = 1024 * 1024;
-
-/// Keeps the query table part a table of type `queryTable` points to. Without the part the table
-/// is written as a plain table, so a file that names none stays valid.
-pub(super) fn read_query_table(cx: &mut Ctx<'_>, part: &str, source: &craft_xlsx::Table, t: &mut Table) {
-    if source.table_type.as_deref() != Some("queryTable") {
-        return;
-    }
-    let target = match cx.pkg.rels(part) {
-        Ok(rels) => rels.into_iter().find(|r| r.kind == "queryTable" && !r.external).map(|r| r.target),
-        Err(_) => None,
-    };
-    let kept = target.and_then(|n| {
-        let bytes = cx.pkg.read_limited(&n, MAX_QUERY_TABLE).ok().flatten()?;
-        // Its own relationships (none in practice) would need to be kept with it.
-        let own_rels = cx.pkg.rels(&n).ok().is_none_or(|r| !r.is_empty());
-        let text = String::from_utf8(bytes).ok()?;
-        (!own_rels && xml::parse(text.as_bytes()).is_ok() && is_query_table_root(&text)).then_some(text)
-    });
-    match kept {
-        Some(text) => {
-            t.query_table = Some(text);
-            t.table_type = Some("queryTable".to_string());
-            t.connection_id = source.connection_id;
+/// The external data range's name (if any) in a complete SpreadsheetML query part. The
+/// normal recovery reader can accept damaged markup, which must not be copied on save.
+pub(crate) fn query_table_name(text: &str) -> Option<Option<String>> {
+    let mut reader = NsReader::from_str(text);
+    reader.config_mut().check_comments = true;
+    let (mut root, mut depth, mut nodes) = (false, 0usize, 0usize);
+    let mut name = None;
+    let mut first = true;
+    loop {
+        let event = reader.read_event().ok()?;
+        let open = matches!(&event, Event::Start(_));
+        match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let resolver = reader.resolver();
+                let (ns, local) = resolver.resolve_element(e.name());
+                if matches!(ns, ResolveResult::Unknown(_)) || depth >= xml::MAX_DEPTH || nodes >= xml::MAX_XML_NODES {
+                    return None;
+                }
+                if depth == 0 {
+                    if root || local.as_ref() != "queryTable" || !matches!(ns, ResolveResult::Bound(ns) if ns.as_ref() == NS_MAIN) {
+                        return None;
+                    }
+                    root = true;
+                }
+                for attr in e.attributes() {
+                    let attr = attr.ok()?;
+                    if matches!(resolver.resolve_attribute(attr.key).0, ResolveResult::Unknown(_)) {
+                        return None;
+                    }
+                    let value = attr.normalized_value(XmlVersion::Explicit1_0).ok()?;
+                    if depth == 0 && attr.key.as_ref() == "name" {
+                        name = Some(xml::decode_xstring(&value));
+                    }
+                }
+                nodes += 1;
+                depth += usize::from(open);
+            }
+            Event::End(_) => depth = depth.checked_sub(1)?,
+            Event::Text(t) if depth != 0 || t.as_bytes().iter().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) => {}
+            Event::Decl(d) if first => {
+                d.version().ok()?;
+                d.encoding().transpose().ok()?;
+                d.standalone().transpose().ok()?;
+            }
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::CData(_) if depth != 0 => {}
+            Event::GeneralRef(r) if depth != 0 => {
+                if r.resolve_char_ref().ok()?.is_none() && !matches!(r.as_ref(), "amp" | "lt" | "gt" | "quot" | "apos") {
+                    return None;
+                }
+            }
+            Event::Eof => return (root && depth == 0).then_some(name),
+            _ => return None,
         }
-        None => cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name)),
+        first = false;
     }
 }
 
-/// Whether a part's root is `queryTable` in the SpreadsheetML namespace. `El` drops namespaces, so
-/// this reads the root start tag itself, for a default or a prefixed namespace binding.
-fn is_query_table_root(text: &str) -> bool {
-    let mut reader = Reader::from_reader(text.as_bytes());
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e) | Event::Empty(e)) => {
-                let raw = e.name();
-                let raw = raw.as_ref();
-                let (prefix, local) = raw.split_once(':').unwrap_or(("", raw));
-                return local == "queryTable"
-                    && e.attributes().flatten().any(|a| {
-                        let key = a.key.as_ref();
-                        let bound = if prefix.is_empty() { key == "xmlns" } else { key.strip_prefix("xmlns:") == Some(prefix) };
-                        bound && a.value.as_ref() == NS_MAIN
-                    });
+/// Retains the original spelling and scopes of qualified attributes. The writer supplies
+/// SpreadsheetML's default namespace itself, including when the source used a prefix for it.
+pub(crate) fn read_query_table_attributes(bytes: &[u8], query: &mut PreservedQueryTable) {
+    let text = xml::to_utf8(bytes);
+    let mut reader = NsReader::from_reader(text.as_ref());
+    let (mut depth, mut saw_filter, mut saw_columns, mut in_columns) = (0usize, false, false, false);
+    let mut columns = query.columns.iter_mut();
+    while let Ok(event) = reader.read_event() {
+        let open = matches!(&event, Event::Start(_));
+        match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let resolver = reader.resolver();
+                let (ns, local) = resolver.resolve_element(e.name());
+                let local = if matches!(ns, ResolveResult::Bound(ns) if ns.as_ref() == NS_MAIN) { local.as_ref() } else { "" };
+                let slot = match (depth, local) {
+                    (0, "table") => Some(&mut query.attrs),
+                    (0, _) => break,
+                    (1, "autoFilter") if !saw_filter => {
+                        saw_filter = true;
+                        Some(&mut query.filter_attrs)
+                    }
+                    (1, "tableColumns") if !saw_columns => {
+                        saw_columns = true;
+                        in_columns = open;
+                        Some(&mut query.columns_attrs)
+                    }
+                    (2, "tableColumn") if in_columns => columns.next().map(|c| &mut c.attrs),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    *slot = e
+                        .attributes()
+                        .flatten()
+                        .filter_map(|a| {
+                            a.key.prefix()?;
+                            if matches!(resolver.resolve_attribute(a.key).0, ResolveResult::Unknown(_)) {
+                                return None;
+                            }
+                            let value = a.normalized_value(XmlVersion::Explicit1_0).ok()?;
+                            Some((a.key.as_ref().to_owned(), value.into_owned()))
+                        })
+                        .collect();
+                }
+                if depth >= xml::MAX_DEPTH || (depth == 0 && !open) {
+                    break;
+                }
+                depth += usize::from(open);
             }
-            Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_)) => {}
-            Ok(Event::Text(t)) if t.as_bytes().iter().all(u8::is_ascii_whitespace) => {}
-            _ => return false,
+            Event::End(_) => {
+                if depth <= 1 {
+                    break;
+                }
+                in_columns &= depth != 2;
+                depth -= 1;
+            }
+            Event::Eof => break,
+            _ => {}
         }
-        buf.clear();
     }
 }
 

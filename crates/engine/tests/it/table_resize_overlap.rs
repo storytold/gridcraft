@@ -75,9 +75,12 @@ fn resize_preserves_query_fields_only_for_surviving_addresses() {
     let columns = &mut std::sync::Arc::make_mut(&mut d.wb).sheet_mut(si).unwrap().tables[0].columns;
     columns[0].query_field_id = Some(3);
     columns[1].query_field_id = Some(7);
+    columns[0].query_source_id = Some(10);
+    columns[1].query_source_id = Some(11);
     s.execute("table.resize", json!({"table":"T", "range":"B1:C3"})).unwrap();
     let cols = &s.doc().unwrap().wb.active().unwrap().tables[0].columns;
     assert_eq!(cols.iter().map(|c| c.query_field_id).collect::<Vec<_>>(), [Some(7), None]);
+    assert_eq!(cols.iter().map(|c| c.query_source_id).collect::<Vec<_>>(), [Some(11), None]);
 }
 
 fn sheet(s: &Session) -> &gridcraft_engine::model::Sheet {

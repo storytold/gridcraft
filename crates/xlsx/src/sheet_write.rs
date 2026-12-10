@@ -21,8 +21,8 @@ use crate::fmla::text_to_file;
 use crate::styles::{color_attrs, dxf_id, dxf_xml};
 use crate::tables::{col_width_to_px, paper_id, px_to_col_width, px_to_pt};
 use crate::write::{
-    CT_CHART, CT_COMMENTS, CT_DRAWING, CT_QUERY_TABLE, CT_TABLE, CT_THREADED_COMMENTS, NS_MAIN, NS_REL, NS_THREADED, Out, REL_THREADED_COMMENT, Rels,
-    XML_DECL, x14_cf_rule_guid,
+    CT_CHART, CT_COMMENTS, CT_DRAWING, CT_TABLE, CT_THREADED_COMMENTS, NS_MAIN, NS_REL, NS_THREADED, Out, REL_THREADED_COMMENT, Rels, XML_DECL,
+    x14_cf_rule_guid,
 };
 use crate::xml::{encode_xstring, esc, esc_attr, num};
 
@@ -30,13 +30,14 @@ use crate::xml::{encode_xstring, esc, esc_attr, num};
 const EXT_X14_CF: &str = "{78C0D931-6437-407d-A8EE-F0AAD7539E65}";
 
 mod parts;
+mod query;
 mod rules;
 
 pub(crate) use parts::password_attrs;
 use parts::{
-    autofilter_xml, comments_xml, protected_ranges_xml, remap_query_fields, table_columns, table_filter, table_name, table_xml, thread_ids,
-    threaded_xml, vml_xml,
+    autofilter_xml, comments_xml, protected_ranges_xml, table_columns, table_filter, table_name, table_xml, thread_ids, threaded_xml, vml_xml,
 };
+use query::QueryBinding;
 use rules::{cf_rule_xml, solid_bar_x14, validation_xml, x14_cf_rule_xml};
 
 fn sqref(ranges: &[RangeRef]) -> String {
@@ -200,26 +201,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
 
-    if !tables.is_empty() {
-        let mut used_names: HashSet<String> = HashSet::new();
-        for (t, cols) in &tables {
-            out.tables += 1;
-            out.table_id += 1;
-            let n = out.tables;
-            let name = table_name(&t.name, &mut used_names, out.table_id);
-            let filter = table_filter(sheet, t);
-            let xml = table_xml(t, cols, &name, out.table_id, &filter, out);
-            out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());
-            if let Some(query) = &t.query_table {
-                let path = out.kept.claim(&format!("xl/queryTables/queryTable{n}.xml"));
-                out.part(&path, Some(CT_QUERY_TABLE), remap_query_fields(query, t).into_bytes());
-                let mut table_rels = Rels::default();
-                table_rels.add("queryTable", &format!("/{path}"));
-                out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.xml().into_bytes());
-            }
-            part.features.table_parts.push(rels.add("table", &format!("../tables/table{n}.xml")));
-        }
-    }
+    write_sheet_tables(sheet, si, &tables, out, &mut part, &mut rels);
 
     let mut ext_xml = String::new();
     write_sheet_extensions(&mut ext_xml, sheet, &x14_cf);
@@ -240,6 +222,27 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         xml.insert_str(pos, &notes_frag);
     }
     (xml, rels)
+}
+
+fn write_sheet_tables(sheet: &Sheet, si: usize, tables: &[(&Table, Vec<String>)], out: &mut Out, part: &mut CraftSheetPart, rels: &mut Rels) {
+    let mut used_names = HashSet::new();
+    for (t, cols) in tables {
+        out.tables += 1;
+        out.table_id += 1;
+        let n = out.tables;
+        let name = table_name(&t.name, &mut used_names, out.table_id);
+        let bound = QueryBinding::find(sheet, t);
+        let xml = table_xml(t, cols, &name, out.table_id, &table_filter(sheet, t), bound.as_ref(), out);
+        let path = format!("xl/tables/table{n}.xml");
+        out.part(&path, Some(CT_TABLE), xml.into_bytes());
+        if let Some(query) = t.query_table.as_deref() {
+            query::write_query(out, &path, n, query, t, bound.as_ref());
+            if let Some(bound) = bound {
+                out.kept.query_results.insert((si, bound.index), t.range);
+            }
+        }
+        part.features.table_parts.push(rels.add("table", &format!("../tables/table{n}.xml")));
+    }
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {
@@ -595,7 +598,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
     if let Some(af) = &sheet.autofilter
         && !sheet.tables.iter().any(|t| t.range.intersects(&af.range))
     {
-        frag.push_str(&autofilter_xml(af.range, &af.criteria, out));
+        frag.push_str(&autofilter_xml(af.range, &af.criteria, &[], out));
     }
 
     let mut order: Vec<usize> = (0..sheet.cond_formats.len()).collect();

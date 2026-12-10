@@ -72,10 +72,12 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
             } else {
                 None
             };
-            // Query field identity follows the surviving physical column, even if its header was renamed.
-            let query_field_id = c.checked_sub(old.start.col).and_then(|i| old_cols.get(i as usize)).and_then(|x| x.query_field_id);
+            // Query identities follow the surviving physical column, not its header.
+            let original = c.checked_sub(old.start.col).and_then(|i| old_cols.get(i as usize));
+            let query_field_id = original.and_then(|x| x.query_field_id);
+            let query_source_id = original.and_then(|x| x.query_source_id);
             cols.push(match existing {
-                Some(x) => TableColumn { name: name.clone(), query_field_id, ..x.clone() },
+                Some(x) => TableColumn { name: name.clone(), query_field_id, query_source_id, ..x.clone() },
                 None => TableColumn {
                     name: name.clone(),
                     totals: TotalsFn::None,
@@ -83,6 +85,7 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                     formula: None,
                     unique_name: None,
                     query_field_id,
+                    query_source_id,
                     xml: None,
                 },
             });

@@ -607,6 +607,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             formula: None,
             unique_name: None,
             query_field_id: None,
+            query_source_id: None,
             xml: None,
         };
         sh.tables.push(Table {

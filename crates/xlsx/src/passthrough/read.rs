@@ -1,3 +1,6 @@
+use gridcraft_model::Table;
+use gridcraft_model::preserved::{PreservedQueryColumn, PreservedQueryTable};
+
 use super::*;
 
 /// A part's relationships with full type URIs. `Ok(vec![])` when it has none; an error when the
@@ -28,6 +31,29 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
     Ok(out)
 }
 
+/// Unlike the normal import path, the original bytes will be saved, so reject a UTF-16 part
+/// whose conversion dropped a trailing byte or replaced an invalid surrogate.
+fn query_xml(data: &[u8]) -> Result<Cow<'_, str>, &'static str> {
+    let bad_encoding = "the query XML is not UTF-8 or UTF-16";
+    Ok(match xml::to_utf8(data) {
+        Cow::Borrowed(text) => Cow::Borrowed(std::str::from_utf8(text).map_err(|_| bad_encoding)?),
+        Cow::Owned(text) => {
+            let text = String::from_utf8(text).map_err(|_| bad_encoding)?;
+            if !data.len().is_multiple_of(2) {
+                return Err("the query XML contains an incomplete UTF-16 code unit");
+            }
+            if text.contains('\u{FFFD}') {
+                let le = data.starts_with(&[0xFF, 0xFE]) || data[1] == 0;
+                let units = data.as_chunks::<2>().0.iter().map(|unit| if le { u16::from_le_bytes(*unit) } else { u16::from_be_bytes(*unit) });
+                if char::decode_utf16(units).any(|c| c.is_err()) {
+                    return Err("the query XML contains invalid UTF-16");
+                }
+            }
+            Cow::Owned(text)
+        }
+    })
+}
+
 // ---------------------------------------------------------------- reading
 
 /// The `<sheet>` entries of the workbook that are chart sheets, each with the number of worksheets
@@ -53,6 +79,8 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    workbook_rels: Vec<PreservedRel>,
+    connections: Preserved,
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
@@ -64,7 +92,7 @@ impl KeptReader {
         self.on
     }
 
-    pub fn new(cx: &mut Ctx<'_>) -> KeptReader {
+    pub fn new(cx: &mut Ctx<'_>, wb_part: &str) -> KeptReader {
         let mut k = KeptReader {
             on: true,
             strict: false,
@@ -72,6 +100,8 @@ impl KeptReader {
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
+            workbook_rels: vec![],
+            connections: Preserved::default(),
             pivot_caches: vec![],
         };
         if let Ok(root) = raw_rels(cx, "")
@@ -95,6 +125,19 @@ impl KeptReader {
             }
             None => k.on = false,
         }
+        let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
+        if k.on {
+            // Reserve the workbook dependency before any sheet can keep a query that uses it.
+            let mut connections = Preserved::default();
+            let mut seen = HashSet::new();
+            for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, &["connections"])) {
+                if let Err(why) = k.keep(cx, &mut connections, std::slice::from_ref(r), &mut seen) {
+                    cx.warn(format!("connections part {} was dropped: {why}", r.target));
+                }
+            }
+            k.connections = connections;
+        }
+        k.workbook_rels = wb_rels;
         k
     }
 
@@ -197,13 +240,12 @@ impl KeptReader {
     pub fn workbook(
         &mut self,
         cx: &mut Ctx<'_>,
-        wb_part: &str,
         wb_xml: &xml::El,
         file_to_model: &[Option<usize>],
         libreoffice_ref_syntax: Option<&str>,
     ) -> Option<Arc<Preserved>> {
+        let wb_rels = std::mem::take(&mut self.workbook_rels);
         if !self.on {
-            let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
                 cx.warn(format!("chart sheet \"{}\" was skipped and is not kept on save", se.attr("name").unwrap_or("")));
             }
@@ -212,8 +254,8 @@ impl KeptReader {
             }
             return None;
         }
-        let mut p = Preserved::default();
-        let mut seen = HashSet::new();
+        let mut p = std::mem::take(&mut self.connections);
+        let mut seen = p.parts.iter().map(|part| normalize(&part.name)).collect();
         // Package root: custom document properties, ribbon customisation, task panes.
         if let Ok(root) = raw_rels(cx, "") {
             for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
@@ -227,7 +269,6 @@ impl KeptReader {
                 }
             }
         }
-        let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
@@ -384,6 +425,120 @@ impl KeptReader {
         }
     }
 
+    /// The graph that hangs off a query table actually read into the model. Keep the query
+    /// first, so missing or damaged sibling attachments cannot take it with them.
+    pub(crate) fn table_query(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        sheet: &str,
+        part: &str,
+        source: &craft_xlsx::Table,
+        model: &mut Table,
+    ) -> Option<PreservedQueryTable> {
+        if source.table_type.as_deref() != Some("queryTable") {
+            return None;
+        }
+        match self.keep_table_query(cx, sheet, part, source, model) {
+            Ok(kept) => {
+                model.query_table = Some(Arc::clone(&kept.xml));
+                model.table_type = source.table_type.clone();
+                model.connection_id = source.connection_id;
+                for (column, original) in model.columns.iter_mut().zip(&kept.columns) {
+                    column.query_field_id = original.query_field_id;
+                    column.query_source_id = Some(original.id);
+                }
+                Some(kept)
+            }
+            Err(why) => {
+                cx.warn(format!("table {:?}: its query table could not be kept ({why}); the table was kept as a plain table", model.name));
+                None
+            }
+        }
+    }
+
+    fn keep_table_query(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        sheet: &str,
+        part: &str,
+        source: &craft_xlsx::Table,
+        model: &Table,
+    ) -> Result<PreservedQueryTable, String> {
+        if !self.on {
+            return Err("unmodelled parts are not kept for this workbook".into());
+        }
+        if self.connections.rels.is_empty() {
+            return Err("the workbook's data connections were not kept".into());
+        }
+        let children = raw_rels(cx, part)?;
+        let mut ids = HashSet::new();
+        let columns = source
+            .columns
+            .iter()
+            .map(|c| {
+                let id = c.id.filter(|&id| ids.insert(id)).ok_or("the table's columns are not uniquely numbered")?;
+                Ok(PreservedQueryColumn { id, query_field_id: c.query_table_field_id, attrs: vec![] })
+            })
+            .collect::<Result<Vec<_>, &str>>()?;
+        let mut seen = HashSet::new();
+        let mut why = "the table has no internal query table relationship".to_string();
+        let mut kept = None;
+        for query in children.iter().filter(|r| !r.external && is_kind(r, &["queryTable"])) {
+            let allowance = (self.budget, self.parts_left);
+            let candidate = self.closure(cx, query, &seen, &[]).and_then(|parts| {
+                let root = parts.first().ok_or("the query part is missing")?;
+                let text = query_xml(&root.data)?;
+                let name = crate::sheet_read::query_table_name(&text).ok_or("the query XML is damaged")?;
+                self.budget = self.budget.checked_sub(text.len()).ok_or("the query XML is too large")?;
+                Ok((Arc::<str>::from(text.as_ref()), name, parts))
+            });
+            match candidate {
+                Ok((xml, name, parts)) => {
+                    kept = Some((query, xml, name, parts));
+                    break;
+                }
+                Err(err) => {
+                    (self.budget, self.parts_left) = allowance;
+                    why = err;
+                }
+            }
+        }
+        let (query, xml, name, mut parts) = kept.ok_or(why)?;
+        seen.extend(parts.iter().map(|p| normalize(&p.name)));
+        let mut rels = vec![query.clone()];
+        let mut used_ids = HashSet::new();
+        for rel in children.iter().filter(|r| !is_kind(r, &["queryTable"]) && !rewritten(r)) {
+            if rel.id == query.id || used_ids.contains(rel.id.as_str()) {
+                continue;
+            }
+            match self.closure(cx, rel, &seen, &[]) {
+                Ok(companions) => {
+                    seen.extend(companions.iter().map(|p| normalize(&p.name)));
+                    parts.extend(companions);
+                    used_ids.insert(rel.id.as_str());
+                    rels.push(rel.clone());
+                }
+                Err(why) => cx.warn(format!("sheet {sheet:?}: {} of {part} was dropped: {why}", kind(&rel.rel_type))),
+            }
+        }
+        let mut kept = PreservedQueryTable {
+            xml,
+            output_name: name,
+            range: model.range,
+            attrs: vec![],
+            filter_attrs: vec![],
+            columns_attrs: vec![],
+            columns,
+            query_target: query.target.clone(),
+            rels,
+            parts,
+        };
+        if let Ok(Some(bytes)) = cx.pkg.read_optional_limited(part, MAX_META) {
+            crate::sheet_read::read_query_table_attributes(&bytes, &mut kept);
+        }
+        Ok(kept)
+    }
+
     /// Sheet-level content of the sheet part `part`; `pivots` are its PivotTables whose source is
     /// in another workbook. `controls` says which form controls the
     /// sheet reader modelled (their VML shapes are left out of the kept content) and whether the
@@ -393,6 +548,7 @@ impl KeptReader {
         cx: &mut Ctx<'_>,
         part: &str,
         name: &str,
+        preserved: Option<Arc<Preserved>>,
         pivots: &[ExternalPivot],
         controls: &crate::controls::ReadControls,
     ) -> Option<Arc<Preserved>> {
@@ -402,19 +558,24 @@ impl KeptReader {
                     "sheet \"{name}\": PivotTables on another workbook, a data connection or the Data Model are not kept on save in this file"
                 ));
             }
-            return None;
+            return preserved;
         }
         let rels = match raw_rels(cx, part) {
             Ok(r) => r,
             Err(e) => {
                 cx.warn(format!("sheet \"{name}\": relationships could not be read ({e}); unmodelled content was dropped"));
-                return None;
+                return preserved;
             }
         };
-        let mut p = Preserved::default();
+        let mut p = preserved.map(Arc::unwrap_or_clone).unwrap_or_default();
         let mut seen = HashSet::new();
         for r in rels.iter().filter(|r| is_kind(r, SHEET_ROOTS)) {
-            if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
+            let kept = if is_kind(r, &["queryTable"]) && self.connections.rels.is_empty() {
+                Err("the workbook's data connections were not kept".into())
+            } else {
+                self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen)
+            };
+            if let Err(why) = kept {
                 cx.warn(format!("sheet \"{name}\": {} was dropped: {why}", kind(&r.rel_type)));
             }
         }

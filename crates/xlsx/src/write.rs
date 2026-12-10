@@ -1,5 +1,6 @@
 //! Writing a workbook as an XLSX package.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -346,7 +347,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     let mut wb_rels = Rels::default();
     let (sheets_xml, kept, mut pivots) = write_sheets(wb, &mut out, active, &mut wb_rels);
 
-    let names = write_defined_names(wb, &kept, &out.chart_names);
+    let names = write_defined_names(wb, &kept, &out);
 
     let w = write_workbook_xml(WorkbookHeader { wb, active }, &sheets_xml, &names, &kept, &mut pivots, &mut wb_rels, out.needs_calc);
 
@@ -605,7 +606,20 @@ fn write_sheets(
     (sheets_xml, kept, pivots)
 }
 
-fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, chart_names: &[String]) -> String {
+/// Only names paired with a query output on import follow that table or disappear with it.
+fn query_result_formula<'a>(wb: &Workbook, name: &'a gridcraft_model::DefinedName, out: &Out) -> Option<Cow<'a, str>> {
+    let unchanged = || Some(Cow::Borrowed(name.formula.as_str()));
+    let Some(si) = name.scope.filter(|_| name.hidden) else { return unchanged() };
+    let Some(sheet) = wb.sheet(si) else { return unchanged() };
+    let Some(kept) = sheet.preserved.as_deref() else { return unchanged() };
+    let Some(index) = kept.query_tables.iter().position(|t| t.output_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&name.name))) else {
+        return unchanged();
+    };
+    let range = out.kept.query_results.get(&(si, index))?;
+    Some(format!("{}!{}", quote_sheet(&sheet.name), abs_range(range)).into())
+}
+
+fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, out: &Out) -> String {
     // Defined names, then print areas and titles.
     let mut names = String::new();
     let mut seen = std::collections::HashSet::new();
@@ -618,6 +632,7 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
         {
             continue;
         }
+        let Some(formula) = query_result_formula(wb, n, out) else { continue };
         let _ = write!(names, "<definedName name=\"{}\"", esc_attr(&n.name));
         if let Some(sc) = n.scope {
             let _ = write!(names, " localSheetId=\"{}\"", kept.file_index(sc));
@@ -628,9 +643,9 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
         if !n.comment.is_empty() {
             let _ = write!(names, " comment=\"{}\"", esc_attr(&n.comment));
         }
-        let _ = write!(names, ">{}</definedName>", esc(&crate::fmla::text_to_file(&n.formula)));
+        let _ = write!(names, ">{}</definedName>", esc(&crate::fmla::text_to_file(&formula)));
     }
-    for (i, f) in chart_names.iter().enumerate() {
+    for (i, f) in out.chart_names.iter().enumerate() {
         let _ = write!(
             names,
             "<definedName name=\"{}{i}\" hidden=\"1\">{}</definedName>",
