@@ -1,6 +1,6 @@
 use super::{
-    CellRef, EngineError, Json, RangeRef, Result, Session, bool_param, cell_param, current_region, json, jump, split_sheet, str_param, target_ranges,
-    target_sheet,
+    CellRef, EngineError, Json, RangeRef, Result, Session, bool_param, cell_param_on, current_region, json, jump, split_sheet, str_param,
+    target_ranges, target_sheet,
 };
 
 // ---------------------------------------------------------------- selection
@@ -12,25 +12,27 @@ fn cell_selectable(wb: &gridcraft_model::Workbook, sheet: &gridcraft_model::Shee
 }
 
 pub(super) fn selection_set(s: &mut Session, p: &Json) -> Result<Json> {
-    if p.get("sheet").is_some() {
-        let i = target_sheet(s, p)?;
-        s.doc_mut()?.wb_switch_sheet(i);
-    } else if let Some(r) = str_param(p, "range").or_else(|| str_param(p, "cell"))
-        && let (Some(_), _) = split_sheet(r)
-    {
-        let i = target_sheet(s, p)?;
-        s.doc_mut()?.wb_switch_sheet(i);
-    }
-    let ranges = target_ranges(s, p)?;
-    let active = cell_param(s, p, "active")?;
-    let d = s.doc_mut()?;
+    let range_param = str_param(p, "range").or_else(|| str_param(p, "cell"));
+    let targets_sheet =
+        p.get("sheet").is_some_and(|v| v.as_u64().is_some() || v.is_string()) || range_param.is_some_and(|r| split_sheet(r).0.is_some());
+    let sheet = target_sheet(s, p)?;
+    let d = s.doc()?;
+    let ranges =
+        if range_param.is_none() && sheet != d.wb.active_sheet() { d.remembered_sheet_selection(sheet).ranges } else { target_ranges(s, p)? };
+    let active = cell_param_on(s, p, "active", sheet)?;
     let active = active.or_else(|| ranges.last().map(|r| r.start)).unwrap_or_default();
     let mut sel = crate::Selection { active, anchor: ranges.last().map(|r| r.start).unwrap_or(active), ranges };
-    if let Some(sh) = d.wb.active() {
+    if let Some(sh) = d.wb.sheet(sheet) {
         sel.expand_merges(sh);
         if !cell_selectable(&d.wb, sh, sel.active) {
             return Err(EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into()));
         }
+    }
+    // Only a valid selection switches the visible worksheet or clears a retained chart tab.
+    let d = s.doc_mut()?;
+    if targets_sheet {
+        d.wb_switch_sheet(sheet);
+        d.wb.active_sheet.set_imported_chart(None);
     }
     d.selection = sel;
     Ok(json!({"selection": d.selection.a1(), "active": d.selection.active.a1()}))
@@ -51,14 +53,18 @@ impl crate::DocState {
         }
         // View state: set in place, so the workbook is neither copied nor made dirty.
         self.wb.set_active_sheet(i);
-        self.selection = self.sheet_selections.get(i).cloned().unwrap_or_default();
-        // A sheet's first visit starts at A1, which may be part of a merged cell: take it whole,
-        // as a click would (#1348). A selection the sheet remembers comes back as it was.
-        if self.selection == crate::Selection::default()
-            && let Some(sh) = self.wb.sheet(i)
+        self.selection = self.remembered_sheet_selection(i);
+    }
+
+    fn remembered_sheet_selection(&self, sheet: usize) -> crate::Selection {
+        let mut selection = self.sheet_selections.get(sheet).cloned().unwrap_or_default();
+        // A first visit starts at A1 and selects the whole merged cell it belongs to (#1348).
+        if selection == crate::Selection::default()
+            && let Some(sh) = self.wb.sheet(sheet)
         {
-            self.selection.expand_merges(sh);
+            selection.expand_merges(sh);
         }
+        selection
     }
 }
 

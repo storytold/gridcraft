@@ -113,6 +113,12 @@ impl SheetApp {
     /// forced hidden UI pass from saving the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
         let dirty_xlsx = self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")));
+        // A workbook saved since an agent changed it is the person's again.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let session = &self.session;
+            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
+        }
         if !(self.ui.autosave && dirty_xlsx) {
             self.end_autosave_hold();
         }
@@ -134,6 +140,15 @@ impl SheetApp {
             }
             self.end_autosave_hold();
             self.store_view_state();
+            // Changes an agent made are saved only inside its folders (an agent's edit to a workbook
+            // the person opened elsewhere waits for the person's own Save).
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
+                let session = &mut self.session;
+                let _ = gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})));
+            }
+            #[cfg(target_arch = "wasm32")]
             let _ = self.session.run("file.save", json!({}));
         } else if self.ui.autosave && dirty_xlsx {
             // Keep checking even when no input arrives while the window is hidden.

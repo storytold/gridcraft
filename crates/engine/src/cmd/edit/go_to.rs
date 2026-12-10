@@ -17,13 +17,15 @@ pub(in super::super) fn go_to(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let Some(reference) = str_param(p, "reference").or_else(|| str_param(p, "range")) else { return Err(bad("edit.goTo", "missing `reference`")) };
     let d = s.doc()?;
+    let active_sheet = d.wb.active_sheet();
     let mut names = Resolver::new(&d.wb);
     let mut target: Option<usize> = None;
     let mut areas: Vec<RangeRef> = Vec::new();
     let mut named = false;
+    let mut qualified_sheet = false;
     for part in reference_parts(reference) {
         let mut found = Vec::new();
-        let Some((sheet, _, by_name)) = names.target(d.wb.active_sheet(), part, 0, Some(&mut found)) else {
+        let Some((sheet, _, by_name)) = names.target(active_sheet, part, 0, Some(&mut found)) else {
             return Err(EngineError::Other("Reference isn't valid.".into()));
         };
         // One selection holds the areas of one sheet.
@@ -32,6 +34,7 @@ pub(in super::super) fn go_to(s: &mut Session, p: &Json) -> Result<Json> {
         }
         target = Some(sheet);
         named |= by_name;
+        qualified_sheet = qualified_sheet || split_sheet(part).0.is_some();
         areas.extend(found);
         if areas.len() > GO_TO_MAX_AREAS {
             return Err(EngineError::Other(format!("Go To selects at most {GO_TO_MAX_AREAS} areas.")));
@@ -39,7 +42,11 @@ pub(in super::super) fn go_to(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let Some(sheet) = target else { return Err(EngineError::Other("Reference isn't valid.".into())) };
     let range = areas.iter().map(RangeRef::a1).collect::<Vec<_>>().join(",");
-    let out = selection_set(s, &json!({"sheet": sheet, "range": range}))?;
+    let mut selection = json!({"range": range});
+    if qualified_sheet || sheet != active_sheet {
+        selection["sheet"] = json!(sheet);
+    }
+    let out = selection_set(s, &selection)?;
     if bool_param(p, "record") == Some(true) && !named {
         let d = s.doc_mut()?;
         let prefix = gridcraft_core::quote_sheet(&d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default());
