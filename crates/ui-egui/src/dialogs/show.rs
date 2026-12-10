@@ -155,7 +155,9 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
 }
 
 /// Takes and draws the active dialog, dispatches its body by name, consumes picture-inbox results, runs OK/confirm commands, handles Esc/close and restores the back-dialog stack.
-pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+/// `had_message` is whether an alert owned the keyboard when this pass began, captured before the
+/// alert may already have taken its dismissal keys ([`SheetApp::run`] passes it).
+pub fn show(app: &mut SheetApp, ctx: &egui::Context, had_message: bool) {
     let Some(mut d) = app.dialog.take() else { return };
     let home = app.ui_window();
     // The macro step editor is a large resizable window of its own.
@@ -380,10 +382,13 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     // Cmd+D (Ctrl+D on Windows and Linux) answers Don't Save. The prompt owns the
                     // keyboard, so the chord is taken here: the grid's Fill Down must not see it
                     // while the question is open. Only the bare shortcut discards the changes;
-                    // with Shift or Alt it is a different chord. An alert over the prompt keeps
-                    // the keyboard first, as it does for Enter and Escape.
+                    // with Shift or Alt it is a different chord. An alert that owned the keyboard
+                    // at the start of this pass keeps it for the whole batch — even an Escape that
+                    // dismissed it earlier in the same pass leaves the prompt unanswered until the
+                    // next press (as it does for Enter). A new message raised while drawing also
+                    // keeps the keyboard first.
                     let dont_save_chord = take_dont_save_key(ui.ctx());
-                    let dont_save = dont_save_chord && app.message.is_none();
+                    let dont_save = dont_save_chord && !had_message && app.message.is_none();
                     let mut answer_now = None;
                     ui.horizontal(|ui| {
                         for (label, answer) in

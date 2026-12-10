@@ -595,6 +595,61 @@ fn cmd_d_answers_dont_save_in_the_save_prompt_without_filling_down() {
     }
 }
 
+/// An alert over the Save Changes prompt owns the keyboard for the whole input batch, even when
+/// this pass's Escape dismisses it before the prompt is drawn: Cmd+D must not then answer Don't
+/// Save. Once the alert is gone the same chord works again.
+#[test]
+fn an_alert_dismissed_by_escape_in_the_same_pass_still_blocks_cmd_d() {
+    use egui::os::OperatingSystem;
+
+    for os in [OperatingSystem::Mac, OperatingSystem::Windows] {
+        let mut h = harness(Services::default());
+        h.ctx.set_os(os);
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+        h.run_steps(2);
+
+        let sent = request_window_close(&mut h);
+        assert!(sent.contains(&egui::ViewportCommand::CancelClose), "{os:?}: {sent:?}");
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"), "{os:?}");
+
+        let cmd = if os == OperatingSystem::Mac {
+            egui::Modifiers { mac_cmd: true, command: true, ..egui::Modifiers::NONE }
+        } else {
+            egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE }
+        };
+        let press = |h: &mut egui_kittest::Harness<'static, SheetApp>, modifiers, pressed| {
+            h.input_mut().events.push(egui::Event::Key { key: egui::Key::D, physical_key: None, pressed, repeat: false, modifiers });
+        };
+
+        // One pass carries both the alert's dismissal (Escape) and the chord.
+        h.state_mut().message = Some(("GridCraft".into(), "Something went wrong.".into()));
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        press(&mut h, cmd, true);
+        press(&mut h, cmd, false);
+        let sent = step_commands(&mut h);
+        assert!(h.state().message.is_none(), "{os:?}: the pass's Escape dismissed the alert");
+        assert_eq!(
+            h.state().dialog.as_ref().map(|d| d.name()),
+            Some("saveChanges"),
+            "{os:?}: the alert owned the keyboard, so Cmd+D left the prompt unanswered"
+        );
+        assert!(!sent.contains(&egui::ViewportCommand::Close), "{os:?}: {sent:?}");
+
+        // With the alert gone, the same chord answers Don't Save.
+        press(&mut h, cmd, true);
+        press(&mut h, cmd, false);
+        let sent = step_commands(&mut h);
+        assert!(h.state().dialog.is_none(), "{os:?}: {sent:?}");
+        assert!(sent.contains(&egui::ViewportCommand::Close), "{os:?}: {sent:?}");
+    }
+}
+
 /// Book1 has a cell being typed when File › New runs (the macOS menu runs the command directly).
 fn typing_in_book1_then_new(h: &mut egui_kittest::Harness<'static, SheetApp>) -> u64 {
     h.input_mut().events.push(egui::Event::Text("hello".into()));
