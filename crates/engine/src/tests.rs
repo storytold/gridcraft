@@ -196,6 +196,123 @@ fn renaming_a_name_onto_a_let_local_is_refused() {
     assert_eq!(s.doc().unwrap().wb.sheets[0].validations[0].f1.trim_start_matches('='), "LET(Total, 1, Rate*Total)>0");
 }
 
+#[test]
+fn moving_a_defined_name_keeps_references_on_the_same_definition() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Rate Data"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Notes", "refersTo": "=2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "scope": "Sheet1", "refersTo": "=17"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Rate"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let cases = [
+        ("A1", "=Rate", 9.0),
+        ("A2", "=[0]!Rate", 9.0),
+        ("A3", "=LET(Rate,3,Rate)", 3.0),
+        ("A4", "=LET(NextRate,5,Rate+NextRate)", 14.0),
+        ("A5", "=NextRate", 17.0),
+    ];
+    for (cell, formula, _) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": formula})).unwrap();
+    }
+
+    s.execute("formulas.defineName", json!({"name": "Rate", "oldName": "Rate", "scope": "Rate Data", "refersTo": "=9"})).unwrap();
+    for (cell, _, value) in cases {
+        assert_eq!(v(&s, cell), Value::number(value), "{cell} after the workbook-to-sheet move");
+    }
+
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "oldScope": "Rate Data", "refersTo": "=9"})).unwrap();
+    for (cell, _, value) in cases {
+        assert_eq!(v(&s, cell), Value::number(value), "{cell} after the sheet-to-workbook move and rename");
+    }
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(2.0));
+}
+
+#[test]
+fn renaming_a_workbook_name_keeps_its_binding_when_the_destination_is_shadowed() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "scope": "Sheet1", "refersTo": "=17"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Alias", "refersTo": "=Rate"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Sheet1!Rate"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let cases = [("A1", "=Rate", 9.0), ("A2", "=Sheet1!Rate", 9.0), ("A3", "=[0]!Rate", 9.0), ("A4", "=Alias", 9.0), ("A5", "=NextRate", 17.0)];
+    for (cell, input, _) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "refersTo": "=9"})).unwrap();
+
+    for (cell, _, expected) in cases {
+        assert_eq!(v(&s, cell), Value::number(expected), "{cell}");
+    }
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0), "a sheet qualifier can also be used from another sheet");
+}
+
+#[test]
+fn moving_a_sheet_name_to_the_workbook_keeps_bare_references_unqualified_unless_shadowed() {
+    let mut s = s();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Sheet1", "refersTo": "=9"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Rate"})).unwrap();
+    let formula =
+        |s: &Session, at: &str| s.doc().unwrap().wb.sheets[0].cell(CellRef::parse(at).unwrap()).and_then(|c| c.formula.clone()).unwrap().text.clone();
+
+    s.execute("formulas.defineName", json!({"name": "Rate", "oldName": "Rate", "oldScope": "Sheet1", "scope": "Workbook", "refersTo": "=9"}))
+        .unwrap();
+    assert_eq!(formula(&s, "A1"), "Rate");
+    assert_eq!(v(&s, "A1"), Value::number(9.0));
+}
+
+#[test]
+fn renaming_a_name_with_a_caller_dependent_alias_is_refused() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=9"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Rate", "scope": "Notes", "refersTo": "=2"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Alias", "refersTo": "=Rate"})).unwrap();
+    for (sheet, expected) in [("Notes", 2.0), ("Sheet1", 9.0)] {
+        s.execute("sheet.activate", json!({"sheet": sheet})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "=Alias"})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::number(expected));
+    }
+
+    let before = s.doc().unwrap().wb.clone();
+    for scope in ["Workbook", "Sheet1"] {
+        let result = s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "scope": scope, "refersTo": "=9"}));
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Alias") && error.contains("different definitions on different sheets"), "{error}");
+        assert_eq!(*s.doc().unwrap().wb, *before);
+    }
+
+    s.execute("formulas.defineName", json!({"name": "Alias", "oldName": "Alias", "refersTo": "=[0]!Rate"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "NextRate", "oldName": "Rate", "scope": "Sheet1", "refersTo": "=9"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0), "an explicit alias can follow the moved name");
+    s.execute("sheet.activate", json!({"sheet": "Notes"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=Rate"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::number(9.0));
+    assert_eq!(v(&s, "B1"), Value::number(2.0), "the sheet-local name is still intact");
+}
+
+#[test]
+fn a_sheet_name_with_one_definition_can_be_renamed_through_a_workbook_alias() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Notes"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "TaxRate", "scope": "Sheet1", "refersTo": "=3"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Gross", "refersTo": "=TaxRate*2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=Gross"})).unwrap();
+    let before = v(&s, "A1");
+
+    s.execute("formulas.defineName", json!({"name": "NewRate", "oldName": "TaxRate", "oldScope": "Sheet1", "scope": "Sheet1", "refersTo": "=3"}))
+        .unwrap();
+
+    assert_eq!(v(&s, "A1"), before);
+}
+
 /// A sheet-level name's unqualified references are read on its sheet, so they move with edits
 /// there, and stay put for edits on other sheets.
 #[test]
@@ -341,6 +458,35 @@ fn enter_values_and_formulas() {
     let d = s.doc().unwrap();
     let sh = d.wb.active().unwrap();
     assert_eq!(crate::display::cell_text(&d.wb, sh, CellRef::parse("B1").unwrap()), "12%");
+}
+
+#[test]
+fn t_inv_2t_returns_tiny_positive_quantiles_for_two_degrees() {
+    let mut s = s();
+    // The small expected values come from inverting the two-degree central mass
+    // at the exact floating-point inputs. An absolute tolerance would hide the floor.
+    for (formula, expected) in [
+        ("=T.INV.2T(0.999999999999999,2)", 1.413_083_212_815_397_6e-15),
+        ("=T.INV.2T(0.999999999999,2)", 1.414_182_277_536_476_2e-12),
+        ("=T.INV.2T(1-2^-53,2)", 1.570_092_458_683_775e-16),
+        ("=T.INV.2T(0.999999999999999,2.9)", 1.413_083_212_815_397_6e-15),
+        ("=TINV(0.999999999999999,2)", 1.413_083_212_815_397_6e-15),
+        ("=T.INV.2T(0.99,2)", 0.014_142_842_783_549_578),
+        ("=T.INV.2T(0.5,2)", 0.816_496_580_927_726),
+        ("=T.INV.2T(0.05,2)", 4.302_652_729_749_464),
+        ("=T.INV.2T(0.05,10)", 2.228_138_851_986_275_3),
+    ] {
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        let Value::Number(actual) = v(&s, "A1") else { panic!("expected a number for {formula}") };
+        let relative_error = (actual - expected).abs() / expected;
+        assert!(actual > 0.0 && relative_error <= 1e-12, "{formula}: expected {expected}, got {actual}");
+    }
+    s.execute("cell.set", json!({"cell": "A1", "input": "=T.INV.2T(1,2)"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(0.0));
+    for formula in ["=T.INV.2T(0,2)", "=T.INV.2T(-0.1,2)", "=T.INV.2T(1.01,2)", "=T.INV.2T(0.99,0.9)"] {
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::Error(gridcraft_core::CellError::Num), "{formula}");
+    }
 }
 
 #[test]
@@ -491,6 +637,52 @@ fn an_incomplete_formula_is_refused_with_an_error_about_what_was_typed() {
     // Missing closing parentheses are still added.
     s.execute("cell.set", json!({"cell": "A1", "input": "=SUM(1,(2+3"})).unwrap();
     assert_eq!(v(&s, "A1"), Value::Number(6.0));
+}
+
+#[test]
+fn csv_save_keeps_imported_trailing_fields_until_columns_are_deleted() {
+    const SOURCE: &str = "First;Second;\r\nOriginal;keep;\r\n";
+    let mut s = s();
+    s.execute("file.open", json!({"name": "source.csv", "base64": crate::io::base64_encode(SOURCE.as_bytes())})).unwrap();
+    let save = |s: &mut Session, format| {
+        let reply = s.execute("file.saveBytes", json!({"format": format})).unwrap();
+        String::from_utf8(crate::io::base64_decode(reply["base64"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    s.execute("cell.set", json!({"cell": "A2", "input": "EDITADO"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;keep;\r\n");
+    assert_eq!(save(&mut s, "tsv"), "First\tSecond\r\nEDITADO\tkeep\r\n");
+
+    s.execute("cell.set", json!({"cell": "D2", "input": "wide"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;;\r\nEDITADO;keep;;wide\r\n");
+    s.execute("edit.clearContents", json!({"range": "D2"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;keep;\r\n");
+    s.execute("edit.clearContents", json!({"range": "B2"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second;\r\nEDITADO;;\r\n");
+
+    s.execute("home.insertColumns", json!({"cols": "B:B"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;;Second;\r\nEDITADO;;;\r\n");
+    s.execute("home.deleteColumns", json!({"cols": "B:B,D:D"})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;Second\r\nEDITADO;\r\n");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(save(&mut s, "csv"), "First;;Second;\r\nEDITADO;;;\r\n");
+}
+
+#[test]
+fn csv_save_keeps_empty_trailing_fields_when_the_first_value_is_entered() {
+    use crate::io::{base64_decode, base64_encode};
+
+    for (source, min_columns, expected) in [(";;\r\n", 3, "x;;\r\n"), ("\r\n", 0, "x\r\n"), ("", 0, "x\r\n")] {
+        let mut s = s();
+        s.execute("file.open", json!({"name": "source.csv", "base64": base64_encode(source.as_bytes())})).unwrap();
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert!(sheet.used_range().is_none(), "{source:?}");
+        assert_eq!(sheet.csv_min_columns, min_columns, "{source:?}");
+        let empty = s.execute("file.saveBytes", json!({"format": "csv"})).unwrap();
+        assert_eq!(empty["bytes"], json!(0), "{source:?}");
+        s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        let saved = s.execute("file.saveBytes", json!({"format": "csv"})).unwrap();
+        assert_eq!(base64_decode(saved["base64"].as_str().unwrap()).unwrap(), expected.as_bytes(), "{source:?}");
+    }
 }
 
 #[test]
@@ -3947,6 +4139,84 @@ fn show_outline_symbols_toggles() {
     assert!(!on(&s));
 }
 
+/// Show page breaks (Excel: Options › Advanced, per worksheet): off on a new sheet, turned on by
+/// Page Break Preview and kept in Normal view, switched without making the workbook dirty.
+#[test]
+fn page_break_preview_turns_on_show_page_breaks_for_its_sheet() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    s.doc_mut().unwrap().saved = wb;
+    let on = |s: &Session, name: &str| s.active().unwrap().wb.sheets.iter().find(|x| x.name == name).unwrap().show_page_breaks;
+    assert!(!on(&s, "Two"));
+    s.execute("view.pageBreakPreview", json!({})).unwrap();
+    s.execute("view.normal", json!({})).unwrap();
+    assert!(on(&s, "Two"), "Normal view keeps the page breaks Page Break Preview showed");
+    assert!(!on(&s, "Sheet1"), "only the previewed sheet");
+    assert_eq!(s.execute("view.showPageBreaks", json!({})).unwrap(), json!({"on": false}));
+    assert!(!on(&s, "Two"));
+    assert_eq!(s.execute("view.showPageBreaks", json!({"on": true})).unwrap(), json!({"on": true}));
+    assert!(on(&s, "Two"));
+    assert!(!s.doc().unwrap().is_dirty(), "a display option, not an edit");
+}
+
+/// Undo and redo swap in another snapshot of the workbook; the page breaks shown stay as they are
+/// (a display option isn't undone), matched by sheet name.
+#[test]
+fn undo_and_redo_keep_show_page_breaks() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("view.pageBreakPreview", json!({})).unwrap();
+    s.execute("view.normal", json!({})).unwrap();
+    let on = |s: &Session| s.active().unwrap().wb.active().unwrap().show_page_breaks;
+    assert!(on(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(on(&s), "undoing the typing leaves the page breaks on");
+    s.execute("view.showPageBreaks", json!({"on": false})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!on(&s), "redo doesn't bring back the snapshot's page breaks either");
+    assert!(s.active().unwrap().wb.active().unwrap().cell(CellRef::new(0, 0)).is_some(), "the redo itself happened");
+}
+
+/// Undoing a rename brings back a sheet name the current workbook doesn't have: its page breaks
+/// stay as the snapshot has them, not off.
+#[test]
+fn undoing_a_rename_keeps_show_page_breaks() {
+    let mut s = s();
+    s.execute("view.pageBreakPreview", json!({})).unwrap();
+    s.execute("view.normal", json!({})).unwrap();
+    s.execute("sheet.rename", json!({"name": "Renamed"})).unwrap();
+    let on = |s: &Session| s.active().unwrap().wb.active().unwrap().show_page_breaks;
+    assert!(on(&s));
+    s.execute("view.showPageBreaks", json!({"on": false})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_ne!(s.active().unwrap().wb.active().unwrap().name, "Renamed", "the rename was undone");
+    assert!(!on(&s), "the current setting survives the undone rename");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!on(&s), "the current setting survives the redone rename");
+}
+
+/// A grouped rename can reuse another sheet's name. View state follows identity, not that name.
+#[test]
+fn grouped_renames_keep_page_breaks_on_the_same_sheets() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.grouped("Rename sheets", |s| {
+        s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Temp"}))?;
+        s.execute("sheet.rename", json!({"sheet": "Two", "name": "Sheet1"}))?;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("view.showPageBreaks", json!({"sheet": "Temp", "on": true})).unwrap();
+    let on = |s: &Session, name: &str| s.active().unwrap().wb.sheets.iter().find(|sh| sh.name == name).unwrap().show_page_breaks;
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(on(&s, "Sheet1"));
+    assert!(!on(&s, "Two"));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(on(&s, "Temp"));
+    assert!(!on(&s, "Sheet1"));
+}
+
 fn reopen(s: &mut Session) {
     let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let b64 = r["base64"].as_str().unwrap().to_string();
@@ -4036,12 +4306,58 @@ fn chart_data(s: &mut Session) {
 }
 
 #[test]
+fn new_charts_paint_theme_colors_and_keep_explicit_series_colors_after_saving() {
+    use gridcraft_chart::{ApproxMeasure, Prim, Rgba, render, resolve, series_color};
+    use gridcraft_model::{Chart, Color, Workbook};
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Month", "Plan", "Actual"], ["Jan", 4, 7], ["Feb", 6, 3]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:C3"})).unwrap();
+
+    let assert_fills = |wb: &Workbook, chart: &Chart, expected: [Rgba; 2]| {
+        let data = resolve(wb, wb.active_sheet(), chart);
+        assert_eq!(data.series.iter().map(|s| s.color).collect::<Vec<_>>(), expected);
+        let prims = render(chart, &data, 400.0, 300.0, &ApproxMeasure);
+        for color in expected {
+            assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(fill), .. } if *fill == color)), "{color:?} was not painted");
+        }
+    };
+
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    let theme_colors = [series_color(&wb.theme, 0), series_color(&wb.theme, 1)];
+    assert_ne!(theme_colors[0], theme_colors[1]);
+    assert_fills(wb, chart, theme_colors);
+
+    // An explicitly selected grayscale style must still keep its own palette.
+    let mut grayscale = chart.clone();
+    grayscale.style = 1;
+    let gray = resolve(wb, wb.active_sheet(), &grayscale);
+    assert!(gray.series.iter().all(|s| s.color[0] == s.color[1] && s.color[1] == s.color[2]));
+
+    let custom = "#B12769";
+    let expected = [[0xB1, 0x27, 0x69, 0xFF], theme_colors[1]];
+    s.execute("chart.formatSelection", json!({"series": 0, "color": custom})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].color, Color::from_hex(custom));
+    assert_fills(wb, chart, expected);
+
+    reopen(&mut s);
+    let wb = &s.doc().unwrap().wb;
+    let chart = &wb.active().unwrap().charts[0];
+    assert_eq!(chart.series[0].color, Color::from_hex(custom));
+    assert_fills(wb, chart, expected);
+}
+
+#[test]
 fn every_chart_kind_survives_xlsx() {
     use gridcraft_model::ChartKind;
     let kinds = [
         ("combo", ChartKind::Combo),
         ("stock", ChartKind::Stock),
         ("histogram", ChartKind::Histogram),
+        ("pareto", ChartKind::Pareto),
         ("boxWhisker", ChartKind::BoxWhisker),
         ("waterfall", ChartKind::Waterfall),
         ("funnel", ChartKind::Funnel),
@@ -4071,6 +4387,16 @@ fn every_chart_kind_survives_xlsx() {
             }
         }
     }
+}
+
+#[test]
+fn pareto_chart_has_no_legend() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Count"], ["A", 3], ["B", 2], ["C", 1]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "pareto", "range": "A1:B4"})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert_eq!(c.kind, gridcraft_model::ChartKind::Pareto);
+    assert_eq!(c.legend, gridcraft_model::LegendPos::None);
 }
 
 #[test]
@@ -5525,6 +5851,74 @@ fn line_sizes_and_freeze_panes_take_a_sheet() {
 }
 
 #[test]
+fn xlsx_roundtrip_keeps_unedited_column_widths_and_writes_resizes() {
+    use std::io::{Cursor, Read, Write};
+
+    let worksheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetFormatPr defaultRowHeight="15" defaultColWidth="9"/>
+        <cols>
+            <col min="1" max="6" width="8.36328125" customWidth="1"/>
+            <col min="7" max="7" width="9.26953125" customWidth="1"/>
+            <col min="8" max="8" width="8.3671875" customWidth="1"/>
+            <col min="9" max="9" width="8.36328125" customWidth="1"/>
+        </cols>
+        <sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData>
+    </worksheet>"#;
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    let seed = gridcraft_xlsx::write_xlsx(&gridcraft_model::Workbook::new()).unwrap();
+    let mut originals = zip::ZipArchive::new(Cursor::new(seed)).unwrap();
+    let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..originals.len() {
+        let mut part = originals.by_index(index).unwrap();
+        let name = part.name().unwrap().into_owned();
+        package.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        if name == SHEET {
+            package.write_all(worksheet.as_bytes()).unwrap();
+        } else {
+            std::io::copy(&mut part, &mut package).unwrap();
+        }
+    }
+    let input = package.finish().unwrap().into_inner();
+    let mut s = s();
+    s.execute("file.open", json!({"name": "widths.xlsx", "base64": crate::io::base64_encode(&input)})).unwrap();
+
+    let saved_sheet = |s: &mut Session| {
+        let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        archive.by_name(SHEET).unwrap().read_to_string(&mut xml).unwrap();
+        xml
+    };
+    let assert_col = |xml: &str, first, last, width| {
+        let tag = format!(r#"<col min="{first}" max="{last}" width="{width}" customWidth="1""#);
+        assert!(xml.contains(&tag), "{tag} is missing from {xml}");
+    };
+    let original = saved_sheet(&mut s);
+    assert!(original.contains(r#"defaultColWidth="9""#), "{original}");
+    assert_col(&original, 1, 6, "8.36328125");
+    assert_col(&original, 7, 7, "9.26953125");
+    assert_col(&original, 8, 8, "8.3671875");
+    assert_col(&original, 9, 9, "8.36328125");
+
+    s.execute("home.columnWidth", json!({"cols": "C:C", "width": 100})).unwrap();
+    let resized = saved_sheet(&mut s);
+    assert_col(&resized, 1, 2, "8.36328125");
+    assert_col(&resized, 3, 3, "14.28125");
+    assert_col(&resized, 4, 6, "8.36328125");
+    assert_col(&resized, 7, 7, "9.26953125");
+    assert!(resized.contains(r#"defaultColWidth="9""#), "{resized}");
+
+    // Even an explicit width edit to the displayed pixel width replaces the imported number.
+    s.execute("home.columnWidth", json!({"cols": "H:H", "width": 59})).unwrap();
+    s.execute("home.defaultWidth", json!({"width": 63})).unwrap();
+    let edited = saved_sheet(&mut s);
+    assert!(edited.contains(r#"defaultColWidth="9.00390625""#), "{edited}");
+    assert_col(&edited, 8, 8, "8.421875");
+    assert_col(&edited, 9, 9, "8.36328125");
+}
+
+#[test]
 fn row_height_and_column_width_take_pixels_or_excel_units() {
     // `height` and `width` are pixels at 96 dpi (the model's unit); `points` and `chars` are
     // Excel's units, those of its Row Height and Column Width dialogs. A row is saved in points.
@@ -6446,6 +6840,87 @@ fn filtered_copy_with_many_runs_moves_notes_and_merges_with_their_rows() {
     // Only the merge on a row showing (row 4) came along, packed to the row it landed in (row 3).
     assert!(sh.merges.contains(&gridcraft_core::RangeRef::new(CellRef::new(2, 8), CellRef::new(2, 9))));
     assert_eq!(sh.merges.iter().filter(|m| m.start.col >= 7).count(), 1);
+}
+
+#[test]
+fn imported_pivot_chart_names_follow_edits_after_a_save() {
+    use std::io::{Cursor, Read, Write};
+
+    use gridcraft_model::DefinedName;
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[null, "Sales"], ["a", 1], ["b", 2]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let chart = &mut wb.sheet_mut(0).unwrap().charts[0];
+    chart.pivot = Some("Sheet1!PivotTable1".into());
+    let series = &chart.series[0];
+    let refs = [(series.name.clone().unwrap(), "Title"), (series.categories.clone().unwrap(), "Labels"), (series.values.clone(), "MyValues")];
+    let mut literal = series.clone();
+    literal.name = Some("\"(Title)\"".into());
+    chart.series.push(literal);
+    for (formula, name) in &refs {
+        wb.names.push(DefinedName { name: (*name).into(), scope: None, formula: formula.clone(), comment: String::new(), hidden: false });
+    }
+    // A sheet-local name must not hide an explicitly workbook-scoped reference.
+    wb.names.push(DefinedName { name: "Title".into(), scope: Some(0), formula: "$A$2".into(), comment: String::new(), hidden: false });
+    // Original fixture: write our own cell-reference caches, then change just c:f to names.
+    // This keeps the import witness independent of named-cache emission on save. A title
+    // name wrapped in parentheses must stay live while it is plotted and saved too.
+    let bytes = gridcraft_xlsx::write_xlsx(wb).unwrap();
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut part = input.by_index(i).unwrap();
+        if part.name().unwrap() == "xl/charts/chart1.xml" {
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            for (formula, name) in &refs {
+                let from = format!("<c:f>{formula}</c:f>");
+                assert!(xml.contains(&from));
+                let to = if *name == "Title" { format!("<c:f>([0]!{name})</c:f>") } else { format!("<c:f>[0]!{name}</c:f>") };
+                xml = xml.replace(&from, &to);
+            }
+            output.start_file(part.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
+            output.write_all(xml.as_bytes()).unwrap();
+        } else {
+            output.raw_copy_file(part).unwrap();
+        }
+    }
+    let bytes = output.finish().unwrap().into_inner();
+    s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let resolved = |s: &Session| {
+        let wb = &s.doc().unwrap().wb;
+        gridcraft_chart::resolve(wb, 0, &wb.sheet(0).unwrap().charts[0])
+    };
+    let before = resolved(&s);
+    assert_eq!(before.series[1].name, "(Title)");
+    s.execute("range.setValues", json!({"range": "A1", "values": [[null, "Updated"], ["changed", 7]]})).unwrap();
+    let after = resolved(&s);
+    assert_ne!(after.series[0].values, before.series[0].values);
+    assert_ne!(after.categories, before.categories);
+    assert_ne!(after.series[0].name, before.series[0].name);
+    assert_eq!(after.series[1].name, before.series[1].name, "the explicitly literal title stays literal");
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    s.execute("file.open", json!({"name": "saved-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
+    assert_eq!(resolved(&s), after);
+    // Reopen the original import so the rename check explicitly starts with its
+    // parenthesized title, independently of whether a save preserves or regenerates XML.
+    s.execute("file.open", json!({"name": "named-pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts[0].series[0].name.as_deref(), Some("([0]!Title)"));
+    s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "Title", "refersTo": refs[0].0})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "Renamed"})).unwrap();
+    let renamed = resolved(&s);
+    assert_eq!(renamed.series[0].name, "Renamed", "the renamed title still reads its cell");
+    assert_eq!(renamed.series[1].name, before.series[1].name, "renaming a name leaves the quoted title literal");
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    s.execute("file.open", json!({"name": "renamed-pivot.xlsx", "base64": crate::io::base64_encode(&saved)})).unwrap();
+    assert_eq!(resolved(&s), renamed);
+    s.execute("formulas.defineName", json!({"name": "RenamedTitle", "oldName": "RenamedTitle", "scope": "Sheet1", "refersTo": refs[0].0})).unwrap();
+    assert_eq!(resolved(&s), renamed, "moving the workbook name to the chart sheet preserves the binding");
+    s.execute("formulas.defineName", json!({"name": "WorkbookTitle", "oldName": "RenamedTitle", "oldScope": "Sheet1", "refersTo": refs[0].0}))
+        .unwrap();
+    assert_eq!(resolved(&s), renamed, "moving and renaming the sheet name preserves the binding");
 }
 
 #[test]
@@ -7522,6 +7997,120 @@ fn unique_nonce() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Protect Sheet's Delete Rows and Delete Columns delete a line only when every cell in it is
+/// unlocked, as Excel does ("You are trying to delete a row that contains a locked cell"). The
+/// line-level check read a line without a format of its own as carrying the default style, which
+/// is locked, so every delete was refused however the permission was set; a cell the sheet does
+/// not store is judged by the format it shows, its row's, then its column's, then the default.
+#[test]
+fn a_protected_sheet_deletes_blank_lines_when_the_normal_style_is_unlocked() {
+    // A file whose Normal style is unlocked leaves every unformatted cell unlocked, stored or not.
+    let mut sess = s();
+    sess.execute("review.protectSheet", json!({})).unwrap();
+    {
+        let d = sess.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+        normal.protection.locked = false;
+        wb.styles = gridcraft_model::StyleTable::with_default(normal);
+        // The sheet must be protected, or the deletes below would pass without checking anything.
+        let p = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()).expect("review.protectSheet protected sheet 0");
+        p.delete_rows = true;
+        p.delete_columns = true;
+        d.wb = std::sync::Arc::new(wb);
+    }
+    sess.execute("selection.set", json!({"range": "A7:A7"})).unwrap();
+    assert!(sess.execute("home.deleteRows", json!({})).is_ok(), "a blank row of unlocked default cells");
+    sess.execute("selection.set", json!({"range": "F1:F1"})).unwrap();
+    assert!(sess.execute("home.deleteColumns", json!({})).is_ok(), "a blank column of unlocked default cells");
+}
+
+#[test]
+fn a_protected_sheet_deletes_lines_when_it_says_so() {
+    fn grant(sess: &mut Session) {
+        let d = sess.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        if let Some(p) = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()) {
+            p.delete_rows = true;
+            p.delete_columns = true;
+        }
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Values in A1:A3, the given ranges unlocked (or locked again) in order, then protected.
+    let book = |locks: &[(&str, bool)], granted: bool| {
+        let mut sess = s();
+        for (c, v) in [("A1", "1"), ("A2", "2"), ("A3", "3")] {
+            sess.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+        }
+        for (range, on) in locks {
+            sess.execute("home.lockCell", json!({"range": range, "on": on})).unwrap();
+        }
+        sess.execute("review.protectSheet", json!({})).unwrap();
+        if granted {
+            grant(&mut sess);
+        }
+        sess
+    };
+    let delete = |sess: &mut Session, what: &str, at: &str| {
+        sess.execute("selection.set", json!({"range": format!("{at}:{at}")})).unwrap();
+        sess.execute(what, json!({})).is_ok()
+    };
+    let (rows, cols) = ("home.deleteRows", "home.deleteColumns");
+    const SHEET: &str = "A1:XFD1048576";
+
+    // Granted, over whole rows the user unlocked: the row goes, and the rows below move up.
+    let mut sess = book(&[("A1:XFD10", false)], true);
+    assert!(delete(&mut sess, rows, "A1"), "an unlocked row is deleted");
+    assert_eq!((v(&sess, "A1"), v(&sess, "A2")), (Value::Number(2.0), Value::Number(3.0)));
+    // Its columns still have locked cells below row 10, so a column is not deleted.
+    assert!(!delete(&mut sess, cols, "A1"), "a column with locked cells stays");
+
+    // Granted, over a whole column the user unlocked: the column goes.
+    let mut sess = book(&[("A1:A1048576", false)], true);
+    assert!(delete(&mut sess, cols, "A1"), "an unlocked column is deleted");
+    assert_eq!(v(&sess, "A1"), Value::Empty);
+
+    // Granted, with the whole sheet unlocked: blank lines go too, judged by their columns' format.
+    let mut sess = book(&[(SHEET, false)], true);
+    assert!(delete(&mut sess, rows, "A7"), "a blank row under unlocked columns");
+    assert!(delete(&mut sess, cols, "F1"), "a blank unlocked column");
+
+    // Not granted: refused, and the rows stay.
+    let mut sess = book(&[(SHEET, false)], false);
+    assert!(!delete(&mut sess, rows, "A1"), "Delete rows is off");
+    assert!(!delete(&mut sess, cols, "A1"), "Delete columns is off");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, but only a block of cells is unlocked: the rest of each line is locked by default,
+    // so neither its rows nor its columns are deleted.
+    let mut sess = book(&[("A1:D10", false)], true);
+    assert!(!delete(&mut sess, rows, "A1"), "E1 onwards are locked");
+    assert!(!delete(&mut sess, cols, "A1"), "A11 onwards are locked");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, nothing unlocked: a blank line is locked by the default like any other, and a line
+    // with a locked value in it is refused by that cell.
+    let mut sess = book(&[], true);
+    assert!(!delete(&mut sess, rows, "A7"), "a blank row of default cells is locked");
+    assert!(!delete(&mut sess, cols, "F1"), "a blank column of default cells is locked");
+    assert!(!delete(&mut sess, rows, "A1"), "locked cells are not deleted");
+    assert_eq!(v(&sess, "A1"), Value::Number(1.0));
+
+    // Granted, the sheet unlocked but row 5 locked again by a format of its own: row 5 is refused,
+    // and so is every column, since row 5's format comes before a column's in each cell it crosses.
+    // The format has to go on before the sheet is protected, since changing a format on a
+    // protected sheet is itself refused.
+    let mut sess = book(&[(SHEET, false), ("A5:XFD5", true)], true);
+    assert!(!delete(&mut sess, rows, "A5"), "a locked row format refuses");
+    assert!(!delete(&mut sess, cols, "B1"), "B5 is locked by its row");
+    assert!(delete(&mut sess, rows, "A6"), "the rows beside it are not");
+
+    // An unprotected sheet is untouched by any of this.
+    let mut sess = s();
+    sess.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    sess.execute("home.deleteRows", json!({})).unwrap();
+}
+
 /// Normal, Page Layout and Page Break Preview are not undo steps (as in Excel), so undoing or
 /// redoing an edit keeps each sheet in the view it is in now, instead of putting back the view
 /// of the snapshot it swaps in. Found through the command-sequence fuzz (seed 177).
@@ -7887,9 +8476,9 @@ fn reference_edits_reach_conditional_formats_and_validation() {
     let mut s = s();
     s.execute("home.insertSheet", json!({"name": "Lists"})).unwrap();
     s.execute("range.setValues", json!({"range": "Lists!A1:A3", "values": [["a"], ["b"], ["c"]]})).unwrap();
-    s.execute("sheet.activate", json!({"sheet": 1})).ok();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
     let sheet1 = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
-    s.execute("sheet.activate", json!({"sheet": sheet1})).ok();
+    s.execute("sheet.activate", json!({"sheet": sheet1})).unwrap();
     s.execute("formulas.defineName", json!({"name": "Opts", "refersTo": "=Lists!$A$1:$A$3"})).unwrap();
     s.execute("data.validation", json!({"range": "Sheet1!B1:B5", "type": "list", "formula1": "=Opts"})).unwrap();
     s.execute("data.validation", json!({"range": "Sheet1!E1:E5", "type": "list", "formula1": "=Lists!$A$1:$A$3"})).unwrap();
@@ -8018,7 +8607,7 @@ fn rules_moved_whole_or_left_in_place_keep_their_formulas() {
             .collect()
     };
     let rule = |s: &mut Session, range: &str, f: &str| {
-        s.execute("home.clearRules", json!({"whole": true})).ok();
+        s.execute("home.clearRules", json!({"whole": true})).unwrap();
         s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "expression", "formula": f}, "style": {"fill": "#FFC7CE"}}))
             .unwrap();
     };
@@ -8044,7 +8633,7 @@ fn rules_moved_whole_or_left_in_place_keep_their_formulas() {
     s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
     let one = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
     let two = s.doc().unwrap().wb.sheet_index("Two").unwrap();
-    s.execute("sheet.activate", json!({"sheet": one})).ok();
+    s.execute("sheet.activate", json!({"sheet": one})).unwrap();
     s.execute(
         "home.conditionalFormat",
         json!({"range": "Sheet1!A2:A4", "rule": {"type": "expression", "formula": "=B2>0"}, "style": {"fill": "#FFC7CE"}}),
@@ -8560,4 +9149,159 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("selection.set", json!({"range": "C3:D3"})).unwrap();
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
+}
+
+const ACTIVE_CHART_PLOT: &str = concat!(
+    r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>"#,
+    r#"<c:pieChart><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Data!$A$1</c:f>"#,
+    r#"</c:numRef></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#,
+);
+
+fn chart_active_session() -> Session {
+    use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedSheet, Sheet, Workbook};
+
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().name = "Data".into();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::number(42.0));
+    wb.sheets.push(Sheet::new("More").into());
+
+    let relationship = |kind: &str, target: &str| PreservedRel {
+        id: "rId1".into(),
+        rel_type: format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
+        target: target.into(),
+        ..Default::default()
+    };
+    let part = |name: &str, kind: &str, xml: &str, rels| PreservedPart {
+        name: name.into(),
+        content_type: format!("application/vnd.openxmlformats-officedocument.{kind}+xml"),
+        data: xml.as_bytes().into(),
+        rels,
+        ..Default::default()
+    };
+    let chart_sheet = "xl/chartsheets/sheet1.xml";
+    let drawing = "xl/drawings/drawing1.xml";
+    let chart = "xl/charts/chart1.xml";
+    wb.preserved = Some(
+        Preserved {
+            rels: vec![relationship("chartsheet", chart_sheet)],
+            sheets: vec![PreservedSheet { name: "Chart1".into(), rel_id: "rId1".into(), before: 1, sheet_id: 3, ..Default::default() }],
+            parts: vec![
+                part(
+                    chart_sheet,
+                    "spreadsheetml.chartsheet",
+                    concat!(
+                        r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+                        r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+                        r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews><drawing r:id="rId1"/></chartsheet>"#,
+                    ),
+                    vec![relationship("drawing", drawing)],
+                ),
+                part(
+                    drawing,
+                    "drawing",
+                    r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>"#,
+                    vec![relationship("chart", chart)],
+                ),
+                part(chart, "drawingml.chart", ACTIVE_CHART_PLOT, vec![]),
+            ],
+            ..Default::default()
+        }
+        .into(),
+    );
+    wb.active_sheet.set_imported_chart(Some(0));
+    let bytes = crate::io::save_bytes(&wb, "chart-active.xlsx").unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"name": "chart-active.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(session.doc().unwrap().wb.active_sheet.imported_chart(), Some(0));
+    session
+}
+
+fn saved_chart_view(s: &mut Session) -> (usize, Option<usize>) {
+    let response = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = crate::io::base64_decode(response["base64"].as_str().unwrap()).unwrap();
+    let (wb, _) = crate::io::open_bytes("chart-active.xlsx", &bytes).unwrap();
+    let kept = wb.preserved.as_deref().unwrap();
+    assert_eq!(kept.sheets[0].name, "Chart1");
+    let chart = kept.parts.iter().find(|part| part.content_type.ends_with("drawingml.chart+xml")).unwrap();
+    assert_eq!(chart.data.as_ref(), ACTIVE_CHART_PLOT.as_bytes());
+    (wb.active_sheet(), wb.active_sheet.imported_chart())
+}
+
+#[test]
+fn qualified_go_to_and_selection_save_the_target_worksheet() {
+    for (command, params) in [("edit.goTo", json!({"reference": "'Data'!C3"})), ("selection.set", json!({"range": "Data!C3"}))] {
+        let mut s = chart_active_session();
+        s.execute("selection.set", json!({"range": "B2"})).unwrap();
+        s.execute("edit.goTo", json!({"reference": "B3"})).unwrap();
+        assert!(s.execute("selection.set", json!({"range": "Data!C3", "active": "invalid"})).is_err());
+        assert_eq!(s.doc().unwrap().selection.a1(), "B3");
+        assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "bare or refused selection");
+        assert_eq!(s.execute(command, params).unwrap()["selection"], "C3");
+        assert_eq!(saved_chart_view(&mut s), (0, None), "{command}");
+        assert!(!s.doc().unwrap().is_dirty());
+    }
+}
+
+#[test]
+fn rejected_cross_worksheet_selection_preserves_the_chart_tab_and_selection() {
+    let mut s = chart_active_session();
+    s.execute("selection.set", json!({"range": "B3:D5", "active": "C4"})).unwrap();
+    let initial = s.doc().unwrap().selection.clone();
+    let remembered = s.doc().unwrap().sheet_selections.clone();
+
+    for params in
+        [json!({"range": "More!C3", "active": "invalid"}), json!({"range": "More!invalid"}), json!({"range": "More!C3", "active": "Data!C3"})]
+    {
+        assert!(s.execute("selection.set", params).is_err());
+        let doc = s.doc().unwrap();
+        assert_eq!(doc.wb.active_sheet(), 0);
+        assert_eq!(doc.selection, initial);
+        assert_eq!(doc.sheet_selections, remembered);
+        assert!(!doc.is_dirty());
+        assert_eq!(saved_chart_view(&mut s), (0, Some(0)));
+    }
+
+    assert_eq!(s.execute("selection.set", json!({"range": "More!C3", "active": "More!C3"})).unwrap()["active"], "C3");
+    assert_eq!(saved_chart_view(&mut s), (1, None));
+}
+
+#[test]
+fn switching_windows_preserves_each_active_tab_on_save() {
+    let mut s = chart_active_session();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    s.execute("selection.set", json!({"cell": "C3"})).unwrap();
+    s.show_window(first);
+    assert_eq!(s.doc().unwrap().selection.a1(), "B2");
+    assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "passive restore");
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "C3");
+    assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "new window inherited the initial view");
+
+    s.execute("edit.goTo", json!({"reference": "More!D4"})).unwrap();
+    assert_eq!(saved_chart_view(&mut s), (1, None), "the second window chose a worksheet");
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "B2");
+    assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "the first window kept its chart");
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "D4");
+    assert_eq!(saved_chart_view(&mut s), (1, None), "the second window kept its worksheet");
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+#[test]
+fn explicitly_activating_the_current_worksheet_clears_the_imported_chart_tab() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.doc().unwrap().wb.active_sheet.set_imported_chart(Some(0));
+    s.execute("selection.set", json!({"range": "C3:D4"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet.imported_chart(), Some(0));
+    assert!(!s.doc().unwrap().is_dirty());
+
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let doc = s.doc().unwrap();
+    assert_eq!(doc.wb.active_sheet.imported_chart(), None);
+    assert_eq!(doc.selection.a1(), "C3:D4");
+    assert!(!doc.is_dirty());
 }

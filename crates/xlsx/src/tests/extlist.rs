@@ -132,6 +132,59 @@ fn a_modelled_extension_with_an_unmodelled_child_is_reported_dropped() {
 }
 
 #[test]
+fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
+    use gridcraft_core::CellRef;
+
+    const URI: &str = "{7626C862-2A13-11E5-B345-FEFF819CDC9F}";
+    const LOEXT: &str = "http://schemas.libreoffice.org/";
+    // Synthetic workbook from the reported format and an independently reproduced Calc save.
+    const SHEET: &str = r#"<sheetData><row r="1"><c r="A1"><v>41</v></c>
+        <c r="B1"><f>INDIRECT("R1C1")</f></c><c r="C1"><f>INDIRECT("R1C1",FALSE())</f></c>
+        <c r="D1"><f>INDIRECT("A1",TRUE())</f></c><c r="E1"><f>INDIRECT("A1")</f></c></row></sheetData>"#;
+
+    for (namespace, syntax, mode, kept) in [
+        (LOEXT, Some("ExcelR1C1"), "A1", true),
+        (LOEXT, Some("ExcelA1"), "R1C1", true),
+        (LOEXT, None, "A1", false),
+        ("urn:unrelated", Some("ExcelR1C1"), "A1", false),
+    ] {
+        // The producer namespace may be declared on an ancestor and use any prefix.
+        let ext = syntax.map_or_else(String::new, |syntax| {
+            format!(r#"<extLst xmlns:vendor="{namespace}"><ext uri="{URI}"><vendor:extCalcPr stringRefSyntax="{syntax}"/></ext></extLst>"#)
+        });
+        let extras = format!(r#"<calcPr refMode="{mode}"/>{ext}"#);
+        let (wb, report) = read_xlsx(&super::minimal(SHEET, &[], "", &extras)).unwrap();
+        assert_eq!(wb.calc.r1c1, mode == "R1C1");
+        assert_eq!(report.warnings.iter().any(|warning| warning.contains(URI)), syntax.is_some() && !kept);
+        let expected_warning = kept && syntax == Some("ExcelR1C1");
+        assert_eq!(report.warnings.iter().any(|warning| warning.contains("GridCraft uses A1 for INDIRECT")), expected_warning);
+
+        let saved = write_xlsx(&wb).unwrap();
+        let (reopened, _) = read_xlsx(&saved).unwrap();
+        assert_eq!(reopened.calc.r1c1, wb.calc.r1c1);
+        for (cell, text) in
+            [("B1", r#"INDIRECT("R1C1")"#), ("C1", r#"INDIRECT("R1C1",FALSE())"#), ("D1", r#"INDIRECT("A1",TRUE())"#), ("E1", r#"INDIRECT("A1")"#)]
+        {
+            let formula = reopened.sheet(0).unwrap().cell(CellRef::parse(cell).unwrap()).unwrap().formula.as_ref().unwrap();
+            assert_eq!(formula.text, text);
+        }
+        for file in [saved, write_xlsx(&reopened).unwrap()] {
+            let xml = part(&file, "xl/workbook.xml");
+            if kept {
+                let syntax = syntax.unwrap();
+                let expected =
+                    format!(r#"<extLst><ext uri="{URI}" xmlns:loext="{LOEXT}"><loext:extCalcPr stringRefSyntax="{syntax}"/></ext></extLst>"#);
+                assert_eq!(ext_lst(&xml), expected);
+                let root = crate::xml::parse(xml.as_bytes()).unwrap();
+                assert_eq!(root.child("calcPr").unwrap().attr("refMode"), Some(mode));
+            } else {
+                assert!(!xml.contains(URI) && !xml.contains("stringRefSyntax"), "{xml}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_new_workbook_has_no_ext_lists() {
     let saved = write_xlsx(&gridcraft_model::Workbook::new()).unwrap();
     assert!(!part(&saved, "xl/workbook.xml").contains("extLst"));
