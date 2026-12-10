@@ -165,11 +165,15 @@ directives, e.g. `RUST_LOG=debug` or `RUST_LOG=warn,gridcraft_engine=debug` (a t
 matches a prefix: `gridcraft*=debug`). Runs with `GRIDCRAFT_NO_PREFS` set (no saved settings)
 log to standard error only.
 
+The `nightly-v1` channel keeps all of that in its own profile instead, which the Launcher names
+(`--launch-profile nightly-v1 --profile-root <dir>`); a nightly build refuses to start without one,
+so a Nightly run never touches the stable app's settings, prefs or logs.
+
 ## For agents: MCP, CLI and the control channel
 
 ```sh
-claude mcp add gridcraft -- gridcraft-cli mcp                 # headless MCP server
-gridcraft-cli mcp --connect 7979                               # MCP bridged to a running window
+gridcraft-cli mcp                                              # MCP server: the open window while AI agents are on
+gridcraft-cli mcp --headless                                   # MCP server without a window
 gridcraft-cli eval '=XLOOKUP("b",{"a","b"},{1,2})'             # → 2
 gridcraft-cli run --sample budget --cmd 'home.bold={"range":"B4:F4"}' --out budget.xlsx
 gridcraft-cli cat budget.xlsx --range B4:F15                   # aligned text table
@@ -271,7 +275,36 @@ handling again for troubleshooting.
 | Fedora/RHEL/openSUSE | `gridcraft-<ver>-linux-x86_64.rpm` | `gridcraft-<ver>-linux-aarch64.rpm` | |
 | Tarball | `gridcraft-<ver>-linux-x86_64.tar.gz` | `gridcraft-<ver>-linux-aarch64.tar.gz` | Unpack anywhere |
 
+#### Community packages
+
+These packages are maintained by community members, not by the GridCraft team, and the project
+does not review them. An overlay's ebuilds run as root when you install a package, so read the
+ebuild before you emerge it.
+
+On Gentoo, the [::snakebyte overlay](https://github.com/switch87/snakebyte-overlay) packages the
+Linux release as `app-office/gridcraft-bin` (prebuilt) and `app-office/gridcraft` (built from source).
+`gridcraft-bin` downloads `gridcraft-<ver>-linux-x86_64.tar.gz` from this repository's releases, and
+Portage refuses the file unless it matches the overlay's `Manifest`. To check that it is the
+release's own file before installing it, fetch it first with `emerge --fetchonly`, run `sha256sum`
+on it in your `DISTDIR` and compare with the release's `SHA256SUMS.txt`.
+
+```sh
+emerge --ask --noreplace app-eselect/eselect-repository
+eselect repository add snakebyte git https://github.com/switch87/snakebyte-overlay.git
+emaint sync -r snakebyte
+# package.accept_keywords can be a directory or a single file
+if [ -d /etc/portage/package.accept_keywords ]; then
+  echo 'app-office/gridcraft-bin ~amd64' >> /etc/portage/package.accept_keywords/gridcraft
+else
+  echo 'app-office/gridcraft-bin ~amd64' >> /etc/portage/package.accept_keywords
+fi
+emerge --fetchonly app-office/gridcraft-bin   # then check the file in DISTDIR as above
+emerge --ask app-office/gridcraft-bin
+```
+
 ### FreeBSD
+
+Current prebuilt FreeBSD downloads require FreeBSD 15.1 or later; they are not compatible with FreeBSD 14.x.
 
 | Build | File |
 |---|---|
