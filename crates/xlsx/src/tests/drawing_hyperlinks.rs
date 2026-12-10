@@ -42,7 +42,7 @@ fn fixture() -> Vec<u8> {
         let mut f = z.by_index(i).unwrap();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
-        parts.push((f.name().to_string(), data));
+        parts.push((f.name().unwrap().into_owned(), data));
     }
     // The reader preserves these original bytes; the test does not decode or render the picture.
     parts.push(("xl/media/original.png".into(), b"\x89PNG\r\n\x1a\noriginal-test-payload".to_vec()));
@@ -98,7 +98,7 @@ fn replace_part(bytes: Vec<u8>, part: &str, from: &str, to: &str) -> Vec<u8> {
     let mut parts = Vec::new();
     for i in 0..z.len() {
         let mut f = z.by_index(i).unwrap();
-        let name = f.name().to_string();
+        let name = f.name().unwrap().into_owned();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
         if name == part {
@@ -174,7 +174,7 @@ fn relocated_part_links_map_to_the_written_worksheet_after_reordering() {
     let mut parts = Vec::new();
     for i in 0..z.len() {
         let mut f = z.by_index(i).unwrap();
-        let name = f.name().to_string();
+        let name = f.name().unwrap().into_owned();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
         let written_name = match name.as_str() {

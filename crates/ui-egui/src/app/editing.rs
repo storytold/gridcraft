@@ -18,6 +18,8 @@ impl SheetApp {
             self.message = Some(("Text Box".into(), clean_error(&e)));
             return;
         }
+        // Editing a cell ends Extend and Add mode, as in Excel.
+        self.grid.set_selection_mode(crate::grid::SelectionMode::Off);
         let Some(d) = self.session.active() else { return };
         let Some(sh) = d.wb.active() else { return };
         let at = sh.merge_at(d.selection.active).map(|m| m.start).unwrap_or(d.selection.active);
@@ -117,6 +119,11 @@ impl SheetApp {
             self.session.activate_window(back);
         }
         true
+    }
+
+    /// Function Arguments is open: it mirrors its draft into the cell edit, and only its OK enters it.
+    pub(crate) fn function_arguments_open(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| d.name == "functionArguments")
     }
 
     /// The cell draft belongs to a window or workbook other than the one showing.

@@ -23,8 +23,10 @@ mod sort;
 mod tools;
 mod validation;
 
-pub use filter::filter_values;
-pub(crate) use filter::{apply_filter, grow_autofilter};
+pub use filter::{
+    FilterChoice, filter_by_cell_params, filter_choices, filter_choices_params, filter_choices_selection, filter_selection, filter_values,
+};
+pub(crate) use filter::{apply_filter, grow_autofilter, migrate_loaded_autofilters, slicer_identity_token, slicer_tile_text};
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 use grouping::{detail, group, outline_settings, show_levels, subtotal};
 pub use sort::sort_context;
@@ -33,8 +35,8 @@ use sort::{quick_sort, sort};
 use tools::split_delimited;
 use tools::{remove_duplicates, text_to_columns};
 pub use validation::{
-    LIST_MATCH_CAP, LIST_SOURCE_BUDGET, ListSource, check_validation, filter_list_items, list_items, list_search_source, search_fold, search_matches,
-    search_term,
+    LIST_MATCH_CAP, LIST_SOURCE_BUDGET, ListSource, check_validation, display_validation_list_source, filter_list_items, list_items,
+    list_search_source, search_fold, search_matches, search_term,
 };
 use validation::{circle_invalid, validate_cmd, validation, validation_list_cmd};
 pub(super) use validation::{move_rule_formula, moved_rule_parts, remove_rule_cells, remove_validation_cells};
