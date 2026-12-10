@@ -57,6 +57,9 @@ pub(super) struct PassHost<'a> {
     /// looks at none of it).
     #[cfg(test)]
     pub(super) spill_visits: usize,
+    /// Number of value slots allocated by dense range reads.
+    #[cfg(test)]
+    pub(super) materialized_range_cells: usize,
     /// The formulas in `cycles`.
     cycle_seen: HashSet<Key>,
     /// Iterative calculation: a circular reference reads the cell's previous value instead of
@@ -114,6 +117,8 @@ impl<'a> PassHost<'a> {
             suspensions: 0,
             #[cfg(test)]
             spill_visits: 0,
+            #[cfg(test)]
+            materialized_range_cells: 0,
             cycle_seen: HashSet::default(),
             iterate: false,
             prev: HashMap::default(),
@@ -238,6 +243,25 @@ fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &m
 }
 
 impl PassHost<'_> {
+    fn range_has_spill(&mut self, sheet: usize, range: RangeRef) -> bool {
+        let mut arrays = Vec::new();
+        self.spill_index.meeting(sheet, range, &mut arrays);
+        if !arrays.is_empty() {
+            return true;
+        }
+        let Some(sh) = self.wb.sheet(sheet) else { return false };
+        let mut stored = false;
+        let _seen = stored_spill_in(sh, range, &mut |_, _| {
+            stored = true;
+            false
+        });
+        #[cfg(test)]
+        {
+            self.spill_visits += _seen;
+        }
+        stored
+    }
+
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
     /// go deeper than [`MAX_NESTED`], it suspends what is in progress, the formula it needed is
     /// calculated from here, then the suspended ones again (reading the results kept so far).
@@ -330,9 +354,10 @@ impl PassHost<'_> {
         }
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
-        let mut ev = Evaluator::new(self, k.0, k.1);
-        let v = ev.value(&expr);
-        let linked = ev.reads_linked_workbook();
+        let (v, linked) = {
+            let mut ev = Evaluator::new(self, k.0, k.1);
+            (ev.value_root(&expr), ev.reads_linked_workbook())
+        };
         // A formula found on a circular reference keeps `#CIRC!`.
         let v = if linked && !self.cycle_seen.contains(&k) { self.saved_value(k).unwrap_or(v) } else { v };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
@@ -435,10 +460,13 @@ impl PassHost<'_> {
     }
 
     /// Linked workbooks are never opened: a formula reading one keeps the value it was saved with,
-    /// as in Excel until links are updated, rather than turning into `#REF!`.
+    /// as in Excel until links are updated, rather than turning into `#REF!`. A saved data error
+    /// (`#N/A` from a lookup that found nothing) is a value too; only the errors that describe
+    /// this workbook's state right now (`#CIRC!`, `#SPILL!`, `#CALC!`) are never kept.
     fn saved_value(&self, k: Key) -> Option<Value> {
         let saved = &self.wb.sheet(k.0)?.cell(k.1)?.value;
-        (!saved.is_empty() && !matches!(saved, Value::Error(_))).then(|| saved.clone())
+        let state = matches!(saved, Value::Error(CellError::Circ | CellError::Spill | CellError::Calc));
+        (!saved.is_empty() && !state).then(|| saved.clone())
     }
 
     /// A Python cell's kept result as its value: an array spills from the cell unless it is
@@ -617,6 +645,10 @@ impl Host for PassHost<'_> {
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         let (h, w) = (range.height() as usize, range.width() as usize);
+        #[cfg(test)]
+        {
+            self.materialized_range_cells += h * w;
+        }
         let mut out = vec![Value::Empty; h * w];
         let Some(sh) = self.wb.sheet(sheet) else { return out };
         // Sparse walk: only stored cells; formula and Python cells that are (or were) dirty go
@@ -706,18 +738,7 @@ impl Host for PassHost<'_> {
         }
         // Spilled values sit between the stored cells (and the formulas just calculated may have
         // produced some): leave such blocks to `range_values`.
-        let mut arrays = Vec::new();
-        self.spill_index.meeting(sheet, range, &mut arrays);
-        let mut stored = false;
-        let _seen = stored_spill_in(sh, range, &mut |_, _| {
-            stored = true;
-            false
-        });
-        #[cfg(test)]
-        {
-            self.spill_visits += _seen;
-        }
-        if !arrays.is_empty() || stored {
+        if self.range_has_spill(sheet, range) {
             return false;
         }
         for (c, cell) in sh.cells.iter_range(range) {
@@ -727,6 +748,32 @@ impl Host for PassHost<'_> {
             }
         }
         true
+    }
+    fn range_nonempty_bounds(&mut self, sheet: usize, range: RangeRef) -> Option<Option<RangeRef>> {
+        if self.iterate || self.range_has_spill(sheet, range) {
+            return None;
+        }
+        let sh = self.wb.sheet(sheet)?;
+        // When fewer calculations are in play than cells to inspect, check their coordinates
+        // first. A formula near the bottom of a dense range would otherwise cost two walks.
+        let pass_cells = self.pending.len() + self.results.len();
+        let checked_pass = (pass_cells as u64) < range.count() && pass_cells < sh.cells.len();
+        if checked_pass && self.pending.iter().chain(self.results.keys()).any(|&(s, c)| s == sheet && range.contains(c)) {
+            return None;
+        }
+        let mut bounds: Option<RangeRef> = None;
+        for (c, cell) in sh.cells.iter_range(range) {
+            // With no pending or computed results in the block, formula and Python readers
+            // see the stored values as well. Otherwise leave their evaluation to range_values.
+            if !checked_pass && (cell.formula.is_some() || cell.py.is_some()) {
+                return None;
+            }
+            if !cell.value.is_empty() {
+                let cell_range = RangeRef::cell(c);
+                bounds = Some(bounds.map_or(cell_range, |b| b.union(&cell_range)));
+            }
+        }
+        Some(bounds)
     }
     fn range_sum(&mut self, sheet: usize, range: RangeRef) -> Option<(f64, u64)> {
         // Constants can't change during a pass, so a block's result stays valid for it. Spills
