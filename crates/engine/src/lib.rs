@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod cf;
 pub mod chart_data;
 mod chart_svg;
+mod circular;
 mod clip_html;
 pub mod cmd;
 pub mod display;
@@ -29,10 +30,9 @@ pub mod selection;
 pub mod tables;
 pub mod windows;
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gridcraft_calc::{Calc, Key};
+use gridcraft_calc::Calc;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::Workbook;
 use serde::Serialize;
@@ -72,14 +72,6 @@ pub enum EngineError {
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
-
-/// A circular reference found by an edit, before later edits can change its representative.
-#[derive(Clone)]
-pub(crate) struct CircularReference {
-    pub(crate) doc: u64,
-    pub(crate) representative: Key,
-    pub(crate) path: Option<Vec<Key>>,
-}
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
@@ -538,7 +530,7 @@ pub struct Session {
     pub(crate) journal_paused: u32,
     pub ui_requests: Vec<UiRequest>,
     /// Newly detected circular references from the current command and its nested commands.
-    circular_references: Vec<CircularReference>,
+    circular_references: Vec<circular::Change>,
     /// Format painter source style (sticky when double-clicked).
     pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
     /// Find state (last search).
@@ -948,52 +940,17 @@ impl Session {
         } else if let Some(uid) = doc_uid {
             self.bound_tail(uid);
         }
-        let circular = if self.depth == 0 {
-            std::mem::take(&mut self.circular_references)
-        } else {
-            self.circular_references.get(circular_before..).unwrap_or_default().to_vec()
-        };
+        let completed = (self.depth == 0).then(|| std::mem::take(&mut self.circular_references));
+        let circular = completed.as_deref().unwrap_or_else(|| self.circular_references.get(circular_before..).unwrap_or_default());
         result.map(|mut value| {
             if !circular.is_empty() && (value.is_object() || value.is_null()) {
-                let surviving = self.surviving_circular_references(&circular);
+                let surviving = circular::surviving(&self.docs, circular);
                 if !surviving.is_empty() {
                     value["newCircularReferences"] = Json::Array(surviving.into_iter().map(Json::String).collect());
                 }
             }
             value
         })
-    }
-
-    /// A nested edit may create a cycle that a later edit removes before this command returns.
-    fn surviving_circular_references(&self, observed: &[CircularReference]) -> Vec<String> {
-        let mut by_doc = HashMap::new();
-        let mut reported = HashSet::new();
-        observed
-            .iter()
-            .filter_map(|item| {
-                let (doc, representatives, paths) = by_doc
-                    .entry(item.doc)
-                    .or_insert_with(|| {
-                        let doc = self.docs.iter().find(|d| d.uid == item.doc)?;
-                        let representatives: HashSet<_> = doc.calc.circular.iter().copied().collect();
-                        let paths: HashMap<_, _> =
-                            doc.calc.circular.iter().filter_map(|&key| doc.calc.circular_path(key).map(|path| (path, key))).collect();
-                        Some((doc, representatives, paths))
-                    })
-                    .as_ref()?;
-                let representative = item.representative;
-                let key = match item.path.as_deref() {
-                    // The same path may be reported at a different cell after recalculation.
-                    Some(path) => paths.get(path).copied().or_else(|| {
-                        (representatives.contains(&representative) && doc.calc.circular_path(representative).is_none()).then_some(representative)
-                    }),
-                    None => representatives.get(&representative).copied(),
-                }?;
-                let (sheet, cell) = key;
-                let sheet = doc.wb.sheet(sheet)?;
-                reported.insert((item.doc, key)).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sheet.name), cell.a1()))
-            })
-            .collect()
     }
 
     /// Runs `f` as one undo step labelled `label` on the active document: whatever commands `f`

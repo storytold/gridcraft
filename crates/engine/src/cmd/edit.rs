@@ -194,6 +194,8 @@ fn coalesce(cells: &[CellRef]) -> Vec<RangeRef> {
 
 fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
+    let track = s.journal_paused == 0 && !s.circular_references.is_empty();
+    let mut restored = Vec::new();
     let d = s.doc_mut()?;
     let mut label = String::new();
     let now = d.wb.clone();
@@ -204,6 +206,9 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_selection = e.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
+        if track {
+            restored.push(crate::circular::Change::restored(d.uid, &d.wb));
+        }
         d.selection = e.selection;
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
@@ -214,11 +219,14 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     super::extra::keep_page_breaks(d, &now);
     d.calc.rebuild(&d.wb);
     d.revision += 1;
+    s.circular_references.extend(restored);
     Ok(json!({"undone": label}))
 }
 
 fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
+    let track = s.journal_paused == 0 && !s.circular_references.is_empty();
+    let mut restored = Vec::new();
     let d = s.doc_mut()?;
     let mut label = String::new();
     let now = d.wb.clone();
@@ -228,6 +236,9 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_selection = d.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
+        if track {
+            restored.push(crate::circular::Change::restored(d.uid, &d.wb));
+        }
         d.selection = e.selection;
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
@@ -237,6 +248,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     super::extra::keep_page_breaks(d, &now);
     d.calc.rebuild(&d.wb);
     d.revision += 1;
+    s.circular_references.extend(restored);
     Ok(json!({"redone": label}))
 }
 

@@ -4226,6 +4226,63 @@ fn formula_entry_reports_only_new_circular_references() {
     assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], original);
 }
 
+fn run_circular_reference_script(s: &mut Session, tail: &[serde_json::Value]) -> serde_json::Value {
+    let commands = [
+        json!({"command": "cell.set", "params": {"cell": "A1", "input": "=B1"}}),
+        json!({"command": "cell.set", "params": {"cell": "B1", "input": "=A1"}}),
+    ];
+    let commands: Vec<_> = commands.into_iter().chain(tail.iter().cloned()).collect();
+    s.execute("automate.newScript", json!({"name": "Check Circular Reference", "commands": commands})).unwrap();
+    s.run("automate.runScript", json!({"name": "Check Circular Reference"})).unwrap()
+}
+
+fn assert_script_circular_warning(s: &mut Session, result: &serde_json::Value, row: u32) {
+    let checking = s.execute("formulas.errorChecking", json!({})).unwrap();
+    let listed = checking["circular"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    let location = listed[0].as_str().unwrap();
+    assert!(location == format!("Sheet1!A{row}") || location == format!("Sheet1!B{row}"), "{checking}");
+    assert_eq!(result["newCircularReferences"], checking["circular"]);
+    assert!(matches!(&s.take_ui_requests()[..], [crate::UiRequest::CircularReference(at)] if at == location));
+}
+
+#[test]
+fn circular_script_reports_the_loop_after_row_insertion() {
+    let mut s = s();
+    let insert = json!({"command": "home.insertRows", "params": {"rows": "1:1"}});
+    let result = run_circular_reference_script(&mut s, &[insert]);
+    assert_script_circular_warning(&mut s, &result, 2);
+}
+
+#[test]
+fn circular_script_reports_the_loop_after_undoing_row_insertion() {
+    let mut s = s();
+    let insert = json!({"command": "home.insertRows", "params": {"rows": "1:1"}});
+    let undo = json!({"command": "edit.undo", "params": {}});
+    let result = run_circular_reference_script(&mut s, &[insert, undo]);
+    assert_script_circular_warning(&mut s, &result, 1);
+}
+
+#[test]
+fn circular_script_undo_does_not_report_a_restored_preexisting_self_loop() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=A1"})).unwrap();
+    let undo = json!({"command": "edit.undo", "params": {"steps": 2}});
+    let result = run_circular_reference_script(&mut s, &[undo]);
+    assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!A1"]));
+    assert!(result.get("newCircularReferences").is_none(), "{result}");
+    assert!(s.take_ui_requests().is_empty());
+}
+
+#[test]
+fn circular_script_undo_of_an_unrelated_edit_still_reports_the_loop() {
+    let mut s = s();
+    let edit = json!({"command": "cell.set", "params": {"cell": "C1", "input": "7"}});
+    let undo = json!({"command": "edit.undo", "params": {}});
+    let result = run_circular_reference_script(&mut s, &[edit, undo]);
+    assert_script_circular_warning(&mut s, &result, 1);
+}
+
 #[test]
 fn dynamic_circular_warning_compares_loop_paths() {
     let mut s = s();

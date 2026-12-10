@@ -37,7 +37,8 @@ use gridcraft_model::Workbook;
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use crate::{CircularReference, DocState, EngineError, Result, Selection, Session};
+use crate::circular::{Change, Observation, StructuralEdits, trace_paths};
+use crate::{DocState, EngineError, Result, Selection, Session};
 
 pub type Run = fn(&mut Session, &Json) -> Result<Json>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
@@ -402,17 +403,27 @@ pub struct Ctx<'a> {
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
+    let report = s.journal_paused == 0;
+    let follow = report && !s.circular_references.is_empty();
     let d = s.doc_mut()?;
-    let (result, circular) = commit(d, |cx| {
+    let before = follow.then(|| d.wb.clone());
+    let (result, EditEffects { circular, edits }) = commit(d, |cx| {
         let r = f(cx)?;
         crate::tables::auto_expand_tables(cx);
         crate::tables::sync_headers(cx);
         Ok(r)
     })?;
-    if s.journal_paused == 0 {
-        s.circular_references.extend(circular);
+    if report {
+        let moved = before.filter(|_| !edits.is_empty()).map(|before| Change::structural(d.uid, &before, &d.wb, edits));
+        s.circular_references.extend(moved);
+        s.circular_references.extend(circular.into_iter().map(Change::Observed));
     }
     Ok(result)
+}
+
+pub(crate) struct EditEffects {
+    circular: Vec<Observation>,
+    edits: StructuralEdits,
 }
 
 fn wall_clock() -> std::time::Duration {
@@ -455,17 +466,8 @@ impl PreviousCircular {
         if candidates.is_empty() {
             return;
         }
-        candidates.sort_unstable();
-        candidates.dedup();
-
-        // Undo restores cached values without tracing the loop. Replay only the candidate
-        // formulas on the previous workbook, using its cached values for other inputs.
-        let mut snapshot = workbook.clone();
-        snapshot.calc.mode = gridcraft_model::CalcMode::Manual;
-        let mut prior_calc = Calc::new();
-        prior_calc.fixed_now = calculated.fixed_now;
-        prior_calc.cells_changed(&mut snapshot, &candidates);
-        self.paths.extend(prior_calc.circular.iter().filter_map(|&key| prior_calc.circular_path(key)).map(<[_]>::to_vec));
+        let prior = trace_paths(workbook, calculated, &mut candidates);
+        self.paths.extend(prior.circular.iter().filter_map(|&key| prior.circular_path(key)).map(<[_]>::to_vec));
     }
 
     fn contains(&self, calc: &Calc, key: Key) -> bool {
@@ -476,7 +478,7 @@ impl PreviousCircular {
     }
 }
 
-pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<(R, Vec<CircularReference>)> {
+pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<(R, EditEffects)> {
     // `GRIDCRAFT_PROFILE` timing, never on wasm where the clock traps. `elapsed` on the epoch
     // reads the wall clock without the (disallowed) `now`.
     let t0 = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("GRIDCRAFT_PROFILE").map(|_| wall_clock()) };
@@ -521,7 +523,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
     }
     if let Some(log) = d.edits.as_mut() {
-        log.extend(edits);
+        log.extend(edits.iter().cloned());
     }
     if changed.len() <= 200_000 {
         fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
@@ -572,12 +574,12 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
             .iter()
             .copied()
             .filter(|key| !before.contains(&d.calc, *key))
-            .map(|representative| CircularReference { doc: d.uid, representative, path: d.calc.circular_path(representative).map(<[_]>::to_vec) })
+            .map(|key| Observation::new(d.uid, &d.calc, key))
             .collect()
     });
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;
-    Ok((r, circular))
+    Ok((r, EditEffects { circular, edits }))
 }
 
 /// "Set precision as displayed": a number typed, pasted or reformatted is stored as its format
