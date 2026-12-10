@@ -340,6 +340,46 @@ fn stretching_a_filtered_table_keeps_its_criterion_and_hidden_rows() {
 }
 
 #[test]
+fn resizing_an_xml_table_keeps_bindings_and_leaves_new_columns_unmapped() {
+    let mut s = with_headers("A1:B3", &["Name", "Amount"]);
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let t = &mut std::sync::Arc::make_mut(&mut wb.sheets[0]).tables[0];
+        t.table_type = Some("xml".into());
+        t.columns[0].unique_name = Some("Name".into());
+        t.columns[0].xml = Some(gridcraft_engine::model::XmlColumnPr {
+            map_id: 7,
+            xpath: "/ns:root/ns:name".into(),
+            data_type: "string".into(),
+            denormalized: false,
+        });
+        t.columns[1].query_field_id = Some(3);
+        t.columns[1].xml = Some(gridcraft_engine::model::XmlColumnPr {
+            map_id: 7,
+            xpath: "/ns:root/ns:amount".into(),
+            data_type: "double".into(),
+            denormalized: true,
+        });
+    }
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:C3"})).unwrap();
+    let t = &sheet(&s).tables[0];
+    assert_eq!(t.table_type.as_deref(), Some("xml"));
+    assert!(t.columns[0].xml.is_some() && t.columns[1].xml.is_some(), "surviving columns keep their XML bindings");
+    assert_eq!(t.columns[0].unique_name.as_deref(), Some("Name"));
+    assert_eq!(t.columns[1].query_field_id, Some(3));
+    assert!(t.columns[2].xml.is_none() && t.columns[2].unique_name.is_none(), "a column added by the resize is unmapped");
+
+    let bytes = gridcraft_engine::io::save_bytes(&s.doc().unwrap().wb, "t.xlsx").unwrap();
+    let (back, _) = gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap();
+    let t = back.active().unwrap().tables.iter().find(|t| t.name == "T").expect("the table round-trips");
+    assert_eq!(t.table_type.as_deref(), Some("xml"));
+    assert!(t.columns[0].xml.is_some() && t.columns[1].xml.is_some(), "the bindings survive the file");
+    assert_eq!(t.columns[0].unique_name.as_deref(), Some("Name"));
+    assert!(t.columns[2].xml.is_none(), "the unmapped column stays unmapped in the file");
+}
+
+#[test]
 fn resizing_a_table_with_a_totals_row_moves_the_totals_row() {
     let mut s = with_headers("A1:B3", &["Item", "Qty"]);
     s.execute("table.totalRow", json!({"on": true})).unwrap();
