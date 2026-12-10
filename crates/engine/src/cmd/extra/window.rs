@@ -12,6 +12,12 @@ pub(super) fn set_view(s: &mut Session, p: &Json, mode: SheetViewMode) -> Result
     let dirty = d.is_dirty();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     if let Some(sh) = wb.sheet_mut(si) {
+        if sh.view != mode
+            && sh.view_zooms.is_independent()
+            && let Some(zoom) = sh.view_zooms.get(mode)
+        {
+            sh.zoom = zoom;
+        }
         sh.view = mode;
         if mode == SheetViewMode::PageBreakPreview {
             sh.show_page_breaks = true;
