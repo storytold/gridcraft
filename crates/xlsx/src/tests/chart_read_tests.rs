@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Chart, ChartKind, Sheet, Workbook};
+use gridcraft_model::{Chart, ChartKind, DefinedName, Sheet, Workbook};
 
 const NS: &str =
     r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
@@ -111,6 +111,126 @@ fn pivot_charts_plot_their_cached_points_when_the_references_do_not_cover_them()
     assert_eq!(parts(&back), parts(&c));
 }
 
+fn defined_name(name: &str, scope: Option<usize>, formula: &str) -> DefinedName {
+    DefinedName { name: name.into(), scope, formula: formula.into(), comment: String::new(), hidden: false }
+}
+
+#[test]
+fn pivot_charts_keep_named_references_when_their_scoped_cells_hold_the_cache() {
+    let mut wb = book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0)), ("B2", Value::Number(2.0))]);
+    wb.sheets.extend(book(" Sales ", &[("A1", Value::text("Sales")), ("A2", Value::text("a")), ("A3", Value::text("b"))]).sheets);
+    wb.names = vec![
+        defined_name("MyValues", None, "Graph!$A$1"),
+        defined_name("MyValues", Some(0), "$B$1:$B$2"),
+        defined_name("GlobalValues", None, "$B$1:$B$2"),
+        defined_name("Title", Some(1), "$A$1"),
+        defined_name("Labels", Some(1), "$A$2:$A$3"),
+        // A name may hold a union without outer parentheses, and names inside it stay scoped.
+        defined_name("Together", None, "MyValues,Graph!$A$1"),
+    ];
+    let tx = str_cache("' Sales '!Title", &["Sales"]);
+    let cat = str_cache("' Sales '!Labels", &["a", "b"]);
+    // Qualifying a workbook name changes lookup, while its relative sheet is the caller's.
+    for f in ["myvalues", "Graph!MyValues", "' Sales '!GlobalValues"] {
+        let s = ser(&tx, &cat, &num_cache(f, 2, &[(0, "1"), (1, "2")]));
+        let chart = read_in(&wb, &chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), ""));
+        let s = &chart.series[0];
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("' Sales '!Title"), Some("' Sales '!Labels"), f));
+    }
+    let s = ser("", "", &num_cache("Together", 3, &[(0, "1"), (1, "2"), (2, "9")]));
+    let chart = read_in(&wb, &chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), ""));
+    assert_eq!(chart.series[0].values, "Together");
+    let saved = crate::chart::write_chart(&wb, 0, &chart, "");
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 1), Value::Number(8.0));
+    let back = read_in(&wb, &saved);
+    assert_eq!(back.series[0].values, "{1,2,9}", "a save caches every area of the named union");
+}
+
+#[test]
+fn pivot_chart_workbook_and_sheet_names_stay_live_when_the_local_name_shadows() {
+    let mut wb = book("First", &[]);
+    wb.sheets.extend(book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0))]).sheets);
+    wb.names = vec![defined_name("MyValues", None, "Graph!$A$1"), defined_name("MyValues", Some(1), "$B$1")];
+
+    let global = ser("", "", &num_cache("[0]!MyValues", 1, &[(0, "9")]));
+    let local = ser("", "", &num_cache("Graph!MyValues", 1, &[(0, "1")])).replace(r#"val="0""#, r#"val="1""#);
+    let xml = chart_xml(
+        true,
+        &format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{global}{local}<c:axId val="1"/><c:axId val="2"/></c:barChart>"#),
+        "",
+    );
+    let (mut chart, caches) = crate::chart::read_chart(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    crate::chart::plot_cached(&wb, 1, &mut chart, &caches);
+    assert_eq!(chart.series[0].values, "[0]!MyValues");
+    assert_eq!(chart.series[1].values, "Graph!MyValues");
+
+    let assert_values = |wb: &Workbook, chart: &Chart, global_value| {
+        assert_eq!(crate::chart::ref_values(wb, 1, &chart.series[0].values), Some(vec![Value::Number(global_value)]));
+        assert_eq!(crate::chart::ref_values(wb, 1, &chart.series[1].values), Some(vec![Value::Number(1.0)]));
+    };
+    assert_values(&wb, &chart, 9.0);
+    wb.sheet_mut(1).unwrap().set_value(CellRef::new(0, 0), Value::Number(10.0));
+    assert_values(&wb, &chart, 10.0);
+
+    chart.anchor.width = 480.0;
+    chart.anchor.height = 300.0;
+    wb.sheet_mut(1).unwrap().charts.push(chart);
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    let round_trip = &back.sheets[1].charts[0];
+    assert_eq!(round_trip.series[0].values, "[0]!MyValues");
+    assert_eq!(round_trip.series[1].values, "Graph!MyValues");
+    assert_values(&back, round_trip, 10.0);
+}
+
+#[test]
+fn pivot_charts_keep_the_cache_for_stale_missing_and_cyclic_names() {
+    let mut wb = book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0))]);
+    wb.names = vec![
+        defined_name("Stale", None, "$A$1"),
+        // The local definition wins even though the workbook definition matches the cache.
+        defined_name("Stale", Some(0), "$B$1"),
+        defined_name("Cycle", None, "Again"),
+        defined_name("Again", None, "Cycle"),
+        defined_name("Repeated", None, "Repeated,Repeated"),
+        defined_name("Expression", None, "$A$1+0"),
+    ];
+    for f in ["Stale", "Missing", "Cycle", "Repeated", "Expression"] {
+        let s = ser(&str_cache(f, &["Saved"]), &str_cache(f, &["label"]), &num_cache(f, 1, &[(0, "9")]));
+        let xml = chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), "");
+        let chart = read_in(&wb, &xml);
+        let s = &chart.series[0];
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("\"Saved\""), Some(r#"{"label"}"#), "{9}"), "{f}");
+    }
+}
+
+#[test]
+fn pivot_chart_names_are_loaded_before_cache_matching_and_survive_a_save() {
+    // Original package built from the XML below, with matching named categories, values and title.
+    let s = ser(&str_cache("([0]!Title)", &["Sales"]), &str_cache("Data!Labels", &["a", "b"]), &num_cache("[0]!MyValues", 2, &[(0, "1"), (1, "2")]));
+    let chart = chart_xml(true, &format!("<c:pieChart>{s}</c:pieChart>"), "");
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="4572000" cy="2743200"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
+    let rel = |kind: &str, target: &str| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/></Relationships>"#
+        )
+    };
+    let (srels, drels) = (rel("drawing", "../drawings/drawing1.xml"), rel("chart", "../charts/chart1.xml"));
+    let body = r#"<sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>Sales</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>a</t></is></c><c r="B2"><v>1</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>b</t></is></c><c r="B3"><v>2</v></c></row></sheetData><drawing r:id="rId1"/>"#;
+    let names = r#"<definedNames><definedName name="Title">Data!$B$1</definedName><definedName name="MyValues">Data!$B$2:$B$3</definedName><definedName name="Labels" localSheetId="0">$A$2:$A$3</definedName></definedNames>"#;
+    let parts = [
+        ("xl/worksheets/_rels/sheet1.xml.rels", srels.as_str()),
+        ("xl/drawings/drawing1.xml", drawing),
+        ("xl/drawings/_rels/drawing1.xml.rels", drels.as_str()),
+        ("xl/charts/chart1.xml", chart.as_str()),
+    ];
+    let (wb, _) = crate::read_xlsx(&super::minimal(body, &parts, "", names)).unwrap();
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    for wb in [&wb, &back] {
+        let s = &wb.sheets[0].charts[0].series[0];
+        assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.values.as_str()), (Some("([0]!Title)"), Some("Data!Labels"), "[0]!MyValues"));
+    }
+}
+
 #[test]
 fn a_one_point_pivot_chart_at_the_corner_cell_plots_its_cache() {
     // A PivotTable with one row item: every formula points at the corner cell, which holds the
@@ -194,6 +314,17 @@ fn multi_level_pivot_categories_plot_their_innermost_level() {
     let one_level = xml("Graph!$B$4:$B$7", &format!("<c:lvl>{leaf}</c:lvl>"));
     assert_eq!(read_in(&wb, &one_level).series[0].categories.as_deref(), Some("Graph!$B$4:$B$7"));
     assert_eq!(read_in(&book("Graph", &moved), &one_level).series[0].categories.as_deref(), Some(labels));
+
+    // A matching named block keeps the same innermost policy through cache emission and reload.
+    let mut wb = wb;
+    wb.names.push(defined_name("Groups", None, "Graph!$A$4:$B$7"));
+    let named = two_levels.replace("Graph!$A$4:$B$7", "[0]!Groups");
+    let c = read_in(&wb, &named);
+    assert_eq!((c.series[0].categories.as_deref(), c.series[0].innermost_categories), (Some("[0]!Groups"), true));
+    let saved = crate::chart::write_chart(&wb, 0, &c, "");
+    assert!(saved.contains("<c:multiLvlStrRef><c:f>[0]!Groups</c:f>"));
+    let back = read_in(&wb, &saved);
+    assert_eq!((back.series[0].categories.as_deref(), back.series[0].innermost_categories), (Some("[0]!Groups"), true));
 }
 
 /// A series name as the chart shows it: a quoted literal without its quotes, `""` read as `"`.
@@ -218,6 +349,27 @@ fn series_names_with_quotes_survive_a_save() {
     let xml = crate::chartex::write_chartex(&Workbook::new(), 0, &c, &mut names);
     let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
     assert_eq!(shown(back.series[0].name.as_deref()).as_deref(), Some("Sales \"East\""));
+
+    c.series[0].name = Some("\"[0]!_xlchart.v1.0\"".into());
+    let xml = crate::chartex::write_chartex(&Workbook::new(), 0, &c, &mut names);
+    let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(back.series[0].name.as_deref(), Some("\"[0]!_xlchart.v1.0\""));
+}
+
+#[test]
+fn literal_parenthesized_series_titles_stay_literal_in_both_chart_formats() {
+    let mut wb = book("Graph", &[("A1", Value::text("Live title"))]);
+    wb.names.push(defined_name("Title", None, "Graph!$A$1"));
+    let s = ser("<c:v>(Title)</c:v>", "", &num_cache("Graph!$B$1", 1, &[(0, "1")]));
+    let mut c = read_in(&wb, &chart_xml(false, &format!("<c:pieChart>{s}</c:pieChart>"), ""));
+    let back = read_in(&wb, &crate::chart::write_chart(&wb, 0, &c, ""));
+    assert_eq!(back.series[0].name.as_deref(), Some("\"(Title)\""));
+
+    c.kind = ChartKind::Waterfall;
+    c.series[0].values = "{1}".into();
+    let xml = crate::chartex::write_chartex(&wb, 0, &c, &mut Vec::new());
+    let back = crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(back.series[0].name.as_deref(), Some("\"(Title)\""));
 }
 
 #[test]

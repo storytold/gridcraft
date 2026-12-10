@@ -6,11 +6,14 @@
 /// saved under. `B4`/`B5`/`B6` are the **JIS** sizes Japanese Excel uses (257×364, 182×257 and
 /// 128×182 mm); the ISO B series is `B4 (ISO)`/`B5 (ISO)`/`B6 (ISO)`. The Japanese postcards and
 /// envelopes are the JIS ones too.
-pub const PAPERS: [(&str, f32, f32); 24] = [
+pub const PAPERS: [(&str, f32, f32); 27] = [
     ("Letter", 612.0, 792.0),
     ("Legal", 612.0, 1008.0),
     ("A4", 595.28, 841.89),
     ("A3", 841.89, 1190.55),
+    ("A2", 1190.55, 1683.78),
+    ("A1", 1683.78, 2383.94),
+    ("A0", 2383.94, 3370.39),
     ("A5", 419.53, 595.28),
     ("A6", 297.64, 419.53),
     ("Tabloid", 792.0, 1224.0),

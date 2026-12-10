@@ -1,7 +1,15 @@
-use super::format::{cell_format_code, r1c1_to_a1};
+use super::format::{calc_a1_to_excel, cell_format_code, r1c1_to_a1};
 use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, MAX_CELLS, Value, err};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
+use gridcraft_model::IndirectReferenceSyntax;
+use std::borrow::Cow;
 use std::sync::Arc;
+
+enum ReferenceTextSyntax {
+    ExcelA1,
+    ExcelR1C1,
+    CalcA1 { excel_fallback: bool },
+}
 
 impl<'h> Evaluator<'h> {
     /// Whole rows/columns trimmed for ROW()/COLUMN() arrays.
@@ -58,24 +66,63 @@ impl<'h> Evaluator<'h> {
             Some(Err(e)) => return err(e),
             None => return err(CellError::Value),
         };
-        let a1 = match args.get(1) {
-            None | Some(Expr::Missing) => true,
-            Some(e) => {
-                let v = self.value(e);
-                v.scalar().to_bool().unwrap_or(true)
-            }
+        let syntax = match self.indirect_ref_syntax(args.get(1)) {
+            Ok(syntax) => syntax,
+            Err(e) => return err(e),
         };
-        // With a1 = FALSE, text that isn't R1C1 can still be a name, but never an A1 reference.
-        let (text, a1_ok) = if a1 {
-            (text, true)
-        } else {
-            match r1c1_to_a1(&text, self.at) {
-                Ok(Some(a1_text)) => (a1_text, true),
-                Ok(None) => (text, false),
-                Err(e) => return err(e),
+        match syntax {
+            ReferenceTextSyntax::ExcelA1 => self.indirect_reference(&text, true),
+            ReferenceTextSyntax::ExcelR1C1 => match r1c1_to_a1(&text, self.at) {
+                Ok(Some(a1_text)) => self.indirect_reference(&a1_text, true),
+                // A defined name or structured reference is still valid in R1C1 mode.
+                Ok(None) => self.indirect_reference(&text, false),
+                Err(e) => err(e),
+            },
+            ReferenceTextSyntax::CalcA1 { excel_fallback } => {
+                let Some(sheet) = self.host.workbook().sheet(self.sheet) else { return err(CellError::Ref) };
+                match calc_a1_to_excel(&text, &sheet.name) {
+                    Some(Cow::Borrowed(a1_text)) => self.indirect_reference(a1_text, true),
+                    Some(Cow::Owned(a1_text)) => match self.indirect_reference(&text, false) {
+                        result @ Ev::R(_) => result,
+                        _ => self.indirect_reference(&a1_text, true),
+                    },
+                    None => self.indirect_reference(&text, excel_fallback),
+                }
             }
+        }
+    }
+
+    fn indirect_ref_syntax(&mut self, flag: Option<&Expr>) -> Result<ReferenceTextSyntax, CellError> {
+        let workbook = self.host.workbook();
+        let date_system = workbook.date_system;
+        let Some(syntax) = workbook.calc.indirect_reference_syntax else {
+            // Preserve GridCraft's existing Excel behavior for workbooks without the extension.
+            let a1 = match flag {
+                None | Some(Expr::Missing) => true,
+                Some(expr) => self.value(expr).scalar().to_bool().unwrap_or(true),
+            };
+            return Ok(if a1 { ReferenceTextSyntax::ExcelA1 } else { ReferenceTextSyntax::ExcelR1C1 });
         };
-        match gridcraft_formula::parse(&text) {
+        // In Calc only a supplied zero overrides the workbook convention. A missing
+        // argument slot counts as zero; an entirely omitted argument does not.
+        let force_r1c1 = match flag {
+            None => false,
+            Some(Expr::Missing) => true,
+            Some(expr) => self.value(expr).scalar().to_number_in(date_system)? == 0.0,
+        };
+        if force_r1c1 {
+            return Ok(ReferenceTextSyntax::ExcelR1C1);
+        }
+        Ok(match syntax {
+            IndirectReferenceSyntax::ExcelA1 => ReferenceTextSyntax::ExcelA1,
+            IndirectReferenceSyntax::ExcelR1C1 => ReferenceTextSyntax::ExcelR1C1,
+            IndirectReferenceSyntax::CalcA1 | IndirectReferenceSyntax::Unspecified => ReferenceTextSyntax::CalcA1 { excel_fallback: false },
+            IndirectReferenceSyntax::CalcA1ExcelA1 => ReferenceTextSyntax::CalcA1 { excel_fallback: true },
+        })
+    }
+
+    fn indirect_reference(&mut self, text: &str, a1_ok: bool) -> Ev {
+        match gridcraft_formula::parse(text) {
             Ok(Expr::Ref(_)) if !a1_ok => err(CellError::Ref),
             Ok(e @ (Expr::Ref(_) | Expr::Name(_) | Expr::Struct(_))) => match self.eval(&e) {
                 r @ Ev::R(_) => r,
