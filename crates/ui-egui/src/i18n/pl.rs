@@ -365,6 +365,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maksymalizuj",
         "Restore Down" => "Przywróć w dół",
         "Close" => "Zamknij",
+        "Exit" => "Zakończ",
         "Options" => "Opcje",
         "Blank workbook" => "Pusty skoroszyt",
         "Recent" => "Ostatnie",
