@@ -141,6 +141,11 @@ pub trait Host {
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         range.iter().map(|c| self.cell_value(sheet, c)).collect()
     }
+    /// Finds the smallest rectangle covering the non-empty cells of a block without reading its
+    /// full grid. The outer `None` leaves the read to `range_values`. `Some(None)` means all blank.
+    fn range_nonempty_bounds(&mut self, _sheet: usize, _range: RangeRef) -> Option<Option<RangeRef>> {
+        None
+    }
     /// The sheet's used range (`Sheet::used_range`, which walks every stored row). Hosts that
     /// keep the workbook unchanged while evaluating can remember it.
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
@@ -515,20 +520,13 @@ impl<'h> Evaluator<'h> {
     }
 
     fn name(&mut self, n: &str) -> Ev {
-        if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
+        let workbook_name = n.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+        if !workbook_name && let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
             return v.clone();
         }
         let wb = self.host.workbook();
-        // Sheet-qualified `Sheet1!Name`. The parser stores the sheet unquoted, so it is used as
-        // is (`' Sales '` keeps its spaces) and split at the last `!` (`'a!b'!Name`).
-        let (scope_sheet, bare) = match n.rsplit_once('!') {
-            Some((s, b)) => match wb.sheet_index(s) {
-                Some(i) => (i, b),
-                None => return err(CellError::Name),
-            },
-            None => (self.sheet, n),
-        };
-        if let Some(def) = wb.name(bare, scope_sheet) {
+        let Some((_, bare, definition)) = wb.parsed_name_reference(self.sheet, n) else { return err(CellError::Name) };
+        if let Some(def) = definition {
             let text = def.formula.clone();
             let scope = def.scope.unwrap_or(self.sheet);
             // Each use parses and evaluates the definition again: names that each use the one
@@ -548,6 +546,8 @@ impl<'h> Evaluator<'h> {
                     let saved = self.sheet;
                     // Unqualified references in a name refer to the scope sheet.
                     self.sheet = scope;
+                    // A defined formula starts its own LET and LAMBDA scope.
+                    let caller_env = std::mem::take(&mut self.env);
                     // A name's body is a formula of its own, so Excel snaps it by the root rule wherever
                     // the name is used (name probe, observed on Windows Excel 16.0.20430). Only a
                     // value-producing add or subtract needs it; any other body, a range included, stays as it is.
@@ -555,6 +555,7 @@ impl<'h> Evaluator<'h> {
                         Expr::Binary(BinOp::Add | BinOp::Sub, ..) => Ev::V(self.value_root(&expr)),
                         _ => self.eval(&expr),
                     };
+                    self.env = caller_env;
                     self.sheet = saved;
                     r
                 }
@@ -562,7 +563,8 @@ impl<'h> Evaluator<'h> {
             };
         }
         // A table name alone means its data body.
-        if let Some((si, ti)) = wb.table(bare)
+        if !workbook_name
+            && let Some((si, ti)) = wb.table(bare)
             && let Some(t) = wb.sheet(si).and_then(|s| s.tables.get(ti))
             && let Some(d) = t.data_range()
         {
