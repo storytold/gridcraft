@@ -595,6 +595,8 @@ fn closing_an_edited_csv_opened_from_bytes_saves_a_workbook() {
     assert!(doc.path.is_none());
     let imported = doc.uid;
     h.state_mut().run("cell.set", json!({"cell": "B2", "input": "42"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C2", "input": "=B2+1"})).unwrap();
+    let formula_cell = CellRef::new(1, 2);
     h.run_steps(2);
 
     for (case, expect_message) in [("picker cancelled", false), ("copy-only destination", true)] {
@@ -604,7 +606,10 @@ fn closing_an_edited_csv_opened_from_bytes_saves_a_workbook() {
         let doc = h.state().session.active().unwrap();
         assert_eq!(doc.uid, imported, "{case}: the imported workbook stays open");
         assert!(doc.path.is_none() && doc.is_dirty(), "{case}: the edit is still unsaved");
-        assert_eq!(doc.wb.active().unwrap().value(CellRef::new(1, 1)), Value::Number(42.0));
+        let sheet = doc.wb.active().unwrap();
+        assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(42.0));
+        assert_eq!(sheet.cell(formula_cell).unwrap().formula.as_ref().unwrap().text, "B2+1");
+        assert_eq!(sheet.value(formula_cell), Value::Number(43.0));
         assert_eq!(h.state_mut().message.take().is_some(), expect_message, "{case}");
     }
     assert!(!copy.exists());
@@ -617,6 +622,8 @@ fn closing_an_edited_csv_opened_from_bytes_saves_a_workbook() {
     let sheet = wb.active().unwrap();
     assert_eq!(sheet.value(CellRef::new(1, 0)), Value::text("Widget"));
     assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(42.0));
+    assert_eq!(sheet.cell(formula_cell).unwrap().formula.as_ref().unwrap().text, "B2+1");
+    assert_eq!(sheet.value(formula_cell), Value::Number(43.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
