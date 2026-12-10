@@ -13,7 +13,8 @@ use craft_control::agents::WhenAppClosed;
 use serde_json::{Value, json};
 
 use crate::Backend;
-use crate::agents::{LiveBackend, LiveConfig, Window, read_agents_file, write_settings};
+use crate::agents::{FOLDERS_METHOD, LiveBackend, LiveConfig, Window, kept_to_folders, read_agents_file, write_settings};
+use gridcraft_engine::file_access::AutomationRoots;
 
 fn temp(label: &str) -> PathBuf {
     #[allow(clippy::disallowed_methods)] // native-only fixture
@@ -58,6 +59,83 @@ fn serve(requests: Receiver<ControlRequest>) {
             let _ = req.reply.send(json!({"ok": true, "result": format!("window {}", req.method)}));
         }
     });
+}
+
+/// As [`serve`], but `agent.folders` gets `folders`, as an app keeping agents to folders answers.
+fn serve_with_folders(requests: Receiver<ControlRequest>, folders: Value) {
+    std::thread::spawn(move || {
+        while let Ok(req) = requests.recv() {
+            let result = if req.method == FOLDERS_METHOD { folders.clone() } else { json!(format!("window {}", req.method)) };
+            let _ = req.reply.send(json!({"ok": true, "result": result}));
+        }
+    });
+}
+
+/// The window in `dir`, signed in with its token, as `mcp --connect` reaches it.
+fn signed_in(dir: &Path, server: &Listening) -> Window {
+    let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_owned();
+    let mut window = Window::new(server.addr.port(), token);
+    window.connect().unwrap();
+    window
+}
+
+/// `mcp --connect` works only in an app that keeps agents to its agent folders; one that keeps
+/// them to none, or doesn't say which (an older app), is refused before any tool call.
+#[test]
+fn connect_runs_inside_the_apps_folders_or_refuses() {
+    let dir = temp("connect");
+    let (server, requests) = window(&dir);
+    serve_with_folders(requests, craft_control::agents::folders_answer(&craft_control::agents::AgentFolders::default()));
+    let mut kept = kept_to_folders(signed_in(&dir, &server)).unwrap();
+    assert_eq!(kept.call("ping", json!({})).unwrap(), json!("window ping"));
+
+    let unrestricted = crate::agents::folders_answer(None);
+    for (label, answer) in [("unrestricted", Some(unrestricted)), ("silent", None)] {
+        let dir = temp(label);
+        let (server, requests) = window(&dir);
+        match answer {
+            Some(answer) => serve_with_folders(requests, answer),
+            None => serve(requests),
+        }
+        let err = kept_to_folders(signed_in(&dir, &server)).err().unwrap();
+        assert!(err.contains("--automation-read-root"), "{label}: {err}");
+    }
+}
+
+/// With the command's roots, plain `mcp` uses the open window only while the window's agent
+/// folders lie inside them; otherwise it works without a window, inside the roots.
+#[test]
+fn the_window_is_used_only_while_its_folders_lie_inside_the_roots() {
+    let dir = temp("inside");
+    let roots_dir = dir.join("roots");
+    let inside = roots_dir.join("agents");
+    let outside = dir.join("elsewhere");
+    for d in [&inside, &outside] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (_server, requests) = window(&dir);
+    serve(requests);
+    let with_roots = |dir: &Path| {
+        let mut cfg = config(dir, yes, WhenAppClosed::Error);
+        cfg.roots = AutomationRoots::new(Some(roots_dir.as_path()), Some(roots_dir.as_path())).unwrap();
+        cfg.read_root = Some(roots_dir.clone());
+        cfg.write_root = Some(roots_dir.clone());
+        LiveBackend::new(cfg)
+    };
+    let mut settings = craft_control::agents::AgentSettings::default();
+    settings.read_root = inside.display().to_string();
+    settings.write_root = inside.display().to_string();
+    write_settings(&dir, &settings, true).unwrap();
+    let mut live = with_roots(&dir);
+    assert_eq!(live.call("ping", json!({})).unwrap(), json!("window ping"), "folders inside the roots: the window");
+
+    settings.write_root = outside.display().to_string();
+    write_settings(&dir, &settings, true).unwrap();
+    let mut live = with_roots(&dir);
+    assert_eq!(live.call("ping", json!({})).unwrap(), json!("pong"), "a folder outside the roots: no window");
+    assert!(!live.has_ui());
+    let folders = live.call(FOLDERS_METHOD, json!({})).unwrap();
+    assert!(Path::new(folders["write_folder"].as_str().unwrap()).ends_with("roots"), "{folders}");
 }
 
 #[test]

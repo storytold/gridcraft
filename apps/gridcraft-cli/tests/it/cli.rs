@@ -133,8 +133,13 @@ fn mcp_over_stdio() {
     // and serves a session without one, whatever this machine's launcher allows.
     let flags = tmpdir("mcp-flags").join("flags.toml");
     std::fs::write(&flags, "").unwrap();
+    let folder = tmpdir("mcp-folder");
     let mut child = bin()
         .arg("mcp")
+        .arg("--automation-read-root")
+        .arg(&folder)
+        .arg("--automation-write-root")
+        .arg(&folder)
         .env("CRAFT_FLAGS_FILE", &flags)
         .env_remove("CRAFT_FLAGS")
         .stdin(Stdio::piped())

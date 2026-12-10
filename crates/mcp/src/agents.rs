@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use craft_automation::security::{self, ProofRole};
 use craft_control::agents::{self as shared, AgentFolders, AgentSettings, Consent, HeadlessFolders, Route, WhenAppClosed};
-use gridcraft_engine::file_access::AutomationRoots;
+use gridcraft_engine::file_access::{Access, AutomationRoots};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
@@ -289,6 +289,43 @@ pub fn control_window(addr: &str) -> Result<Window, String> {
     Ok(window)
 }
 
+/// `gridcraft-cli mcp --connect ADDR`: the [`control_window`] at `addr`, used only while it keeps
+/// agents inside its agent folders ([`kept_to_folders`]). It takes no automation roots of its own:
+/// the window confines every request it runs to its folders.
+pub fn connect_window(addr: &str) -> Result<Window, String> {
+    kept_to_folders(control_window(addr)?)
+}
+
+/// `window`, once it has said which folders it keeps agents to (`agent.folders`). `Err` says why
+/// not when it keeps them to none (an `unrestricted` answer) or doesn't say (an app too old to
+/// confine agents, or one with Allow Agent Control off).
+pub fn kept_to_folders(mut window: Window) -> Result<Window, String> {
+    let addr = window.addr;
+    let answer = window
+        .call(FOLDERS_METHOD, json!({}))
+        .map_err(|e| format!("the GridCraft app on {addr} didn't say which folders it keeps agents to ({e}), so --connect can't keep to them"))?;
+    let says_folders = answer.as_object().is_some_and(|a| a.contains_key("read_folder") && a.contains_key("write_folder"));
+    if !says_folders || answer.get("unrestricted").and_then(Value::as_bool) == Some(true) {
+        return Err(format!(
+            "the GridCraft app on {addr} keeps agents inside no folders, so --connect can't keep to any; give plain `gridcraft-cli mcp` both --automation-read-root and --automation-write-root instead"
+        ));
+    }
+    Ok(window)
+}
+
+/// Why the open window's agent folders (the settings in `dir`, `default` for an empty one) aren't
+/// inside `roots`; `None` when they are, so a session given `roots` may use the window.
+pub fn window_outside(roots: &AutomationRoots, dir: &Path, default: Option<&Path>) -> Option<String> {
+    let folders = read_agents_file(dir).0.folders_with(default);
+    let checks = folders.read.iter().map(|f| (f, Access::Read)).chain(folders.write.iter().map(|f| (f, Access::Write)));
+    for (folder, access) in checks {
+        if let Err(e) = roots.check(&folder.to_string_lossy(), access) {
+            return Some(format!("the GridCraft window's agent folder {} isn't inside the automation roots ({e})", folder.display()));
+        }
+    }
+    None
+}
+
 // ---- The live backend --------------------------------------------------------------------------
 
 type SharedWindow = Arc<Mutex<Window>>;
@@ -306,6 +343,9 @@ pub struct LiveConfig {
     /// The command's folders (`--automation-read-root`, `--automation-write-root`).
     pub read_root: Option<PathBuf>,
     pub write_root: Option<PathBuf>,
+    /// The same folders opened: the window is used only while its agent folders lie inside them
+    /// ([`window_outside`]); otherwise the session works without a window, inside them.
+    pub roots: Option<Arc<AutomationRoots>>,
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
@@ -326,6 +366,7 @@ impl LiveConfig {
             when_closed: None,
             read_root: None,
             write_root: None,
+            roots: None,
             launch: None,
             launch_timeout: shared::LAUNCH_TIMEOUT,
             allowed: allowed_now,
@@ -336,15 +377,25 @@ impl LiveConfig {
 }
 
 /// Plain `gridcraft-cli mcp`: every call goes to the open window while the person lets agents use
-/// it, otherwise to a headless session; a closed app follows the closed-app choice. The lookup is
-/// the shared `craft_control::agents::Live`; a session that went headless stays headless.
+/// it and its agent folders lie inside the command's roots, otherwise to a headless session; a
+/// closed app follows the closed-app choice. The lookup is the shared `craft_control::agents::Live`;
+/// a session that went headless stays headless.
 pub struct LiveBackend {
     live: shared::Live<SharedWindow, SharedHeadless>,
+    roots: Option<Arc<AutomationRoots>>,
+    config_dir: PathBuf,
+    default_folder: Option<PathBuf>,
+    prepare: Option<Arc<PrepareFn>>,
+    /// The session inside the roots, kept once the window's agent folders weren't inside them, so
+    /// documents don't move under the agent.
+    kept: Option<SharedHeadless>,
 }
 
 impl LiveBackend {
     pub fn new(cfg: LiveConfig) -> Self {
-        let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder, prepare } = cfg;
+        let LiveConfig { config_dir, when_closed, read_root, write_root, roots, launch, launch_timeout, allowed, default_folder, prepare } = cfg;
+        let prepare = prepare.map(Arc::new);
+        let prepare_each = prepare.clone();
         let consent = move |dir: &Path| {
             let (settings, connect_agents) = read_agents_file(dir);
             Consent::new(allowed(connect_agents), settings)
@@ -367,7 +418,7 @@ impl LiveBackend {
                 Some(roots_for(&wanted)?)
             };
             let mut session = Headless::new().with_automation_roots(roots);
-            if let Some(prepare) = &prepare {
+            if let Some(prepare) = &prepare_each {
                 prepare(&mut session)?;
             }
             Ok(Arc::new(Mutex::new(session)))
@@ -378,21 +429,48 @@ impl LiveBackend {
         shared_cfg.write_root = write_root;
         shared_cfg.launch = launch;
         shared_cfg.launch_timeout = launch_timeout;
-        shared_cfg.default_folder = default_folder;
-        Self { live: shared::Live::new(shared_cfg) }
+        shared_cfg.default_folder = default_folder.clone();
+        Self { live: shared::Live::new(shared_cfg), roots, config_dir, default_folder, prepare, kept: None }
+    }
+
+    /// Why the open window can't take this session's calls: its agent folders aren't inside the
+    /// command's roots. `None` without roots, or when they are.
+    fn window_outside_roots(&self) -> Option<String> {
+        self.roots.as_deref().and_then(|roots| window_outside(roots, &self.config_dir, self.default_folder.as_deref()))
+    }
+
+    /// Where this call goes: the kept session inside the roots, or the shared lookup's route, with
+    /// a window whose agent folders reach past the roots replaced by a session inside them.
+    fn route(&mut self) -> Result<Route<SharedWindow, SharedHeadless>, String> {
+        if let Some(kept) = &self.kept {
+            return Ok(Route::Headless(Arc::clone(kept)));
+        }
+        let route = self.live.resolve()?;
+        if !matches!(route, Route::Window(_)) {
+            return Ok(route);
+        }
+        let Some(why) = self.window_outside_roots() else { return Ok(route) };
+        eprintln!("gridcraft-cli: {why}; working without a window, inside the roots");
+        let mut session = Headless::new().with_automation_roots(self.roots.clone());
+        if let Some(prepare) = &self.prepare {
+            prepare(&mut session)?;
+        }
+        let session = Arc::new(Mutex::new(session));
+        self.kept = Some(Arc::clone(&session));
+        Ok(Route::Headless(session))
     }
 }
 
 impl Backend for LiveBackend {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        match self.live.resolve()? {
+        match self.route()? {
             Route::Window(w) => w.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
             Route::Headless(h) => h.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
         }
     }
 
     fn has_ui(&self) -> bool {
-        matches!(self.live.resolve(), Ok(Route::Window(_)))
+        self.kept.is_none() && matches!(self.live.resolve(), Ok(Route::Window(_))) && self.window_outside_roots().is_none()
     }
 
     fn describe(&self) -> String {
