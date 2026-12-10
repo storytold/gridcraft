@@ -17,6 +17,7 @@
 //! save first, then go through `macro.check`, `macro.run` and `macro.debug`.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
 use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use gridcraft_engine::core::RangeRef;
@@ -94,6 +95,7 @@ pub struct Editor {
     /// The example the first input stands for (the selection when the editor opened, or the
     /// input's default range): Check, Run and Debug use it, and tokens are shown against it.
     pub example: String,
+    example_headers: Option<ExampleHeaders>,
     /// The parameter being added to the selected step: (key, value).
     pub new_param: (String, String),
     /// The reference boxes' picking state.
@@ -561,6 +563,7 @@ pub fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
         start_debug,
         start_check: params["check"].as_bool() == Some(true),
         example,
+        example_headers: None,
         new_param: Default::default(),
         refs: RefPick::default(),
     });
@@ -2113,11 +2116,17 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
     let ncols = if k == 0 { parse_refs(&ed.example).first().map_or(0, |(_, r)| r.width() as usize) } else { 0 }.max(i.col_types.len()).min(16);
     if i.kind == InputKind::Range && ncols > 0 {
         ui.label("Each column must hold:");
-        let headers = if k == 0 { example_headers(app, &ed.example, i.header) } else { vec![] };
+        let headers = match (k, i.header, app.session.active()) {
+            (0, true, Some(doc)) => example_headers(&mut ed.example_headers, &doc.wb, &ed.example),
+            _ => &[],
+        };
         egui::Grid::new("me_types").num_columns(2).show(ui, |ui| {
             for c in 0..ncols {
-                let label = headers.get(c).filter(|h| !h.is_empty()).cloned().unwrap_or_else(|| format!("Column {}", c + 1));
-                ui.label(label);
+                if let Some(label) = headers.get(c).filter(|h| !h.is_empty()) {
+                    ui.label(label.as_str());
+                } else {
+                    ui.label(format!("Column {}", c + 1));
+                }
                 let mut ty = i.col_types.get(c).copied().unwrap_or(ColType::Any);
                 let before_ty = ty;
                 egui::ComboBox::from_id_salt(("me_ty", c)).selected_text(type_name(ty)).show_ui(ui, |ui| {
@@ -2174,16 +2183,28 @@ fn type_name(t: ColType) -> &'static str {
     }
 }
 
-/// The header texts of the example's first row (when it has a header).
-fn example_headers(app: &SheetApp, example: &str, header: bool) -> Vec<String> {
-    let (Some(doc), true) = (app.session.active(), header) else { return vec![] };
-    let wb = &doc.wb;
-    let Some((sheet, r)) = parse_refs(example).into_iter().next() else { return vec![] };
+#[derive(Clone, Debug)]
+struct ExampleHeaders {
+    // A Weak keeps the identity unambiguous without keeping an old workbook alive. Copy-on-write
+    // replaces the allocation on edits (including workbook-level formats and date system).
+    book: Weak<Workbook>,
+    sheet: usize,
+    range: RangeRef,
+    labels: Vec<String>,
+}
+
+/// The example's formatted header labels, reused while editing the macro against the same cells.
+fn example_headers<'a>(cache: &'a mut Option<ExampleHeaders>, wb: &Arc<Workbook>, example: &str) -> &'a [String] {
+    let Some((sheet, r)) = parse_refs(example).into_iter().next() else { return &[] };
     let si = sheet.and_then(|s| wb.sheet_index(&s)).unwrap_or(wb.active_sheet());
-    let Some(sh) = wb.sheet(si) else { return vec![] };
-    (r.start.col..=r.end.col.min(r.start.col.saturating_add(15)))
-        .map(|c| gridcraft_engine::display::cell_text(wb, sh, gridcraft_engine::core::CellRef::new(r.start.row, c)))
-        .collect()
+    let Some(sh) = wb.sheet(si) else { return &[] };
+    let range = RangeRef::new(r.start, gridcraft_engine::core::CellRef::new(r.start.row, r.end.col.min(r.start.col.saturating_add(15))));
+    if !cache.as_ref().is_some_and(|entry| entry.book.as_ptr() == Arc::as_ptr(wb) && entry.sheet == si && entry.range == range) {
+        let mut cf = gridcraft_engine::cf::CfCache::new();
+        let labels = range.iter().map(|c| gridcraft_engine::display::cell_text_with_cf(wb, si, sh, c, &mut cf)).collect();
+        *cache = Some(ExampleHeaders { book: Arc::downgrade(wb), sheet: si, range, labels });
+    }
+    cache.as_ref().map_or(&[], |entry| entry.labels.as_slice())
 }
 
 /// Keeps an input the person is editing to the shapes a macro may declare, as the edit is made:
@@ -2575,6 +2596,31 @@ mod tests {
         assert_eq!(refs[0].1.a1(), "B2:C3");
         assert_eq!(refs[1], (None, RangeRef::parse("D4").unwrap_or(refs[0].1)));
         assert!(parse_refs("not a ref").is_empty());
+    }
+
+    #[test]
+    fn example_headers_follow_top10_statistics_after_sheet_edits() {
+        use gridcraft_engine::core::{CellRef, Value};
+        use gridcraft_engine::model::{CfRule, CondFormat, NumFmt, Style};
+
+        let mut wb = Arc::new(Workbook::new());
+        let range = RangeRef::parse("A1:A2").unwrap();
+        let sh = Arc::make_mut(&mut wb).sheet_mut(0).unwrap();
+        sh.set_value(range.start, Value::Number(7.0));
+        sh.set_value(range.end, Value::Number(3.0));
+        let style = Style { num_fmt: NumFmt::new("0.00"), ..Style::default() };
+        sh.cond_formats.push(CondFormat {
+            ranges: vec![range],
+            rule: CfRule::Top10 { rank: 1, percent: false, bottom: false, style: Box::new(style) },
+            priority: 1,
+            stop_if_true: false,
+        });
+        let mut cache = None;
+        assert_eq!(example_headers(&mut cache, &wb, "A1:A2"), ["7.00"]);
+        assert_eq!(example_headers(&mut cache, &wb, "A1:A2"), ["7.00"]);
+        Arc::make_mut(&mut wb).sheet_mut(0).unwrap().set_value(CellRef::new(1, 0), Value::Number(9.0));
+        assert_eq!(example_headers(&mut cache, &wb, "A1:A2"), ["7"]);
+        assert_eq!(example_headers(&mut cache, &wb, "A2"), ["9.00"]);
     }
 
     #[test]
