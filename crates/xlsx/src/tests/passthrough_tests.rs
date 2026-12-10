@@ -984,6 +984,43 @@ fn chart_sheets_survive_a_round_trip_in_place() {
 }
 
 #[test]
+fn a_passive_save_keeps_the_active_chart_tab_until_a_worksheet_is_selected() {
+    let mut source = Unpacked::new(&chartsheet_package());
+    let chart = source.text("xl/chartsheets/sheet1.xml").replace("workbookViewId=\"0\"", "workbookViewId=\"0\" tabSelected=\"1\"");
+    let book = source.text("xl/workbook.xml").replace("activeTab=\"2\"", "activeTab=\"1\"");
+    source.parts.insert("xl/workbook.xml".into(), book.into_bytes());
+    source.parts.insert("xl/chartsheets/sheet1.xml".into(), chart.as_bytes().to_vec());
+    let package = make_zip(&source.parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect::<Vec<_>>());
+    let (wb, _) = read_xlsx(&package).unwrap();
+    assert_eq!(wb.active_sheet(), 0, "GridCraft still opens a modelled worksheet");
+    let saved = write_xlsx(&wb.clone()).unwrap();
+    let out = Unpacked::new(&saved);
+    out.assert_valid();
+    assert_eq!(written_sheets(&out), written_sheets(&source));
+    assert_eq!(attr_of(&out.text("xl/workbook.xml"), "workbookView", "activeTab"), "1");
+    assert!(!out.text("xl/worksheets/sheet1.xml").contains("tabSelected=\"1\""));
+    let (chart_part, drawing, plot) = chart_sheet_chain(&out, "Chart1");
+    assert_eq!(out.text(&chart_part), chart);
+    assert_eq!(out.text(&drawing), drawing_xml("first"));
+    assert_eq!(out.text(&plot), chart_xml("Data!$A$1:$A$3"));
+
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(attr_of(&Unpacked::new(&write_xlsx(&reopened).unwrap()).text("xl/workbook.xml"), "workbookView", "activeTab"), "1");
+    for (sheet, tab) in [(1, "2"), (0, "0")] {
+        reopened.set_active_sheet(sheet);
+        let out = Unpacked::new(&write_xlsx(&reopened).unwrap());
+        assert_eq!(attr_of(&out.text("xl/workbook.xml"), "workbookView", "activeTab"), tab);
+        assert!(out.text(&format!("xl/worksheets/sheet{}.xml", sheet + 1)).contains("tabSelected=\"1\""));
+    }
+
+    let (mut stale, _) = read_xlsx(&package).unwrap();
+    stale.sheet_mut(0).unwrap().name = "Renamed".into();
+    let dropped = Unpacked::new(&write_xlsx(&stale).unwrap());
+    assert!(!written_sheets(&dropped).iter().any(|(name, _)| name == "Chart1"));
+    assert_eq!(attr_of(&dropped.text("xl/workbook.xml"), "workbookView", "activeTab"), "0");
+}
+
+#[test]
 fn a_chart_sheet_whose_data_sheet_was_renamed_is_dropped_with_its_parts() {
     let (mut wb, _) = read_xlsx(&chartsheet_package()).unwrap();
     wb.sheet_mut(0).unwrap().name = "Renamed".into();

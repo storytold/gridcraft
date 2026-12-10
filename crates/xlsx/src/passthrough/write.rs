@@ -256,6 +256,8 @@ pub struct WorkbookKept {
     /// Workbook XML elements that go right after `<sheets>` (`<externalReferences>`).
     pub elements: String,
     sheets: Vec<KeptSheet>,
+    /// The imported active chart's final file index if it has survived filtering.
+    pub active_chart_tab: Option<usize>,
     /// Kept pivot caches: (`cacheId`, new relationship id).
     pivot_caches: Vec<(u32, String)>,
 }
@@ -523,21 +525,31 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         .collect();
     out.kept.wb_names = names;
     out.kept.cache_ids = pivot_caches.iter().map(|(id, _)| *id).collect();
+    let sheets: Vec<_> = live
+        .iter()
+        .filter_map(|s| {
+            Some(KeptSheet {
+                before: s.before,
+                name: s.name.clone(),
+                visibility: s.visibility,
+                rid: ids.get(&s.rel_id)?.clone(),
+                sheet_id: s.sheet_id,
+            })
+        })
+        .collect();
+    let imported_rid = wb.active_sheet.imported_chart().and_then(|i| p.sheets.get(i)).and_then(|s| ids.get(&s.rel_id));
+    let active_chart_tab = imported_rid.and_then(|rid| {
+        sheets
+            .iter()
+            .enumerate()
+            .find(|(_, sheet)| &sheet.rid == rid && sheet.visibility == Visibility::Visible)
+            .map(|(i, sheet)| sheet.before.min(wb.sheets.len()) + i)
+    });
     WorkbookKept {
         pivot_caches,
         elements: p.elements.iter().filter(|e| e.slot == "externalReferences").filter_map(|e| remap(&e.xml, &ids)).collect(),
-        sheets: live
-            .iter()
-            .filter_map(|s| {
-                Some(KeptSheet {
-                    before: s.before,
-                    name: s.name.clone(),
-                    visibility: s.visibility,
-                    rid: ids.get(&s.rel_id)?.clone(),
-                    sheet_id: s.sheet_id,
-                })
-            })
-            .collect(),
+        sheets,
+        active_chart_tab,
     }
 }
 

@@ -461,6 +461,35 @@ fn enter_values_and_formulas() {
 }
 
 #[test]
+fn t_inv_2t_returns_tiny_positive_quantiles_for_two_degrees() {
+    let mut s = s();
+    // The small expected values come from inverting the two-degree central mass
+    // at the exact floating-point inputs. An absolute tolerance would hide the floor.
+    for (formula, expected) in [
+        ("=T.INV.2T(0.999999999999999,2)", 1.413_083_212_815_397_6e-15),
+        ("=T.INV.2T(0.999999999999,2)", 1.414_182_277_536_476_2e-12),
+        ("=T.INV.2T(1-2^-53,2)", 1.570_092_458_683_775e-16),
+        ("=T.INV.2T(0.999999999999999,2.9)", 1.413_083_212_815_397_6e-15),
+        ("=TINV(0.999999999999999,2)", 1.413_083_212_815_397_6e-15),
+        ("=T.INV.2T(0.99,2)", 0.014_142_842_783_549_578),
+        ("=T.INV.2T(0.5,2)", 0.816_496_580_927_726),
+        ("=T.INV.2T(0.05,2)", 4.302_652_729_749_464),
+        ("=T.INV.2T(0.05,10)", 2.228_138_851_986_275_3),
+    ] {
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        let Value::Number(actual) = v(&s, "A1") else { panic!("expected a number for {formula}") };
+        let relative_error = (actual - expected).abs() / expected;
+        assert!(actual > 0.0 && relative_error <= 1e-12, "{formula}: expected {expected}, got {actual}");
+    }
+    s.execute("cell.set", json!({"cell": "A1", "input": "=T.INV.2T(1,2)"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(0.0));
+    for formula in ["=T.INV.2T(0,2)", "=T.INV.2T(-0.1,2)", "=T.INV.2T(1.01,2)", "=T.INV.2T(0.99,0.9)"] {
+        s.execute("cell.set", json!({"cell": "A1", "input": formula})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::Error(gridcraft_core::CellError::Num), "{formula}");
+    }
+}
+
+#[test]
 fn a_leading_plus_or_minus_starts_a_formula() {
     // #2023: like Excel (and Lotus 1-2-3 before it), typing `+5+4` enters the formula `=+5+4`.
     let mut s = s();
@@ -9120,4 +9149,159 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("selection.set", json!({"range": "C3:D3"})).unwrap();
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
+}
+
+const ACTIVE_CHART_PLOT: &str = concat!(
+    r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>"#,
+    r#"<c:pieChart><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Data!$A$1</c:f>"#,
+    r#"</c:numRef></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#,
+);
+
+fn chart_active_session() -> Session {
+    use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedSheet, Sheet, Workbook};
+
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().name = "Data".into();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::number(42.0));
+    wb.sheets.push(Sheet::new("More").into());
+
+    let relationship = |kind: &str, target: &str| PreservedRel {
+        id: "rId1".into(),
+        rel_type: format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
+        target: target.into(),
+        ..Default::default()
+    };
+    let part = |name: &str, kind: &str, xml: &str, rels| PreservedPart {
+        name: name.into(),
+        content_type: format!("application/vnd.openxmlformats-officedocument.{kind}+xml"),
+        data: xml.as_bytes().into(),
+        rels,
+        ..Default::default()
+    };
+    let chart_sheet = "xl/chartsheets/sheet1.xml";
+    let drawing = "xl/drawings/drawing1.xml";
+    let chart = "xl/charts/chart1.xml";
+    wb.preserved = Some(
+        Preserved {
+            rels: vec![relationship("chartsheet", chart_sheet)],
+            sheets: vec![PreservedSheet { name: "Chart1".into(), rel_id: "rId1".into(), before: 1, sheet_id: 3, ..Default::default() }],
+            parts: vec![
+                part(
+                    chart_sheet,
+                    "spreadsheetml.chartsheet",
+                    concat!(
+                        r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+                        r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+                        r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews><drawing r:id="rId1"/></chartsheet>"#,
+                    ),
+                    vec![relationship("drawing", drawing)],
+                ),
+                part(
+                    drawing,
+                    "drawing",
+                    r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>"#,
+                    vec![relationship("chart", chart)],
+                ),
+                part(chart, "drawingml.chart", ACTIVE_CHART_PLOT, vec![]),
+            ],
+            ..Default::default()
+        }
+        .into(),
+    );
+    wb.active_sheet.set_imported_chart(Some(0));
+    let bytes = crate::io::save_bytes(&wb, "chart-active.xlsx").unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"name": "chart-active.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(session.doc().unwrap().wb.active_sheet.imported_chart(), Some(0));
+    session
+}
+
+fn saved_chart_view(s: &mut Session) -> (usize, Option<usize>) {
+    let response = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = crate::io::base64_decode(response["base64"].as_str().unwrap()).unwrap();
+    let (wb, _) = crate::io::open_bytes("chart-active.xlsx", &bytes).unwrap();
+    let kept = wb.preserved.as_deref().unwrap();
+    assert_eq!(kept.sheets[0].name, "Chart1");
+    let chart = kept.parts.iter().find(|part| part.content_type.ends_with("drawingml.chart+xml")).unwrap();
+    assert_eq!(chart.data.as_ref(), ACTIVE_CHART_PLOT.as_bytes());
+    (wb.active_sheet(), wb.active_sheet.imported_chart())
+}
+
+#[test]
+fn qualified_go_to_and_selection_save_the_target_worksheet() {
+    for (command, params) in [("edit.goTo", json!({"reference": "'Data'!C3"})), ("selection.set", json!({"range": "Data!C3"}))] {
+        let mut s = chart_active_session();
+        s.execute("selection.set", json!({"range": "B2"})).unwrap();
+        s.execute("edit.goTo", json!({"reference": "B3"})).unwrap();
+        assert!(s.execute("selection.set", json!({"range": "Data!C3", "active": "invalid"})).is_err());
+        assert_eq!(s.doc().unwrap().selection.a1(), "B3");
+        assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "bare or refused selection");
+        assert_eq!(s.execute(command, params).unwrap()["selection"], "C3");
+        assert_eq!(saved_chart_view(&mut s), (0, None), "{command}");
+        assert!(!s.doc().unwrap().is_dirty());
+    }
+}
+
+#[test]
+fn rejected_cross_worksheet_selection_preserves_the_chart_tab_and_selection() {
+    let mut s = chart_active_session();
+    s.execute("selection.set", json!({"range": "B3:D5", "active": "C4"})).unwrap();
+    let initial = s.doc().unwrap().selection.clone();
+    let remembered = s.doc().unwrap().sheet_selections.clone();
+
+    for params in
+        [json!({"range": "More!C3", "active": "invalid"}), json!({"range": "More!invalid"}), json!({"range": "More!C3", "active": "Data!C3"})]
+    {
+        assert!(s.execute("selection.set", params).is_err());
+        let doc = s.doc().unwrap();
+        assert_eq!(doc.wb.active_sheet(), 0);
+        assert_eq!(doc.selection, initial);
+        assert_eq!(doc.sheet_selections, remembered);
+        assert!(!doc.is_dirty());
+        assert_eq!(saved_chart_view(&mut s), (0, Some(0)));
+    }
+
+    assert_eq!(s.execute("selection.set", json!({"range": "More!C3", "active": "More!C3"})).unwrap()["active"], "C3");
+    assert_eq!(saved_chart_view(&mut s), (1, None));
+}
+
+#[test]
+fn switching_windows_preserves_each_active_tab_on_save() {
+    let mut s = chart_active_session();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let first = s.active_window().unwrap();
+    let second = s.execute("view.newWindow", json!({})).unwrap()["window"].as_u64().unwrap();
+    s.execute("selection.set", json!({"cell": "C3"})).unwrap();
+    s.show_window(first);
+    assert_eq!(s.doc().unwrap().selection.a1(), "B2");
+    assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "passive restore");
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "C3");
+    assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "new window inherited the initial view");
+
+    s.execute("edit.goTo", json!({"reference": "More!D4"})).unwrap();
+    assert_eq!(saved_chart_view(&mut s), (1, None), "the second window chose a worksheet");
+    s.execute("window.activate", json!({"window": first})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "B2");
+    assert_eq!(saved_chart_view(&mut s), (0, Some(0)), "the first window kept its chart");
+    s.execute("window.activate", json!({"window": second})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "D4");
+    assert_eq!(saved_chart_view(&mut s), (1, None), "the second window kept its worksheet");
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+#[test]
+fn explicitly_activating_the_current_worksheet_clears_the_imported_chart_tab() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.doc().unwrap().wb.active_sheet.set_imported_chart(Some(0));
+    s.execute("selection.set", json!({"range": "C3:D4"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet.imported_chart(), Some(0));
+    assert!(!s.doc().unwrap().is_dirty());
+
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let doc = s.doc().unwrap();
+    assert_eq!(doc.wb.active_sheet.imported_chart(), None);
+    assert_eq!(doc.selection.a1(), "C3:D4");
+    assert!(!doc.is_dirty());
 }
