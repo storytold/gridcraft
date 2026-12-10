@@ -569,13 +569,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     let circular = previous_circular.map_or_else(Vec::new, |mut before| {
         before.recover_paths(&d.wb, &d.calc);
-        d.calc
-            .circular
-            .iter()
-            .copied()
-            .filter(|key| !before.contains(&d.calc, *key))
-            .map(|key| Observation::new(d.uid, &d.calc, key))
-            .collect()
+        d.calc.circular.iter().copied().filter(|key| !before.contains(&d.calc, *key)).map(|key| Observation::new(d.uid, &d.calc, key)).collect()
     });
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;

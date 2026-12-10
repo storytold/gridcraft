@@ -109,12 +109,7 @@ impl Pending {
     fn remap(&mut self, change: &StructuralChange) {
         let moved = self.location.as_ref().and_then(|old| change.location(old));
         if moved != self.location {
-            self.moves.push(Movement {
-                before: change.before.clone(),
-                after: change.after.clone(),
-                old: self.location.take(),
-                new: moved.clone(),
-            });
+            self.moves.push(Movement { before: change.before.clone(), after: change.after.clone(), old: self.location.take(), new: moved.clone() });
             self.location = moved;
         }
     }
