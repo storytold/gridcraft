@@ -471,11 +471,27 @@ pub(super) fn latin() -> Vec<(String, u32)> {
         &["DejaVuSans.ttf", "dejavu/DejaVuSans.ttf", "NotoSans-Regular.ttf", "Carlito-Regular.ttf", "crosextra/Carlito-Regular.ttf"],
         "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
     );
-    // Carlito ships in `crosextra` on Debian/Ubuntu and in its own directory on other layouts.
+    // Some distributions install DejaVu only in these layouts. Insert them before the variable
+    // Noto candidate so DejaVu keeps its priority over Noto and Carlito.
+    let at = v.len().saturating_sub(1);
+    for (i, path) in [
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    ]
+    .iter()
+    .enumerate()
+    {
+        v.insert(at + i, (path.to_string(), 0));
+    }
+    // Carlito ships in `crosextra` on Debian/Ubuntu, `google-carlito-fonts` on Fedora and in its
+    // own directory on other layouts.
     for root in ["/usr/share/fonts", "/run/host/fonts", "/usr/local/share/fonts", "/run/host/local-fonts"] {
         v.push((format!("{root}/crosextra/Carlito-Regular.ttf"), 0));
         v.push((format!("{root}/carlito/Carlito-Regular.ttf"), 0));
         v.push((format!("{root}/truetype/crosextra/Carlito-Regular.ttf"), 0));
+        v.push((format!("{root}/google-carlito-fonts/Carlito-Regular.ttf"), 0));
     }
     v
 }
