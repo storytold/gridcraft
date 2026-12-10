@@ -23,6 +23,29 @@ fn arabic_face_available() -> bool {
 }
 
 #[test]
+fn editing_page_boundaries_follow_paper_and_orientation_without_changing_print_range() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().print.paper = "A4".into();
+    let overlay = |wb: &Workbook| {
+        let layout = layout_sheet(wb, 0, &PrintOptions::default(), None).unwrap();
+        let original = (layout.area, layout.row_bands.clone(), layout.col_bands.clone(), layout.pages.clone());
+        let (rows, cols) = page_break_bands(wb.sheet(0).unwrap(), &layout);
+        assert_eq!((layout.area, layout.row_bands.clone(), layout.col_bands.clone(), layout.pages.clone()), original);
+        assert_eq!(layout.row_bands.len(), 1);
+        assert_eq!(layout.col_bands.len(), 1);
+        (rows[0].1, cols[0].1)
+    };
+    let portrait = overlay(&wb);
+    assert!(portrait.0 > 0 && portrait.1 > 0, "an empty one-page sheet still shows its capacity");
+    wb.sheet_mut(0).unwrap().print.orientation = Orientation::Landscape;
+    let landscape = overlay(&wb);
+    assert!(landscape.1 > portrait.1 && landscape.0 < portrait.0);
+    wb.sheet_mut(0).unwrap().print.paper = "A3".into();
+    let larger = overlay(&wb);
+    assert!(larger.0 > landscape.0 && larger.1 > landscape.1);
+}
+
+#[test]
 fn right_to_left_sheets_mirror_link_rectangles_and_targets() {
     fn numbers_after(pdf: &[u8], key: &str, n: usize) -> Vec<f32> {
         let text = String::from_utf8_lossy(pdf);
@@ -63,6 +86,43 @@ fn chart_data_table_prints_formatted_values_and_follows_recalculation() {
     let (updated, _) = pdf_of(&mut s, json!({"fitToPage": true}));
     assert!(!contains(&updated, "(1,234.00) Tj"));
     assert!(count(&updated, "(1,111.00) Tj") >= 2, "cell and chart data table both print the new value");
+}
+
+#[test]
+fn print_range_covers_text_overflowing_the_last_column() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "AAAAAAAAAAAAAAAAAAAA"})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!(pv["pageList"][0]["range"], "A1:D1");
+    // Text from an earlier column that runs past the last used one counts too.
+    s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!(pv["pageList"][0]["range"], "A1:D2");
+    // A print area set by the user is kept as it is.
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B2"})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!(pv["pageList"][0]["range"], "A1:B2");
+}
+
+#[test]
+fn print_range_ignores_overflowing_text_in_hidden_rows_and_columns() {
+    let long = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let mut rows = s();
+    rows.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    rows.execute("cell.set", json!({"cell": "A2", "input": long})).unwrap();
+    rows.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    let pv = rows.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!(pv["pageList"][0]["range"], "A1:A2");
+    rows.execute("home.unhideRows", json!({"rows": "2:2"})).unwrap();
+    let pv = rows.execute("file.printPreview", json!({})).unwrap();
+    assert_ne!(pv["pageList"][0]["range"], "A1:A2", "visible long text still widens the range");
+
+    let mut cols = s();
+    cols.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    cols.execute("cell.set", json!({"cell": "C1", "input": long})).unwrap();
+    cols.execute("home.hideColumns", json!({"cols": "C:C"})).unwrap();
+    let pv = cols.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!(pv["pageList"][0]["range"], "A1:C1");
 }
 
 #[test]
@@ -123,6 +183,61 @@ fn arabic_with_characters_its_font_lacks_still_exports() {
     s.execute("cell.set", json!({"cell": "A2", "input": "مرحبا Привет"})).unwrap();
     let out = s.execute("file.exportPdf", json!({})).unwrap();
     assert_eq!(out["pages"], 1);
+}
+
+#[test]
+fn wrap_text_keeps_dates_on_one_line_in_pdf() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "code": "mm/dd/yyyy"})).unwrap();
+    s.execute("home.wrapText", json!({"range": "A1:B1", "on": true})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(page.contains("(##"), "the narrow date is printed as hashes: {page}");
+    assert_eq!(page.matches("(12/07/2026) Tj").count(), 1, "only the wide date is printed in full");
+}
+
+#[test]
+fn rotated_wrapped_dates_fit_the_row_height_in_pdf() {
+    for (angle, matrix) in [("up", "\n0 1 -1 0 "), ("down", "\n0 -1 1 0 ")] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[46363]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1", "code": "mm/dd/yyyy"})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+        s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 267})).unwrap();
+        let tall = pdf_pages(&mut s).remove(0);
+        assert!(tall.contains(matrix), "the date is rotated {angle}: {tall}");
+        assert_eq!(tall.matches("(12/07/2026) Tj").count(), 1, "the tall cell fits the whole date: {tall}");
+
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 120})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 30})).unwrap();
+        let short = pdf_pages(&mut s).remove(0);
+        assert!(short.contains(matrix) && short.contains("(##"), "the short cell prints rotated hashes: {short}");
+        assert!(!short.contains("(12/07/2026) Tj"), "column width cannot make the rotated date fit: {short}");
+    }
+}
+
+#[test]
+fn unwrapped_upright_dates_keep_their_pdf_shrink_to_fit() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[46363]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "mm/dd/yyyy"})).unwrap();
+    s.execute("home.fontSize", json!({"range": "A1", "size": 24})).unwrap();
+    s.execute("home.shrinkToFit", json!({"range": "A1", "on": true})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 267})).unwrap();
+    for angle in ["up", "down"] {
+        s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 20})).unwrap();
+        let (narrow, _) = pdf_of(&mut s, json!({}));
+        let size = text_at(&narrow, "12/07/2026").expect("Shrink to Fit prints the full date").1;
+        assert!(size < 24.0, "{angle}: the narrow column shrinks the date even with a tall row");
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 300})).unwrap();
+        let (wide, _) = pdf_of(&mut s, json!({}));
+        assert_eq!(text_at(&wide, "12/07/2026").map(|(_, size)| size), Some(24.0), "{angle}: the wide column fits the date");
+    }
 }
 
 #[test]
@@ -739,11 +854,11 @@ fn rich_sheet_renders() {
     s.execute("file.new", json!({"sample": "sales"})).unwrap();
     s.execute("range.setValues", json!({"range": "H1", "values": [["A long piece of text that overflows into neighbours"]]})).unwrap();
     s.execute("cell.set", json!({"cell": "H3", "input": "Wrapped text across several lines in a narrow cell"})).unwrap();
-    s.execute("home.wrapText", json!({"range": "H3"})).unwrap_or_default();
+    s.execute("home.wrapText", json!({"range": "H3"})).unwrap();
     s.execute("selection.set", json!({"range": "J5:K6"})).unwrap();
     s.execute("home.mergeCenter", json!({})).unwrap();
     s.execute("cell.set", json!({"cell": "J5", "input": "Merged"})).unwrap();
-    s.execute("home.borders", json!({"range": "J5:K6", "preset": "outside", "style": "thick"})).unwrap_or_default();
+    s.execute("home.borders", json!({"range": "J5:K6", "preset": "outside", "style": "thick"})).unwrap();
     let (pdf, pages) = pdf_of(&mut s, json!({"sheets": "all"}));
     assert!(pages >= 1);
     assert!(contains(&pdf, "(Merged) Tj"));
@@ -754,8 +869,8 @@ fn rich_sheet_renders() {
 fn charts_and_images_are_drawn() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();
-    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap_or_default();
-    s.execute("insert.chart", json!({"range": "A1:B3"})).unwrap_or_default();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3"})).unwrap();
     // A 2×2 PNG with transparency.
     let mut png = Vec::new();
     let img = image::RgbaImage::from_raw(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0]).unwrap();
@@ -902,12 +1017,33 @@ fn page_setup_edits_settings() {
     assert!(s.doc().unwrap().wb.active().unwrap().print.print_area.is_some());
 }
 
+#[test]
+fn page_setup_keeps_explicit_fit_dimensions_when_enabled() {
+    let mut s = s();
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 1, "fitHeight": 0})).unwrap();
+    assert_eq!(settings["fit_to"], json!([1, 0]));
+
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    assert_eq!(reopened.active().unwrap().print.fit_to, Some((1, 0)));
+
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 2})).unwrap();
+    assert_eq!(settings["fit_to"], json!([2, 0]));
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true})).unwrap();
+    assert_eq!(settings["fit_to"], json!([1, 1]));
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "fitHeight": 0})).unwrap();
+    assert!(settings["fit_to"].is_null());
+}
+
 /// The Japanese paper sizes are the JIS ones: `B4`/`B5`/`B6` changed meaning from ISO, and the
 /// ISO B series stays reachable by name. The postcards and envelopes are the JIS sizes too.
 #[test]
 fn japanese_paper_sizes_are_jis() {
     for (name, w, h) in [
         ("A4", 595.28, 841.89), // unchanged
+        ("A2", 1190.55, 1683.78),
+        ("a1", 1683.78, 2383.94),
+        ("A0", 2383.94, 3370.39),
         ("B4", 728.50, 1031.81),
         ("B5", 515.91, 728.50),
         ("B6", 362.83, 515.91),
@@ -1051,7 +1187,7 @@ fn hostile_settings_never_panic_and_cap_pages() {
     assert_eq!(r["pages"], 1);
     // Weird row sizes and huge fonts.
     s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "scale": 10, "printArea": "A1:B3", "titleRows": "", "titleCols": ""})).unwrap();
-    s.execute("home.fontSize", json!({"range": "A1", "size": 409})).unwrap_or_default();
+    s.execute("home.fontSize", json!({"range": "A1", "size": 409})).unwrap();
     assert!(s.execute("file.exportPdf", json!({})).is_ok());
 }
 
@@ -1364,6 +1500,97 @@ fn equations_print_with_the_symbol_font() {
     assert!(contains(&pdf, "(?) Tj"));
 }
 
+/// Printing the workbook leaves out sheets marked not to print, unless every sheet is.
+#[test]
+fn workbook_printing_skips_excluded_sheets() {
+    use gridcraft_core::Value;
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheets.clear();
+    for name in ["One", "Two"] {
+        let mut sh = gridcraft_model::Sheet::new(name);
+        sh.set_value(CellRef::new(0, 0), Value::Text(name.into()));
+        wb.sheets.push(std::sync::Arc::new(sh));
+    }
+    let all = super::layout::PrintOptions { all_sheets: true, ..Default::default() };
+    let printed = |wb: &gridcraft_model::Workbook| super::layout::layouts(wb, &all).iter().map(|l| l.sheet).collect::<Vec<_>>();
+    assert_eq!(printed(&wb), vec![0, 1]);
+    std::sync::Arc::make_mut(&mut wb.sheets[0]).print.excluded = true;
+    assert_eq!(printed(&wb), vec![1]);
+    // Printing the active sheet alone still prints it.
+    let active = super::layout::PrintOptions::default();
+    assert_eq!(super::layout::layouts(&wb, &active).iter().map(|l| l.sheet).collect::<Vec<_>>(), vec![0]);
+    std::sync::Arc::make_mut(&mut wb.sheets[1]).print.excluded = true;
+    assert_eq!(printed(&wb), vec![0, 1]);
+}
+
+/// Page Setup's `excluded` marks the sheet; whole-workbook PDF export then skips it.
+#[test]
+fn page_setup_excluded_leaves_the_sheet_out_of_workbook_export() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "one"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "two"})).unwrap();
+    let (_, both) = pdf_of(&mut s, json!({"sheets": "all"}));
+    assert_eq!(both, 2);
+    assert!(s.execute("pageLayout.pageSetup", json!({})).unwrap().get("excluded").is_none());
+    let r = s.execute("pageLayout.pageSetup", json!({"sheet": "Two", "excluded": true})).unwrap();
+    assert_eq!(r["excluded"], true);
+    let (pdf, one) = pdf_of(&mut s, json!({"sheets": "all"}));
+    assert_eq!(one, 1);
+    assert!(contains(&pdf, "(one) Tj") && !contains(&pdf, "(two) Tj"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(pdf_of(&mut s, json!({"sheets": "all"})).1, 2);
+}
+
+/// Workbook printing never falls back to an excluded sheet when every other sheet is empty, and a
+/// range given for an excluded active sheet still prints.
+#[test]
+fn excluded_active_sheet_is_not_the_empty_fallback_but_prints_an_explicit_range() {
+    use gridcraft_core::Value;
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheets.clear();
+    let mut one = gridcraft_model::Sheet::new("One");
+    one.set_value(CellRef::new(0, 0), Value::Text("One".into()));
+    one.print.excluded = true;
+    wb.sheets.push(std::sync::Arc::new(one));
+    wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Two")));
+    assert_eq!(wb.active_sheet(), 0);
+    let sheets_of = |opts: &super::layout::PrintOptions| super::layout::layouts(&wb, opts).iter().map(|l| l.sheet).collect::<Vec<_>>();
+    // One is excluded, Two is blank: Two's blank page, not One.
+    let all = super::layout::PrintOptions { all_sheets: true, ..Default::default() };
+    assert_eq!(sheets_of(&all), vec![1]);
+    // An explicit range for the (excluded) active sheet prints it.
+    let ranged = super::layout::PrintOptions {
+        all_sheets: true,
+        ranges: gridcraft_core::RangeRef::parse("A1:B2").into_iter().collect(),
+        ..Default::default()
+    };
+    let lays = super::layout::layouts(&wb, &ranged);
+    assert_eq!(lays.iter().map(|l| (l.sheet, l.area)).collect::<Vec<_>>(), vec![(0, gridcraft_core::RangeRef::parse("A1:B2").unwrap())]);
+}
+
+/// When every visible sheet is excluded they all print, with or without a range for the active one.
+#[test]
+fn every_sheet_excluded_prints_them_all_also_with_a_range() {
+    use gridcraft_core::Value;
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheets.clear();
+    for name in ["One", "Two"] {
+        let mut sh = gridcraft_model::Sheet::new(name);
+        sh.set_value(CellRef::new(0, 0), Value::Text(name.into()));
+        sh.print.excluded = true;
+        wb.sheets.push(std::sync::Arc::new(sh));
+    }
+    let sheets_of = |opts: &super::layout::PrintOptions| super::layout::layouts(&wb, opts).iter().map(|l| l.sheet).collect::<Vec<_>>();
+    assert_eq!(sheets_of(&super::layout::PrintOptions { all_sheets: true, ..Default::default() }), vec![0, 1]);
+    let ranged = super::layout::PrintOptions {
+        all_sheets: true,
+        ranges: gridcraft_core::RangeRef::parse("A1:B2").into_iter().collect(),
+        ..Default::default()
+    };
+    assert_eq!(sheets_of(&ranged), vec![0, 1]);
+}
+
 #[test]
 fn chart_budget_counts_path_points_and_drops_charts_that_do_not_fit() {
     use gridcraft_chart::Prim;
@@ -1388,6 +1615,43 @@ fn chart_budget_counts_path_points_and_drops_charts_that_do_not_fit() {
     pics.chart_prims = MAX_CHART_PRIMS - 10;
     assert!(pics.chart((0, 1), || vec![line(1000)]).is_none());
     assert!(pics.charts.is_empty() && pics.rejected_charts.contains(&(0, 1)));
+}
+
+/// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
+/// keeps it, a plain copy, and a workbook without the mark save quietly.
+#[test]
+fn saving_reports_an_excluded_mark_the_format_drops() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-save-losses-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let excluded = |path: &str| {
+        let mut s = Session::new();
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.doc().unwrap().wb.sheets.iter().any(|sh| sh.print.excluded)
+    };
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "one"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    for r in [s.execute("file.saveAs", json!({"path": at("plain.xlsx")})), s.execute("file.save", json!({})), s.execute("file.saveBytes", json!({}))]
+    {
+        assert!(r.unwrap().get("warnings").is_none(), "nothing is lost");
+    }
+    s.execute("pageLayout.pageSetup", json!({"sheet": "Two", "excluded": true})).unwrap();
+    let saved = s.execute("file.save", json!({})).unwrap();
+    assert!(saved["warnings"][0].as_str().is_some_and(|w| w.contains("Two")), "{saved}");
+    assert!(!excluded(&at("plain.xlsx")), "the mark is gone once the file is reopened");
+    for r in [
+        s.execute("file.saveAs", json!({"path": at("marked.xlsm")})),
+        s.execute("file.saveBytes", json!({"format": "xlsx"})),
+        s.execute_headless("file.save", json!({"path": at("headless.xlsx")})),
+    ] {
+        assert!(r.unwrap()["warnings"][0].as_str().is_some_and(|w| w.contains("Two")));
+    }
+    assert!(s.take_ui_requests().is_empty(), "a programmatic save never asks");
+    assert!(s.execute("file.saveAs", json!({"path": at("copy.csv")})).unwrap().get("warnings").is_none());
+    assert!(s.execute("file.saveAs", json!({"path": at("kept.json")})).unwrap().get("warnings").is_none());
+    assert!(excluded(&at("kept.json")), "GridCraft's own format keeps it");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn preview_ranges(s: &mut Session, p: Json) -> Vec<String> {
@@ -1456,4 +1720,24 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     let (pdf, pages) = pdf_of(&mut s, json!({}));
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
+}
+
+#[test]
+fn printed_cells_are_formatted_once_with_the_same_text() {
+    // A non-General cell was formatted for its colour and again for its text.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.5, 45000, "text", 7, -2, 12]]})).unwrap();
+    let codes = ["0.00", "m/d/yyyy", "@", "0.0 \"kg\"", "[Red]0.0;[Blue]-0.0", "0*-"];
+    for (col, code) in ["A1", "B1", "C1", "D1", "E1", "F1"].iter().zip(codes) {
+        s.execute("home.numberFormat", json!({"range": col, "code": code})).unwrap();
+    }
+    super::text::FORMAT_CALLS.with(|n| n.set(0));
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert_eq!(super::text::FORMAT_CALLS.with(std::cell::Cell::get), codes.len());
+    let wb = &s.doc().unwrap().wb;
+    for (col, code) in codes.iter().enumerate() {
+        let v = wb.active().unwrap().value(CellRef::new(0, col as u32));
+        let shown = crate::display::value_text_as(wb, &v, code);
+        assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
+    }
 }
