@@ -4526,9 +4526,9 @@ fn whole_column_fill_remove_duplicates_and_current_region_stay_sparse() {
         s.execute("cell.set", json!({"cell": "B1048576", "input": "keep"})).unwrap();
         let r = s.execute("data.removeDuplicates", json!({"range": "A:A", "header": false})).unwrap();
         assert_eq!((r["removed"].clone(), r["remaining"].clone()), (json!(1), json!(3)));
-        let mut got = vec![v(&s, "A1"), v(&s, "A2"), v(&s, "A3")];
-        got.sort_by_key(|a| a.display());
-        assert_eq!(got, vec![Value::text("a"), Value::text("b"), Value::text("c")]);
+        assert_eq!(v(&s, "A1"), Value::text("a"));
+        assert_eq!(v(&s, "A2"), Value::text("b"));
+        assert_eq!(v(&s, "A3"), Value::text("c"));
         assert!(v(&s, "A1048576").is_empty());
         assert_eq!(v(&s, "B1048576"), Value::text("keep"));
         let n = s.doc().unwrap().wb.active().unwrap().cells.len();

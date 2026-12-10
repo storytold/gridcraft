@@ -1,13 +1,19 @@
 //! Parallel formula evaluation on native builds (WASM stays on the caller thread).
 
 use super::graph::{Graph, HashMap, HashSet, Key};
-use super::pass_host::{apply_displayed_precision, finish_formula, fit_to_range, spill_cells_in_range};
-use crate::eval::{Evaluator, Host, MAX_CELLS, binary_values};
 use crate::spill_index::SpillIndex;
-use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
-use gridcraft_formula::{BinOp, Expr, SheetSel, UnOp};
+use gridcraft_core::{Array, Value};
 use gridcraft_model::Workbook;
 use std::thread::ThreadId;
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::pass_host::{apply_displayed_precision, finish_formula, fit_to_range, spill_cells_in_range};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::eval::{Evaluator, Host, MAX_CELLS, binary_values};
+#[cfg(not(target_arch = "wasm32"))]
+use gridcraft_core::{CellError, CellRef, RangeRef};
+#[cfg(not(target_arch = "wasm32"))]
+use gridcraft_formula::{BinOp, Expr, SheetSel, UnOp};
 
 /// Cell a worker should panic on, for tests. `u64::MAX` is off. Sheet in the high bits, then the
 /// row (20 bits) and the column (14 bits). Only [`eval_frozen`] reads it, so the host fallback
@@ -270,6 +276,7 @@ fn eval_flat_scalar(
 }
 
 /// `false` when `n` does not fit in the caller's aggregate work budget.
+#[cfg(not(target_arch = "wasm32"))]
 fn spend_flat(budget: &mut u64, n: u64) -> bool {
     match budget.checked_sub(n) {
         Some(left) => {
@@ -588,7 +595,11 @@ fn eval_level_native(
         return Some(EvalLevelOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() });
     }
     let spill_ref = spill_index;
-    let pieces = threads.clamp(1, keys.len());
+    // A chunk thinner than this costs more to spawn than the formulas save. 512 formulas
+    // and a cap of 64 would otherwise be 64 chunks of 8.
+    const MIN_FORMULAS_PER_CHUNK: usize = 32;
+    let cap = (keys.len() / MIN_FORMULAS_PER_CHUNK).max(1).min(keys.len());
+    let pieces = threads.clamp(1, cap);
     let width = keys.len().div_ceil(pieces);
     let slices: Vec<&[Key]> = keys.chunks(width).collect();
     let mut outs: Vec<WorkerOut> = Vec::new();

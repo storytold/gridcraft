@@ -1733,10 +1733,10 @@ pub(crate) mod tests {
         fn build(wb: &mut Workbook) {
             let sh = wb.sheet_mut(0).unwrap();
             sh.cells.set(CellRef::parse("Z1").unwrap(), Cell::value(Value::Number(10.0)));
-            for r in 0..80 {
+            for r in 0..520 {
                 sh.cells.set(CellRef::new(r, 2), Cell::formula(Formula::new(&format!("=$Z$1+{r}"))));
             }
-            for r in 0..80 {
+            for r in 0..520 {
                 let row = r + 1;
                 for c in 4..10 {
                     sh.cells.set(CellRef::new(r, c), Cell::value(Value::Number(f64::from(r + 1))));
@@ -1763,11 +1763,13 @@ pub(crate) mod tests {
         let mut eight = Workbook::new();
         build(&mut eight);
         eight.calc.multi_threaded = true;
-        eight.calc.threads = 0;
+        eight.calc.threads = 4;
         let mut calc_eight = Calc::new();
         calc_eight.recalc_all(&mut eight);
 
         assert_eq!(snapshot(&one), snapshot(&eight));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc_eight) > 1, "expected worker threads, got {:?}", calc_eight.last_formula_thread);
         let sh = eight.sheet(0).unwrap();
         assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(1.0));
         assert_eq!(sh.value(CellRef::parse("A5").unwrap()), Value::Number(5.0));
@@ -1809,7 +1811,7 @@ pub(crate) mod tests {
         }
         wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Calc")));
         let calc = wb.sheet_mut(1).unwrap();
-        for r in 0..200 {
+        for r in 0..520 {
             calc.cells.set(CellRef::new(r, 0), Cell::formula(Formula::new(VLOOKUP_IF_FORMULA)));
         }
     }
@@ -1849,10 +1851,12 @@ pub(crate) mod tests {
         let mut lookup_eight = Workbook::new();
         build_vlookup_workbook(&mut lookup_eight);
         lookup_eight.calc.multi_threaded = true;
-        lookup_eight.calc.threads = 0;
+        lookup_eight.calc.threads = 4;
         let mut calc_lookup_eight = Calc::new();
         calc_lookup_eight.recalc_all(&mut lookup_eight);
         assert_eq!(snapshot(&lookup_one), snapshot(&lookup_eight));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc_lookup_eight) > 1, "expected worker threads, got {:?}", calc_lookup_eight.last_formula_thread);
         let sample = CellRef::new(0, 0);
         assert_eq!(lookup_one.sheet(1).unwrap().value(sample), Value::text("no"));
         assert_eq!(lookup_eight.sheet(1).unwrap().value(sample), Value::text("no"));
@@ -1922,6 +1926,26 @@ pub(crate) mod tests {
 
         assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
         assert!(calc_off.last_formula_thread.values().all(|id| *id == caller));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_level_of_512_does_not_spawn_one_chunk_per_handful() {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.cells.set(CellRef::parse("Z1").unwrap(), Cell::value(Value::Number(1.0)));
+        for r in 0..512 {
+            sh.cells.set(CellRef::new(r, 1), Cell::formula(Formula::new(&format!("=$Z$1+{r}"))));
+        }
+        wb.calc.multi_threaded = true;
+        wb.calc.threads = 64;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut wb);
+        let n = distinct_thread_count(&calc);
+        assert!(n > 1, "expected more than one worker, got {n}");
+        assert!(n < 64, "spawned one chunk per handful ({n} threads)");
+        assert_eq!(wb.sheet(0).unwrap().value(CellRef::new(0, 1)), Value::Number(1.0));
+        assert_eq!(wb.sheet(0).unwrap().value(CellRef::new(511, 1)), Value::Number(512.0));
     }
 
     #[test]

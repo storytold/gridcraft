@@ -52,6 +52,7 @@ pub(crate) const EVAL_WORK: u64 = 16 * MAX_CELLS;
 /// Cells a multi-cell `SUM`, `COUNT` or `AVERAGE` charges for `range`: the block
 /// [`Evaluator::read_range`] walks (the whole range when it is small, otherwise the part inside
 /// the used range). A single cell charges nothing. Charges from one formula share [`EVAL_WORK`].
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn aggregate_ref_charge(wb: &Workbook, sheet: usize, range: RangeRef) -> u64 {
     if range.is_single() {
         return 0;
@@ -64,6 +65,7 @@ pub(crate) fn aggregate_ref_charge(wb: &Workbook, sheet: usize, range: RangeRef)
 }
 
 /// Bottom-right of `range` pulled in to the sheet's used range. Same corners as [`Evaluator::trim`].
+#[cfg(not(target_arch = "wasm32"))]
 fn trim_to_used(wb: &Workbook, sheet: usize, range: RangeRef) -> RangeRef {
     if wb.sheet(sheet).is_none() {
         return range;

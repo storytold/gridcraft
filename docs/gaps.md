@@ -32,7 +32,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   XML buffer (`Package::parse_xml_streaming`). A synthetic shared-string part of at least 100 MiB
   opens (`crates/xlsx/src/tests/large_stream.rs`). Duplicate shared strings share one allocation.
   A streamed part whose declared size is past 2 GB (4 GB streamed per package), or a kept part
-  past 512 MB, is refused. A styles part of at least 100 MiB opens and stays buffered.
+  past 512 MB, is refused. A UTF-16 shared-string part is buffered and rejected above 512 MiB.
+  A styles part of at least 100 MiB opens and stays buffered.
   Worksheet rows are read by `craft-xlsx`, which still inflates the part and stops at 512 MB, so
   a worksheet of about 612 MB (#175) does not open yet.
   On native builds, recalc uses every processor by default (thread count 0), clamped at 64, stored

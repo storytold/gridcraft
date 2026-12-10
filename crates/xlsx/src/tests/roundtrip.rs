@@ -812,6 +812,13 @@ fn concurrent_calculation_settings_roundtrip() {
     let (_, cm, back) = calc_attrs(&wb);
     assert_eq!(cm.as_deref(), Some("1024"));
     assert_eq!(back.threads, 1024);
+    wb.calc.multi_threaded = true;
+    wb.calc.threads = 4;
+    let (cc, cm, back) = calc_attrs(&wb);
+    assert_eq!(cc, None);
+    assert_eq!(cm.as_deref(), Some("4"));
+    assert!(back.multi_threaded);
+    assert_eq!(back.threads, 4);
 }
 
 #[test]

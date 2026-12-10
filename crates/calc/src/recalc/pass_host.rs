@@ -241,6 +241,7 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
 }
 
 /// Calls `f` for each non-anchor cell of `arr` that lies inside `range`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn each_spill_cell_in(anchor: CellRef, arr: &std::sync::Arc<Array>, range: RangeRef, mut f: impl FnMut(CellRef, usize, usize)) {
     if arr.rows == 0 || arr.cols == 0 {
         return;
@@ -260,6 +261,7 @@ pub(super) fn each_spill_cell_in(anchor: CellRef, arr: &std::sync::Arc<Array>, r
 }
 
 /// Anchors on `sheet`, earlier in reading order first, so a later anchor overwrites an overlap.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn spills_in_reading_order(spills: &HashMap<Key, std::sync::Arc<Array>>, sheet: usize) -> Vec<(&Key, &std::sync::Arc<Array>)> {
     let mut ordered: Vec<_> = spills.iter().filter(|(k, _)| k.0 == sheet).collect();
     ordered.sort_by_key(|(k, _)| (k.1.row, k.1.col));
@@ -269,6 +271,7 @@ pub(super) fn spills_in_reading_order(spills: &HashMap<Key, std::sync::Arc<Array
 /// Spill cells inside `range`, excluding each array's anchor (that cell is stored and visited
 /// with the formula). Sheet spills are filled first; a spill computed in this pass overwrites
 /// them. `None` when an array is too large to enumerate: the caller then takes the dense path.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn spill_cells_in_range(
     sheet: usize,
     range: RangeRef,
@@ -328,6 +331,7 @@ pub(super) fn apply_displayed_precision(precision: Option<&mut crate::DisplayedP
 
 /// [`spill_blocked`] for a worker that has no [`PassHost`]: no `Standing`, and a Python spill is
 /// not in `in_pass` unless that cell is dirty. The calling thread finishes formulas that need those.
+#[cfg(not(target_arch = "wasm32"))]
 fn spill_blocked_wave(wb: &Workbook, in_pass: &HashSet<Key>, (sheet, anchor): Key, a: &Array) -> bool {
     let Some(sh) = wb.sheet(sheet) else { return false };
     let end =
@@ -345,6 +349,7 @@ fn spill_blocked_wave(wb: &Workbook, in_pass: &HashSet<Key>, (sheet, anchor): Ke
         || sh.spill.range(range.start..=range.end).any(|(c, _)| range.contains(*c) && spilled_over(*c))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn finish_formula(
     wb: &Workbook,
     in_pass: &HashSet<Key>,
