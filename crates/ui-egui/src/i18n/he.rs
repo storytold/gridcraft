@@ -204,11 +204,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Next Comment" => "התגובה הבאה",
         "Show All Notes" => "הצגת כל ההערות",
         "Convert to Comments" => "המרה להערות",
-        "Protect\nWorkbook" => "הגן על\nחוברת עבודה",
+        "Protect\nWorkbook" => "הגנה על\nחוברת עבודה",
         "Allow Edit\nRanges" => "אפשור עריכת\nטווחים",
         "Allow Edit Ranges" => "אפשור עריכת טווחים",
         "Unprotect\nSheet" => "ביטול הגנת\nגיליון",
-        "Protect Sheet…" => "הגן על גיליון…",
+        "Protect Sheet…" => "הגנה על גיליון…",
         "Unprotect Sheet…" => "ביטול הגנת גיליון…",
         "Comments" => "תגובות",
         "Notes" => "הערות",
@@ -254,7 +254,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Sheet\nName" => "שם\nגיליון",
         "Animations" => "הנפשות",
         "Glide the selection outline to the cell you move to instead of jumping there" => {
-            "החלק את מסגרת הבחירה לתא שאליו עוברים במקום לקפוץ אליו בבת אחת"
+            "החלקת מסגרת הבחירה לתא שאליו עוברים במקום לקפוץ אליו בבת אחת"
         }
         "Drag to freeze columns" => "גרירה להקפאת עמודות",
         "Drag to freeze rows" => "גרירה להקפאת שורות",
@@ -294,7 +294,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Not saved yet" => "טרם נשמר",
         "Location" => "מיקום",
         "Sheets" => "גיליונות",
-        "Protect Workbook" => "הגן על חוברת עבודה",
+        "Protect Workbook" => "הגנה על חוברת עבודה",
         "Sheet structure is locked: sheets can't be added, moved, renamed or deleted." => {
             "מבנה הגיליונות נעול: לא ניתן להוסיף, להעביר, לשנות שם או למחוק גיליונות."
         }
@@ -470,7 +470,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Gradebook" => "גיליון ציונים",
         "this workbook" => "חוברת עבודה זו",
         "This workbook" => "חוברת עבודה זו",
-        "Do you want to save the changes you made to {title}?" => "האם ברצונך לשמור את השינויים שביצעת ב-{title}?",
+        "Do you want to save the changes you made to {title}?" => "האם לשמור את השינויים שנעשו ב-{title}?",
         "Save a copy as .{format}" => "שמירת עותק כ-.{format}",
         "Select a chart first." => "יש לבחור תרשים תחילה.",
         "Select Data" => "בחירת נתונים",
@@ -479,8 +479,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Standard Width" => "רוחב רגיל",
         "Rename Sheet" => "שינוי שם גיליון",
         "Move or Copy" => "העברה או העתקה",
-        "Protect Sheet" => "הגן על גיליון",
-        "Protect Structure and Windows" => "הגן על מבנה וחלונות",
+        "Protect Sheet" => "הגנה על גיליון",
+        "Protect Structure and Windows" => "הגנה על מבנה וחלונות",
         "Unprotect Workbook" => "ביטול הגנת חוברת עבודה",
         "Unprotect Sheet" => "ביטול הגנת גיליון",
         "Password" => "סיסמה",
@@ -941,7 +941,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Pie or Doughnut" => "עוגה או טבעת",
         "Print Area" => "אזור הדפסה",
         "Print Titles" => "הדפסת כותרות",
-        "Protect Workbook structure" => "הגן על מבנה חוברת העבודה",
+        "Protect Workbook structure" => "הגנה על מבנה חוברת העבודה",
         "Redo" => "ביצוע מחדש",
         "Scatter or Bubble" => "פיזור או בועות",
         "Search and run any command" => "חיפוש והפעלת כל פקודה",
@@ -977,7 +977,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Pen\nBlack" => "עט\nשחור",
         "Pen\nBlue" => "עט\nכחול",
         "Pen\nRed" => "עט\nאדום",
-        "Protect\nSheet" => "הגן על\nגיליון",
+        "Protect\nSheet" => "הגנה על\nגיליון",
         "Watch\nWindow" => "חלון\nמעקב",
         "Workbook\nStatistics" => "סטטיסטיקת\nחוברת עבודה",
         "Calculated Field…" => "שדה מחושב…",
@@ -999,11 +999,11 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show as No Calculation" => "הצגה ללא חישוב",
         "Show as Rank" => "הצגה כדירוג",
         "Show as Running Total" => "הצגה כסכום מצטבר",
-        "Summarize by Average" => "סכם לפי ממוצע",
-        "Summarize by Count" => "סכם לפי ספירה",
-        "Summarize by Max" => "סכם לפי מקסימום",
-        "Summarize by Min" => "סכם לפי מינימום",
-        "Summarize by Sum" => "סכם לפי סכום",
+        "Summarize by Average" => "סיכום לפי ממוצע",
+        "Summarize by Count" => "סיכום לפי ספירה",
+        "Summarize by Max" => "סיכום לפי מקסימום",
+        "Summarize by Min" => "סיכום לפי מינימום",
+        "Summarize by Sum" => "סיכום לפי סכום",
         "Tabular" => "טבלאי",
         "Use a field's menu to move it between areas:" => "ניתן להשתמש בתפריט השדה כדי להעבירו בין אזורים:",
         "Values" => "ערכים",
@@ -1016,7 +1016,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Source:" => "מקור:",
         "End date:" => "תאריך סיום:",
         "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
-            "הגן על חוברת עבודה עבור: מבנה (לא ניתן להוסיף, להעביר, לשנות שם, להסתיר או למחוק גיליונות)."
+            "הגנה על חוברת עבודה עבור: מבנה (לא ניתן להוסיף, להעביר, לשנות שם, להסתיר או למחוק גיליונות)."
         }
         "Printer" => "מדפסת",
         "Select a printer" => "בחירת מדפסת",
@@ -1389,6 +1389,33 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Separator" => "מפריד",
         "Other separator:" => "מפריד אחר:",
         "Other" => "אחר",
+        "100% Stacked Line" => "קו מוערם 100%",
+        "100% Stacked Line with Markers" => "קו מוערם 100% עם סמנים",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => "גיליון אלקטרוני בקוד פתוח ובפיתוח נקי בשפת Rust. חלק מ-ArtCraft.",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "אוטומציה בחוברת עבודה זו. GridCraft מריצה סקריפטים משלה; פרויקט VBA שבקובץ נשמר אך אינו מופעל."
+        }
+        "GRG Nonlinear: a local optimum of a smooth model, from the current values." => {
+            "GRG לא ליניארי: אופטימום מקומי של מודל חלק, מהערכים הנוכחיים."
+        }
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "ניתן לשלוט ב-GridCraft באופן מלא באמצעות סוכנים. כל פריט תפריט, לחצן ומחווה הם פקודה:"
+        }
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "לנעילת תאים או להסתרת נוסחאות אין השפעה עד להגנה על הגיליון (סקירה › הגנה על גיליון)."
+        }
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "יש לחזור לגיליון המקורי כדי להוסיף תמונה זו, או לבטל ולבחור תא אחר."
+        }
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "Simplex LP: עבור מודלים ליניאריים; אילוצים שלמים ובינאריים בשיטת הסתעפות וחסם."
+        }
+        "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
+            "חוברת עבודה זו כוללת טבלת ציר עם שדה ערך מסוג ספירה ייחודית. בקובץ ה-.xlsx השדה נשמר כספירה רגילה בתוספת סמן שרק GridCraft קוראת, כך שרענון ב-Excel הופך אותו לספירה רגילה."
+        }
+        "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
+            "קיימות {count} פקודות מנוע זמינות. ניתן לעיין ב-docs/mcp.md וב-docs/control-protocol.md."
+        }
         _ => return None,
     })
 }
