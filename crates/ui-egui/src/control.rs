@@ -4,7 +4,8 @@
 //! - `engine.execute {command, params}` — run any engine or UI command
 //! - `engine.commands {search?}` — every command with enablement and params docs
 //! - `document.inspect`, `sheet.read {range?}`, `cell.get {cell?}` — read state
-//! - `ui.inspect` — UI state (ribbon tab, editor, dialog, grid geometry, perf)
+//! - `ui.inspect` — UI state (ribbon tab, editor, dialog, selected object, grid geometry, perf)
+//! - `ui.object.select {id?, kind?}` — select a floating object; replies with its rect
 //! - `ui.click {x, y, button?, count?, shift?, cmd?, alt?}`, `ui.drag {x, y, toX, toY}`,
 //!   `ui.move {x, y}` — real pointer input in window points
 //! - `ui.cell.click {cell}`, `ui.cell.drag {from, to}` — pointer input on a cell's centre
@@ -18,7 +19,7 @@
 
 use std::sync::mpsc::Sender;
 
-use craft_ui::capture::CaptureSlot;
+use crate::capture::CaptureSlot;
 use gridcraft_engine::core::CellRef;
 use serde_json::{Value as Json, json};
 
@@ -145,11 +146,13 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "window": [r.width(), r.height()],
         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "scroll": [v.scroll.x, v.scroll.y],
-        "editor": app.editor.as_ref().map(|e| json!({"cell": e.cell.a1(), "text": e.text, "formulaBar": e.from_formula_bar, "point": e.can_point()})),
+        "editor": app.editor.as_ref().map(|e| editor_json(app, e)),
         "dialog": app.dialog.as_ref().map(|d| json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab})),
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "message": app.message.as_ref().map(|(t, m)| json!({"title": t, "text": m})),
-        "selectedChart": app.selected_chart,
+        "selectedObject": app.selected_object,
+        // The id when the selection is a chart, as before `selectedObject`.
+        "selectedChart": app.selected_chart(),
         "mode": format!("{:?}", app.session.mode),
         "documents": app.session.documents().iter().map(|d| json!({"title": d.display_title(), "dirty": d.is_dirty()})).collect::<Vec<_>>(),
         "activeDocument": app.session.active_index(),
@@ -157,6 +160,75 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "activeWindow": app.session.active_window(),
         "perf": {"frameMs": app.perf.frame_ms, "gridMs": app.perf.grid_ms, "fps": app.perf.fps},
     })
+}
+
+/// The open edit, for `ui.inspect`. The draft is left out (`text` is null, `hidden` true) while
+/// its cell's code is hidden on a protected sheet, checked now: a protection command earlier in
+/// the same batch runs before the next frame. That holds for a draft in Python mode, and for a
+/// draft that began on a Python cell's code, since leaving Python mode keeps the code as an
+/// ordinary draft; a draft typed over a Python cell holds only what was typed. The sheet is the
+/// draft's own, found by identity: a sheet inserted, deleted or moved in the same batch puts
+/// another at its index. With its sheet gone, such a draft is left out too.
+fn editor_json(app: &SheetApp, e: &crate::editor::EditState) -> Json {
+    let code = e.python || e.py_cell;
+    let hidden = code
+        && app.session.documents().iter().find(|d| d.uid == e.doc).is_some_and(|d| match e.sheet_in(&d.wb).and_then(|i| d.wb.sheet(i)) {
+            Some(sh) => gridcraft_engine::display::formula_hidden(&d.wb, sh, e.cell),
+            None => true,
+        });
+    let text = if hidden { Json::Null } else { json!(e.text) };
+    json!({"cell": e.cell.a1(), "text": text, "hidden": hidden, "formulaBar": e.from_formula_bar, "point": e.can_point(), "python": e.python})
+}
+
+/// `ui.dialog.cancel`: closes the open dialog as its Cancel button does, going back to the sheet
+/// and selection from before a reference box picked.
+fn dialog_cancel(app: &mut SheetApp) -> Outcome {
+    // The macro step editor's draft, overlays and debug run go with its own close.
+    if app.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
+        return match crate::macro_editor::close_now(app) {
+            Ok(()) => ok(Json::Null),
+            Err(e) => err(e),
+        };
+    }
+    // Back to the sheet and selection from before a reference box picked, as Cancel does.
+    // When the dialog's sheet can't be shown again (a text-box draft on the picked sheet
+    // could not be saved), the dialog stays and the script gets the reason; the window's
+    // Cancel closes it and shows the reason, since a person can see the message.
+    // A dialog whose own sheet was deleted (found by identity, so a new sheet given its
+    // name does not count) replies `{"sheetDeleted": true}`: the sheet shown is not the
+    // dialog's, and a script stops before running the dialog's command itself.
+    let mut deleted = false;
+    if let Some(mut d) = app.dialog.take() {
+        deleted = d.home_sheet_deleted(app);
+        if let Err(e) = d.end_pick(app) {
+            app.dialog = Some(d);
+            return err(e);
+        }
+    }
+    ok(if deleted { json!({"sheetDeleted": true}) } else { Json::Null })
+}
+
+/// `ui.object.select {id?, kind?}`: selects the object with that id on the active sheet (its kind
+/// is found from the id when left out, and must match when given); no `id` clears the selection.
+/// Replies with the object and its rect in window points, for `ui.click` and `ui.drag`.
+fn select_object(app: &mut SheetApp, p: &Json) -> Outcome {
+    use gridcraft_engine::model::{ObjKind, ObjRef};
+    let Some(id) = p.get("id").and_then(Json::as_u64) else {
+        app.selected_object = None;
+        return ok(Json::Null);
+    };
+    let Some(sh) = app.session.active().and_then(|d| d.wb.active()) else { return err("no document") };
+    let found = u32::try_from(id).ok().and_then(|id| match p.get("kind").and_then(Json::as_str) {
+        Some(k) => ObjKind::parse(k).map(|k| ObjRef::new(k, id)).filter(|o| sh.has_object(*o)),
+        None => sh.object_ref(id),
+    });
+    let Some(o) = found else { return err("no such object on the active sheet") };
+    let rect = app.grid.rect.and_then(|r| {
+        let geo = crate::grid::Geo::new(sh, r, app.view().scroll);
+        crate::chartview::object_rect(&geo, sh, o).map(|r| geo.mirror_rect(r))
+    });
+    app.selected_object = Some(o);
+    ok(json!({"selected": o, "rect": rect.map(|r| [r.left(), r.top(), r.width(), r.height()])}))
 }
 
 /// Keeps the commands whose id, label or ribbon path contains `search` (case-insensitive); `None` keeps all.
@@ -190,14 +262,39 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             for (id, label, params) in [
                 ("ui.ribbonTab", "Ribbon Tab", ""),
                 ("app.checkForUpdates", "Check for Updates…", ""),
+                (
+                    "data.fromClipboard",
+                    "From Clipboard",
+                    "{delimiter?, at?} → as data.fromTextCsv {text, delimiter?, at?} with the text on the system clipboard: into a new sheet, or at the cell `at`",
+                ),
                 ("view.collapseRibbon", "Collapse Ribbon", ""),
-                ("view.expandFormulaBar", "Expand Formula Bar", "{on?: bool} (toggles without it) → {on}"),
+                (
+                    "view.expandFormulaBar",
+                    "Expand Formula Bar",
+                    "{on?: bool} (toggles without it) → {on}; {lines: int} sets the expanded height (1 collapses) → {on, lines}",
+                ),
+                ("ui.pythonMode", "Python Mode", "{on?: bool} (toggles without it) → {on}; a refused start is an error"),
                 ("view.darkMode", "Dark Mode", ""),
                 ("view.theme", "Display Theme", ""),
                 ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
+                ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
+                (
+                    "options.agents",
+                    "Agents",
+                    "{controlPort?: int, readRoot?: string, writeRoot?: string, whenAppClosed?: launch|headless|error} saves those settings → {settings, status, allowed, mcpFlag}",
+                ),
                 ("view.interfaceScale", "Interface Size", "{percent: 75–200 | \"auto\"} (100 = auto; clamped)"),
+                ("ui.window.minimize", "Minimize Window", ""),
+                ("ui.window.maximize", "Maximize Window", "{on: bool}"),
+                ("ui.window.close", "Close Window", ""),
+                ("ui.window.beginResize", "Resize Window", "{direction: north|south|east|west|northeast|northwest|southeast|southwest}"),
                 ("ui.dialog", "Open Dialog", ""),
+                (
+                    "ui.selectionMode",
+                    "Extend or Add to Selection",
+                    "{mode?: \"extend\" (F8) | \"add\" (Shift+F8) | \"off\"} → {mode}; {} reports the mode",
+                ),
                 ("ui.backstage", "File (Backstage view)", "{page?: home|new|open|info|saveAs|print|export|options|account|close}"),
                 (
                     "ui.printSettings",
@@ -264,8 +361,25 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             None => err("no dialog is open"),
         },
         "ui.dialog.confirm" => match app.dialog.take() {
-            Some(d) => match d.command {
+            Some(mut d) => match d.command {
                 Some(cmd) => {
+                    if let Err(e) = d.validate_name_selection(app) {
+                        app.dialog = Some(d);
+                        return err(e);
+                    }
+                    // References without a sheet name mean the sheet the dialog was opened on,
+                    // as OK in the window has it: refused once that sheet is deleted, else shown
+                    // again before the command runs.
+                    if d.home_sheet_deleted(app) {
+                        app.dialog = Some(d);
+                        return err(crate::dialogs::SHEET_DELETED);
+                    }
+                    if let Err(e) = d.end_pick(app) {
+                        // The dialog's sheet can't be shown again (a text-box draft on the picked
+                        // sheet could not be saved): the command stays unrun, the dialog open.
+                        app.dialog = Some(d);
+                        return err(e);
+                    }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
                     let r = app.run(cmd, params);
@@ -281,17 +395,8 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             },
             None => err("no dialog is open"),
         },
-        "ui.dialog.cancel" => {
-            // The macro step editor's draft, overlays and debug run go with its own close.
-            if app.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
-                return match crate::macro_editor::close_now(app) {
-                    Ok(()) => ok(Json::Null),
-                    Err(e) => err(e),
-                };
-            }
-            app.dialog = None;
-            ok(Json::Null)
-        }
+        "ui.dialog.cancel" => dialog_cancel(app),
+        "ui.object.select" => select_object(app, p),
         "ui.message.dismiss" => {
             app.message = None;
             ok(Json::Null)
@@ -304,6 +409,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             Some(e) => {
                 e.text = s("text").unwrap_or("").to_string();
                 e.caret = e.text.chars().count();
+                e.update_list();
                 ok(Json::Null)
             }
             None => err("not editing"),
@@ -437,12 +543,117 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
             Outcome::Done(v) => {
                 let _ = req.reply.send(v);
             }
-            Outcome::Screenshot { path } => admit(app, ctx, path, req.reply),
+            Outcome::Screenshot { path } => admit(app, ctx, path, req.reply, None),
         }
     }
     app.control_rx = Some(rx);
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
+    }
+}
+
+/// Runs the requests agents sent through the ArtCraft Launcher's switch (`crate::agents`): the same
+/// methods as the `--control` channel, with file commands confined to the agent folders. A
+/// screenshot is written only inside the write folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
+    use gridcraft_engine::file_access;
+    let Some(agents) = app.agents.as_mut() else { return };
+    agents.sync(&craft_ui::runtime::windows::WindowHost::of(ctx));
+    // What the agent's queued input changed in the frames since the last look is the agent's too,
+    // and so is a cell draft it left open: committed later by anyone, it is still the agent's edit.
+    if let Some(roots) = app.agent_input.clone() {
+        let seen = std::mem::take(&mut app.agent_seen);
+        mark_agent_changes(app, &seen, &roots);
+        // Only a draft the input opened or changed is the agent's; a pointer move over the person's
+        // open draft leaves it theirs.
+        let draft = app.editor.as_ref().map(|e| e.text.clone());
+        if draft.is_some() && draft != app.agent_seen_draft && app.agent_draft.is_none() {
+            app.agent_draft = Some((roots, workbooks(app)));
+        }
+        app.agent_seen_draft = draft;
+    }
+    if let Some((roots, before)) = app.agent_draft.take() {
+        if app.editor.is_some() {
+            app.agent_draft = Some((roots, before));
+        } else {
+            mark_agent_changes(app, &before, &roots);
+        }
+    }
+    // The agent's queued input has been applied: the frames that follow are the person's again,
+    // and the workbook snapshots kept to compare against are let go.
+    if app.synthetic.is_empty() && !app.synthetic_pending {
+        app.agent_input = None;
+        app.agent_seen.clear();
+        app.agent_seen_draft = None;
+    }
+    while let Some((req, roots)) = app.agents.as_mut().and_then(crate::agents::Agents::next_request) {
+        if req.method == crate::agents::FOLDERS_METHOD {
+            let _ = req.reply.send(json!({"ok": true, "result": crate::agents::folders_answer(&roots)}));
+            continue;
+        }
+        let queued = app.synthetic.len();
+        let before = workbooks(app);
+        let draft_before = app.editor.as_ref().map(|e| e.text.clone());
+        let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
+        mark_agent_changes(app, &before, &roots);
+        // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
+        // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
+        // request really changes it; a refused one leaves it as it was.
+        let draft_after = app.editor.as_ref().map(|e| e.text.clone());
+        if app.agent_draft.is_none() && draft_after.is_some() && draft_after != draft_before {
+            app.agent_draft = Some((roots.clone(), before));
+        }
+        // Input an agent queued is applied in later passes, outside this call: those passes run
+        // with the agent folders too (`SheetApp::agent_input`), so a key or click the agent sends
+        // can't save outside them or change the agent settings.
+        if app.synthetic.len() > queued {
+            if app.agent_input.is_none() {
+                app.agent_seen_draft = app.editor.as_ref().map(|e| e.text.clone());
+            }
+            app.agent_input = Some(roots.clone());
+            app.agent_seen = workbooks(app);
+        }
+        match outcome {
+            Outcome::Done(v) => {
+                let _ = req.reply.send(v);
+            }
+            Outcome::Screenshot { path } => match path.as_deref().map(|p| roots.check(p, file_access::Access::Write)) {
+                Some(Err(e)) => {
+                    let _ = req.reply.send(json!({"ok": false, "error": e}));
+                }
+                _ => admit(app, ctx, path, req.reply, Some(roots.clone())),
+            },
+        }
+    }
+    if !app.synthetic.is_empty() {
+        ctx.request_repaint();
+    }
+}
+
+/// Each open workbook by document uid, to see later which ones changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
+    app.session.documents().iter().map(|d| (d.uid, d.wb.clone())).collect()
+}
+
+/// Workbooks that changed since `before` are an agent's changes: AutoSave writes them only inside
+/// `roots` until they are saved (`SheetApp::agent_changed`). While queued agent input remains, the
+/// current state is kept for the next look.
+#[cfg(not(target_arch = "wasm32"))]
+fn mark_agent_changes(
+    app: &mut SheetApp,
+    before: &[(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)],
+    roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
+) {
+    for d in app.session.documents() {
+        let unchanged = before.iter().any(|(uid, wb)| *uid == d.uid && std::sync::Arc::ptr_eq(wb, &d.wb));
+        if !unchanged && d.is_dirty() {
+            app.agent_changed.insert(d.uid, roots.clone());
+        }
+    }
+    if app.agent_input.is_some() {
+        app.agent_seen = workbooks(app);
     }
 }
 
@@ -467,7 +678,15 @@ fn next_token(app: &mut SheetApp) -> u64 {
 
 /// Admit one screenshot request against the count and byte budgets **before** any capture is
 /// issued. A rejected request gets one error reply and never evicts an earlier request.
-fn admit(app: &mut SheetApp, ctx: &egui::Context, path: Option<String>, reply: Sender<ControlResponse>) {
+/// Queues a screenshot. `roots` are an agent's folders: its PNG is written through them when the
+/// capture completes, not by reopening the path (`save_image`).
+fn admit(
+    app: &mut SheetApp,
+    ctx: &egui::Context,
+    path: Option<String>,
+    reply: Sender<ControlResponse>,
+    roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+) {
     let token = next_token(app);
     let geometry = current_capture_geometry(app, ctx);
     let expected = geometry.expected_size();
@@ -531,6 +750,7 @@ fn admit(app: &mut SheetApp, ctx: &egui::Context, path: Option<String>, reply: S
     app.shots.requests.push(Shot {
         token,
         path,
+        roots,
         reply,
         deadline: now + 8000.0,
         ready_at: now + 100.0,

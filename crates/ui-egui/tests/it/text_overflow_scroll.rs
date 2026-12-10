@@ -53,11 +53,114 @@ fn text_clips(h: &Harness, text: &str) -> Vec<Rect> {
         .collect()
 }
 
+/// Painted extents of the text shapes whose text is `text`, cut to their clip rects.
+fn text_visible_rects(h: &Harness, text: &str) -> Vec<Rect> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == text => Some(t.visual_bounding_rect().intersect(s.clip_rect)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn cell_rect(h: &Harness, cell: &str) -> Rect {
     let app = h.state();
     let sheet = app.session.active().unwrap().wb.active().unwrap();
     let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
     geo.cell_rect(sheet, CellRef::parse(cell).unwrap())
+}
+
+#[test]
+fn wrap_text_keeps_dates_on_one_line_in_the_grid() {
+    let h = harness(|s| {
+        s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1:B1", "code": "mm/dd/yyyy"})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1:B1", "on": true})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
+    });
+    let a1 = cell_rect(&h, "A1");
+    let b1 = cell_rect(&h, "B1");
+    let mut hashes = false;
+    let mut date = false;
+    for shape in &h.output().shapes {
+        if let Shape::Text(text) = &shape.shape {
+            let bounds = text.visual_bounding_rect().intersect(shape.clip_rect);
+            let shown = text.galley.text();
+            if bounds.intersect(a1).is_positive() && !shown.is_empty() && shown.chars().all(|c| c == '#') {
+                hashes = text.galley.rows.len() == 1;
+            }
+            if bounds.intersect(b1).is_positive() && shown == "12/07/2026" {
+                date = text.galley.rows.len() == 1;
+            }
+        }
+    }
+    assert!(hashes, "the narrow date is replaced by a line of hashes");
+    assert!(date, "the wide date is drawn in full on one line");
+}
+
+#[test]
+fn wrap_takes_precedence_over_shrink_to_fit_for_dates_in_the_grid() {
+    let h = harness(|s| {
+        s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1:B1", "code": "mm/dd/yyyy"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"wrap": true, "shrink": true}}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"shrink": true}}})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:B", "width": 30})).unwrap();
+    });
+    let a1 = cell_rect(&h, "A1");
+    let b1 = cell_rect(&h, "B1");
+    let hashes = h.output().shapes.iter().any(|shape| {
+        let Shape::Text(text) = &shape.shape else { return false };
+        let shown = text.galley.text();
+        !shown.is_empty() && shown.chars().all(|ch| ch == '#') && text.visual_bounding_rect().intersect(shape.clip_rect).intersect(a1).is_positive()
+    });
+    assert!(hashes, "the cell with Wrap Text and Shrink to Fit shows hashes");
+    let full_date = h.output().shapes.iter().any(|shape| {
+        let Shape::Text(text) = &shape.shape else { return false };
+        let bounds = text.visual_bounding_rect();
+        text.galley.text() == "12/07/2026" && b1.contains_rect(bounds) && shape.clip_rect.expand(1.0).contains_rect(bounds)
+    });
+    assert!(full_date, "the equally narrow cell with Shrink to Fit alone shows the full date");
+}
+
+#[test]
+fn rotated_wrapped_dates_fit_the_row_height_in_the_grid() {
+    for (angle, radians) in [("up", -std::f32::consts::FRAC_PI_2), ("down", std::f32::consts::FRAC_PI_2)] {
+        let h = harness(|s| {
+            s.execute("range.setValues", json!({"range": "A1:B2", "values": [[46363, null], [null, 46363]]})).unwrap();
+            s.execute("home.numberFormat", json!({"range": "A1:B2", "code": "mm/dd/yyyy"})).unwrap();
+            s.execute("home.wrapText", json!({"range": "A1:B2", "on": true})).unwrap();
+            s.execute("home.orientation", json!({"range": "A1:B2", "angle": angle})).unwrap();
+            s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+            s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
+            s.execute("home.rowHeight", json!({"rows": "1:1", "height": 160})).unwrap();
+            s.execute("home.rowHeight", json!({"rows": "2:2", "height": 30})).unwrap();
+        });
+        let a1 = cell_rect(&h, "A1");
+        let b2 = cell_rect(&h, "B2");
+        let mut tall_date = false;
+        let mut short_hashes = false;
+        for shape in &h.output().shapes {
+            let Shape::Text(text) = &shape.shape else { continue };
+            if (text.angle - radians).abs() >= 0.001 || text.galley.rows.len() != 1 {
+                continue;
+            }
+            let bounds = text.visual_bounding_rect();
+            let shown = text.galley.text();
+            if shown == "12/07/2026" && bounds.intersects(a1) {
+                assert!(shape.clip_rect.expand(1.0).contains_rect(bounds), "{angle}: the tall cell shows the whole date");
+                tall_date = true;
+            }
+            if !shown.is_empty() && shown.chars().all(|ch| ch == '#') && bounds.intersect(shape.clip_rect).intersect(b2).is_positive() {
+                short_hashes = true;
+            }
+        }
+        assert!(tall_date, "{angle}: the narrow column still draws the full date vertically");
+        assert!(short_hashes, "{angle}: a wide column still shows hashes when the row is too short");
+    }
 }
 
 #[test]
@@ -199,8 +302,8 @@ fn wrapped_text_in_fixed_height_row_shows_only_complete_lines() {
     let mut full_rows_visible = 0;
 
     for (index, row) in text.galley.rows.iter().enumerate() {
-        let top = text.pos.y + row.rect().top();
-        let bottom = text.pos.y + row.rect().bottom();
+        let top = text.pos.y + row.pos.y + row.visuals.mesh_bounds.top();
+        let bottom = text.pos.y + row.pos.y + row.visuals.mesh_bounds.bottom();
         let full_height = bottom - top;
 
         let visible_height = (bottom.min(clip.bottom()) - top.max(clip.top())).max(0.0);
@@ -389,4 +492,72 @@ fn wrapped_text_clipping_survives_partial_vertical_scroll() {
         "clip must respect viewport and complete-line limits: \
          clip={clip:?}, expected={expected_bottom:.2}"
     );
+}
+
+/// Issue #2544: text in a frozen column keeps its whole cell while the other columns scroll.
+#[test]
+fn frozen_column_text_keeps_its_cell_when_scrolled() {
+    let mut h = harness(|s| {
+        s.execute("cell.set", json!({"cell": "A1", "input": LEFT})).unwrap();
+        s.execute("cell.set", json!({"cell": "C1", "input": "v"})).unwrap();
+        s.execute("view.freezeFirstColumn", json!({})).unwrap();
+    });
+    for col in [1, 2, 3, 8] {
+        scroll_to_col(&mut h, col);
+        let a1 = cell_rect(&h, "A1");
+        let clips = text_clips(&h, LEFT);
+        assert_eq!(clips.len(), 1, "A1 is drawn once: {clips:?}");
+        assert!(
+            (clips[0].left() - a1.left()).abs() <= 0.5 && (clips[0].right() - a1.right()).abs() <= 0.5,
+            "A1's text spans A1 at column {col}: {clips:?} vs {a1:?}"
+        );
+        let visible = text_visible_rects(&h, LEFT);
+        assert!(visible.len() == 1 && visible[0].is_positive(), "A1's text shows inside its clip at column {col}: {visible:?}");
+    }
+}
+
+/// Issue #2544: with two frozen columns, A1's text keeps overflowing across the whole of empty B1.
+#[test]
+fn frozen_text_overflows_to_the_freeze_line_when_scrolled() {
+    let mut h = harness(|s| {
+        s.execute("cell.set", json!({"cell": "A1", "input": LEFT})).unwrap();
+        s.execute("view.freezePanes", json!({"cell": "C1"})).unwrap();
+    });
+    for col in [2, 3, 4, 10] {
+        scroll_to_col(&mut h, col);
+        let (a1, b1) = (cell_rect(&h, "A1"), cell_rect(&h, "B1"));
+        let clips = text_clips(&h, LEFT);
+        assert_eq!(clips.len(), 1, "A1 is drawn once: {clips:?}");
+        assert!(
+            (clips[0].left() - a1.left()).abs() <= 0.5 && (clips[0].right() - b1.right()).abs() <= 0.5,
+            "A1's text spans A1:B1 at column {col}: {clips:?} vs {a1:?} {b1:?}"
+        );
+    }
+}
+
+/// Issue #2544: the frozen columns' gridlines reach the freeze line, and none is drawn inside
+/// them at a scrolled column's edge.
+#[test]
+fn frozen_column_gridlines_stay_put_when_scrolled() {
+    let mut h = harness(|s| {
+        s.execute("view.freezePanes", json!({"cell": "C1"})).unwrap();
+    });
+    scroll_to_col(&mut h, 6);
+    let (a5, b5) = (cell_rect(&h, "A5"), cell_rect(&h, "B5"));
+    let frozen = |s: &egui::epaint::ClippedShape| s.clip_rect.right() <= b5.right() + 0.5 && s.clip_rect.left() <= a5.left();
+    let segments: Vec<[egui::Pos2; 2]> = h
+        .output()
+        .shapes
+        .iter()
+        .filter(|s| frozen(s))
+        .filter_map(|s| match &s.shape {
+            Shape::LineSegment { points, .. } => Some(*points),
+            _ => None,
+        })
+        .collect();
+    let row5 = segments.iter().find(|p| (p[0].y - (a5.top() - 0.5).round()).abs() <= 1.0 && p[0].y == p[1].y);
+    assert!(row5.is_some_and(|p| p[1].x >= b5.right() - 1.0), "row 5's gridline reaches the freeze line: {row5:?} vs {b5:?}");
+    let verticals: Vec<f32> = segments.iter().filter(|p| p[0].x == p[1].x && p[0].y < b5.bottom()).map(|p| p[0].x).collect();
+    let expected = [a5.left(), a5.right(), b5.right()].map(|x| x.round() - 0.5);
+    assert!(verticals.iter().all(|x| expected.iter().any(|e| (x - e).abs() <= 0.5)), "only A and B's edges: {verticals:?} vs {expected:?}");
 }

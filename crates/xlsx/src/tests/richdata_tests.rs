@@ -133,7 +133,9 @@ fn zip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
 
 fn replace(parts: &mut [(String, Vec<u8>)], name: &str, from: &str, to: &str) {
     let (_, bytes) = parts.iter_mut().find(|(n, _)| n == name).unwrap();
-    let text = std::str::from_utf8(bytes).unwrap().replace(from, to);
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert!(text.contains(from), "{name} holds no {from:?}");
+    let text = text.replace(from, to);
     *bytes = text.into_bytes();
 }
 
@@ -149,6 +151,30 @@ fn reads_independent_indices_reordered_keys_and_both_relationship_layouts() {
         assert!(sheet.cells.get(at("B1")).unwrap().formula.as_ref().unwrap().array.is_none());
         assert!(sheet.cells.get(at("B2")).is_none());
     }
+}
+
+#[test]
+fn dynamic_array_metadata_is_spelled_the_same_with_and_without_pictures() {
+    // #2339: with an in-cell picture the XLDAPR extension URI was written in upper case, and
+    // Excel refused the workbook; the dynamic-array-only metadata, which Excel opens, is lower case.
+    let xldapr_uri = |pictures: bool| {
+        let mut wb = Workbook::new();
+        let sheet = wb.sheet_mut(0).unwrap();
+        if pictures {
+            sheet.set_picture(at("B2"), Arc::new(picture(png(), "image/png", "red")));
+        }
+        let mut f = Cell::formula(Formula::new("SEQUENCE(3)"));
+        f.value = Value::Number(1.0);
+        sheet.cells.set(at("D1"), f);
+        sheet.spill_ranges.insert(at("D1"), RangeRef::parse("D1:D3").unwrap());
+        let bytes = write_xlsx(&wb).unwrap();
+        let mut package = Package::open(&bytes).unwrap();
+        let metadata = package.read_xml("xl/metadata.xml").unwrap().unwrap();
+        let future = metadata.kids("futureMetadata").find(|m| m.attr("name") == Some("XLDAPR")).unwrap();
+        future.child("bk").unwrap().child("extLst").unwrap().child("ext").unwrap().attr("uri").unwrap().to_string()
+    };
+    assert_eq!(xldapr_uri(false), "{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}");
+    assert_eq!(xldapr_uri(true), xldapr_uri(false));
 }
 
 #[test]
@@ -193,6 +219,83 @@ fn pictures_roundtrip_across_sheets_with_and_without_dynamic_arrays() {
         assert_eq!(picture_cell.attr("t"), Some("e"));
         assert_eq!(picture_cell.child("v").unwrap().text, "#VALUE!");
     }
+}
+
+#[test]
+fn a_picture_cells_long_fallback_text_is_not_counted() {
+    // A picture in a cell is kept as the picture; its fallback text isn't kept, so a long one
+    // isn't counted in the long-text warning.
+    let mut parts = independent_parts(false);
+    let long = "a".repeat(gridcraft_core::MAX_CELL_CHARS as usize + 1);
+    replace(&mut parts, "sheets/data.xml", r#"t="e" vm="2"><v>#VALUE!</v>"#, &format!(r#"t="inlineStr" vm="2"><is><t>{long}</t></is>"#));
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    assert!(wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
+    assert!(!report.warnings.iter().any(|w| w.contains("longer than Excel's")), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_plain_cell_repeating_a_picture_cell_leaves_the_picture_saved() {
+    // A cell repeating the address of a picture cell replaces the cell's value, but the picture
+    // stays and is what is saved there, as on main. A long text there was read, so it is counted.
+    let long = "a".repeat(gridcraft_core::MAX_CELL_CHARS as usize + 1);
+    for (later, counted) in [(r#"<c r="A1"><v>5</v></c>"#.to_string(), 0), (format!(r#"<c r="A1" t="inlineStr"><is><t>{long}</t></is></c>"#), 1)] {
+        let mut parts = independent_parts(false);
+        let picture_cell = r#"<c r="A1" t="e" vm="2"><v>#VALUE!</v></c>"#;
+        replace(&mut parts, "sheets/data.xml", picture_cell, &format!("{picture_cell}{later}"));
+        let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+        assert!(wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")), "{later}");
+        assert!(report.warnings.iter().any(|w| w.contains("already read")), "{:?}", report.warnings);
+        let long: Vec<&String> = report.warnings.iter().filter(|w| w.contains("longer than Excel's")).collect();
+        assert!(long.len() == counted && long.iter().all(|w| w.contains(": 1 cell text(s) ")), "{:?}", report.warnings);
+        let saved = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        assert!(saved.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")), "{later}");
+        assert_eq!(saved.sheet(0).unwrap().value(at("A1")), Value::Error(CellError::Value), "{later}");
+    }
+}
+
+#[test]
+fn a_cell_at_a_picture_cells_address_after_its_fallback_was_cleared_is_a_repeat() {
+    // The picture cell A1, then an empty A1 (which clears the cell but leaves the picture), B1,
+    // and A1 again: the picture is still stored at A1, so the last A1 repeats an address already
+    // read, and isn't out of column order. The picture stays and is what is saved.
+    let mut parts = independent_parts(false);
+    let picture_cell = r#"<c r="A1" t="e" vm="2"><v>#VALUE!</v></c>"#;
+    replace(&mut parts, "sheets/data.xml", picture_cell, &format!(r#"{picture_cell}<c r="A1"/>"#));
+    replace(&mut parts, "sheets/data.xml", "</row><row r=\"2\">", r#"<c r="A1"><v>5</v></c></row><row r="2">"#);
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    assert!(wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("sheet \"Pictures\": 2 cell(s), or a row's properties, repeated an address or row already read")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(!report.warnings.iter().any(|w| w.contains("out of column order")), "{:?}", report.warnings);
+    let saved = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    assert!(saved.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
+}
+
+#[test]
+fn a_cell_at_a_picture_cells_address_in_a_later_element_of_the_same_row_is_a_repeat() {
+    // As above, but the last A1 sits in a second row element for row 1, after row 2's, which
+    // cleared the column bitmap, and A1 is not the furthest cell: only the picture stored at A1
+    // finds it.
+    let mut parts = independent_parts(false);
+    let picture_cell = r#"<c r="A1" t="e" vm="2"><v>#VALUE!</v></c>"#;
+    replace(&mut parts, "sheets/data.xml", picture_cell, &format!(r#"{picture_cell}<c r="A1"/>"#));
+    replace(&mut parts, "sheets/data.xml", "</sheetData>", r#"<row r="1"><c r="A1"><v>5</v></c></row></sheetData>"#);
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    assert!(wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("sheet \"Pictures\": 2 cell(s), or a row's properties, repeated an address or row already read")),
+        "{:?}",
+        report.warnings
+    );
 }
 
 #[test]
@@ -269,4 +372,35 @@ fn picture_metadata_limits_and_relationship_read_errors_do_not_block_workbooks()
         assert_eq!(sh.value(at("C3")), Value::Number(42.0));
         assert!(report.warnings.iter().any(|w| w.contains("cell-picture data could not be read")), "{:?}", report.warnings);
     }
+}
+
+/// Many values over one wide structure, and a repeated relationship id: the structure's layout
+/// is worked out once and relationships are indexed, so the import is linear in the records;
+/// the repeated id is invalid and keeps the scalar fallback.
+#[test]
+fn wide_structures_and_repeated_relationship_ids_are_resolved_through_indexes() {
+    let mut parts = independent_parts(false);
+    // 200,000 keys in one structure and 50,000 short values that name it: rebuilding the key
+    // list per value would be ten billion steps.
+    let padding = r#"<k n="pad" t="s"/>"#.repeat(200_000);
+    replace(&mut parts, "rich/structures.xml", r#"<k n="CalcOrigin" t="i"/>"#, &format!(r#"<k n="CalcOrigin" t="i"/>{padding}"#));
+    // The count is right, and the one valid picture record comes after the repeated values (cell
+    // A1 is pointed at it), so an early read failure can't pass for the malformed-value warning.
+    let valid = r#"<rv s="1"><v>green &amp; &lt;image&gt;</v><v>1</v><v>5</v></rv>"#;
+    let values = r#"<rv s="1"><v/></rv>"#.repeat(50_000);
+    // The valid record supplies a value for each of the structure's padding keys.
+    let wide_valid = valid.replace("</rv>", &format!("{}</rv>", "<v>0</v>".repeat(200_000)));
+    replace(&mut parts, "rich/values.xml", valid, &format!("{values}{wide_valid}"));
+    replace(&mut parts, "rich/values.xml", r#"<rvData count="2">"#, r#"<rvData count="50002">"#);
+    replace(&mut parts, "meta/state.xml", r#"<rv:rvb i="1"/>"#, r#"<rv:rvb i="50001"/>"#);
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    assert!(wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")), "{:?}", report.warnings);
+    assert!(report.warnings.iter().all(|w| !w.contains("count")), "{:?}", report.warnings);
+    // The same id twice makes every reference to it invalid.
+    let mut parts = independent_parts(false);
+    let dup = r#"<Relationship Id="opaqueImageId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/original.bin"/>"#;
+    replace(&mut parts, "rich/_rels/images.xml.rels", dup, &dup.repeat(2));
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    assert!(!wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
+    assert!(report.warnings.iter().any(|w| w.contains("invalid image relationship")), "{:?}", report.warnings);
 }
