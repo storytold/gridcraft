@@ -1283,6 +1283,22 @@ mod tests {
         assert!(gridcraft_engine::cmd::data::check_validation(&doc.wb, 0, at, "4").is_some());
     }
 
+    #[test]
+    fn data_validation_reopens_a_spill_source_with_its_formula_marker() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("data.validation", json!({"range": "A1", "type": "list", "formula1": "=F6#"})).unwrap();
+        let d = Dialog::open(&mut app, "dataValidation", json!({})).unwrap();
+        assert_eq!(d.values["formula1"], "=F6#");
+
+        // Older native workbooks can have the same formula without its leading '='.
+        let doc = app.session.doc_mut().unwrap();
+        std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().validations[0].f1 = "F6#".into();
+        let d = Dialog::open(&mut app, "dataValidation", json!({})).unwrap();
+        assert_eq!(d.values["formula1"], "=F6#");
+    }
+
     /// #2181: a programmatic `link.open` opens nothing; the Open Hyperlink prompt has no command
     /// the control channel could confirm, and its OK opens exactly the address it showed.
     #[test]
