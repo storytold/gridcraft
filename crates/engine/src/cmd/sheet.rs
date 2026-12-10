@@ -410,6 +410,15 @@ fn delete_lines_with(s: &mut Session, p: &Json, axis: Axis, skip_filtered: bool)
         check_lines_protection(s, p, axis, at, count, false)?;
     }
     let sheet = target_sheet(s, p)?;
+    // Deleting an active AutoFilter's header promotes the row below it. If the filter had hidden
+    // that row, reveal it here; clearing the criteria must not be what reveals it, so a header
+    // hidden by hand stays hidden.
+    let af_header_deleted = axis == Axis::Rows
+        && s.doc()?.wb.sheet(sheet).is_some_and(|sh| {
+            sh.autofilter.as_ref().is_some_and(|af| {
+                !af.criteria.is_empty() && areas.iter().any(|&(at, count)| af.range.start.row >= at && af.range.start.row < at.saturating_add(count))
+            })
+        });
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
@@ -430,6 +439,14 @@ fn delete_lines_with(s: &mut Session, p: &Json, axis: Axis, skip_filtered: bool)
             for &(at, count) in &areas {
                 shift_sheet_features(sh, axis, at, count, false);
             }
+        }
+        if af_header_deleted
+            && let Some(sh) = cx.wb.sheet_mut(sheet)
+            && let Some(header) = sh.autofilter.as_ref().map(|af| af.range.start.row)
+            && sh.is_row_hidden(header)
+            && let Some(info) = sh.rows.get_mut(&header)
+        {
+            info.hidden = false;
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Delete { axis, at, count }).collect();
         rewrite_many(cx, &name, &edits)?;

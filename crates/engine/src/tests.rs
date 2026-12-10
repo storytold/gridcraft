@@ -1993,10 +1993,10 @@ fn deleting_rows_in_a_table_with_saved_filter_criteria_keeps_the_hidden_rows() {
     assert!(sh.tables[0].filter.iter().any(|(off, _)| *off == 0), "the saved criterion stays on column A");
 }
 
-/// Deleting the filter's header row can leave a filter-hidden row at the new header position;
-/// clearing the filter must reveal it too.
+/// Deleting the filter's header row promotes the row below it. If the filter had hidden that row,
+/// the deletion reveals it; clearing the criteria later is not what reveals it.
 #[test]
-fn clearing_a_filter_reveals_a_hidden_row_that_became_the_header() {
+fn deleting_a_filter_header_reveals_the_promoted_hidden_row() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();
     s.execute("selection.set", json!({"cell": "A1"})).unwrap();
@@ -2005,10 +2005,24 @@ fn clearing_a_filter_reveals_a_hidden_row_that_became_the_header() {
     assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the drop row is filtered out");
 
     s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "the filtered row moved into the header position");
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "the promoted hidden row is revealed");
 
     s.execute("data.clearFilter", json!({})).unwrap();
-    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "clearing the filter reveals the header-position row");
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "clearing the filter leaves it visible");
+}
+
+/// Clearing criteria leaves the header row alone: one hidden by hand stays hidden.
+#[test]
+fn clearing_a_filter_keeps_a_manually_hidden_header() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["keep"], ["drop"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "1:1"})).unwrap();
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "a header hidden by hand stays hidden");
 }
 
 /// A selection the filter hides entirely deletes nothing, so it changes neither the sheet nor
