@@ -229,6 +229,8 @@ fn lookup_platform_letters(ctx: LookupContext) -> Option<Shortcut> {
         K if cmd && s && mac => run("data.group"),
         J if cmd && s && mac => run("data.ungroup"),
         P if cmd && !s => run("file.print"),
+        // Ctrl+Shift+V (Cmd+Shift+V on Mac): Paste Values directly, without the Paste Special dialog.
+        V if cmd && s && !(mac && m.ctrl) => Shortcut::Run("edit.pasteSpecial", json!({"what": "values"})),
         Period if cmd && s => run("home.increaseFontSize"),
         Comma if cmd && s => run("home.decreaseFontSize"),
         Space if cmd && s => run("edit.selectAll"),
