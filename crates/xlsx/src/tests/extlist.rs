@@ -117,7 +117,7 @@ fn a_modelled_extension_with_an_unmodelled_child_is_reported_dropped() {
         r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_R}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
     );
     let workbook = format!(
-        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets><extLst><ext uri="{{BBE1A952-AA13-448e-AADC-164F8A28A991}}" xmlns:x14="{NS_X14}"><x14:slicerCaches/><x14:unknownThing/></ext></extLst></workbook>"#
     );
     let bytes = make_zip(&[
         ("[Content_Types].xml", CT.as_bytes()),
@@ -129,6 +129,8 @@ fn a_modelled_extension_with_an_unmodelled_child_is_reported_dropped() {
     let (_, report) = read_xlsx(&bytes).unwrap();
     let w = report.warnings.iter().find(|w| w.starts_with("sheet \"A\":")).unwrap_or_else(|| panic!("{:?}", report.warnings));
     assert!(w.contains("{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"), "{w}");
+    let w = report.warnings.iter().find(|w| w.starts_with("the workbook:")).unwrap_or_else(|| panic!("{:?}", report.warnings));
+    assert!(w.contains("{BBE1A952-AA13-448e-AADC-164F8A28A991}"), "{w}");
 }
 
 #[test]
