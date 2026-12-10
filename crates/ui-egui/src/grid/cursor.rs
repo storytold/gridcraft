@@ -1,5 +1,6 @@
 use gridcraft_engine::model::ObjKind;
 
+use super::editor::validation_arrow;
 use super::geo::Geo;
 use super::interact::{col_edge, freeze_handles, hidden_col_edge, hidden_row_edge, on_border, row_edge};
 use super::tables::column_selection_edge;
@@ -112,7 +113,7 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         }
     } else if in_cells && app.editor.is_none() && on_cur_border {
         ctx.set_cursor_icon(CursorIcon::Move);
-    } else if column_selection_edge(app, ctx, geo, sh, p).is_some() {
+    } else if column_selection_edge(app, ctx, geo, sh, p).is_some() && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p)) {
         paint_table_column_cursor(ctx, geo.mirror_pos(p));
     } else if in_cells {
         ctx.set_cursor_icon(CursorIcon::Cell);

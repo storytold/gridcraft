@@ -9,7 +9,7 @@ use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_engine::model::{Sheet, Style};
 use gridcraft_ui_egui::SheetApp;
-use gridcraft_ui_egui::grid::{Drag, Geo, filter_button_rect, heading_table, table_headings};
+use gridcraft_ui_egui::grid::{Drag, Geo, filter_button_rect, heading_table, table_headings, validation_arrow};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -190,6 +190,34 @@ fn a_table_header_edge_yields_to_the_fill_handle_and_selection_border() {
         click(&mut h, clear_edge);
         assert_eq!(h.state().session.active().unwrap().selection.a1(), "D4:D8");
     }
+}
+
+#[test]
+fn a_table_header_edge_yields_to_the_active_validation_arrow() {
+    let mut s = Session::new();
+    s.new_workbook();
+    table(&mut s, "B2:C8", &["Region", "Units"]);
+    s.execute("range.setValues", json!({"range": "H1", "values": [["North"], ["South"]]})).unwrap();
+    s.execute("data.validation", json!({"range": "A2", "type": "list", "formula1": "=$H$1:$H$2"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = crate::support::stepped_harness(s);
+    let sh = sheet(&h.state().session);
+    let geo = h.state().grid.geo.clone().unwrap();
+    let a2 = CellRef::parse("A2").unwrap();
+    let b2 = geo.cell_rect(&sh, CellRef::parse("B2").unwrap());
+    let arrow = validation_arrow(&sh, &geo, a2).unwrap();
+    let overlap = pos2(arrow.center().x, b2.top() + geo.z);
+    assert!(arrow.contains(overlap) && b2.contains(overlap));
+    h.input_mut().events.push(Event::PointerMoved(overlap));
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None, "the inactive arrow leaves the table edge exposed");
+
+    h.state_mut().session.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::Cell, "the active validation arrow suppresses the table cursor");
+    click(&mut h, overlap);
+    assert_eq!(h.state().grid.list_picker, Some(a2));
+    assert_eq!(h.state().session.active().unwrap().selection.a1(), "A2");
 }
 
 #[test]
