@@ -504,3 +504,126 @@ fn titles_come_from_shown_axes_of_the_primary_pair() {
     );
     assert_eq!(titles_of(&plot), some("X", "Y"));
 }
+
+#[test]
+fn area_and_line_combo_round_trips_both_groups() {
+    use ChartKind::*;
+
+    let area = format!("<c:areaChart><c:grouping val=\"standard\"/>{}{}{AX}</c:areaChart>", ser(0), ser(1));
+    let xml = chart_with_plot(&format!("{area}{}", line(&ser(2))));
+    let chart = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(chart.kind, Combo);
+    let (xml, back) = round_trip(&chart);
+    assert!(xml.contains("<c:areaChart>") && xml.contains("<c:lineChart>"), "{xml}");
+    let kinds = |c: &gridcraft_model::Chart| c.series.iter().map(|s| (s.kind, s.secondary)).collect::<Vec<_>>();
+    assert_eq!(kinds(&back), vec![(Some(Area), false), (Some(Area), false), (Some(LineMarkers), false)]);
+
+    // In a combination the bars share the area's category axes and stand upright. The area
+    // and the stacked line keep their kinds, with the line on its own pair of axes.
+    let bar = format!("<c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/>{}{AX}</c:barChart>", ser(0));
+    let area = format!("<c:areaChart><c:grouping val=\"stacked\"/>{}{AX}</c:areaChart>", ser(1));
+    let line = format!("<c:lineChart><c:grouping val=\"stacked\"/>{}<c:axId val=\"3\"/><c:axId val=\"4\"/></c:lineChart>", ser(2));
+    let xml = chart_with_plot(&format!(
+        "{bar}{area}{line}{}{}{}{}",
+        axis("catAx", 1, 2, "b", None, false),
+        axis("valAx", 2, 1, "l", None, false),
+        axis("catAx", 3, 4, "b", None, true),
+        axis("valAx", 4, 3, "r", None, false),
+    ));
+    let chart = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0;
+    let (xml, back) = round_trip(&chart);
+    assert!(xml.contains("<c:barChart>") && xml.contains("<c:areaChart>") && xml.contains("<c:lineChart>"), "{xml}");
+    assert_eq!(kinds(&back), vec![(Some(ColumnClustered), false), (Some(AreaStacked), false), (Some(LineStacked), true)]);
+}
+
+fn chart_with_plot(plot: &str) -> String {
+    format!(
+        "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea>{plot}</c:plotArea></c:chart></c:chartSpace>"
+    )
+}
+
+#[test]
+fn secondary_horizontal_bars_keep_a_horizontal_value_axis() {
+    use ChartKind::*;
+    let (xml, back) = round_trip(&chart_of(BarClustered, &[(None, false), (None, true)]));
+    assert_eq!(back.kind, BarClustered);
+    assert_eq!(back.series.iter().map(|s| s.secondary).collect::<Vec<_>>(), vec![false, true]);
+
+    let root = parse(xml.as_bytes()).unwrap();
+    let plot = root.path(&["chart", "plotArea"]).unwrap();
+    let secondary = plot.kids("barChart").nth(1).unwrap();
+    let ids: Vec<_> = secondary.kids("axId").map(|a| a.attr("val").unwrap()).collect();
+    for (tag, i, pos, hidden) in [("catAx", 0, "l", "1"), ("valAx", 1, "t", "0")] {
+        let a = plot.kids(tag).find(|a| a.child_val("axId") == Some(ids[i])).unwrap();
+        assert_eq!(a.child_val("axPos"), Some(pos), "{xml}");
+        assert_eq!(a.child_val("delete"), Some(hidden), "{xml}");
+        assert_eq!(a.child_val("crossAx"), Some(ids[1 - i]), "{xml}");
+    }
+}
+
+#[test]
+fn chart_user_shapes_import_rel_and_abs_anchors_pictures_shapes_connectors_and_warn_on_skipped_pics() {
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>10</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+        <xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rIdChart"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/>
+      </xdr:twoCellAnchor>
+    </xdr:wsDr>"#;
+    let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <c:chart><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:f>Data!$A$1:$A$3</c:f></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart>
+      <c:userShapes r:id="rIdUs"/>
+    </c:chartSpace>"#;
+    let user_shapes = r#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <cdr:relSizeAnchor>
+        <cdr:from><cdr:x>-0.25</cdr:x><cdr:y>0.6</cdr:y></cdr:from>
+        <cdr:to><cdr:x>1.5</cdr:x><cdr:y>0.2</cdr:y></cdr:to>
+        <cdr:pic><cdr:nvPicPr><cdr:cNvPr id="1" name="Badge" descr="ChartBadge"/><cdr:cNvPicPr/></cdr:nvPicPr><cdr:blipFill><a:blip r:embed="rIdImg"/></cdr:blipFill><cdr:spPr/></cdr:pic>
+        <cdr:sp><cdr:nvSpPr><cdr:cNvPr id="2" name="Callout"/><cdr:cNvSpPr/></cdr:nvSpPr><cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></cdr:spPr><cdr:txBody><a:bodyPr/><a:p><a:r><a:t>CalloutText</a:t></a:r></a:p></cdr:txBody></cdr:sp>
+      </cdr:relSizeAnchor>
+      <cdr:absSizeAnchor>
+        <cdr:from><cdr:x>0.25</cdr:x><cdr:y>0.25</cdr:y></cdr:from>
+        <cdr:ext cx="952500" cy="476250"/>
+        <cdr:cxnSp><cdr:nvCxnSpPr><cdr:cNvPr id="3" name="Arrow"/><cdr:cNvCxnSpPr/></cdr:nvCxnSpPr><cdr:spPr><a:prstGeom prst="line"><a:avLst/></a:prstGeom></cdr:spPr></cdr:cxnSp>
+        <cdr:pic><cdr:nvPicPr><cdr:cNvPr id="4" name="Ext"/><cdr:cNvPicPr/></cdr:nvPicPr><cdr:blipFill><a:blip r:embed="rIdExt"/></cdr:blipFill><cdr:spPr/></cdr:pic>
+        <cdr:pic><cdr:nvPicPr><cdr:cNvPr id="5" name="Missing"/><cdr:cNvPicPr/></cdr:nvPicPr><cdr:blipFill><a:blip r:embed="rIdMissing"/></cdr:blipFill><cdr:spPr/></cdr:pic>
+      </cdr:absSizeAnchor>
+    </c:userShapes>"#;
+    let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let drels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#;
+    let crels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdUs" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes" Target="../drawings/drawing2.xml"/></Relationships>"#;
+    let usrels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/badge.png"/><Relationship Id="rIdExt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://example.com/ext.png" TargetMode="External"/><Relationship Id="rIdMissing" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/missing.png"/></Relationships>"#;
+    let bytes = super::minimal(
+        r#"<sheetData/><drawing r:id="rId1"/>"#,
+        &[
+            ("xl/worksheets/_rels/sheet1.xml.rels", srels),
+            ("xl/drawings/drawing1.xml", drawing),
+            ("xl/drawings/_rels/drawing1.xml.rels", drels),
+            ("xl/charts/chart1.xml", chart),
+            ("xl/charts/_rels/chart1.xml.rels", crels),
+            ("xl/drawings/drawing2.xml", user_shapes),
+            ("xl/drawings/_rels/drawing2.xml.rels", usrels),
+            ("xl/media/badge.png", "PNGDATA"),
+        ],
+        "",
+        "",
+    );
+    let (wb, rep) = crate::read_xlsx(&bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.charts.len(), 1);
+    assert_eq!(sh.images.len(), 1);
+    assert_eq!(sh.images[0].alt, "ChartBadge");
+    assert_eq!(sh.images[0].anchor.height, 0.0, "to.y < from.y clamps height to 0");
+    let chart = sh.charts[0].anchor;
+    let pic = sh.images[0].anchor;
+    assert_eq!(pic.width, chart.width, "from.x=-0.25..to.x=1.5 clamps to full chart width");
+    assert_eq!(pic.cell.col, chart.cell.col);
+    let y = |a: gridcraft_model::Anchor| sh.row_top(a.cell.row) + f64::from(a.dy);
+    assert!((y(pic) - y(chart) - 0.6 * f64::from(chart.height)).abs() < 0.01);
+    assert_eq!(sh.shapes.len(), 2);
+    assert_eq!(sh.shapes[0].text, "CalloutText");
+    assert_eq!(sh.shapes[0].anchor, pic);
+    assert_eq!(sh.shapes[1].kind, gridcraft_model::ShapeKind::Line);
+    assert_eq!(sh.shapes[1].anchor.mode, chart.mode);
+    assert!((sh.shapes[1].anchor.width - 100.0).abs() < 1.0 && (sh.shapes[1].anchor.height - 50.0).abs() < 1.0);
+    assert!(rep.warnings.iter().any(|w| w.contains("chart drawing was skipped")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|w| w.contains("missing picture xl/media/missing.png")), "{:?}", rep.warnings);
+}
