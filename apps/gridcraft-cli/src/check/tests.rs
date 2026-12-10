@@ -140,6 +140,20 @@ fn errors_compare_by_kind() {
 }
 
 #[test]
+fn cached_error_text_literals_match_evaluated_errors() {
+    let wb = book(&[
+        ("A1", "=1/0", Value::text("#DIV/0!")),
+        ("A2", "=NA()", Value::text(" #N/A ")),
+        ("A3", "=1+\"x\"", Value::text("#VALUE!")),
+        ("A4", "=1/0", Value::text("#N/A")),
+        ("A5", "=NA()", Value::text("#N/A!")),
+    ]);
+    let r = check(&wb, &Options::default());
+    assert_eq!((r.calc.checked, r.calc.matched, r.calc.mismatched), (5, 4, 1));
+    assert!(!values_match(&Value::text("#DIV/0!"), &Value::Error(CellError::Div0), 0.0));
+}
+
+#[test]
 fn numbers_compare_within_tolerance() {
     assert!(values_match(&n(3.0000000001), &n(3.0), 1e-9));
     assert!(!values_match(&n(3.0000000001), &n(3.0), 1e-12));

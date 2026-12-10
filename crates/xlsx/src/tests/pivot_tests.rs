@@ -143,10 +143,7 @@ fn workbook() -> Workbook {
         empty_caption: Some("0".into()),
         show_values_row: false,
         classic_layout: true,
-        calculated_fields: vec![],
-        data_index: Default::default(),
-        values_on_rows: false,
-        values_position: None,
+        ..PivotTable::default()
     };
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page
     // filter and a hidden-items filter on a column field.
@@ -1039,4 +1036,76 @@ fn count_without_the_gridcraft_extension_reads_as_count() {
     assert_eq!(func(&marked(" subtotal=\"count\"")), PivotFunc::DistinctCount);
     assert_eq!(func(&marked("")), PivotFunc::Sum);
     assert_eq!(func(&marked(" subtotal=\"max\"")), PivotFunc::Max);
+}
+
+#[test]
+fn separate_imported_caches_and_sheet_relative_defined_names_do_not_merge_caches() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().name = "S1".into();
+    for (c, v) in [("A1", Value::text("K")), ("B1", Value::text("V")), ("A2", Value::text("x")), ("B2", Value::number(10.0))] {
+        wb.sheet_mut(0).unwrap().cells.set(at(c), Cell::value(v));
+    }
+    let mut s2 = Sheet::new("S2");
+    for (c, v) in [("A1", Value::text("K")), ("B1", Value::text("V")), ("A2", Value::text("x")), ("B2", Value::number(99.0))] {
+        s2.cells.set(at(c), Cell::value(v));
+    }
+    wb.sheets.push(Arc::new(s2));
+    wb.names.push(DefinedName { name: "RelRange".into(), scope: None, formula: "A1:B2".into(), comment: String::new(), hidden: false });
+
+    let mk_pt = |id: u32, name: &str, cache_id: Option<u32>| PivotTable {
+        id,
+        name: name.into(),
+        source: "RelRange".into(),
+        anchor: at("D1"),
+        rows: vec![field("K")],
+        values: vec![PivotValue { source_col: "V".into(), name: "Sum of V".into(), ..PivotValue::default() }],
+        cache_id: gridcraft_model::PivotCacheId(cache_id),
+        ..PivotTable::default()
+    };
+    wb.sheet_mut(0).unwrap().pivots.push(mk_pt(1, "PT1", None));
+    wb.sheet_mut(1).unwrap().pivots.push(mk_pt(2, "PT2", None));
+
+    let parts = unzip(&write_xlsx(&wb).unwrap());
+    assert!(parts.contains_key("xl/pivotCache/pivotCacheDefinition1.xml"));
+    assert!(parts.contains_key("xl/pivotCache/pivotCacheDefinition2.xml"));
+    let r1 = String::from_utf8(parts["xl/pivotCache/pivotCacheRecords1.xml"].clone()).unwrap();
+    let r2 = String::from_utf8(parts["xl/pivotCache/pivotCacheRecords2.xml"].clone()).unwrap();
+    assert!(r1.contains("v=\"10\""), "{r1}");
+    assert!(r2.contains("v=\"99\""), "{r2}");
+
+    // Same sheet and source: keep imported caches apart, and let a shared cache serve a
+    // different axis layout. Distinct Count must not open with another report's refresh policy.
+    wb.sheet_mut(1).unwrap().pivots.clear();
+    let source = "S1!$A$1:$B$2";
+    let mut columns = mk_pt(3, "PT3", Some(1));
+    columns.columns = vec![field(" K ")];
+    columns.rows.clear();
+    let mut distinct = mk_pt(4, "PT4", Some(1));
+    distinct.values[0].func = PivotFunc::DistinctCount;
+    let mut different_shape = mk_pt(5, "PT5", Some(1));
+    different_shape.columns = vec![field("V")];
+    let pivots = [mk_pt(1, "PT1", Some(1)), mk_pt(2, "PT2", Some(2)), columns, distinct, different_shape];
+    wb.sheet_mut(0).unwrap().pivots = pivots
+        .into_iter()
+        .zip(["D1", "G1", "J1", "M1", "P1"])
+        .map(|(p, anchor)| PivotTable { source: source.into(), anchor: at(anchor), ..p })
+        .collect();
+
+    let saved = write_xlsx(&wb).unwrap();
+    let assert_cache_groups = |bytes: &[u8]| {
+        let parts = unzip(bytes);
+        let table = |n| xml::parse(&parts[&format!("xl/pivotTables/pivotTable{n}.xml")]).unwrap();
+        let cache_id = |n| table(n).attr_u32("cacheId").unwrap();
+        assert_eq!(cache_id(1), cache_id(3));
+        let distinct_ids: HashSet<_> = [1, 2, 4, 5].into_iter().map(cache_id).collect();
+        assert_eq!(distinct_ids.len(), 4);
+        let cache = |part| xml::parse(&parts[&format!("xl/pivotCache/pivotCacheDefinition{part}.xml")]).unwrap();
+        assert!(cache(1).flag("refreshOnLoad", false));
+        assert!(!cache(3).flag("refreshOnLoad", false));
+        assert!(table(1).child("rowFields").is_some());
+        assert!(table(3).child("colFields").is_some());
+    };
+    assert_cache_groups(&saved);
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    assert_cache_groups(&write_xlsx(&reopened).unwrap());
 }
