@@ -1353,7 +1353,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "dashed" => "虚线",
         "dotted" => "点线",
         "double" => "双线",
-        "e.g. lookup, average, date" => "例如：查找、平均值、日期",
+        "e.g. lookup, average, date" => "例如：lookup, average, date",
         "equal to" => "等于",
         "greater than" => "大于",
         "greater than or equal to" => "大于或等于",
