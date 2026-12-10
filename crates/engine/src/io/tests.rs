@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn imported_indirect_convention_applies_after_xlsx_reopen() {
+    use gridcraft_core::Value;
+    use gridcraft_model::IndirectReferenceSyntax;
+    use serde_json::json;
+
+    let mut book = Workbook::new();
+    book.calc.indirect_reference_syntax = Some(IndirectReferenceSyntax::ExcelR1C1);
+    let a1 = CellRef::parse("A1").unwrap();
+    let b1 = CellRef::parse("B1").unwrap();
+    book.sheet_mut(0).unwrap().set_value(a1, Value::Number(41.0));
+    let bytes = gridcraft_xlsx::write_xlsx(&book).unwrap();
+
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "refs.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": r#"=INDIRECT("R1C1")"#})).unwrap();
+    assert_eq!(session.doc().unwrap().wb.sheet(0).unwrap().value(b1), Value::Number(41.0));
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "refs.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A1", "input": "73"})).unwrap();
+    let book = &reopened.doc().unwrap().wb;
+    assert!(!book.calc.r1c1);
+    assert_eq!(book.calc.indirect_reference_syntax, Some(IndirectReferenceSyntax::ExcelR1C1));
+    assert_eq!(book.sheet(0).unwrap().value(b1), Value::Number(73.0));
+}
+
 fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlign)]) -> Workbook {
     let mut wb = Workbook::new();
     let ids: Vec<_> = cells.iter().map(|(_, _, h)| wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.align.h = *h)).collect();
@@ -1261,6 +1289,49 @@ fn failed_destination_metadata_does_not_widen_a_saved_copy() {
     let dir = cap_std::fs::Dir::open_ambient_dir(selected.join("sub"), cap_std::ambient_authority()).unwrap();
     assert!(atomic_write(&dir, std::ffi::OsStr::new("lost.xlsx"), b"new saved copy", dir.metadata("lost.xlsx")).is_err());
     assert!(std::fs::symlink_metadata(dangling).unwrap().file_type().is_symlink());
+}
+
+#[test]
+fn json_import_normalizes_iteration_settings_and_warns_about_changes() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // A synthetic blank workbook exercises the import without evaluating any formulas.
+    let mut json = serde_json::to_value(Workbook::new())?;
+    let max = CalcSettings::MAX_ITERATIONS;
+    let cases = [(0, -0.5, 1, 0.5), (max + 1, 0.25, max, 0.25), (u32::MAX, 0.5, max, 0.5), (1, 0.0, 1, 0.0), (max, 0.25, max, 0.25)];
+    for name in ["book.json", "book.scjson"] {
+        for (iterations, change, expected_iterations, expected_change) in cases {
+            json["calc"]["max_iterations"] = serde_json::json!(iterations);
+            json["calc"]["max_change"] = serde_json::json!(change);
+            let (wb, warnings) = open_bytes(name, &serde_json::to_vec(&json)?)?;
+
+            assert_eq!(wb.calc.max_iterations, expected_iterations);
+            assert_eq!(wb.calc.max_change, expected_change);
+            assert_eq!(warnings.len(), usize::from(iterations != expected_iterations) + usize::from(change != expected_change));
+            if iterations != expected_iterations {
+                let detail = format!("Maximum Iterations changed from {iterations} to {expected_iterations}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+            if change != expected_change {
+                let detail = format!("Maximum Change changed from {change} to {expected_change}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn json_import_rejects_mistyped_iteration_settings() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    for name in ["book.json", "book.scjson"] {
+        for (field, wrong_value) in [("max_iterations", "100"), ("max_change", "0.001")] {
+            let mut json = serde_json::to_value(Workbook::new())?;
+            json["calc"][field] = serde_json::json!(wrong_value);
+            let Err(EngineError::Other(message)) = open_bytes(name, &serde_json::to_vec(&json)?) else {
+                panic!("{name} accepted or misreported a string for {field}");
+            };
+            assert!(message.contains("invalid type"), "{message}");
+        }
+    }
+    Ok(())
 }
 
 #[test]
