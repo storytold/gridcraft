@@ -338,3 +338,28 @@ fn stretching_a_filtered_table_keeps_its_criterion_and_hidden_rows() {
     assert!(af.criteria.iter().any(|(off, _)| *off == 2), "the Status criterion stays on column C");
     assert_eq!(hidden(&s, &[2, 4]), [true, true], "the filter keeps hiding its rows");
 }
+
+#[test]
+fn resizing_a_table_with_a_totals_row_moves_the_totals_row() {
+    let mut s = with_headers("A1:B3", &["Item", "Qty"]);
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    assert_eq!(sheet(&s).tables[0].range.a1(), "A1:B4");
+
+    let formula = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap()["formula"].as_str().map(str::to_string);
+    let label = |s: &Session, a: &str| sheet(s).value(gridcraft_core::CellRef::parse(a).unwrap()).display();
+    assert!(formula(&mut s, "B4").is_some_and(|f| f.contains("SUBTOTAL")), "the totals formula starts at the table's end");
+    assert_eq!(label(&s, "A4"), "Total");
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B6"})).unwrap();
+    assert_eq!(sheet(&s).tables[0].range.a1(), "A1:B6");
+    assert_eq!(formula(&mut s, "B4"), None, "the old totals cell is cleared, not left as data");
+    assert!(formula(&mut s, "B6").is_some_and(|f| f.contains("SUBTOTAL")), "the totals formula moves to the new bottom row");
+    assert_eq!(label(&s, "A6"), "Total");
+    assert_eq!(label(&s, "A4"), "");
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B3"})).unwrap();
+    assert_eq!(sheet(&s).tables[0].range.a1(), "A1:B3");
+    assert_eq!(formula(&mut s, "B6"), None, "the totals row moved up and the old row is gone");
+    assert!(formula(&mut s, "B3").is_some_and(|f| f.contains("SUBTOTAL")), "the totals formula is at the new bottom row");
+    assert_eq!(label(&s, "A3"), "Total");
+}

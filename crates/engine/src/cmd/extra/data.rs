@@ -133,6 +133,24 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                 t.filter = remapped_table;
             }
         }
+        if totals_row {
+            // The totals row moves with the resize: clear the old one (it may now be a data row)
+            // and write the labels and SUBTOTAL formulas at the new bottom row. Cells that stay
+            // inside the table keep their own formatting; cells the resize leaves out go.
+            for c in old.start.col..=old.end.col {
+                let at = CellRef::new(old.end.row, c);
+                if r.contains(at) {
+                    if let Some(cell) = sheet.cells.get_mut(at) {
+                        cell.value = Value::Empty;
+                        cell.formula = None;
+                        cell.py = None;
+                    }
+                } else {
+                    sheet.remove_cell(at);
+                }
+            }
+            crate::cmd::insert::write_totals(sheet, ti);
+        }
         if reinstall {
             let end_row = r.end.row.saturating_sub(u32::from(totals_row)).max(r.start.row);
             if let Some(sh) = cx.wb.sheet_mut(si) {

@@ -118,10 +118,7 @@ pub(super) fn table_resize_handle<'a>(sh: &'a Sheet, geo: &Geo, p: Pos2) -> Opti
 /// The range a drag to `at` gives `t`: the start (header row, first column) stays put.
 pub(super) fn table_resize_target(t: &Table, at: CellRef) -> RangeRef {
     let first_row = t.range.start.row.saturating_add(u32::from(t.header_row));
-    // A totals row is rebuilt only by its own command, so a drag keeps it as the last row and
-    // changes the columns alone. (Resize Table has the same limit.)
-    let row = if t.totals_row { t.range.end.row } else { at.row.max(first_row) };
-    RangeRef::new(t.range.start, CellRef::new(row, at.col.max(t.range.start.col)))
+    RangeRef::new(t.range.start, CellRef::new(at.row.max(first_row), at.col.max(t.range.start.col)))
 }
 
 /// The grab triangle at each table's last shown bottom-right corner. Painted above the selection
