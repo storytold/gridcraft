@@ -619,12 +619,12 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         if let Some(s) = ps.scale {
             sheet.print.scale = s.clamp(10, 400) as u16;
         }
-        if fit_to_page {
-            let w = ps.fit_to_width.unwrap_or(1).min(32767) as u16;
-            let h = ps.fit_to_height.unwrap_or(1).min(32767) as u16;
-            sheet.print.fit_to = Some((w, h));
-        }
+        let w = ps.fit_to_width.unwrap_or(1).min(32767) as u16;
+        let h = ps.fit_to_height.unwrap_or(1).min(32767) as u16;
+        sheet.print.set_fit_to_page(fit_to_page, (w, h));
         sheet.print.note_print_mode = ps.cell_comments.as_deref().and_then(NotePrintMode::parse);
+    } else if fit_to_page {
+        sheet.print.set_fit_to_page(true, (1, 1));
     }
     if let Some(hf) = &print.header_footer {
         let pr = &mut sheet.print;

@@ -21,9 +21,13 @@ pub struct PrintSettings {
     pub print_area: Option<RangeRef>,
     pub title_rows: Option<(u32, u32)>,
     pub title_cols: Option<(u32, u32)>,
-    /// Percent scale, or fit to pages (wide, tall).
+    /// Percent scale, retained even while fitting to pages.
     pub scale: u16,
+    /// Active fit mode's page counts (wide, tall); zero leaves that axis automatic.
     pub fit_to: Option<(u16, u16)>,
+    /// Non-default fit dimensions retained while percent scaling is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_fit_to: Option<(u16, u16)>,
     pub gridlines: bool,
     pub headings: bool,
     pub center_h: bool,
@@ -165,6 +169,17 @@ impl HfPage {
 }
 
 impl PrintSettings {
+    /// The Fit to pages values, regardless of the active scaling mode.
+    pub fn fit_dimensions(&self) -> (u16, u16) {
+        self.fit_to.or(self.inactive_fit_to).unwrap_or((1, 1))
+    }
+
+    /// Stores the dimensions without making them affect pagination in percent mode.
+    pub fn set_fit_to_page(&mut self, fit: bool, dimensions: (u16, u16)) {
+        self.fit_to = fit.then_some(dimensions);
+        self.inactive_fit_to = (!fit && dimensions != (1, 1)).then_some(dimensions);
+    }
+
     /// The pair used by page `number` (1-based, as `&P` prints it); `first` is the sheet's first page.
     pub fn hf_page(&self, first: bool, number: usize) -> HfPage {
         if self.different_first && first {
@@ -213,6 +228,7 @@ impl Default for PrintSettings {
             title_cols: None,
             scale: 100,
             fit_to: None,
+            inactive_fit_to: None,
             gridlines: false,
             headings: false,
             center_h: false,

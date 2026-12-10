@@ -300,6 +300,7 @@ fn sample() -> Workbook {
         title_cols: Some((0, 0)),
         scale: 80,
         fit_to: Some((1, 0)),
+        inactive_fit_to: None,
         gridlines: true,
         headings: true,
         center_h: true,

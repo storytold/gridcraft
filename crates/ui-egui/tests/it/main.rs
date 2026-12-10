@@ -88,6 +88,7 @@ mod outline;
 mod page_layout_view;
 mod page_setup_margins;
 mod page_setup_page_order;
+mod page_setup_scaling;
 mod paste_names;
 mod paste_special_dialog;
 mod pivot_pane;

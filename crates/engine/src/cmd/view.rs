@@ -448,12 +448,16 @@ fn scale_fit(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let si = cx.sheet_index();
         let pr = &mut cx.sheet_mut(si)?.print;
-        if let Some(sc) = f64_param(p, "scale") {
+        let scale = f64_param(p, "scale");
+        if let Some(sc) = scale {
             pr.scale = sc.clamp(10.0, 400.0) as u16;
-            pr.fit_to = None;
         }
         if p.get("width").is_some() || p.get("height").is_some() {
-            pr.fit_to = Some((u32_param(p, "width").unwrap_or(0).min(32767) as u16, u32_param(p, "height").unwrap_or(0).min(32767) as u16));
+            let width = u32_param(p, "width").unwrap_or(0).min(32767) as u16;
+            let height = u32_param(p, "height").unwrap_or(0).min(32767) as u16;
+            pr.set_fit_to_page(true, (width, height));
+        } else if scale.is_some() {
+            pr.set_fit_to_page(false, pr.fit_dimensions());
         }
         Ok(Json::Null)
     })
