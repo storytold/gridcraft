@@ -3083,6 +3083,7 @@ dependencies = [
  "gridcraft-core",
  "serde",
  "thiserror 2.0.21",
+ "unicode-general-category",
 ]
 
 [[package]]
