@@ -1120,6 +1120,12 @@ fn sylk_decodes_escape_n_accented_text() {
     let slk = b"ID;PWXL;N;E\r\n\
         P;P0\x1bN\"\r\n\
         P;P\"tail\x1bN\"0.00\r\n\
+        P;P0\\\" \"tail\x1bN\"0.00\r\n\
+        P;P0_\" \"tail\x1bN\"0.00\r\n\
+        P;P0*\" \"tail\x1bN\"0.00\r\n\
+        P;P0\\\\\"tail\x1bN\"0.00\r\n\
+        P;P\"a\\\" \"tail\x1bN\"0.00\r\n\
+        P;P[$\"]\"tail\x1bN\"0.00\r\n\
         C;Y1;X1;K\"Gr\x1bNHo\x1bN{e f\x1bNHur K\x1bNHoln\"\r\n\
         C;Y2;X1;K\"Plain ASCII 123\"\r\n\
         C;Y3;X1;K\"caf\x1bNBe \x1bNAa \x1bNKc \x1bNDn \x1bN!\x1bN? \x1bNq\x1bNy\x1bNJa \x1bNx \x1bNMo \x1bNFg\"\r\n\
@@ -1134,6 +1140,21 @@ fn sylk_decodes_escape_n_accented_text() {
         C;Y10;X1;K0;E\"a\x1bN\"b\"\r\n\
         C;Y11;X1;K0;E\"a\x1bN\"b\x1bN\"c\"\r\n\
         C;Y12;X1;K0;E\"a\x1bN\"&\"b\x1bN\"\r\n\
+        C;Y13;X1;K\"tail\x1bNA\";E\"tail\x1bNA\"\r\n\
+        C;Y14;X1;K\"\x1bNB \";E\"\x1bNB \"\r\n\
+        F;P2;Y15;X1\r\n\
+        F;P3;Y16;X1\r\n\
+        F;P4;Y17;X1\r\n\
+        F;P5;Y18;X1\r\n\
+        F;P6;Y19;X1\r\n\
+        F;P7;Y20;X1\r\n\
+        C;Y15;X1;K1\r\n\
+        C;Y16;X1;K1\r\n\
+        C;Y17;X1;K1\r\n\
+        C;Y18;X1;K1\r\n\
+        C;Y19;X1;K1\r\n\
+        C;Y20;X1;K1\r\n\
+        C;Y21;X1;K0;E1*\"tail\x1bN\"\r\n\
         E\r\n";
     let (wb, warnings) = open_bytes("sample.slk", slk).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -1167,6 +1188,22 @@ fn sylk_decodes_escape_n_accented_text() {
     assert_eq!(sh.cell(CellRef::parse("A11").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a¢b¢c\""));
     // Two literals that each end in an incomplete escape stay two literals.
     assert_eq!(sh.cell(CellRef::parse("A12").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a\x1bN\"&\"b\x1bN\""));
+    // A diacritic escape without a following base character is preserved; an explicit space
+    // still produces its spacing accent.
+    assert_eq!(sh.value(CellRef::parse("A13").unwrap()), gridcraft_core::Value::Text("tail\x1bNA".into()));
+    assert_eq!(sh.cell(CellRef::parse("A13").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"tail\x1bNA\""));
+    assert_eq!(sh.value(CellRef::parse("A14").unwrap()), gridcraft_core::Value::Text("´".into()));
+    assert_eq!(sh.cell(CellRef::parse("A14").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"´\""));
+    // Number-format escapes (`\`, `_`, `*`) and `[...]` brackets keep quotes from opening a
+    // literal, while backslashes inside an open literal do not escape its closing quote.
+    assert_eq!(fmt("A15"), "0\\\" \"tail\x1bN\"0.00");
+    assert_eq!(fmt("A16"), "0_\" \"tail\x1bN\"0.00");
+    assert_eq!(fmt("A17"), "0*\" \"tail\x1bN\"0.00");
+    assert_eq!(fmt("A18"), "0\\\\\"tail\x1bN\"0.00");
+    assert_eq!(fmt("A19"), "\"a\\\" \"tail\x1bN\"0.00");
+    assert_eq!(fmt("A20"), "[$\"]\"tail\x1bN\"0.00");
+    // Multiplication `*` before a string literal in a formula is not a number-format fill escape.
+    assert_eq!(sh.cell(CellRef::parse("A21").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("1*\"tail\x1bN\""));
 }
 
 /// A FIFO with no writer would block an open forever: it is refused before it is opened.
