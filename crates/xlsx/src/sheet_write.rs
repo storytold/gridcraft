@@ -284,8 +284,7 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
 }
 
 fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
-    let active = sheet.view_active.a1();
-    let (pane, selections) = match sheet.freeze {
+    let pane = match sheet.freeze {
         Some((rows, cols)) if rows > 0 || cols > 0 => {
             let pane_name = match (rows > 0, cols > 0) {
                 (true, true) => "bottomRight",
@@ -297,33 +296,36 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
                 cols.max(sheet.view_top_left.col).min(gridcraft_core::MAX_COLS - 1),
             )
             .a1();
-            let pane = CraftPane {
+            Some(CraftPane {
                 x_split: (cols > 0).then_some(f64::from(cols)),
                 y_split: (rows > 0).then_some(f64::from(rows)),
                 top_left_cell: Some(top_left),
                 active_pane: Some(pane_name.to_string()),
                 state: Some("frozen".to_string()),
                 ..Default::default()
-            };
-            let sel = CraftSelection {
-                pane: Some(pane_name.to_string()),
-                active_cell: Some(active),
-                active_cell_id: None,
-                sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
-                ..Default::default()
-            };
-            (Some(pane), vec![sel])
+            })
         }
-        _ => {
-            let sel = CraftSelection {
-                pane: None,
-                active_cell: Some(active),
-                active_cell_id: None,
-                sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
-                ..Default::default()
-            };
-            (None, vec![sel])
-        }
+        _ => sheet.split_pane.as_ref().map(|split| CraftPane {
+            x_split: split.x,
+            y_split: split.y,
+            top_left_cell: split.top_left.map(|cell| cell.a1()),
+            active_pane: split.active_pane.clone(),
+            state: Some("split".to_string()),
+            ..Default::default()
+        }),
+    };
+    let selection = CraftSelection {
+        pane: pane.as_ref().and_then(|pane| pane.active_pane.clone()),
+        active_cell: Some(sheet.view_active.a1()),
+        active_cell_id: None,
+        sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
+        ..Default::default()
+    };
+    use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};
+    let saved_zoom = |mode| {
+        let remembered = sheet.view_zooms.get(mode);
+        let zoom = if mode == sheet.view && (remembered.is_some() || (mode == Normal && sheet.zoom != 100)) { Some(sheet.zoom) } else { remembered };
+        zoom.filter(|z| (10..=400).contains(z)).map(u32::from)
     };
     CraftSheetView {
         tab_selected: selected.then_some(true),
@@ -335,11 +337,13 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         right_to_left: sheet.right_to_left.then_some(true),
         view: (sheet.view != gridcraft_model::SheetViewMode::Normal).then(|| sheet.view.as_str().to_string()),
         zoom_scale: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
-        zoom_scale_normal: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
+        zoom_scale_normal: saved_zoom(Normal),
+        zoom_scale_page_layout_view: saved_zoom(PageLayout),
+        zoom_scale_sheet_layout_view: saved_zoom(PageBreakPreview),
         top_left_cell: (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
         workbook_view_id: Some(0),
         pane,
-        selections,
+        selections: vec![selection],
         ..Default::default()
     }
 }
@@ -524,6 +528,7 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
     });
     print.setup = Some(CraftPageSetup {
         paper_size: paper_id(&p.paper).filter(|&id| id != 1),
+        cell_comments: p.note_print_mode.map(|mode| mode.id().into()),
         paper_width: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(w, _)| format!("{w}pt"))).flatten(),
         paper_height: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(_, h)| format!("{h}pt"))).flatten(),
         scale: (p.scale != 100 && (10..=400).contains(&p.scale)).then_some(u32::from(p.scale)),
