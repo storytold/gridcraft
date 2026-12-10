@@ -371,7 +371,7 @@ Check this</t></r></text></comment></commentList></comments>"#;
     assert_eq!(h.target, "https://example.com/a?b=1&c=2");
     assert_eq!(h.tooltip.as_deref(), Some("tip"));
     assert_eq!(s.hyperlinks.get(&at("A2")).unwrap().target, "Data!B2");
-    let c = s.comments.get(&at("B2")).unwrap();
+    let c = &s.comments[&at("B2")].primary;
     assert_eq!(c.author, "Ann");
     assert_eq!(c.text, "Check this");
     let t = &s.tables[0];

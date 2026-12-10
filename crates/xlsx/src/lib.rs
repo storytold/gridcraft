@@ -36,6 +36,7 @@ mod tables;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod theme;
+mod threaded;
 mod write;
 mod xls;
 mod xlsb;

@@ -17,23 +17,14 @@ fn anchor(cell: &str, width: f32, height: f32) -> Anchor {
 }
 
 fn note(author: &str, text: &str) -> Comment {
-    Comment {
-        author: author.into(),
-        text: text.into(),
-        replies: vec![],
-        threaded: false,
-        resolved: false,
-        visible: false,
-        dates: vec![],
-        note_box: None,
-    }
+    Comment { author: author.into(), text: text.into(), ..Default::default() }
 }
 
 fn book() -> Workbook {
     let mut wb = Workbook::default();
     wb.sheets.clear();
     let mut sh = Sheet::new("Data");
-    sh.comments.insert(at("A1"), note("Me", "a note"));
+    sh.comments.insert(at("A1"), note("Me", "a note").into());
     sh.controls.push(FormControl {
         id: 1,
         kind: ControlKind::Slider,
@@ -141,7 +132,7 @@ fn many_shapes_take_several_id_blocks() {
     wb.sheets.push(sh.into());
     wb.sheets.push(Sheet::new("Next").into());
     if let Some(s) = wb.sheet_mut(1) {
-        s.comments.insert(at("B2"), note("x", "y"));
+        s.comments.insert(at("B2"), note("x", "y").into());
     }
     let bytes = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&bytes).unwrap();

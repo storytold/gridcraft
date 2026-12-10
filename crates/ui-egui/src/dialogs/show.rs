@@ -263,7 +263,14 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "recordMacro" => crate::macro_ui::record_dialog(app, ui, &mut d, &mut open),
                 "statistics" | "accessibility" | "errorChecking" | "evaluateFormula" | "comments" => {
                     let r = if d.name == "comments" {
-                        app.session.active().and_then(|doc| doc.wb.active().map(|s| json!(s.comments.iter().map(|(c, m)| json!({"cell": c.a1(), "author": m.author, "text": m.text})).collect::<Vec<_>>())))
+                        app.session.active().and_then(|doc| {
+                            doc.wb.active().map(|s| {
+                                json!(s.comments.iter().flat_map(|(c, cs)| {
+                                    let cell = c.a1();
+                                    cs.iter().enumerate().map(move |(thread, m)| json!({"cell": cell, "thread": thread, "author": m.author, "text": m.text}))
+                                }).collect::<Vec<_>>())
+                            })
+                        })
                     } else {
                         d.result.clone()
                     };

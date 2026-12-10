@@ -1,8 +1,10 @@
 //! The Comments pane: one Show Comments button, and a pane that keeps its width (#710).
 
-use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
+use gridcraft_engine::core::CellRef;
+use gridcraft_engine::model::{CellComments, Comment, ThreadEntry};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
@@ -102,4 +104,75 @@ fn review_has_a_single_show_comments_button() {
     // The scan has to find a known single button, or a count of one below would prove nothing.
     assert_eq!(buttons_with_tip(&mut h, "New Comment"), 1);
     assert_eq!(buttons_with_tip(&mut h, "Comments pane"), 1);
+}
+
+fn in_comments_pane(h: &Harness, pos: Pos2) -> bool {
+    let grid = h.state().grid.rect.unwrap();
+    pos.x > grid.right() && pos.y >= grid.top()
+}
+
+fn click_card_control(h: &mut Harness, label: &str, index: usize) {
+    let mut buttons: Vec<_> = h.get_all_by_label(label).filter(|n| in_comments_pane(h, n.rect().center())).collect();
+    buttons.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    buttons[index].click();
+    h.run_steps(2);
+}
+
+fn type_reply_draft(h: &mut Harness, index: usize, text: &str) {
+    let mut inputs: Vec<_> = h.get_all_by_role(Role::TextInput).filter(|n| in_comments_pane(h, n.rect().center())).collect();
+    inputs.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    inputs[index].click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+fn threads(h: &Harness) -> &CellComments {
+    &h.state().session.active().unwrap().wb.active().unwrap().comments[&CellRef::parse("B2").unwrap()]
+}
+
+#[test]
+fn comment_cards_act_on_their_own_root_and_keep_the_surviving_reply_draft() {
+    let mut h = harness();
+    let comments = CellComments {
+        primary: Comment {
+            author: "First Author".into(),
+            text: "First root".into(),
+            threaded: true,
+            thread_entries: vec![Some(ThreadEntry { id: Some("first-root-id".into()), ..Default::default() })],
+            ..Default::default()
+        },
+        additional_threads: vec![Comment { author: "Second Author".into(), text: "Second root".into(), threaded: true, ..Default::default() }],
+    };
+    let d = h.state_mut().session.active_mut().unwrap();
+    std::sync::Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap().comments.insert(CellRef::parse("B2").unwrap(), comments);
+    h.state_mut().run("selection.set", json!({"cell": "B2"})).unwrap();
+    h.state_mut().open_dialog("comment", json!({}));
+    h.run_steps(3);
+    assert!(h.query_by_label("First root").is_some() && h.query_by_label("Second root").is_some());
+
+    type_reply_draft(&mut h, 0, "Draft for first root");
+    type_reply_draft(&mut h, 1, "Draft for second root");
+    click_card_control(&mut h, "Edit", 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.input_mut().events.push(Event::Text("Edited second root".into()));
+    h.run_steps(2);
+    click_card_control(&mut h, "Save", 0);
+    assert_eq!(threads(&h).primary.text, "First root");
+    assert_eq!(threads(&h).additional_threads[0].text, "Edited second root");
+
+    click_card_control(&mut h, "Resolve", 1);
+    assert!(!threads(&h).primary.resolved && threads(&h).additional_threads[0].resolved);
+    click_card_control(&mut h, "Reopen", 0);
+    assert!(!threads(&h).additional_threads[0].resolved);
+
+    click_card_control(&mut h, "Delete", 0);
+    assert!(threads(&h).additional_threads.is_empty());
+    assert_eq!(threads(&h).primary.text, "Edited second root");
+    assert!(h.query_by_label("First root").is_none());
+    assert!(h.query_by_label("Edited second root").is_some());
+    click_card_control(&mut h, "Send", 0);
+    let reply = &threads(&h).primary.replies;
+    assert_eq!(reply.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["Draft for second root"]);
 }

@@ -39,7 +39,7 @@ fn b2() -> CellRef {
 #[test]
 fn a_notes_box_is_read_relative_to_its_cell() {
     let (wb, _) = read_xlsx(&package()).unwrap();
-    let c = &wb.sheets[0].comments[&b2()];
+    let c = &wb.sheets[0].comments[&b2()].primary;
     assert_eq!(
         c.note_box,
         Some(NoteBox {
@@ -58,7 +58,7 @@ fn an_unedited_notes_box_is_saved_where_and_as_big_as_it_was() {
     assert!(vml.contains("width:224.25pt;height:89.25pt"), "{vml}");
     // and once more through GridCraft's own output
     let (wb2, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    assert_eq!(wb2.sheets[0].comments[&b2()].note_box, wb.sheets[0].comments[&b2()].note_box);
+    assert_eq!(wb2.sheets[0].comments[&b2()].primary.note_box, wb.sheets[0].comments[&b2()].primary.note_box);
 }
 
 #[test]
@@ -134,17 +134,8 @@ fn a_box_that_would_start_before_the_sheet_is_clamped_to_it() {
 #[test]
 fn a_new_note_gets_the_default_box() {
     let mut wb = Workbook::new();
-    let note = Comment {
-        author: "A".into(),
-        text: "t".into(),
-        replies: vec![],
-        threaded: false,
-        resolved: false,
-        visible: false,
-        dates: vec![],
-        note_box: None,
-    };
-    wb.sheet_mut(0).unwrap().comments.insert(b2(), note);
+    let note = Comment { author: "A".into(), text: "t".into(), ..Default::default() };
+    wb.sheet_mut(0).unwrap().comments.insert(b2(), note.into());
     let vml = written_vml(&write_xlsx(&wb).unwrap());
     assert!(vml.contains("<x:Anchor>2, 15, 1, 2, 4, 15, 5, 16</x:Anchor>") && vml.contains("width:108pt;height:59.25pt"), "{vml}");
 }
@@ -160,6 +151,6 @@ fn a_damaged_anchor_is_ignored() {
             "",
         );
         let (wb, _) = read_xlsx(&bytes).unwrap();
-        assert_eq!(wb.sheets[0].comments[&b2()].note_box, None, "{anchor}");
+        assert_eq!(wb.sheets[0].comments[&b2()].primary.note_box, None, "{anchor}");
     }
 }

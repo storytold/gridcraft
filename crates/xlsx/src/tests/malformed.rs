@@ -144,18 +144,9 @@ fn hostile_threaded_comments_persons_and_note_vml() {
     use gridcraft_model::{Comment, Workbook};
     let mut wb = Workbook::new();
     let s = std::sync::Arc::make_mut(&mut wb.sheets[0]);
-    let c = |threaded| Comment {
-        author: "A".into(),
-        text: "t".into(),
-        replies: vec![],
-        threaded,
-        resolved: false,
-        visible: false,
-        dates: vec![],
-        note_box: None,
-    };
-    s.comments.insert(CellRef::new(0, 0), c(true));
-    s.comments.insert(CellRef::new(1, 1), c(false));
+    let c = |threaded| Comment { author: "A".into(), text: "t".into(), threaded, ..Default::default() };
+    s.comments.insert(CellRef::new(0, 0), c(true).into());
+    s.comments.insert(CellRef::new(1, 1), c(false).into());
     let good = write_xlsx(&wb).unwrap();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(good)).unwrap();
     let mut parts: Vec<(String, Vec<u8>)> = vec![];
@@ -185,12 +176,12 @@ fn hostile_threaded_comments_persons_and_note_vml() {
     let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
     let (back, _) = read_xlsx(&super::make_zip(&refs)).unwrap();
     let sheet = &back.sheets[0];
-    let a1 = &sheet.comments[&CellRef::new(0, 0)];
+    let a1 = &sheet.comments[&CellRef::new(0, 0)].primary;
     assert!(a1.threaded && a1.replies.is_empty() && a1.author.is_empty());
     assert_eq!(a1.text, "root");
     assert_eq!(sheet.comments.len(), 2);
     // Too deep for the parser: the VML is skipped, so the note keeps its default.
-    assert!(!sheet.comments[&CellRef::new(1, 1)].visible);
+    assert!(!sheet.comments[&CellRef::new(1, 1)].primary.visible);
     // A VML that parses shows the note.
     for (name, bytes) in &mut parts {
         if name.starts_with("xl/drawings/vmlDrawing") {
@@ -199,7 +190,7 @@ fn hostile_threaded_comments_persons_and_note_vml() {
     }
     let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
     let (back, _) = read_xlsx(&super::make_zip(&refs)).unwrap();
-    assert!(back.sheets[0].comments[&CellRef::new(1, 1)].visible);
+    assert!(back.sheets[0].comments[&CellRef::new(1, 1)].primary.visible);
 }
 
 /// Allow Edit Ranges from a hostile file: bad references are dropped and a password that can't be

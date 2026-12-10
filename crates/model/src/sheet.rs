@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::{Cell, CellPicture};
 use crate::features::{
-    Anchor, AutoFilter, Chart, Comment, CondFormat, FormControl, Hyperlink, Image, LineInfo, ObjKind, ObjRef, PivotTable, PrintSettings, Shape,
+    Anchor, AutoFilter, CellComments, Chart, CondFormat, FormControl, Hyperlink, Image, LineInfo, ObjKind, ObjRef, PivotTable, PrintSettings, Shape,
     ShapeKind, SheetProtection, Slicer, Sparkline, Table, Validation,
 };
 use crate::store::CellStore;
@@ -148,7 +148,7 @@ pub struct Sheet {
     pub tables: Vec<Table>,
     pub autofilter: Option<AutoFilter>,
     #[serde(with = "crate::cellmap")]
-    pub comments: BTreeMap<CellRef, Comment>,
+    pub comments: BTreeMap<CellRef, CellComments>,
     #[serde(with = "crate::cellmap")]
     pub hyperlinks: BTreeMap<CellRef, Hyperlink>,
     pub charts: Vec<Chart>,

@@ -222,32 +222,8 @@ fn sample() -> Workbook {
     s.hyperlinks.insert(at("A2"), Hyperlink { target: "https://example.com/?a=1&b=2".into(), tooltip: Some("go".into()), external: true });
     s.hyperlinks.insert(at("A3"), Hyperlink { target: "'Data & Stuff'!B2".into(), tooltip: None, external: false });
     s.hyperlinks.insert(at("A4"), Hyperlink { target: "mailto:me@example.com".into(), tooltip: None, external: true });
-    s.comments.insert(
-        at("B2"),
-        Comment {
-            author: "Ann".into(),
-            text: "Note & <stuff>\nline 2".into(),
-            replies: vec![],
-            threaded: false,
-            resolved: false,
-            visible: false,
-            dates: vec![],
-            note_box: None,
-        },
-    );
-    s.comments.insert(
-        at("C3"),
-        Comment {
-            author: "Bob".into(),
-            text: "second".into(),
-            replies: vec![],
-            threaded: false,
-            resolved: false,
-            visible: true,
-            dates: vec![],
-            note_box: None,
-        },
-    );
+    s.comments.insert(at("B2"), Comment { author: "Ann".into(), text: "Note & <stuff>\nline 2".into(), ..Default::default() }.into());
+    s.comments.insert(at("C3"), Comment { author: "Bob".into(), text: "second".into(), visible: true, ..Default::default() }.into());
     s.comments.insert(
         at("D4"),
         Comment {
@@ -256,24 +232,12 @@ fn sample() -> Workbook {
             replies: vec![("Bob".into(), "first reply".into()), ("Ann & Co".into(), "second reply".into())],
             threaded: true,
             resolved: true,
-            visible: false,
             dates: vec!["2026-10-11T09:30:00.00".into(), String::new(), "2026-10-11T10:15:00.00".into()],
-            note_box: None,
-        },
+            ..Default::default()
+        }
+        .into(),
     );
-    s.comments.insert(
-        at("E5"),
-        Comment {
-            author: "Cy".into(),
-            text: "open thread".into(),
-            replies: vec![],
-            threaded: true,
-            resolved: false,
-            visible: false,
-            dates: vec![],
-            note_box: None,
-        },
-    );
+    s.comments.insert(at("E5"), Comment { author: "Cy".into(), text: "open thread".into(), threaded: true, ..Default::default() }.into());
     s.autofilter = Some(AutoFilter {
         range: rr("K1:N20"),
         criteria: vec![
@@ -504,19 +468,7 @@ fn sample() -> Workbook {
     wb.sheets.push(Arc::new(s2));
     let mut s3 = Sheet::new("2024");
     s3.visibility = Visibility::VeryHidden;
-    s3.comments.insert(
-        at("A1"),
-        Comment {
-            author: "Bob".into(),
-            text: "other sheet".into(),
-            replies: vec![],
-            threaded: true,
-            resolved: false,
-            visible: false,
-            dates: vec![],
-            note_box: None,
-        },
-    );
+    s3.comments.insert(at("A1"), Comment { author: "Bob".into(), text: "other sheet".into(), threaded: true, ..Default::default() }.into());
     wb.sheets.push(Arc::new(s3));
     wb.names.push(DefinedName { name: "Rate".into(), scope: None, formula: "0.07".into(), comment: "c".into(), hidden: false });
     wb.names.push(DefinedName { name: "Local".into(), scope: Some(1), formula: "Hidden!$A$1".into(), comment: String::new(), hidden: true });
@@ -563,7 +515,16 @@ fn assert_workbook_metadata_roundtrip(wb: &Workbook, back: &Workbook) {
     assert_eq!(back.sheets[1].visibility, Visibility::Hidden);
     assert_eq!(back.sheets[2].visibility, Visibility::VeryHidden);
     assert_eq!(back.sheets[2].name, "2024");
-    assert_eq!(back.sheets[2].comments, wb.sheets[2].comments);
+    assert_sample_comments(&back.sheets[2], &wb.sheets[2]);
+}
+
+fn assert_sample_comments(actual: &Sheet, sample: &Sheet) {
+    // This fixture authors comments in the model. An XLSX save assigns identities to them.
+    let mut reopened = actual.comments.clone();
+    for c in reopened.values_mut() {
+        c.primary.thread_entries.clear();
+    }
+    assert_eq!(reopened, sample.comments);
 }
 
 fn assert_sheet_cells_and_settings(wb: &Workbook, back: &Workbook, a: &Sheet, b: &Sheet) {
@@ -594,7 +555,7 @@ fn assert_sheet_cells_and_settings(wb: &Workbook, back: &Workbook, a: &Sheet, b:
     assert_eq!(b.cond_formats, a.cond_formats);
     assert_eq!(b.validations, a.validations);
     assert_eq!(b.hyperlinks, a.hyperlinks);
-    assert_eq!(b.comments, a.comments);
+    assert_sample_comments(b, a);
     assert_eq!(b.autofilter, a.autofilter);
     assert_eq!(b.protection, a.protection);
     assert_eq!(b.edit_ranges, a.edit_ranges);
@@ -874,19 +835,7 @@ fn cell_text_carriage_returns_survive_xlsx_roundtrip() {
     let mut formula = Cell::formula(Formula::new("A1"));
     formula.value = Value::text("Cached\r\ntext");
     sheet.cells.set(at("B1"), formula);
-    sheet.comments.insert(
-        at("A1"),
-        Comment {
-            author: "Tester".into(),
-            text: "Note\r\ntext".into(),
-            replies: vec![],
-            threaded: false,
-            resolved: false,
-            visible: false,
-            dates: vec![],
-            note_box: None,
-        },
-    );
+    sheet.comments.insert(at("A1"), Comment { author: "Tester".into(), text: "Note\r\ntext".into(), ..Default::default() }.into());
 
     let bytes = write_xlsx(&wb).unwrap();
     let mut package = Package::open(&bytes).unwrap();
@@ -902,7 +851,7 @@ fn cell_text_carriage_returns_survive_xlsx_roundtrip() {
         assert_eq!(back.sheets[0].value(at(address)), Value::text(text), "{address} changed on save/reopen");
     }
     assert_eq!(back.sheets[0].value(at("B1")), Value::text("Cached\r\ntext"));
-    assert_eq!(back.sheets[0].comments.get(&at("A1")).map(|c| c.text.as_str()), Some("Note\r\ntext"));
+    assert_eq!(back.sheets[0].comments.get(&at("A1")).map(|c| c.primary.text.as_str()), Some("Note\r\ntext"));
 }
 
 #[test]
@@ -1516,19 +1465,10 @@ fn threaded_comments_write_persons_and_linked_legacy_notes() {
 fn bad_comment_dates_are_left_out() {
     let mut wb = Workbook::new();
     let s = Arc::make_mut(&mut wb.sheets[0]);
-    let c = Comment {
-        author: "A".into(),
-        text: "t".into(),
-        replies: vec![],
-        threaded: true,
-        resolved: false,
-        visible: false,
-        dates: vec!["\"/><evil".into()],
-        note_box: None,
-    };
-    s.comments.insert(at("A1"), c);
+    let c = Comment { author: "A".into(), text: "t".into(), threaded: true, dates: vec!["\"/><evil".into()], ..Default::default() };
+    s.comments.insert(at("A1"), c.into());
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    let c = &back.sheets[0].comments[&at("A1")];
+    let c = &back.sheets[0].comments[&at("A1")].primary;
     assert!(c.threaded && c.dates.is_empty());
 }
 
@@ -2446,19 +2386,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
     s.cells.set(at("B3"), f);
     s.merges.push(rr("A4:B4"));
     s.hyperlinks.insert(at("A2"), Hyperlink { target: "https://example.com".into(), tooltip: Some("Example".into()), external: true });
-    s.comments.insert(
-        at("B2"),
-        Comment {
-            author: "Reviewer".into(),
-            text: "Checked".into(),
-            replies: vec![],
-            threaded: false,
-            resolved: false,
-            visible: true,
-            dates: vec![],
-            note_box: None,
-        },
-    );
+    s.comments.insert(at("B2"), Comment { author: "Reviewer".into(), text: "Checked".into(), visible: true, ..Default::default() }.into());
     s.shapes.push(Shape {
         id: 1,
         kind: ShapeKind::Rectangle,
@@ -2507,7 +2435,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
     assert_eq!(sh.cells.get(at("B3")).unwrap().formula.as_ref().map(|f| f.text.as_str()), Some("B2*2"));
     assert_eq!(sh.merges, vec![rr("A4:B4")]);
     assert_eq!(sh.hyperlinks.get(&at("A2")).map(|h| h.target.as_str()), Some("https://example.com"));
-    assert_eq!(sh.comments.get(&at("B2")).map(|c| c.text.as_str()), Some("Checked"));
+    assert_eq!(sh.comments.get(&at("B2")).map(|c| c.primary.text.as_str()), Some("Checked"));
     assert_eq!(sh.shapes.len(), 1);
     assert_eq!(sh.shapes[0].text, "Box");
     assert_eq!(sh.charts.len(), 1);

@@ -1,7 +1,8 @@
 use super::{
-    Cell, Color, Comment, EngineError, Hyperlink, Json, RangeRef, Result, Session, Underline, Workbook, bool_param, cell_param_on, edit, json, ok,
-    split_sheet, str_param, target_ranges, target_sheet,
+    Cell, Color, Comment, EngineError, Hyperlink, Json, RangeRef, Result, Session, Underline, Workbook, bad, bool_param, cell_param_on, edit, json,
+    ok, split_sheet, str_param, target_ranges, target_sheet,
 };
+use gridcraft_model::CellComments;
 
 #[cfg(test)]
 pub(super) fn compiled() -> bool {
@@ -93,36 +94,62 @@ fn links_outside(wb: &Workbook, sheet: usize, target: &str) -> bool {
     !(on_sheet && RangeRef::parse(body).is_some())
 }
 
+fn thread_param(p: &Json) -> Result<Option<usize>> {
+    let thread = p
+        .get("thread")
+        .map(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("thread", "expected a zero-based thread index")))
+        .transpose()?;
+    if thread.is_some() && p.get("range").is_some_and(|v| !v.is_null()) {
+        return Err(bad("thread", "a thread index requires a single cell, not a range"));
+    }
+    Ok(thread)
+}
+
+fn selected_thread(comments: &CellComments, thread: Option<usize>) -> Result<&Comment> {
+    if thread.is_none() && !comments.additional_threads.is_empty() {
+        return Err(bad("thread", "this cell has multiple threads; specify a thread index"));
+    }
+    comments.get(thread.unwrap_or(0)).ok_or_else(|| bad("thread", "no thread at this index in the cell"))
+}
+
+fn missing_thread() -> EngineError {
+    EngineError::Other("There's no comment in this cell.".into())
+}
+
 pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
-    let text = str_param(p, "text").unwrap_or("").to_string();
-    let named = str_param(p, "author").map(str::to_string);
-    let author = named.clone().unwrap_or_else(|| s.prefs.user_name.clone());
+    let thread = thread_param(p)?;
+    let text = str_param(p, "text").unwrap_or("");
+    let named = str_param(p, "author");
+    let current = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.comments.get(&at));
+    let update = if let Some(comments) = current {
+        let c = selected_thread(comments, thread)?;
+        if c.threaded != threaded && thread.is_some() {
+            return Err(bad("thread", "the selected entry is a different kind of comment"));
+        }
+        // Keep editing and replacing a single entry as before, but never replace siblings.
+        c.threaded == threaded
+    } else if thread.is_some() {
+        return Err(missing_thread());
+    } else {
+        false
+    };
+    let author = (!update).then(|| named.unwrap_or(&s.prefs.user_name).to_owned());
     edit(s, |cx| {
         let comments = &mut cx.sheet_mut(sheet)?.comments;
-        // Writing a note on a cell that has one edits it, as Excel's Edit Note does: the box, the
-        // replies, the dates and who wrote it stay. A note replaces a comment and vice versa.
-        if let Some(c) = comments.get_mut(&at).filter(|c| c.threaded == threaded) {
-            c.text = text.clone();
-            if let Some(author) = named.clone() {
-                c.author = author;
+        if let Some(author) = author {
+            comments.insert(at, Comment { author, text: text.into(), threaded, ..Default::default() }.into());
+        } else {
+            let c = comments.get_mut(&at).and_then(|cs| cs.get_mut(thread.unwrap_or(0))).ok_or_else(missing_thread)?;
+            c.text = text.into();
+            if let Some(author) = named.filter(|author| *author != c.author) {
+                c.author = author.into();
+                if let Some(Some(root)) = c.thread_entries.first_mut() {
+                    root.person = None;
+                }
             }
-            return Ok(json!({"cell": at.a1()}));
         }
-        comments.insert(
-            at,
-            Comment {
-                author: author.clone(),
-                text: text.clone(),
-                replies: vec![],
-                threaded,
-                resolved: false,
-                visible: false,
-                dates: vec![],
-                note_box: None,
-            },
-        );
         Ok(json!({"cell": at.a1()}))
     })
 }
@@ -130,11 +157,14 @@ pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json>
 pub(super) fn reply_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
-    let text = str_param(p, "text").unwrap_or("").to_string();
-    let author = str_param(p, "author").map(str::to_string).unwrap_or_else(|| s.prefs.user_name.clone());
+    let thread = thread_param(p)?;
+    let comments = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.comments.get(&at)).ok_or_else(missing_thread)?;
+    selected_thread(comments, thread)?;
+    let text = str_param(p, "text").unwrap_or("").to_owned();
+    let author = str_param(p, "author").map_or_else(|| s.prefs.user_name.clone(), str::to_owned);
     edit(s, |cx| {
-        let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).ok_or_else(|| EngineError::Other("There's no comment in this cell.".into()))?;
-        c.replies.push((author.clone(), text.clone()));
+        let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).and_then(|cs| cs.get_mut(thread.unwrap_or(0))).ok_or_else(missing_thread)?;
+        c.replies.push((author, text));
         Ok(Json::Null)
     })
 }
@@ -142,20 +172,64 @@ pub(super) fn reply_comment(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn resolve_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
+    let thread = thread_param(p)?;
+    let Some(comments) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.comments.get(&at)) else {
+        return if thread.is_some() { Err(missing_thread()) } else { ok() };
+    };
+    let c = selected_thread(comments, thread)?;
     let v = bool_param(p, "resolved").unwrap_or(true);
+    if c.resolved == v {
+        return ok();
+    }
     edit(s, |cx| {
-        if let Some(c) = cx.sheet_mut(sheet)?.comments.get_mut(&at) {
-            c.resolved = v;
-        }
+        let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).and_then(|cs| cs.get_mut(thread.unwrap_or(0))).ok_or_else(missing_thread)?;
+        c.resolved = v;
         Ok(Json::Null)
     })
 }
 
 pub(super) fn delete_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
+    if let Some(thread) = thread_param(p)? {
+        let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
+        let comments = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.comments.get(&at)).ok_or_else(missing_thread)?;
+        selected_thread(comments, Some(thread))?;
+        return edit(s, |cx| {
+            let comments = &mut cx.sheet_mut(sheet)?.comments;
+            let std::collections::btree_map::Entry::Occupied(mut entry) = comments.entry(at) else { return Err(missing_thread()) };
+            let cell = entry.get_mut();
+            if thread > 0 {
+                cell.additional_threads.remove(thread - 1);
+            } else if cell.additional_threads.is_empty() {
+                entry.remove();
+            } else {
+                cell.primary = cell.additional_threads.remove(0);
+            }
+            Ok(Json::Null)
+        });
+    }
+    // A malformed cell/range must not fall back to deleting the current selection.
+    for key in ["cell", "range"] {
+        if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
+            let text = v.as_str().ok_or_else(|| bad(key, "expected a range reference"))?;
+            if let (Some(name), _) = split_sheet(text)
+                && s.doc()?.wb.sheet_index(&name) != Some(sheet)
+            {
+                return Err(bad(key, "reference names a different sheet"));
+            }
+        }
+    }
     let ranges = target_ranges(s, p)?;
+    let contains = |c: gridcraft_core::CellRef| ranges.iter().any(|r| r.contains(c));
+    if let Some(sh) = s.doc()?.wb.sheet(sheet) {
+        for (at, comments) in &sh.comments {
+            if contains(*at) && !comments.additional_threads.is_empty() {
+                return Err(bad("thread", format!("{} has multiple threads; specify a thread index or use Clear Comments and Notes", at.a1())));
+            }
+        }
+    }
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.comments.retain(|c, _| !ranges.iter().any(|r| r.contains(*c)));
+        cx.sheet_mut(sheet)?.comments.retain(|c, _| !contains(*c));
         Ok(Json::Null)
     })
 }
@@ -163,10 +237,26 @@ pub(super) fn delete_comment(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn show_note(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
-    edit(s, |cx| {
-        if let Some(c) = cx.sheet_mut(sheet)?.comments.get_mut(&at) {
-            c.visible = !c.visible;
+    let thread = thread_param(p)?;
+    let Some(comments) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.comments.get(&at)) else {
+        return if thread.is_some() { Err(missing_thread()) } else { ok() };
+    };
+    let index = if let Some(index) = thread {
+        if selected_thread(comments, thread)?.threaded {
+            return Err(bad("thread", "the selected entry is not a note"));
         }
+        index
+    } else {
+        let mut notes = comments.iter().enumerate().filter(|(_, c)| !c.threaded);
+        let Some((index, _)) = notes.next() else { return ok() };
+        if notes.next().is_some() {
+            return Err(bad("thread", "this cell has multiple notes; specify a thread index"));
+        }
+        index
+    };
+    edit(s, |cx| {
+        let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).and_then(|cs| cs.get_mut(index)).ok_or_else(missing_thread)?;
+        c.visible = !c.visible;
         Ok(Json::Null)
     })
 }

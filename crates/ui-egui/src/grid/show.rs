@@ -752,14 +752,20 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
             },
         );
     }
-    // Notes: shown on hover (or always when marked visible).
+    // A visible legacy note takes priority over a comment hover; Show All Notes never opens threads.
     let hover = app.grid.hover_cell;
     let all_notes = app.session.show_all_notes;
-    for (c, cm) in &sh.comments {
-        let show = cm.visible || (all_notes && !cm.threaded) || hover == Some(*c);
-        if !show || app.grid.drag != Drag::None {
+    for (c, cs) in &sh.comments {
+        let hovered = hover == Some(*c);
+        if app.grid.drag != Drag::None || !(hovered || all_notes || cs.iter().any(|cm| !cm.threaded && cm.visible)) {
             continue;
         }
+        let cm = cs
+            .iter()
+            .find(|cm| !cm.threaded && cm.visible)
+            .or_else(|| cs.iter().find(|cm| !cm.threaded && (all_notes || hovered)))
+            .or_else(|| hovered.then_some(&cs.primary));
+        let Some(cm) = cm else { continue };
         let r = geo.cell_rect(sh, *c);
         if !p.clip_rect().intersects(r) || geo.hidden_under_frozen(sh, *c) {
             continue;
