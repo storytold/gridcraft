@@ -115,9 +115,7 @@ fn wrap_takes_precedence_over_shrink_to_fit_for_dates_in_the_grid() {
     let hashes = h.output().shapes.iter().any(|shape| {
         let Shape::Text(text) = &shape.shape else { return false };
         let shown = text.galley.text();
-        !shown.is_empty()
-            && shown.chars().all(|ch| ch == '#')
-            && text.visual_bounding_rect().intersect(shape.clip_rect).intersect(a1).is_positive()
+        !shown.is_empty() && shown.chars().all(|ch| ch == '#') && text.visual_bounding_rect().intersect(shape.clip_rect).intersect(a1).is_positive()
     });
     assert!(hashes, "the cell with Wrap Text and Shrink to Fit shows hashes");
     let full_date = h.output().shapes.iter().any(|shape| {
