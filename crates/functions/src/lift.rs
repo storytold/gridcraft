@@ -126,6 +126,12 @@ pub(crate) fn call_lifted(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx) -> Val
     call_lifted_within(spec, args, ctx, LIFTED_SCAN_BUDGET)
 }
 
+/// Uses the regular lifting and work bounds for a lookup whose implementation reads its
+/// result cells through the caller instead of a materialized table.
+pub(crate) fn call_with(spec: &FnSpec, args: &[Arg], dispatch: impl FnMut(&[Arg]) -> Value) -> Value {
+    lift_within(spec, args, LIFTED_SCAN_BUDGET, dispatch)
+}
+
 /// Sets the lifted arguments of `cell_args` to their elements at (`r`, `c`).
 fn element_args(spec: &FnSpec, args: &[Arg], r: usize, c: usize, cell_args: &mut [Arg]) {
     for (i, a) in args.iter().enumerate() {
@@ -143,6 +149,10 @@ fn element_args(spec: &FnSpec, args: &[Arg], r: usize, c: usize, cell_args: &mut
 
 /// [`call_lifted`] with every call's work added up against `budget` (see [`LIFTED_SCAN_BUDGET`]).
 fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: usize) -> Value {
+    lift_within(spec, args, budget, |args| (spec.imp)(args, ctx))
+}
+
+fn lift_within(spec: &FnSpec, args: &[Arg], budget: usize, mut dispatch: impl FnMut(&[Arg]) -> Value) -> Value {
     let rejected = if spec.value_args.is_empty() { None } else { reject_multi_cell_refs(spec, args) };
     let args = rejected.as_deref().unwrap_or(args);
     let mut rows = 0usize;
@@ -158,7 +168,7 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
         }
     }
     if !any {
-        return (spec.imp)(args, ctx);
+        return dispatch(args);
     }
     let needles = rows.saturating_mul(cols);
     // Every call is charged its repeated scan (at least 1), its own period loop, and the cells of
@@ -188,7 +198,7 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
     for r in 0..rows {
         for c in 0..cols {
             element_args(spec, args, r, c, &mut cell_args);
-            let out = (spec.imp)(&cell_args, ctx);
+            let out = dispatch(&cell_args);
             data.push(match out {
                 Value::Array(a) => {
                     spent = spent.saturating_add(a.data.len());
