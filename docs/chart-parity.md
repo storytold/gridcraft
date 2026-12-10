@@ -1,13 +1,13 @@
 # Chart parity
 
-> **Last reviewed:** 2026-10-18 · **Last updated:** 2026-11-16 · **Change:** minor (an unedited embedded chart keeps its original XML on save (#1668); chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: a selected chart outlines its series names, category labels and values in Excel's colours, and dragging a corner of the values outline changes the plotted block, #4389, #4390; earlier: combo series drawn and saved by their own kind; earlier: chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: doughnut charts: every series is a concentric ring, the first series innermost; hole size and first slice angle kept; rotated slices cover their own sweep; legend names categories; earlier: charts resize from eight handles, chart data tables, legend keys and borders, native XLSX round-trip and print/PDF; earlier: selected chart source outlines stay beneath floating objects) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+> **Last reviewed:** 2026-10-18 · **Last updated:** 2026-11-16 · **Change:** minor (Pareto charts: sorted columns and a cumulative percentage line on a fixed 0–100% axis; earlier: an unedited embedded chart keeps its original XML on save (#1668); chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: a selected chart outlines its series names, category labels and values in Excel's colours, and dragging a corner of the values outline changes the plotted block, #4389, #4390; earlier: combo series drawn and saved by their own kind; earlier: chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: doughnut charts: every series is a concentric ring, the first series innermost; hole size and first slice angle kept; rotated slices cover their own sweep; legend names categories; earlier: charts resize from eight handles, chart data tables, legend keys and borders, native XLSX round-trip and print/PDF; earlier: selected chart source outlines stay beneath floating objects) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
 
 Excel's chart types and chart elements against GridCraft. Part of
 [target-app-parity.md](target-app-parity.md). **Breadth ~50%, ready ~30%, 40–60 h** (estimated).
 
 Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crates/chart/src`
 (layout and rendering), `crates/xlsx/src/chart.rs` (DrawingML chart parts), merged PRs #62, #116,
-#158 and #161, and issue #190. Behaviour checked against Microsoft's
+#158 and #161, and issues #1819 and #190. Behaviour checked against Microsoft's
 [Pareto](https://support.microsoft.com/en-us/excel/create-a-pareto-chart) and
 [pie/doughnut](https://support.microsoft.com/en-us/excel/add-a-pie-chart) support pages.
 
@@ -26,12 +26,12 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 | Surface | 3-D surface, wireframe, contour, wireframe contour | 0 of 4 | |
 | Radar | radar, with markers, filled | 1 of 3 | |
 | Treemap, Sunburst | 1 each | 2 of 2 | |
-| Histogram, Pareto | 2 | 1 of 2 | no Pareto |
+| Histogram, Pareto | 2 | 2 of 2 | Pareto groups equal categories and sums them, sorts descending, and bins numeric-only data like a histogram |
 | Box & Whisker | 1 | 1 of 1 | exclusive (default) and inclusive quartiles per series; XLSX round-trip; `chart.set {quartiles}` changes all series |
 | Waterfall, Funnel | 2 | 2 of 2 | kinds survive XLSX round-trip (PR #161) |
 | Filled map | 1 | 0 | needs geographic boundary data (licensing decision) |
 | Combo | custom combinations, secondary axis | yes: each series drawn as its own kind (column, stacked column, line, line with markers, 100% stacked line with or without markers, area; bars stand upright as columns, pies, doughnuts, bubbles and chartex kinds are clustered columns, scatter series lines with markers, scatter-with-lines and radar series lines), secondary axis | |
-| **Total** | ~60 subtypes | **28 (~47%)** | usage-weighted breadth higher (~65%): column, bar, line, pie and scatter dominate |
+| **Total** | ~60 subtypes | **29 (~48%)** | usage-weighted breadth higher (~65%): column, bar, line, pie and scatter dominate |
 
 ## Chart elements and formatting
 
@@ -94,11 +94,11 @@ refreshed when cells change (#1677). That is the main reason charts are **~30% r
 edits a chart from an Excel workbook still gets a simpler chart back (#1675).
 
 Series data, categories and names may refer to defined names, as dynamic (OFFSET) ranges do:
-Excel writes a workbook-scoped name as `[0]!Name` in `<c:f>`. GridCraft reads it as the bare
-name and writes it back with `[0]!`; a sheet-scoped name is written `Sheet!Name`. Excel needs the
-qualifier: with a bare name in `<c:f>` it draws the whole chart blank, without a repair prompt
-(observed in Excel for Windows, Microsoft 365). External books (`[1]Sheet1!…`) are kept as they
-are (#1686). Such series get no `numCache`/`strCache` on save (#1690).
+Excel writes a workbook-scoped name as `[0]!Name` in `<c:f>`. GridCraft keeps that qualifier
+when loading and saving so sheet-scoped names cannot shadow it. Sheet-scoped names are written
+as `Sheet!Name`. With a bare name in `<c:f>`, Excel draws the whole chart blank without a
+repair prompt (observed in Excel for Windows, Microsoft 365). External books (`[1]Sheet1!…`)
+are kept as they are (#1686). Such series get no `numCache`/`strCache` on save (#1690).
 
 Each series is drawn and saved as the kind `Chart::series_kind` gives it: in a combo chart its
 own kind (by default the first a column and the rest lines), elsewhere the chart's kind, with a
@@ -137,7 +137,7 @@ column chart draws and saves its forecast series as columns, not lines.
 2. Axis options, label options, gridlines per axis, legend formatting: 10–15 h.
 3. Error bars; Format Trendline pane (trendlines landed): 4–6 h.
 4. Per-element Format pane parity, smoothed lines, exploded pie, pie/bar of pie, 100% variants: 8–12 h.
-5. 3-D column/bar/pie/area, surface and contour, Pareto: 8–12 h.
+5. 3-D column/bar/pie/area, surface and contour: 8–12 h.
 6. Chart sheets, templates and PivotChart field buttons: 5–8 h. Filled map: owner decision on boundary data.
 
 ## Revision history
@@ -154,6 +154,7 @@ column chart draws and saves its forecast series as columns, not lines.
 | 2026-10-24 | minor | 100% Stacked Area: inserted from the ribbon and All Charts, drawn as shares of each category's total, read and written as `percentStacked` |
 | 2026-10-24 | minor | An unedited embedded chart keeps its original chart part, with its style, colour and user-shape parts, on save (#1668) |
 | 2026-10-18 | trivial | Stale notes: stock/combo, treemap/sunburst, box and waterfall kinds survive XLSX round-trip (PRs #158, #161) |
+| 2026-10-17 | minor | Pareto charts: sorted columns, cumulative percentage line on a fixed 0–100% axis, chartex read/write (#1819) |
 | 2026-10-18 | minor | Doughnut charts: every series is a ring (first series innermost), hole size and first slice angle modelled, editable and round-tripped; rotated slices split at 12 o'clock without overlap; legend names categories like Excel's default (#1823) |
 | 2026-10-16 | trivial | Series that refer to defined names (`[0]!Name`, `Sheet!Name`) resolve instead of showing `#NAME?`, and are saved qualified, as Excel needs (#1686) |
 | 2026-10-16 | minor | Box & whisker quartiles default to exclusive, honor each series on draw and XLSX round-trip; `chart.set {quartiles}` changes the method (#1453) |
