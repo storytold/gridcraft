@@ -211,8 +211,19 @@ fn a_click_selects_every_kind_and_slicers_win_over_charts() {
     let (chart, slicer) = (rect(&h, o.chart), rect(&h, o.slicer));
     assert!(chart.contains(grab_point(&h, &o, o.slicer)) && slicer.intersects(chart), "the slicer's header lies over the chart");
     assert_eq!(h.state().selected_chart(), None, "a slicer is not a chart");
-    click(&mut h, chart.right_bottom() + vec2(120.0, 160.0));
+    let empty = at("K24");
+    let point = {
+        let app = h.state();
+        let sh = app.session.doc().unwrap().wb.active().unwrap();
+        let geo = app.grid.geo.as_ref().unwrap();
+        let point = geo.screen_cell_rect(sh, empty).center();
+        assert!(geo.cells.contains(point));
+        point
+    };
+    assert!([o.chart, o.image, o.shape, o.text_box, o.equation, o.slicer].iter().all(|obj| !rect(&h, *obj).contains(point)));
+    click(&mut h, point);
     assert_eq!(h.state().selected_object, None, "a click on the cells clears the object selection");
+    assert_eq!(h.state().session.doc().unwrap().selection.active, empty);
     assert_eq!(kept(&h), Value::text("keep me"));
 }
 
