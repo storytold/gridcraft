@@ -195,27 +195,72 @@ struct RuleEval<'a> {
     stats: &'a RuleStats,
 }
 
+fn cell_is_matches(value: &Value, op: CfOperator, a: &Value, b: &Value) -> bool {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    if value.is_error() {
+        return false;
+    }
+    match op {
+        CfOperator::Between | CfOperator::NotBetween => {
+            let (lo, hi) = if compare(a, b) == Greater { (b, a) } else { (a, b) };
+            let within = compare(value, lo) != Less && compare(value, hi) != Greater;
+            within == (op == CfOperator::Between)
+        }
+        CfOperator::Equal => compare(value, a) == Equal,
+        CfOperator::NotEqual => compare(value, a) != Equal,
+        CfOperator::Greater => compare(value, a) == Greater,
+        CfOperator::Less => compare(value, a) == Less,
+        CfOperator::GreaterOrEqual => compare(value, a) != Less,
+        CfOperator::LessOrEqual => compare(value, a) != Greater,
+    }
+}
+
+/// Only position-independent literal expressions can prove that a comparison excludes blanks.
+pub(crate) fn cell_is_may_match_blank(wb: &Workbook, sheet: usize, op: CfOperator, a: &str, b: Option<&str>) -> bool {
+    let Some(a) = constant_operand(wb, sheet, a) else { return true };
+    let b = if matches!(op, CfOperator::Between | CfOperator::NotBetween) {
+        match b.map(|b| constant_operand(wb, sheet, b)) {
+            Some(Some(b)) => b,
+            Some(None) => return true,
+            None => Value::Empty,
+        }
+    } else {
+        Value::Empty
+    };
+    cell_is_matches(&Value::Empty, op, &a, &b)
+}
+
+fn constant_operand(wb: &Workbook, sheet: usize, formula: &str) -> Option<Value> {
+    use gridcraft_formula::{BinOp, Expr, UnOp};
+    let expr = gridcraft_formula::parse(formula.strip_prefix('=').unwrap_or(formula)).ok()?;
+    match expr {
+        Expr::Number(n) => return Some(Value::number(n)),
+        Expr::Text(s) => return Some(Value::Text(s)),
+        Expr::Bool(b) => return Some(Value::Bool(b)),
+        Expr::Error(e) => return Some(Value::Error(e)),
+        _ => {}
+    }
+    let mut literal = true;
+    expr.walk(&mut |node| {
+        literal &= match node {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Paren(_) => true,
+            Expr::Unary(UnOp::Neg | UnOp::Plus | UnOp::Percent, _) => true,
+            Expr::Binary(op, ..) => !matches!(op, BinOp::Range | BinOp::Union | BinOp::Intersect),
+            _ => false,
+        };
+    });
+    literal.then(|| gridcraft_calc::evaluate_expr(wb, sheet, CellRef::new(0, 0), &expr))
+}
+
 fn simple_rule_style<'a>(ctx: &RuleEval<'_>, rule: &'a CfRule) -> Option<&'a Style> {
     let RuleEval { wb, sheet, cell, first, value, text, stats } = ctx;
     match rule {
         CfRule::CellIs { op, a, b, style } => {
             let eval = |f: &str| gridcraft_calc::evaluate(wb, *sheet, *cell, &relative(f, *first, *cell));
             let av = eval(a);
-            let matches = match op {
-                CfOperator::Between | CfOperator::NotBetween => {
-                    let bv = b.as_deref().map(eval).unwrap_or_default();
-                    let (lo, hi) = if compare(&av, &bv) == std::cmp::Ordering::Greater { (bv, av) } else { (av, bv) };
-                    let within = compare(value, &lo) != std::cmp::Ordering::Less && compare(value, &hi) != std::cmp::Ordering::Greater;
-                    if *op == CfOperator::Between { within } else { !within }
-                }
-                CfOperator::Equal => compare(value, &av) == std::cmp::Ordering::Equal,
-                CfOperator::NotEqual => compare(value, &av) != std::cmp::Ordering::Equal,
-                CfOperator::Greater => compare(value, &av) == std::cmp::Ordering::Greater,
-                CfOperator::Less => compare(value, &av) == std::cmp::Ordering::Less,
-                CfOperator::GreaterOrEqual => compare(value, &av) != std::cmp::Ordering::Less,
-                CfOperator::LessOrEqual => compare(value, &av) != std::cmp::Ordering::Greater,
-            };
-            (matches && !value.is_error()).then_some(style.as_ref())
+            let bv =
+                if matches!(op, CfOperator::Between | CfOperator::NotBetween) { b.as_deref().map(eval).unwrap_or_default() } else { Value::Empty };
+            cell_is_matches(value, *op, &av, &bv).then_some(style.as_ref())
         }
         CfRule::Expression { formula, style } => {
             gridcraft_calc::evaluate(wb, *sheet, *cell, &relative(formula, *first, *cell)).to_bool().unwrap_or(false).then_some(style.as_ref())

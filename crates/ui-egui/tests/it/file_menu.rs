@@ -81,7 +81,7 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
     let a3_text = text_clip("FALSE", "the Boolean whose checkbox format was overridden");
     let b1 = text_clip("=TRUE()", "the formula displayed in a checkbox-formatted cell");
     let b2 = text_clip("17", "the number in a checkbox-formatted cell");
-    let d1 = text_clip("Preview edge", "the text at the right edge of the print range");
+    let d1 = text_clip("Preview edge", "the text starting in column D");
     let c2 = text_clip(STOP_TEXT, "the text before an ordinary empty checkbox");
     let c3 = text_clip(CROSS_TEXT, "the text before a suppressed empty checkbox");
 
@@ -89,7 +89,9 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
     // the same green fill as a checked box, so only look for box shapes clipped to each cell.
     let cell_at = |(left, right), row: Rect| Rect::from_min_max(pos2(left, row.top()), pos2(right, row.bottom()));
     let col_a = (a3_text.left(), b1.left());
-    let col_d = (d1.left(), d1.right());
+    // D1's text clip can extend into blank columns included by print overflow. B2's
+    // numeric clip is one cell wide, and both columns have the default width.
+    let col_d = (d1.left(), d1.left() + b2.width());
     let cell_boxes = |cell: Rect| {
         shapes
             .iter()
