@@ -37,6 +37,7 @@ mod tables;
 pub mod testing;
 mod theme;
 mod write;
+mod x14raw;
 mod xls;
 mod xlsb;
 mod xml;

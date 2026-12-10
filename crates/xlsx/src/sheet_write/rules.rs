@@ -54,7 +54,7 @@ pub(super) fn x14_cfvo(v: &CfValueKind) -> String {
 
 /// One `cfRule` element. The formulas generated for text, blank, error and date rules refer to the
 /// top-left cell of all the rule's areas, the cell Excel reads relative references from.
-pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> String {
+pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out, x14_id: Option<&str>) -> String {
     let tl = RangeRef::top_left(&cf.ranges).map(|c| c.a1()).unwrap_or_else(|| "A1".into());
     let stop = if cf.stop_if_true { " stopIfTrue=\"1\"" } else { "" };
     let mut dxf = |st: &Style| dxf_id(&mut out.dxfs, st);
@@ -155,7 +155,15 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
             cfvo_xml(min),
             cfvo_xml(max),
             if *color == Color::Auto { "rgb=\"FF638EC6\"".to_string() } else { color_attrs(color) },
-            if *gradient { String::new() } else { solid_bar_ext(priority) }
+            match x14_id {
+                // the rule's own extension id: the kept x14 settings are written under the same id
+                Some(id) => format!(
+                    "<extLst><ext uri=\"{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}\" xmlns:x14=\"{X14_NS}\"><x14:id>{}</x14:id></ext></extLst>",
+                    esc_attr(id)
+                ),
+                None if *gradient => String::new(),
+                None => solid_bar_ext(priority),
+            }
         ),
         CfRule::IconSet { set, thresholds, reverse, show_value } => {
             let mut b = format!("<iconSet iconSet=\"{}\"", esc_attr(set));
