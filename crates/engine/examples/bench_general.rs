@@ -44,14 +44,13 @@ fn run() -> Result<(), String> {
         let t = Instant::now();
         exec(&mut s, "cell.set", json!({"sheet": "Data", "cell": "A1", "input": input}))?;
         samples.push(t.elapsed());
+        // Outside the measured interval: an edit to 1 must become "yes1", and an edit to 2 "no".
+        verify_lookup(&s, input)?;
     }
 
     let median = median_ms(&samples);
     println!("median-general-ms: {median:.3}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
-
-    exec(&mut s, "cell.set", json!({"sheet": "Data", "cell": "A1", "input": "2"}))?;
-    verify_calc_outputs(&s)?;
     Ok(())
 }
 
@@ -80,14 +79,15 @@ fn fill_workbook(s: &mut Session) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_calc_outputs(s: &Session) -> Result<(), String> {
+fn verify_lookup(s: &Session, input: &str) -> Result<(), String> {
+    let expect = if input == "1" { Value::text("yes1") } else { Value::text("no") };
     let d = s.doc().map_err(|e| e.to_string())?;
     let wb = &d.wb;
     let last = ROWS.saturating_sub(1);
     for (label, row) in [("Calc!A1", 0u32), ("Calc!A100000", last)] {
         let got = wb.sheet(1).map(|sh| sh.value(CellRef::new(row, 0))).unwrap_or(Value::Empty);
-        if got != Value::text("no") {
-            return Err(format!("{label} expected text \"no\", got {got:?}"));
+        if got != expect {
+            return Err(format!("{label} after {input} expected {expect:?}, got {got:?}"));
         }
     }
     Ok(())

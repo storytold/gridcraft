@@ -344,7 +344,11 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         let (wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, (XLSX_FUNCTIONS, &gridcraft_calc::is_known_function as &dyn Fn(&str) -> bool))
             .map_err(|e| {
                 EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
-                    (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
+                    // `oversized_part` flags anything over the kept-part cap. Shared strings stream
+                    // further, so a TooLarge from another limit must not be described as that cap.
+                    (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) if size > part_byte_cap(&part) => {
+                        part_too_large_message(name, &part, size)
+                    }
                     _ => format!("We can't open '{name}': {e}"),
                 })
             })?;
@@ -407,11 +411,15 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
 /// per-part limit: the sizes, why the limit is there, and what gets the data in. The limit is
 /// per part, so smaller sheets fit; the shared strings are one part for every sheet, so only a
 /// CSV, which has no parts, helps there.
+/// Shared strings stream to 2 GB. Worksheets go through craft-xlsx and stop at the kept-part cap,
+/// as does every other part. A UTF-16 shared-string part is buffered and still stops at that
+/// smaller cap; the part name does not say which encoding was used.
+fn part_byte_cap(part: &str) -> u64 {
+    if part.to_ascii_lowercase().contains("sharedstrings") { gridcraft_xlsx::MAX_STREAM_PART } else { gridcraft_xlsx::MAX_PART }
+}
+
 fn part_too_large_message(name: &str, part: &str, size: u64) -> String {
-    // Shared strings are parsed from the inflate stream. Worksheet rows go through craft-xlsx
-    // and stop at the kept-part cap, and so does every other part.
-    let streamed = part.to_ascii_lowercase().contains("sharedstrings");
-    let cap = if streamed { gridcraft_xlsx::MAX_STREAM_PART } else { gridcraft_xlsx::MAX_PART };
+    let cap = part_byte_cap(part);
     let limit = cap >> 20;
     let mb = size >> 20;
     let size = if mb > limit { format!("{mb} MB") } else { format!("more than {limit} MB") };

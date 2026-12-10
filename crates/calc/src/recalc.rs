@@ -860,7 +860,7 @@ impl Calc {
             };
             self.rng = rng;
             if profile_enabled() {
-                eprintln!("  eval {} formulas {:.1} ms", results.len(), prof_now() - tp);
+                eprintln!("  eval {} formulas {:.1} ms", results.len() + direct.len(), prof_now() - tp);
             }
             let tw = prof_now();
             self.last_recalc_cells += results.len() + direct.len();
@@ -1905,7 +1905,8 @@ pub(crate) mod tests {
         let mut wb = Workbook::new();
         fill_parallel_stress(&mut wb);
         wb.calc.multi_threaded = true;
-        wb.calc.threads = 0;
+        // An explicit count, so a one-CPU runner still puts the level on workers.
+        wb.calc.threads = 4;
         let mut calc = Calc::new();
         calc.recalc_all(&mut wb);
 
@@ -1924,6 +1925,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn thread_count_respects_workbook_settings() {
         let off = gridcraft_model::CalcSettings { multi_threaded: false, ..Default::default() };
         assert_eq!(super::thread_count(&off), 1);
@@ -1932,7 +1934,6 @@ pub(crate) mod tests {
         let every = gridcraft_model::CalcSettings { threads: 0, ..Default::default() };
         let expected = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1).clamp(1, 64);
         assert_eq!(super::thread_count(&every), expected);
-        assert!(super::thread_count(&every) > 1);
         let capped = gridcraft_model::CalcSettings { threads: 1000, ..Default::default() };
         assert_eq!(super::thread_count(&capped), 64);
     }
@@ -1953,7 +1954,7 @@ pub(crate) mod tests {
         sh.cells.set(CellRef::new(521, 1), Cell::formula(Formula::new("=RANDBETWEEN(1,2)")));
         sh.cells.set(CellRef::new(522, 1), Cell::formula(Formula::new("=RANDARRAY(1,1)")));
         wb.calc.multi_threaded = true;
-        wb.calc.threads = 0;
+        wb.calc.threads = 4;
         let mut calc = Calc::new();
         calc.recalc_all(&mut wb);
         for key in [(0, CellRef::new(520, 1)), (0, CellRef::new(521, 1)), (0, CellRef::new(522, 1))] {
@@ -2035,7 +2036,7 @@ pub(crate) mod tests {
         sh.cells.set(CellRef::parse("D600").unwrap(), Cell::formula(Formula::new("=$Z$1+5")));
         sh.cells.set(CellRef::parse("A600").unwrap(), Cell::formula(Formula::new("=INDIRECT(\"D600\")+1")));
         wb.calc.multi_threaded = true;
-        wb.calc.threads = 0;
+        wb.calc.threads = 4;
         let mut calc = Calc::new();
         calc.recalc_all(&mut wb);
         let indirect = (0, CellRef::parse("A600").unwrap());
@@ -2095,7 +2096,7 @@ pub(crate) mod tests {
         let mut parallel = Workbook::new();
         build(&mut parallel);
         parallel.calc.multi_threaded = true;
-        parallel.calc.threads = 0;
+        parallel.calc.threads = 4;
         let mut calc = Calc::new();
         calc.recalc_all(&mut parallel);
         assert_eq!(snapshot(&serial), snapshot(&parallel));

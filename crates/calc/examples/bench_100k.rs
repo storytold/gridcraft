@@ -24,7 +24,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     println!("cpu: {}", cpu_model());
-    let cap = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 64);
+    let cap = gridcraft_calc::recalc::thread_count(&gridcraft_model::CalcSettings::default());
     println!("worker-cap: {cap}");
 
     let independent = median_ms(&time_edits(independent_book()?, 2.0, |wb| {

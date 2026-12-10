@@ -4594,6 +4594,20 @@ fn whole_row_fill_down_copies_every_column_of_the_row_above() {
 }
 
 #[test]
+fn whole_columns_fill_right_counts_stored_rows_not_the_full_grid() {
+    // A:E is 5,242,880 cells, over the fill cap, but only the stored rows are copied.
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    s.execute("edit.fillRight", json!({"range": "A:E"})).unwrap();
+    assert_eq!(v(&s, "E1"), Value::Number(1.0));
+    assert_eq!(v(&s, "E2"), Value::Number(2.0));
+    assert_eq!(v(&s, "C3"), Value::Empty);
+    let n = s.doc().unwrap().wb.active().unwrap().cells.len();
+    assert!(n < 64, "fill allocated the columns ({n} cells)");
+}
+
+#[test]
 fn whole_column_fill_right_copies_the_column_to_the_left() {
     // Ctrl+R on a whole column copies the column to the left down the whole column, including a
     // cell past the first contiguous block, and overwrites what the destination already holds.

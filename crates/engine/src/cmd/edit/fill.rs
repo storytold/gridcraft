@@ -33,9 +33,6 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
         let (col0, col1) = if shrink_cols { (sparse.start.col, sparse.end.col) } else { (r.start.col, r.end.col) };
         r = RangeRef::new(CellRef::new(row0, col0), CellRef::new(row1, col1));
     }
-    if r.count() > crate::fill::MAX_FILL_CELLS {
-        return Err(bad("edit.fill", "range too large"));
-    }
     // One selected row copies the row above; one selected column copies the column to the left.
     // A sparse block is already the fill area: a single cell has nothing further to fill, and
     // pulling in the line outside the block would overwrite it.
@@ -52,6 +49,12 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
             None => return Ok(Json::Null),
         }
     };
+    // A whole column filled right is every row, which is over the cell cap even when only a few
+    // rows store anything. The cap is what will be copied, not the blank rectangle around it.
+    let total = bands.iter().fold(0u64, |n, band| n.saturating_add(band.count()));
+    if total > crate::fill::MAX_FILL_CELLS {
+        return Err(bad("edit.fill", "range too large"));
+    }
     let skip = s.doc()?.wb.sheet(sheet).map(|sh| super::filtered_rows(sh, r)).unwrap_or_default();
     edit(s, |cx| {
         cx.entry = true;

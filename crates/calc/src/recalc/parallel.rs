@@ -141,21 +141,13 @@ impl Host for FrozenHost<'_> {
                 }
             }
         }
-        for (anchor, arr) in self.spills {
-            if anchor.0 != sheet {
-                continue;
-            }
-            for r in 0..arr.rows {
-                for cc in 0..arr.cols {
-                    let c = CellRef::new(anchor.1.row.saturating_add(r as u32), anchor.1.col.saturating_add(cc as u32));
-                    if c != anchor.1 && range.contains(c) {
-                        let i = (c.row - range.start.row) as usize * w + (c.col - range.start.col) as usize;
-                        if let Some(slot) = out.get_mut(i) {
-                            *slot = arr.get(r, cc).cloned().unwrap_or_default();
-                        }
-                    }
+        for (anchor, arr) in super::pass_host::spills_in_reading_order(self.spills, sheet) {
+            super::pass_host::each_spill_cell_in(anchor.1, arr, range, |c, dr, dc| {
+                let i = (c.row - range.start.row) as usize * w + (c.col - range.start.col) as usize;
+                if let Some(slot) = out.get_mut(i) {
+                    *slot = arr.get(dr, dc).cloned().unwrap_or_default();
                 }
-            }
+            });
         }
         out
     }

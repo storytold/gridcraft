@@ -240,6 +240,32 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
         || sh.spill.range(range.start..=range.end).any(|(c, _)| range.contains(*c) && spilled_over(*c))
 }
 
+/// Calls `f` for each non-anchor cell of `arr` that lies inside `range`.
+pub(super) fn each_spill_cell_in(anchor: CellRef, arr: &std::sync::Arc<Array>, range: RangeRef, mut f: impl FnMut(CellRef, usize, usize)) {
+    if arr.rows == 0 || arr.cols == 0 {
+        return;
+    }
+    let end =
+        CellRef::new(anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)), anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)));
+    let Some(hit) = RangeRef::new(anchor, end).intersection(&range) else { return };
+    for row in hit.start.row..=hit.end.row {
+        for col in hit.start.col..=hit.end.col {
+            let c = CellRef::new(row, col);
+            if c == anchor {
+                continue;
+            }
+            f(c, (row - anchor.row) as usize, (col - anchor.col) as usize);
+        }
+    }
+}
+
+/// Anchors on `sheet`, earlier in reading order first, so a later anchor overwrites an overlap.
+pub(super) fn spills_in_reading_order(spills: &HashMap<Key, std::sync::Arc<Array>>, sheet: usize) -> Vec<(&Key, &std::sync::Arc<Array>)> {
+    let mut ordered: Vec<_> = spills.iter().filter(|(k, _)| k.0 == sheet).collect();
+    ordered.sort_by_key(|(k, _)| (k.1.row, k.1.col));
+    ordered
+}
+
 /// Spill cells inside `range`, excluding each array's anchor (that cell is stored and visited
 /// with the formula). Sheet spills are filled first; a spill computed in this pass overwrites
 /// them. `None` when an array is too large to enumerate: the caller then takes the dense path.
@@ -258,23 +284,14 @@ pub(super) fn spill_cells_in_range(
             out.insert(*c, v.clone());
         }
     }
-    for (anchor, arr) in spills {
-        if anchor.0 != sheet {
-            continue;
-        }
+    for (anchor, arr) in spills_in_reading_order(spills, sheet) {
         let n = (arr.rows as u64).checked_mul(arr.cols as u64)?;
         if n > crate::eval::MAX_CELLS {
             return None;
         }
-        for r in 0..arr.rows {
-            for cc in 0..arr.cols {
-                let c = CellRef::new(anchor.1.row.saturating_add(r as u32), anchor.1.col.saturating_add(cc as u32));
-                if c == anchor.1 || !range.contains(c) {
-                    continue;
-                }
-                out.insert(c, arr.get(r, cc).cloned().unwrap_or_default());
-            }
-        }
+        each_spill_cell_in(anchor.1, arr, range, |c, dr, dc| {
+            out.insert(c, arr.get(dr, dc).cloned().unwrap_or_default());
+        });
         if out.len() as u64 > crate::eval::MAX_CELLS {
             return None;
         }
