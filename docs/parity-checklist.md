@@ -4,9 +4,9 @@
 
 Each entry is an Excel ribbon or menu command (feature names only). It counts as implemented when GridCraft registers a command with the same id. This measures breadth only; the overall assessment (depth, fidelity, effort) is in [target-app-parity.md](target-app-parity.md).
 
-**Overall: 282 / 296 commands implemented (95.3%).**
+**Overall: 283 / 297 commands implemented (95.3%).**
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 282 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 283 yes, 14 no (window 0, os 10, engine-gap 4), 0 partial, 0 unknown.** An implemented command is `headless: yes`: it is in the engine registry that `gridcraft-cli` and the MCP server load. A missing one carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
 
 | Tab | Implemented | Total | Parity |
 |---|---|---|---|
@@ -17,7 +17,7 @@ Each entry is an Excel ribbon or menu command (feature names only). It counts as
 | Page Layout | 23 | 23 | 100% |
 | Formulas | 23 | 23 | 100% |
 | Data | 23 | 28 | 82% |
-| Review | 15 | 18 | 83% |
+| Review | 16 | 19 | 84% |
 | View | 21 | 21 | 100% |
 | Automate | 4 | 4 | 100% |
 | Developer | 4 | 4 | 100% |
@@ -276,7 +276,7 @@ Missing:
 - `data.relationships` Relationships (Data Tools): headless: no, reach: engine-gap (data-model relationships could be commands)
 - `data.analyzeData` Analyze Data (Analysis): headless: no, reach: os (online analysis service)
 
-## Review (15 / 18, 83%)
+## Review (16 / 19, 84%)
 
 Implemented:
 
@@ -284,6 +284,7 @@ Implemented:
 - `review.thesaurus` Thesaurus (Proofing)
 - `review.workbookStatistics` Workbook Statistics (Proofing)
 - `review.checkAccessibility` Check Accessibility (Accessibility)
+- `review.checkPerformance` Check Performance (Accessibility)
 - `review.deleteComment` Delete Comment (Comments)
 - `review.previousComment` Previous Comment (Comments)
 - `review.nextComment` Next Comment (Comments)
