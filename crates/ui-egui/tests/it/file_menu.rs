@@ -395,7 +395,8 @@ fn options_date_conversion_checkbox_keeps_dates_as_text() {
 }
 
 /// Options › Show page breaks reflects and switches the active sheet's page breaks (Excel's
-/// "Display options for this worksheet").
+/// "Display options for this worksheet"). The checkbox is scrolled into view first: the Options page
+/// is taller than the window.
 #[test]
 fn options_show_page_breaks_switches_the_active_sheet() {
     let mut h = harness(Services::default());
@@ -405,6 +406,8 @@ fn options_show_page_breaks_switches_the_active_sheet() {
     h.state_mut().run("file.options", serde_json::json!({})).unwrap();
     h.run_steps(3);
     assert!(on(&h));
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").scroll_to_me();
+    h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").click();
     h.run_steps(3);
     assert!(!on(&h), "unchecking hides them");
