@@ -566,19 +566,32 @@ pub fn write_csv(sheet: &Sheet, delimiter: u8, cell_text: impl FnMut(CellRef) ->
 
 /// [`write_csv`] with the output cap `limit` (bytes) given.
 pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
-    write_delimited(sheet, delimiter, LineEnd::CrLf, limit, true, cell_text).map(String::into_bytes)
+    write_delimited(sheet, delimiter, LineEnd::CrLf, limit, true, 0, cell_text).map(String::into_bytes)
 }
 
-/// [`write_csv_limited`] as text, with `line_end` after each record, for [`encode_text`] to encode
-/// (so a file read as UTF-16, or with LF line ends, is written back that way).
+/// Writes CSV with at least `min_columns` fields on every emitted row, for a source CSV
+/// whose trailing fields were empty. An empty sheet still has no used rows to export.
+pub fn write_csv_with_min_columns(
+    sheet: &Sheet,
+    delimiter: u8,
+    min_columns: u32,
+    cell_text: impl FnMut(CellRef) -> String,
+) -> Result<Vec<u8>, IoError> {
+    write_delimited(sheet, delimiter, LineEnd::CrLf, MAX_CSV_BYTES, true, min_columns.min(MAX_COLS), cell_text).map(String::into_bytes)
+}
+
+/// [`write_csv_with_min_columns`] as text with the cap `limit`, and `line_end` after each record,
+/// for [`encode_text`] to encode (so a file read as UTF-16, or with LF line ends, is written back
+/// that way).
 pub fn write_csv_text(
     sheet: &Sheet,
     delimiter: u8,
     line_end: LineEnd,
     limit: usize,
+    min_columns: u32,
     cell_text: impl FnMut(CellRef) -> String,
 ) -> Result<String, IoError> {
-    write_delimited(sheet, delimiter, line_end, limit, true, cell_text)
+    write_delimited(sheet, delimiter, line_end, limit, true, min_columns.min(MAX_COLS), cell_text)
 }
 
 /// The sheet as tab-separated text (`.tsv`, `.txt`), like [`write_csv`] with tabs. Such a file is
@@ -590,7 +603,7 @@ pub fn write_tsv(sheet: &Sheet, cell_text: impl FnMut(CellRef) -> String) -> Res
 
 /// [`write_tsv`] as text with `line_end`, for [`encode_text`].
 pub fn write_tsv_text(sheet: &Sheet, line_end: LineEnd, cell_text: impl FnMut(CellRef) -> String) -> Result<String, IoError> {
-    write_delimited(sheet, b'\t', line_end, MAX_CSV_BYTES, false, cell_text)
+    write_delimited(sheet, b'\t', line_end, MAX_CSV_BYTES, false, 0, cell_text)
 }
 
 /// [`write_csv_text`], and with `sep_guard` a `sep=` line when the file needs one.
@@ -600,6 +613,7 @@ fn write_delimited(
     line_end: LineEnd,
     limit: usize,
     sep_guard: bool,
+    min_columns: u32,
     mut cell_text: impl FnMut(CellRef) -> String,
 ) -> Result<String, IoError> {
     let delim = if delimiter == 0 { ',' } else { delimiter as char };
@@ -610,14 +624,15 @@ fn write_delimited(
         |what: String| IoError::TooLarge(format!("the CSV would be {what}, over the limit of {} MiB; export a smaller range", limit >> 20));
     // Every row has a delimiter between its fields and a line end, whatever the cells hold: a lower
     // bound on the output that needs no cell text.
-    let (rows, cols) = (u64::from(r.end.row) + 1, u64::from(r.end.col) + 1);
-    let per_row = (cols - 1).saturating_mul(delim.len_utf8() as u64).saturating_add(eol.len() as u64);
+    let cols = (r.end.col + 1).max(min_columns);
+    let rows = u64::from(r.end.row) + 1;
+    let per_row = u64::from(cols - 1).saturating_mul(delim.len_utf8() as u64).saturating_add(eol.len() as u64);
     let least = rows.saturating_mul(per_row);
     if least > limit as u64 {
         return Err(too_large(format!("at least {} MiB ({rows} rows by {cols} columns)", least >> 20)));
     }
     for row in 0..=r.end.row {
-        for col in 0..=r.end.col {
+        for col in 0..cols {
             if col > 0 {
                 out.push(delim);
             }

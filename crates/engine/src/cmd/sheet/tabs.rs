@@ -268,6 +268,9 @@ pub(super) fn unhide_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn activate(s: &mut Session, p: &Json) -> Result<Json> {
     let i = target_sheet(s, p)?;
     let d = s.doc_mut()?;
+    // Clicking the worksheet already shown after opening a chart-active file is an explicit
+    // choice too, even though there is no grid selection to restore from another worksheet.
+    d.wb.active_sheet.set_imported_chart(None);
     d.wb_switch_sheet(i);
     Ok(json!({"sheet": i, "name": d.wb.active().map(|s| s.name.clone())}))
 }

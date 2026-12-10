@@ -65,6 +65,9 @@ pub struct PrintSettings {
     /// out of a JSON workbook when Automatic, so files without it are written as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_page_number: Option<u32>,
+    /// Imported XLSX `pageSetup cellComments` for legacy notes. An absent setting stays absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_print_mode: Option<NotePrintMode>,
 }
 
 fn yes() -> bool {
@@ -103,6 +106,34 @@ impl PageOrder {
         match self {
             PageOrder::DownThenOver => col.saturating_mul(rows).saturating_add(row),
             PageOrder::OverThenDown => row.saturating_mul(cols).saturating_add(col),
+        }
+    }
+}
+
+/// How XLSX requests printing the sheet's legacy notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotePrintMode {
+    None,
+    AsDisplayed,
+    AtEnd,
+}
+
+impl NotePrintMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AsDisplayed => "asDisplayed",
+            Self::AtEnd => "atEnd",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "none" => Some(Self::None),
+            "asDisplayed" => Some(Self::AsDisplayed),
+            "atEnd" => Some(Self::AtEnd),
+            _ => None,
         }
     }
 }
@@ -201,6 +232,7 @@ impl Default for PrintSettings {
             page_order: PageOrder::DownThenOver,
             excluded: false,
             first_page_number: None,
+            note_print_mode: None,
         }
     }
 }
@@ -262,6 +294,9 @@ pub fn password_hash(pw: &str) -> u64 {
 pub struct LineInfo {
     /// Size in pixels at 96 dpi; `None` = default (rows auto-fit to content).
     pub size: Option<f32>,
+    /// An imported XLSX column width when converting it to pixels loses precision.
+    #[serde(skip)]
+    pub xlsx_width: Option<f64>,
     pub hidden: bool,
     pub outline: u8,
     pub collapsed: bool,
@@ -270,6 +305,14 @@ pub struct LineInfo {
     /// without it widen when a number format makes their numbers wider (`home.increaseDecimal`…).
     #[serde(default)]
     pub custom: bool,
+}
+
+impl LineInfo {
+    /// A size edit replaces the original file width, including edits that land on the same pixel.
+    pub fn set_size(&mut self, size: Option<f32>) {
+        self.size = size;
+        self.xlsx_width = None;
+    }
 }
 
 #[cfg(test)]
