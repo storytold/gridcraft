@@ -73,6 +73,28 @@ fn cell_rect(h: &Harness, cell: &str) -> Rect {
 }
 
 #[test]
+fn wrapped_booleans_and_errors_stay_inside_their_grid_cells() {
+    let h = harness(|s| {
+        for (cell, input) in [("A1", "=TRUE()"), ("A2", "=1/0"), ("A3", "=TRUE()"), ("A4", "=1/0")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 24})).unwrap();
+        s.execute("home.fontSize", json!({"range": "A1:A4", "size": 24})).unwrap();
+        s.execute("home.alignLeft", json!({"range": "A1:A4"})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1:A2", "on": true})).unwrap();
+    });
+    for (text, cell, neighbour, unwrapped_neighbour) in [("TRUE", "A1", "B1", "B3"), ("#DIV/0!", "A2", "B2", "B4")] {
+        let fragments = text_visible_rects(&h, text);
+        let cell = cell_rect(&h, cell);
+        let neighbour = cell_rect(&h, neighbour).shrink(1.0);
+        let unwrapped_neighbour = cell_rect(&h, unwrapped_neighbour).shrink(1.0);
+        assert!(fragments.iter().any(|r| r.intersect(cell).is_positive()), "the wrapped {text} is painted");
+        assert!(!fragments.iter().any(|r| r.intersect(neighbour).is_positive()), "wrapped {text} spills into an empty cell");
+        assert!(fragments.iter().any(|r| r.intersect(unwrapped_neighbour).is_positive()), "unwrapped {text} should spill");
+    }
+}
+
+#[test]
 fn wrap_text_keeps_dates_on_one_line_in_the_grid() {
     let h = harness(|s| {
         s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
