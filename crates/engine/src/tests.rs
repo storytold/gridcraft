@@ -1377,6 +1377,36 @@ fn insert_cut_cells_moves_whole_rows() {
 }
 
 #[test]
+fn a_cut_source_removes_rows_a_filter_hides() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Status", "Note", "Value"],
+            ["keep", "a", 1],
+            ["drop", "b", 2],
+            ["keep", "c", 3],
+            ["drop", "d", 4],
+            ["keep", "e", 5],
+            ["after", "z", 9],
+        ]}),
+    )
+    .unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2), "row 3 is filtered out");
+
+    // Cut all five data rows, including the hidden ones, and move them below "after".
+    s.execute("edit.cut", json!({"range": "2:6"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A8"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let a: Vec<String> = (0..7).map(|r| sh.value(CellRef::new(r, 0)).display()).collect();
+    assert_eq!(a, ["Status", "after", "keep", "drop", "keep", "drop", "keep"], "the source gap closes over every cut row");
+}
+
+#[test]
 fn inserting_or_deleting_cells_cancels_copy_mode() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3]]})).unwrap();
@@ -1961,6 +1991,24 @@ fn deleting_rows_in_a_table_with_saved_filter_criteria_keeps_the_hidden_rows() {
     );
     assert!(sh.is_row_hidden(1) && sh.is_row_hidden(2), "they stay hidden while the table filter is on");
     assert!(sh.tables[0].filter.iter().any(|(off, _)| *off == 0), "the saved criterion stays on column A");
+}
+
+/// Deleting the filter's header row can leave a filter-hidden row at the new header position;
+/// clearing the filter must reveal it too.
+#[test]
+fn clearing_a_filter_reveals_a_hidden_row_that_became_the_header() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the drop row is filtered out");
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "the filtered row moved into the header position");
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "clearing the filter reveals the header-position row");
 }
 
 /// A selection the filter hides entirely deletes nothing, so it changes neither the sheet nor

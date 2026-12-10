@@ -332,7 +332,7 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
 /// The areas a line delete/insert targets as `(first line, count)`, merged and sorted from the
 /// last line to the first so deleting one never shifts the next. A comma-separated list
 /// (`"3:3,7:8"`) or a multi-area selection yields several; `count` forces the single-area form.
-fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
+fn delete_areas(s: &Session, p: &Json, axis: Axis, skip_filtered: bool) -> Result<Vec<(u32, u32)>> {
     let key = if axis == Axis::Rows { "rows" } else { "cols" };
     let spans: Vec<(u32, u32)> = if u32_param(p, "count").is_some() {
         let (at, count) = lines(s, p, axis)?;
@@ -361,7 +361,7 @@ fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
     }
     // Deleting sheet rows leaves the rows an active filter hides where they are, so clearing the
     // filter brings them back. The Clear commands already work this way; whole-line deletion did not.
-    if axis == Axis::Rows && !merged.is_empty() {
+    if skip_filtered && axis == Axis::Rows && !merged.is_empty() {
         let sheet = target_sheet(s, p)?;
         if let Some(sh) = s.doc()?.wb.sheet(sheet) {
             let mut hidden = BTreeSet::new();
@@ -395,7 +395,13 @@ fn visible_lines(spans: &[(u32, u32)], hidden: &BTreeSet<u32>) -> Vec<(u32, u32)
 }
 
 fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
-    let areas = delete_areas(s, p, axis)?;
+    delete_lines_with(s, p, axis, true)
+}
+
+/// `skip_filtered` is true for the user Delete commands, where rows an active filter hides stay.
+/// An internal structural delete (a cut's source) passes false, so its whole range closes up.
+fn delete_lines_with(s: &mut Session, p: &Json, axis: Axis, skip_filtered: bool) -> Result<Json> {
+    let areas = delete_areas(s, p, axis, skip_filtered)?;
     // Every row of the selection is hidden by the filter: there is nothing to delete.
     if areas.is_empty() {
         return Ok(Json::Null);
@@ -738,13 +744,22 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
     }
     // Close the gap the moved lines left behind.
     let (removed, before_dest) = if rows {
-        s.execute(
-            "home.deleteRows",
-            json!({"rows": format!("{}:{}", source_lines.start.row as u64 + 1, source_lines.end.row as u64 + 1), "sheet": clip.sheet}),
+        // A cut moves every source row, including rows a filter hides: this is a structural
+        // delete, not the user Delete command.
+        delete_lines_with(
+            s,
+            &json!({"rows": format!("{}:{}", source_lines.start.row as u64 + 1, source_lines.end.row as u64 + 1), "sheet": clip.sheet}),
+            Axis::Rows,
+            false,
         )?;
         (source_lines.height(), clip.sheet == sheet && source_lines.start.row < inserted.start.row)
     } else {
-        s.execute("home.deleteColumns", json!({"cols": RangeRef::cols(source_lines.start.col, source_lines.end.col).a1(), "sheet": clip.sheet}))?;
+        delete_lines_with(
+            s,
+            &json!({"cols": RangeRef::cols(source_lines.start.col, source_lines.end.col).a1(), "sheet": clip.sheet}),
+            Axis::Cols,
+            false,
+        )?;
         (source_lines.width(), clip.sheet == sheet && source_lines.start.col < inserted.start.col)
     };
     let moved = if before_dest {
