@@ -2498,6 +2498,42 @@ fn line_breaks_grow_a_row_only_when_the_cell_wraps() {
     assert!(s.doc().unwrap().wb.active().unwrap().row_height(3) > default_h * 2.5, "typed line breaks turn wrap on and grow the row");
 }
 
+#[test]
+fn wrapped_values_only_grow_rows_when_displayed_as_text() {
+    let mut wb = gridcraft_model::Workbook::new();
+    let wrap = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| s.align.wrap = true);
+    let date = wb.styles.derive(wrap, |s| s.num_fmt = gridcraft_model::NumFmt::new("mm/dd/yyyy"));
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.cols.entry(0).or_default().set_size(Some(75.0));
+    sh.set_value(CellRef::new(0, 0), Value::number(46_363.0));
+    sh.set_style(CellRef::new(0, 0), date);
+    sh.set_value(CellRef::new(1, 0), Value::text("12/07/2026 continued as text"));
+    sh.set_style(CellRef::new(1, 0), wrap);
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "fit.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let default = sh.default_row_height;
+    assert_eq!(sh.row_height(0), default, "a wrapped date fits one line on open");
+    assert!(sh.row_height(1) > default, "text still grows its row on open");
+
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 26})).unwrap();
+    for (cell, input) in [("A3", "100000"), ("A4", "TRUE"), ("A5", "=1/0"), ("A6", r#"=REPT("wide text ",4)"#)] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    s.execute("home.wrapText", json!({"range": "A3:A6", "on": true})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:6", "height": 90})).unwrap();
+    s.execute("home.autofitRowHeight", json!({"rows": "1:6"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for row in [0, 2, 3, 4] {
+        assert_eq!(sh.row_height(row), default, "row {} holds a one-line value", row + 1);
+    }
+    for row in [1, 5] {
+        assert!(sh.row_height(row) > default, "row {} holds wrapped text", row + 1);
+    }
+}
+
 #[test] // B — Review Focus 1
 fn open_keeps_custom_height_rows() {
     let mut s = Session::new();
