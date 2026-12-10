@@ -117,6 +117,10 @@ pub struct Sheet {
     #[serde(skip)]
     pub xlsx_default_col_width: Option<f64>,
     pub default_row_height: f32,
+    /// Imported default row height (pixels) and `sheetFormatPr customHeight` flag.
+    /// An omitted or false flag applies only while the height is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_row_height_custom: Option<(f64, bool)>,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
@@ -212,6 +216,7 @@ impl Sheet {
             default_col_width: DEFAULT_COL_WIDTH,
             xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
+            default_row_height_custom: None,
             merges: vec![],
             freeze: None,
             tab_color: None,
