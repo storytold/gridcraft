@@ -24,7 +24,15 @@ fn workbook() -> Workbook {
         range: RangeRef::parse("A1:A3").unwrap(),
         header_row: true,
         totals_row: false,
-        columns: vec![TableColumn { name: "Price".into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None }],
+        columns: vec![TableColumn {
+            name: "Price".into(),
+            totals: TotalsFn::None,
+            totals_label: None,
+            formula: None,
+            unique_name: None,
+            query_field_id: None,
+            xml: None,
+        }],
         style: String::new(),
         banded_rows: false,
         banded_cols: false,
@@ -34,6 +42,7 @@ fn workbook() -> Workbook {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     wb
 }
@@ -144,10 +153,24 @@ fn table_export_uses_the_qualified_name_scope_and_preserves_unknown_sheets() {
         (1, "SUM(Prices)", "SUM(Prices)"),
         (1, "SUM(Sheet1!Prices)", "SUM(Prices[])"),
         (0, "SUM(Missing!Prices)", "SUM(Missing!Prices)"),
+        (0, "SUM([0]!Prices)", "SUM([0]!Prices)"),
+        (1, "LET(Prices,3,[0]!Prices+Prices)", "_xlfn.LET(_xlpm.Prices,3,[0]!Prices+_xlpm.Prices)"),
     ] {
         put_formula(&mut wb, sheet, "D1", input);
         assert_eq!(file_formula(&wb, sheet, "D1"), expected, "sheet {sheet}: {input}");
     }
+}
+
+#[test]
+fn table_export_keeps_xlsx_scalar_text_chunks() {
+    let mut wb = workbook();
+    let first = format!("{}🧪", "a".repeat(253));
+    let literal = format!("\"{first}z\"");
+    let chunks = format!("(\"{first}\"&\"z\")");
+    put_formula(&mut wb, 0, "D1", &literal);
+    put_formula(&mut wb, 0, "D2", &format!("SUM(Prices)&{literal}"));
+    assert_eq!(file_formula(&wb, 0, "D1"), chunks);
+    assert_eq!(file_formula(&wb, 0, "D2"), format!("SUM(Prices[])&{chunks}"));
 }
 
 /// Unicode-equivalent local bindings take precedence over matching table names.

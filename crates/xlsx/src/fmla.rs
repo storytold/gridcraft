@@ -4,24 +4,26 @@
 use gridcraft_formula::Expr;
 use gridcraft_model::{Formula, Table, Workbook};
 
-/// Formula text for a file.
-pub fn to_file(f: &Formula) -> String {
-    match f.expr_arc() {
-        // Most formulas have nothing the file spells differently: print them without copying.
-        Some(e) if !needs_file_spelling(&e, None) => gridcraft_formula::print(&e),
-        Some(e) => expr_to_file(Expr::clone(&e)),
-        None => f.text.clone(),
+struct Xlsx;
+
+impl gridcraft_formula::printer::Dialect for Xlsx {
+    fn scalar_text_limit(&self) -> Option<std::num::NonZeroUsize> {
+        std::num::NonZeroUsize::new(255)
     }
 }
 
 /// Worksheet formulas also resolve bare table names against the workbook. Excel files require
 /// the explicit data-body reference (`Prices[]`), while lexical and defined names stay names.
 pub fn cell_to_file(f: &Formula, wb: &Workbook, sheet: usize) -> String {
-    let context = CellScope { wb, sheet };
+    formula_to_file(f, Some(&CellScope { wb, sheet }))
+}
+
+fn formula_to_file(f: &Formula, context: Option<&CellScope<'_>>) -> String {
     match f.expr_arc() {
-        Some(expr) if !needs_file_spelling(&expr, Some(&context)) => gridcraft_formula::print(&expr),
-        Some(expr) => expr_to_file_with(Expr::clone(&expr), Some(&context)),
-        None => to_file(f),
+        // Most formulas have nothing the file spells differently: print them without copying.
+        Some(expr) if !needs_file_spelling(&expr, context) => gridcraft_formula::printer::print_with(&expr, &Xlsx),
+        Some(expr) => expr_to_file_with(Expr::clone(&expr), context),
+        None => f.text.clone(),
     }
 }
 
@@ -33,13 +35,12 @@ struct CellScope<'a> {
 impl CellScope<'_> {
     /// Resolve a bare name to a table only when no visible defined name takes precedence.
     fn table(&self, name: &str) -> Option<&Table> {
-        // Match calculation's name resolution: a qualified sheet must exist, and a visible
-        // defined name wins over a table. The table's own spelling is workbook-global.
-        let (scope, bare) = match name.rsplit_once('!') {
-            Some((sheet, bare)) => (self.wb.sheet_index(sheet)?, bare),
-            None => (self.sheet, name),
-        };
-        if self.wb.name(bare, scope).is_some() {
+        // Calculation resolves workbook-qualified names as defined names only.
+        if name.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            return None;
+        }
+        let (_, bare, definition) = self.wb.parsed_name_reference(self.sheet, name)?;
+        if definition.is_some() {
             return None;
         }
         let (sheet, table) = self.wb.table(bare)?;
@@ -184,7 +185,7 @@ fn expr_to_file_with(e: Expr, context: Option<&CellScope<'_>>) -> String {
         }
         other => other,
     });
-    gridcraft_formula::print(&e)
+    gridcraft_formula::printer::print_with(&e, &Xlsx)
 }
 
 /// The operands whose parentheses the reader adds back to `_xlfn.SINGLE(x)` (see the formula
@@ -323,6 +324,19 @@ pub(crate) fn test_known_function(n: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn to_file(f: &Formula) -> String {
+        formula_to_file(f, None)
+    }
+
+    #[test]
+    fn xlsx_long_text_is_written_as_short_quoted_literals() {
+        let first = "a".repeat(254);
+        let rest = "😀\"last";
+        let input = format!("LEN(\"{first}{}\")", rest.replace('"', "\"\""));
+        let expected = format!("LEN((\"{first}\"&\"😀\"\"last\"))");
+        assert_eq!(to_file(&Formula::new(&input)), expected);
+        assert_eq!(text_to_file(&input), expected);
+    }
     /// Formulas without a file spelling skip the rewrite; the text must be what it would give.
     #[test]
     fn plain_formulas_print_as_the_rewrite_would() {
