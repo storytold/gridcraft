@@ -3,8 +3,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gridcraft_core::DateSystem;
-use gridcraft_formula::Expr;
+use gridcraft_core::{DateSystem, RangeRef};
+use gridcraft_formula::{BinOp, Expr, SheetSel};
 use serde::{Deserialize, Serialize};
 
 use crate::cell::Formula;
@@ -144,6 +144,56 @@ pub struct DefinedName {
     pub hidden: bool,
 }
 
+/// The language, script, country and font a document gives one script's text by default, each
+/// `None` when unstated. Codes are as files spell them (`de`/`DE`; ODF states "no language" as
+/// language `zxx` with country `none`). ODF 1.2 and later can also state a script code (`Latn` in `sr-Latn-RS`) and a full
+/// BCP 47 tag for locales the separate codes cannot express (`ca-ES-valencia`); both are kept so
+/// such a locale survives open and save.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ScriptDefault {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// ISO 15924 script code (ODF `fo:script`, `style:script-asian`, `style:script-complex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// BCP 47 language tag (ODF `style:rfc-language-tag`, `-asian`, `-complex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfc_language_tag: Option<String>,
+    /// The font family name (not an ODF `style:font-face` declaration name: a reader resolves
+    /// `style:font-name-asian`/`-complex` to its family, a writer declares a face for it). Read
+    /// for Asian and complex text only; Western text takes the default style's font, so
+    /// `western.font` is unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+}
+
+impl ScriptDefault {
+    pub fn is_empty(&self) -> bool {
+        self.language.is_none() && self.script.is_none() && self.country.is_none() && self.rfc_language_tag.is_none() && self.font.is_none()
+    }
+}
+
+/// Default language and fonts of Western, Asian (CJK) and complex (right-to-left, Indic) text.
+/// Empty unless a reader for a format that states them fills them (OpenDocument puts them on
+/// its default cell style); Excel has no equivalent, so XLSX neither reads nor writes them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TextDefaults {
+    #[serde(default, skip_serializing_if = "ScriptDefault::is_empty")]
+    pub western: ScriptDefault,
+    #[serde(default, skip_serializing_if = "ScriptDefault::is_empty")]
+    pub asian: ScriptDefault,
+    #[serde(default, skip_serializing_if = "ScriptDefault::is_empty")]
+    pub complex: ScriptDefault,
+}
+
+impl TextDefaults {
+    pub fn is_empty(&self) -> bool {
+        self.western.is_empty() && self.asian.is_empty() && self.complex.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocProps {
     pub title: String,
@@ -266,6 +316,11 @@ pub struct Workbook {
     /// Shared between snapshots, as nothing changes them.
     #[serde(skip)]
     pub macros_unread: Arc<Vec<serde_json::Value>>,
+    /// The language and fonts the document gives text of each script by default (an
+    /// OpenDocument file's default cell style). Empty until a reader for a format that states
+    /// them fills them.
+    #[serde(default, skip_serializing_if = "TextDefaults::is_empty")]
+    pub text_defaults: TextDefaults,
     /// Unmodelled file content kept for saving (package root and workbook level). Not in JSON.
     #[serde(skip)]
     pub preserved: Option<Arc<crate::preserved::Preserved>>,
@@ -316,20 +371,34 @@ pub struct WriteReservation {
 /// Copies (undo versions, a cloned workbook) take the value at the time of the copy.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(from = "usize", into = "usize")]
-pub struct ActiveSheet(AtomicUsize);
+pub struct ActiveSheet {
+    worksheet: AtomicUsize,
+    /// One plus the imported chart's index in the workbook's preserved sheets. Zero means
+    /// ordinary worksheet selection. Only XLSX uses this extra view state.
+    imported_chart: AtomicUsize,
+}
 
 impl ActiveSheet {
     pub fn get(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.worksheet.load(Ordering::Relaxed)
     }
     pub fn set(&self, i: usize) {
-        self.0.store(i, Ordering::Relaxed);
+        self.worksheet.store(i, Ordering::Relaxed);
+        self.set_imported_chart(None);
+    }
+
+    pub fn imported_chart(&self) -> Option<usize> {
+        self.imported_chart.load(Ordering::Relaxed).checked_sub(1)
+    }
+
+    pub fn set_imported_chart(&self, chart: Option<usize>) {
+        self.imported_chart.store(chart.and_then(|index| index.checked_add(1)).unwrap_or(0), Ordering::Relaxed);
     }
 }
 
 impl From<usize> for ActiveSheet {
     fn from(i: usize) -> ActiveSheet {
-        ActiveSheet(AtomicUsize::new(i))
+        ActiveSheet { worksheet: AtomicUsize::new(i), imported_chart: AtomicUsize::new(0) }
     }
 }
 
@@ -341,13 +410,15 @@ impl From<ActiveSheet> for usize {
 
 impl Clone for ActiveSheet {
     fn clone(&self) -> ActiveSheet {
-        ActiveSheet::from(self.get())
+        let view = ActiveSheet::from(self.get());
+        view.set_imported_chart(self.imported_chart());
+        view
     }
 }
 
 impl PartialEq for ActiveSheet {
     fn eq(&self, other: &ActiveSheet) -> bool {
-        self.get() == other.get()
+        self.get() == other.get() && self.imported_chart() == other.imported_chart()
     }
 }
 
@@ -390,6 +461,18 @@ fn rewrite_text(t: &mut String, f: &dyn Fn(Expr) -> Expr) -> bool {
     rewrite_with(t, f, gridcraft_formula::parse)
 }
 
+/// A parsed name reference, allowing parentheses but excluding quoted labels.
+fn reference_name(formula: &str) -> Option<String> {
+    let mut expr = gridcraft_formula::parse(formula.trim()).ok()?;
+    loop {
+        match expr {
+            Expr::Paren(inner) => expr = *inner,
+            Expr::Name(name) => return Some(name),
+            _ => return None,
+        }
+    }
+}
+
 impl Workbook {
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
@@ -413,7 +496,7 @@ impl Workbook {
             rewrite_with(&mut n.formula, &|e| f(host, e), gridcraft_formula::parse_name);
         }
         // A series name is read by the chart as a reference when it starts with `=`, names a
-        // sheet (`!`) or is a defined name its sheet sees; anything else (a word, a table's
+        // sheet (`!`) or is a defined name (possibly parenthesized) its sheet sees; anything else (a word, a table's
         // name, `Q1`) is a label and is left as written.
         let names: Vec<(String, Option<usize>)> = self.names.iter().map(|n| (n.name.to_lowercase(), n.scope)).collect();
         // A PivotTable source that is a table's name alone reads the table before any defined
@@ -422,7 +505,12 @@ impl Workbook {
         let table_source = |t: &str| tables.contains(&t.trim().trim_start_matches('=').trim().to_lowercase());
         let label = |t: &str, si: usize| {
             let t = t.trim();
-            let defined = || names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == t.to_lowercase());
+            let defined = || {
+                reference_name(t).is_some_and(|name| {
+                    let name = name.to_lowercase();
+                    names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == name)
+                })
+            };
             !t.starts_with('=') && !t.contains('!') && !defined()
         };
         for (si, shared) in self.sheets.iter_mut().enumerate() {
@@ -585,6 +673,7 @@ impl Workbook {
             macros: crate::macros::Macros::default(),
             macros_read: vec![],
             macros_unread: Arc::default(),
+            text_defaults: TextDefaults::default(),
             preserved: None,
             source_dir: None,
             region: gridcraft_core::region::default_region(),
@@ -600,7 +689,8 @@ impl Workbook {
     pub fn sheet_index(&self, name: &str) -> Option<usize> {
         self.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(name))
     }
-    /// The index of the sheet the workbook's window shows (the file's active tab).
+    /// The index of the worksheet shown by the workbook's window. XLSX can additionally
+    /// remember an imported active chart sheet that the app cannot show.
     pub fn active_sheet(&self) -> usize {
         self.active_sheet.get()
     }
@@ -648,6 +738,72 @@ impl Workbook {
             .iter()
             .find(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name))
             .or_else(|| self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name)))
+    }
+    /// A formula that is a defined-name reference, allowing enclosing parentheses: its
+    /// explicitly qualified sheet (if any), bare name, and definition visible there. An
+    /// unknown name has no definition; other expressions and missing sheets return `None`.
+    pub fn name_reference(&self, sheet: usize, formula: &str) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
+        let name = reference_name(formula)?;
+        let (at, bare, definition) = self.parsed_name_reference(sheet, &name)?;
+        Some((at, bare.to_string(), definition))
+    }
+
+    /// Resolve the spelling of a parsed name. Workbook qualification bypasses sheet shadowing.
+    pub fn parsed_name_reference<'a>(&self, sheet: usize, name: &'a str) -> Option<(Option<usize>, &'a str, Option<&DefinedName>)> {
+        if let Some(bare) = name.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            let definition = self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(bare));
+            return Some((None, bare, definition));
+        }
+        // The parser has unquoted the sheet; preserve spaces and embedded `!`.
+        match name.rsplit_once('!') {
+            Some((qualifier, bare)) => {
+                let at = self.sheet_index(qualifier)?;
+                Some((Some(at), bare, self.name(bare, at)))
+            }
+            None => Some((None, name, self.name(name, sheet))),
+        }
+    }
+
+    /// The same-workbook areas of a reference-valued formula, in union order. Follows names
+    /// using the evaluator's A1 context: local definitions use their scope sheet, workbook
+    /// definitions the caller's sheet. Other expressions, missing sheets/names, cycles and
+    /// expansions beyond eight nested names or 64 name uses return `None`.
+    pub fn reference_areas(&self, sheet: usize, formula: &str) -> Option<Vec<(usize, RangeRef)>> {
+        const MAX_NAME_DEPTH: u8 = 8;
+        const MAX_NAMES_FOLLOWED: usize = 64;
+        let mut names_left = MAX_NAMES_FOLLOWED;
+        let mut pending = vec![(sheet, gridcraft_formula::parse(formula.trim()).ok()?, 0u8)];
+        let mut areas = Vec::new();
+        while let Some((home, e, depth)) = pending.pop() {
+            match e {
+                Expr::Ref(r) => {
+                    let si = match &r.sheet {
+                        SheetSel::Current => home,
+                        SheetSel::Named(n) => self.sheet_index(n)?,
+                        SheetSel::Span(..) => return None,
+                    };
+                    self.sheet(si)?;
+                    areas.push((si, r.range()));
+                }
+                Expr::Paren(x) => pending.push((home, *x, depth)),
+                Expr::Binary(BinOp::Union, a, b) => {
+                    pending.push((home, *b, depth));
+                    pending.push((home, *a, depth));
+                }
+                Expr::Name(n) => {
+                    if depth >= MAX_NAME_DEPTH || names_left == 0 {
+                        return None;
+                    }
+                    names_left -= 1;
+                    let (_, _, def) = self.parsed_name_reference(home, &n)?;
+                    let def = def?;
+                    let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
+                    pending.push((def.scope.unwrap_or(home), expr, depth + 1));
+                }
+                _ => return None,
+            }
+        }
+        Some(areas)
     }
     /// Spells calls of LAMBDA names the way the names are defined (`Double(4)`, where the
     /// parser gives `DOUBLE(4)`: it upper-cases function names, as built-in ones are shown).
@@ -848,6 +1004,59 @@ mod tests {
     }
 
     #[test]
+    fn text_defaults_round_trip_in_json_and_are_skipped_when_empty() -> Result<(), Box<dyn std::error::Error>> {
+        let mut wb = Workbook::new();
+        assert!(wb.text_defaults.is_empty(), "new workbooks state no text defaults");
+        // A workbook without them serialises exactly as before the field existed.
+        let json = serde_json::to_string(&wb)?;
+        let value: serde_json::Value = serde_json::from_str(&json)?;
+        assert!(value.get("text_defaults").is_none(), "empty text defaults are not written");
+        // JSON written before the field existed still loads, with empty defaults.
+        assert!(serde_json::from_str::<Workbook>(&json)?.text_defaults.is_empty());
+
+        wb.text_defaults = TextDefaults {
+            western: ScriptDefault {
+                language: Some("sr".into()),
+                script: Some("Latn".into()),
+                country: Some("RS".into()),
+                rfc_language_tag: Some("sr-Latn-RS".into()),
+                font: None,
+            },
+            asian: ScriptDefault {
+                language: Some("ja".into()),
+                country: Some("JP".into()),
+                font: Some("Noto Sans CJK JP".into()),
+                ..Default::default()
+            },
+            complex: ScriptDefault { font: Some("Noto Naskh Arabic".into()), ..Default::default() },
+        };
+        assert!(!wb.text_defaults.is_empty());
+        let json = serde_json::to_string(&wb)?;
+        assert_eq!(serde_json::from_str::<Workbook>(&json)?.text_defaults, wb.text_defaults);
+        // Unstated parts stay out of the JSON.
+        let value: serde_json::Value = serde_json::from_str(&json)?;
+        let td = value.get("text_defaults").ok_or("text_defaults written")?;
+        assert!(td["western"].get("font").is_none());
+        assert!(td["complex"].get("language").is_none());
+        assert!(td["asian"].get("script").is_none() && td["asian"].get("rfc_language_tag").is_none());
+        assert_eq!(td["western"]["script"], "Latn");
+        assert_eq!(td["western"]["rfc_language_tag"], "sr-Latn-RS");
+        // A script that states only a script code or only a language tag is not empty.
+        assert!(!ScriptDefault { script: Some("Latn".into()), ..Default::default() }.is_empty());
+        assert!(!ScriptDefault { rfc_language_tag: Some("ca-ES-valencia".into()), ..Default::default() }.is_empty());
+
+        // Only one script stated: the others are skipped and load back empty.
+        wb.text_defaults =
+            TextDefaults { asian: ScriptDefault { font: Some("Noto Serif CJK SC".into()), ..Default::default() }, ..Default::default() };
+        let json = serde_json::to_string(&wb)?;
+        let value: serde_json::Value = serde_json::from_str(&json)?;
+        let td = value.get("text_defaults").ok_or("text_defaults written")?;
+        assert!(td.get("western").is_none() && td.get("complex").is_none());
+        assert_eq!(serde_json::from_str::<Workbook>(&json)?.text_defaults, wb.text_defaults);
+        Ok(())
+    }
+
+    #[test]
     fn sheet_names() {
         let wb = Workbook::new();
         assert_eq!(wb.next_sheet_name(), "Sheet2");
@@ -856,6 +1065,17 @@ mod tests {
         assert!(wb.check_sheet_name("a/b", None).is_err());
         assert!(wb.check_sheet_name(&"x".repeat(32), None).is_err());
         assert!(wb.check_sheet_name("Budget 2026", None).is_ok());
+    }
+
+    #[test]
+    fn repeatedly_used_reference_names_have_one_expansion_budget() {
+        let mut wb = Workbook::new();
+        for i in 0..=6 {
+            let formula = if i == 0 { "$A$1".into() } else { format!("Block{},Block{}", i - 1, i - 1) };
+            wb.names.push(DefinedName { name: format!("Block{i}"), scope: None, formula, comment: String::new(), hidden: false });
+        }
+        assert!(wb.reference_areas(0, "Block5").is_some(), "a bounded union of repeated names resolves");
+        assert!(wb.reference_areas(0, "Block6").is_none(), "sibling branches share the expansion budget");
     }
 
     #[test]
