@@ -13,9 +13,8 @@
 //!   File › Open or dropped on the window; a file over [`MAX_OPEN_BYTES`] is refused before it is
 //!   copied.
 //! - `gridcraft:save` (to the host): `{ name, saveAs, bytes, export }` for every file GridCraft
-//!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
-//!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
-//!   `saveAs` remains `false`; it does not distinguish Save from Save As here.
+//!   would otherwise download: workbook saves (`export: false`) and separate exports such as PDF
+//!   (`export: true`). `saveAs` is `true` for Save As and `false` for Save in place and exports.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -23,15 +22,14 @@
 //! exports are handed to the page rather than downloaded, and `?author=` names the user for new
 //! notes and comments.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_web_host::web::{FileData, Host, Message};
-use craft_web_host::{Mode, Outgoing, file_name, message_type};
+use craft_web_host::{Mode, Outgoing, message_type};
 use gridcraft_ui_egui::{Inbox, Services, SheetApp};
 use wasm_bindgen::JsValue;
 
-use crate::host_save::{SaveMessage, sync_saved};
+use crate::host_save::{SaveMessage, wire_save_services};
 use crate::hostmode::open_name;
 
 /// The app id in the host messages (`gridcraft:ready`).
@@ -47,8 +45,6 @@ const MAX_AUTHOR_CHARS: usize = 200;
 pub struct Bridge {
     host: Rc<Host>,
     save_target: Rc<SaveTarget>,
-    /// Names of the files handed to the host since the last frame.
-    saved: Rc<RefCell<Vec<String>>>,
 }
 
 impl Bridge {
@@ -68,19 +64,15 @@ impl Bridge {
             }
             Mode::Page => SaveTarget::Page(canvas.clone()),
         };
-        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default() })
+        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target) })
     }
 
     /// Send saved and exported files to the host instead of downloading them, and hear files
     /// from it.
     pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
         self.listen(inbox, ctx);
-        let bridge = self.clone();
-        services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
-            if let Err(e) = bridge.post_save(name, bytes) {
-                log::error!("couldn't hand {name} to the page: {e}");
-            }
-        }));
+        let save_target = self.save_target.clone();
+        wire_save_services(services, move |save| save_target.post(save).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}"))));
     }
 
     /// `?author=`: the host's name for the user signs new notes and comments.
@@ -99,20 +91,11 @@ impl Bridge {
         let _ = self.host.post_failed(error, None);
     }
 
-    /// After each frame: a workbook handed to the host this frame counts as saved under the
-    /// name it was saved as, and the host hears when unsaved changes appear or go away (the
-    /// crate does not repeat a state it already reported).
-    pub fn sync(&self, app: &mut SheetApp) {
-        let saved = std::mem::take(&mut *self.saved.borrow_mut());
-        sync_saved(&saved, app);
+    /// After each frame the host hears when unsaved changes appear or go away (the crate does
+    /// not repeat a state it already reported). Workbook saves are applied inline, to the
+    /// workbook that supplied the bytes, before another document can be made active.
+    pub fn sync(&self, app: &SheetApp) {
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
-    }
-
-    fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let name = file_name(Some(path), "document");
-        self.save_target.post(SaveMessage::new(&name, bytes)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
-        self.saved.borrow_mut().push(name);
-        Ok(())
     }
 
     fn listen(&self, inbox: Inbox, ctx: egui::Context) {
@@ -139,7 +122,7 @@ impl SaveTarget {
         let set = |key, value: JsValue| js_sys::Reflect::set(&payload, &JsValue::from_str(key), &value);
         set("name", save.name.into())?;
         set("bytes", buffer.clone().into())?;
-        set("saveAs", JsValue::FALSE)?;
+        set("saveAs", JsValue::from_bool(save.save_as))?;
         set("export", JsValue::from_bool(save.export))?;
         match self {
             Self::Parent { parent, origin } => {

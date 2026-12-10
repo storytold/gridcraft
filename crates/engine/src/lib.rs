@@ -205,8 +205,8 @@ pub struct DocState {
     pub sheet_selections: Vec<Selection>,
     /// Allow Edit Ranges unlocked with their password in this session: (sheet name, title).
     pub unlocked_ranges: Vec<(String, String)>,
-    /// The format `path`'s content was recognised as when its extension doesn't name one (an
-    /// XLSX called `budget.dat`): Save writes it back in that format.
+    /// The format for a native file with an unknown extension, or the detected workbook format
+    /// of a writable file opened from bytes or delivered to a web host.
     pub content_kind: Option<io::FileKind>,
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
@@ -413,6 +413,39 @@ impl DocState {
             self.saved = self.wb.clone();
         }
     }
+
+    /// The Excel format a web save suggests, preserving templates and any VBA project.
+    pub fn web_workbook_format(&self) -> &'static str {
+        self.web_save_extensions().1
+    }
+
+    /// The existing extension and the one a default web save would actually write.
+    fn web_save_extensions(&self) -> (&str, &'static str) {
+        let name = self.path.as_deref().unwrap_or(&self.title);
+        let ext = std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).unwrap_or_default();
+        let has_vba = self.wb.vba_project.is_some();
+        let format = if ext.eq_ignore_ascii_case("xltm") {
+            "xltm"
+        } else if ext.eq_ignore_ascii_case("xltx") {
+            if has_vba { "xltm" } else { "xltx" }
+        } else if has_vba || ext.eq_ignore_ascii_case("xlsm") {
+            "xlsm"
+        } else {
+            "xlsx"
+        };
+        (ext, format)
+    }
+
+    /// Whether ordinary Save on the web can replace the named workbook rather than save a copy.
+    pub fn can_save_web_in_place(&self) -> bool {
+        if self.content_kind != Some(io::FileKind::Xlsx) {
+            return false;
+        }
+        let (ext, format) = self.web_save_extensions();
+        // Templates always need a new destination, as does a save that changes the extension.
+        matches!(format, "xlsx" | "xlsm") && ext.eq_ignore_ascii_case(format)
+    }
+
     pub fn display_title(&self) -> String {
         self.path
             .as_deref()
