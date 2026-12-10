@@ -79,11 +79,11 @@ fn xlsx_names_with_unquoted_combining_marks_recalculate_and_round_trip() {
     run(&mut opened, "file.open", json!({"name": "thai.xlsx", "base64": io::base64_encode(&input)}));
     run(&mut opened, "sheet.activate", json!({"sheet": "Sheet1"}));
     run(&mut opened, "formulas.calculateNow", json!({}));
-    assert_eq!(run(&mut opened, "cell.get", json!({"cell": "A1"}))["value"], 42);
+    assert_eq!(run(&mut opened, "cell.get", json!({"cell": "A1"}))["value"].as_f64(), Some(42.0));
     let direct = format!("={REFERS_TO}");
-    assert_eq!(run(&mut opened, "formulas.evaluate", json!({"formula": &direct})), 42);
+    assert_eq!(run(&mut opened, "formulas.evaluate", json!({"formula": &direct})).as_f64(), Some(42.0));
     run(&mut opened, "cell.set", json!({"cell": "B1", "input": &direct}));
-    assert_eq!(run(&mut opened, "cell.get", json!({"cell": "B1"}))["value"], 42);
+    assert_eq!(run(&mut opened, "cell.get", json!({"cell": "B1"}))["value"].as_f64(), Some(42.0));
 
     let saved = run(&mut opened, "file.saveBytes", json!({"format": "xlsx"}));
     let mut reopened = Session::new();
@@ -93,8 +93,8 @@ fn xlsx_names_with_unquoted_combining_marks_recalculate_and_round_trip() {
     run(&mut reopened, "cell.set", json!({"cell": "H115", "input": "73"}));
     run(&mut reopened, "sheet.activate", json!({"sheet": "Sheet1"}));
     run(&mut reopened, "formulas.calculateNow", json!({}));
-    assert_eq!(run(&mut reopened, "cell.get", json!({"cell": "A1"}))["value"], 73);
-    assert_eq!(run(&mut reopened, "cell.get", json!({"cell": "B1"}))["value"], 73);
+    assert_eq!(run(&mut reopened, "cell.get", json!({"cell": "A1"}))["value"].as_f64(), Some(73.0));
+    assert_eq!(run(&mut reopened, "cell.get", json!({"cell": "B1"}))["value"].as_f64(), Some(73.0));
 }
 
 #[test]
