@@ -8,6 +8,7 @@ use super::{
 /// turns on the sheet's page breaks, which Normal view then keeps showing (as in Excel).
 pub(super) fn set_view(s: &mut Session, p: &Json, mode: SheetViewMode) -> Result<Json> {
     let si = target_sheet(s, p)?;
+    let snapshot = s.circular_view_snapshot();
     let d = s.doc_mut()?;
     let dirty = d.is_dirty();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
@@ -20,6 +21,7 @@ pub(super) fn set_view(s: &mut Session, p: &Json, mode: SheetViewMode) -> Result
     if !dirty {
         d.saved = d.wb.clone();
     }
+    s.record_circular_view_copy(snapshot);
     Ok(json!({"view": mode.as_str()}))
 }
 
@@ -229,10 +231,12 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if changed {
         let v = json!(list.clone());
+        let snapshot = s.circular_view_snapshot();
         let d = s.doc_mut()?;
         // The watch list is view state: don't add an undo step.
         let wb = std::sync::Arc::make_mut(&mut d.wb);
         stash_set(wb, WATCH_NAME, &v);
+        s.record_circular_view_copy(snapshot);
     }
     let d = s.doc()?;
     let rows: Vec<Json> = list

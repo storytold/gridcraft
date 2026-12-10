@@ -1174,6 +1174,16 @@ impl Session {
         Ok(result)
     }
 
+    pub(crate) fn circular_view_snapshot(&self) -> Option<Arc<Workbook>> {
+        if self.journal_paused == 0 && !self.circular_references.is_empty() { self.active().map(|doc| doc.wb.clone()) } else { None }
+    }
+
+    /// A view-only copy retains its identity for the circular journal used by Undo and Redo.
+    pub(crate) fn record_circular_view_copy(&mut self, before: Option<Arc<Workbook>>) {
+        let copied = before.and_then(|before| circular::Change::view_copy(&before, &self.active()?.wb));
+        self.circular_references.extend(copied);
+    }
+
     pub fn take_ui_requests(&mut self) -> Vec<UiRequest> {
         std::mem::take(&mut self.ui_requests)
     }

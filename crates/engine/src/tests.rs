@@ -4264,6 +4264,60 @@ fn circular_script_reports_the_loop_after_undoing_row_insertion() {
 }
 
 #[test]
+fn circular_script_redo_reports_the_loop_across_zoom_copies() {
+    for (before_undo, after_undo) in [(None, None), (Some(150), None), (Some(150), Some(175))] {
+        let mut s = s();
+        let original_zoom = s.doc().unwrap().wb.active().unwrap().zoom;
+        let mut tail = vec![json!({"command": "home.insertRows", "params": {"rows": "1:1"}})];
+        if let Some(percent) = before_undo {
+            tail.push(json!({"command": "view.zoom", "params": {"percent": percent}}));
+        }
+        tail.push(json!({"command": "edit.undo", "params": {}}));
+        if let Some(percent) = after_undo {
+            tail.push(json!({"command": "view.zoom", "params": {"percent": percent}}));
+        }
+        tail.push(json!({"command": "edit.redo", "params": {}}));
+        let result = run_circular_reference_script(&mut s, &tail);
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, after_undo.or(before_undo).unwrap_or(original_zoom));
+        assert_script_circular_warning(&mut s, &result, 2);
+    }
+}
+
+#[test]
+fn circular_cut_paste_reports_only_a_new_loop() {
+    for (formula, prior_loop, restore, new_loop) in [
+        ("=A5", Some("A5"), false, false),
+        ("=A5", Some("A5"), true, false),
+        ("=INDIRECT(\"A6\")", None, false, true),
+        ("=INDIRECT(\"A6\")", Some("A6"), false, true),
+    ] {
+        let mut s = s();
+        if prior_loop == Some("A6") {
+            s.execute("cell.set", json!({"cell": "A6", "input": "=A6"})).unwrap();
+        }
+        s.execute("cell.set", json!({"cell": "A5", "input": formula})).unwrap();
+        if restore {
+            s.execute("cell.set", json!({"cell": "B5", "input": "1"})).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        let prior = s.execute("formulas.errorChecking", json!({})).unwrap();
+        let expected: Vec<_> = prior_loop.into_iter().map(|cell| format!("Sheet1!{cell}")).collect();
+        assert_eq!(prior["circular"], json!(expected));
+        s.execute("edit.cut", json!({"range": "A5"})).unwrap();
+        let result = s.run("edit.pasteSpecial", json!({"what": "all", "at": "A6"})).unwrap();
+        let checking = s.execute("formulas.errorChecking", json!({})).unwrap();
+        assert_eq!(checking["circular"], json!(["Sheet1!A6"]));
+        if new_loop {
+            assert_eq!(result["newCircularReferences"], checking["circular"]);
+            assert!(matches!(&s.take_ui_requests()[..], [crate::UiRequest::CircularReference(at)] if at == "Sheet1!A6"));
+        } else {
+            assert!(result.get("newCircularReferences").is_none(), "{result}");
+            assert!(s.take_ui_requests().is_empty());
+        }
+    }
+}
+
+#[test]
 fn circular_script_undo_does_not_report_a_restored_preexisting_self_loop() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "=A1"})).unwrap();

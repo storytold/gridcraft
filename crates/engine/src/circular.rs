@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use gridcraft_calc::{Calc, Key};
+use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_formula::adjust::{Edit, adjust};
 use gridcraft_formula::{Anchor, Expr, RefKind, Reference, SheetSel};
 use gridcraft_model::{CalcMode, Workbook};
@@ -17,17 +18,16 @@ pub(crate) enum Change {
     Observed(Observation),
     Structural(StructuralChange),
     Restored { doc: u64, snapshot: Weak<Workbook> },
+    ViewCopy { before: Weak<Workbook>, after: Weak<Workbook> },
 }
 
 impl Change {
-    pub(crate) fn structural(doc: u64, before: &Arc<Workbook>, after: &Arc<Workbook>, edits: StructuralEdits) -> Self {
-        Self::Structural(StructuralChange {
-            doc,
-            before: Arc::downgrade(before),
-            after: Arc::downgrade(after),
-            sheets: before.sheets.iter().map(|sheet| sheet.name.clone()).collect(),
-            edits,
-        })
+    pub(crate) fn structural(doc: u64, before: &Arc<Workbook>, after: &Arc<Workbook>, relocation: Relocation) -> Self {
+        Self::Structural(StructuralChange { doc, before: Arc::downgrade(before), after: Arc::downgrade(after), relocation })
+    }
+
+    pub(crate) fn view_copy(before: &Arc<Workbook>, after: &Arc<Workbook>) -> Option<Self> {
+        (!Arc::ptr_eq(before, after)).then(|| Self::ViewCopy { before: Arc::downgrade(before), after: Arc::downgrade(after) })
     }
 
     pub(crate) fn restored(doc: u64, snapshot: &Arc<Workbook>) -> Self {
@@ -56,14 +56,38 @@ pub(crate) struct StructuralChange {
     doc: u64,
     before: Weak<Workbook>,
     after: Weak<Workbook>,
+    relocation: Relocation,
+}
+
+pub(crate) struct Relocation {
     sheets: Vec<String>,
     edits: StructuralEdits,
 }
 
-impl StructuralChange {
-    fn cell(&self, (mut sheet, mut cell): Key) -> Option<Key> {
+impl Relocation {
+    pub(crate) fn new(workbook: &Workbook, edits: StructuralEdits) -> Option<Self> {
+        (!edits.is_empty()).then(|| Self { sheets: workbook.sheets.iter().map(|sheet| sheet.name.clone()).collect(), edits })
+    }
+
+    pub(crate) fn cell(&self, (mut sheet, mut cell): Key) -> Option<Key> {
         for (target, edit) in &self.edits {
-            if self.sheets.get(sheet)? != target {
+            let sheet_name = self.sheets.get(sheet)?;
+            let destination = match edit {
+                Edit::Move { from, to_row, to_col } => Some((target, from, *to_row, *to_col)),
+                Edit::MoveToSheet { from, to_sheet, to_row, to_col } => Some((to_sheet, from, *to_row, *to_col)),
+                _ => None,
+            };
+            if let Some((to_sheet, from, row, col)) = destination
+                && sheet_name == to_sheet
+                && !(sheet_name == target && from.contains(cell))
+            {
+                let start = CellRef::new(row, col);
+                let end = start.offset(i64::from(from.height()) - 1, i64::from(from.width()) - 1)?;
+                if RangeRef::new(start, end).contains(cell) {
+                    return None;
+                }
+            }
+            if sheet_name != target {
                 continue;
             }
             let anchor = Anchor { row: cell.row, col: cell.col, row_abs: false, col_abs: false };
@@ -77,16 +101,19 @@ impl StructuralChange {
         Some((sheet, cell))
     }
 
+    pub(crate) fn path(&self, path: &[Key]) -> Option<Vec<Key>> {
+        let mut moved = path.iter().map(|&key| self.cell(key)).collect::<Option<Vec<_>>>()?;
+        if let Some((first, _)) = moved.iter().enumerate().min_by_key(|(_, key)| **key) {
+            moved.rotate_left(first);
+        }
+        Some(moved)
+    }
+
     fn location(&self, location: &Location) -> Option<Location> {
         let representative = self.cell(location.representative)?;
-        let path = if let Some(path) = &location.path {
-            let mut moved = path.iter().map(|&key| self.cell(key)).collect::<Option<Vec<_>>>()?;
-            if let Some((first, _)) = moved.iter().enumerate().min_by_key(|(_, key)| **key) {
-                moved.rotate_left(first);
-            }
-            Some(moved)
-        } else {
-            None
+        let path = match &location.path {
+            Some(path) => Some(self.path(path)?),
+            None => None,
         };
         Some(Location { representative, path })
     }
@@ -107,20 +134,21 @@ struct Movement {
 
 impl Pending {
     fn remap(&mut self, change: &StructuralChange) {
-        let moved = self.location.as_ref().and_then(|old| change.location(old));
+        let moved = self.location.as_ref().and_then(|old| change.relocation.location(old));
         if moved != self.location {
             self.moves.push(Movement { before: change.before.clone(), after: change.after.clone(), old: self.location.take(), new: moved.clone() });
             self.location = moved;
         }
     }
 
-    fn restore(&mut self, snapshot: &Weak<Workbook>) {
+    fn restore(&mut self, snapshot: &Weak<Workbook>, views: &ViewCopies) {
+        let snapshot = content_snapshot(snapshot, views);
         for moved in self.moves.iter().rev() {
-            if snapshot.ptr_eq(&moved.before) {
+            if snapshot == content_snapshot(&moved.before, views) {
                 self.location = moved.old.clone();
                 break;
             }
-            if snapshot.ptr_eq(&moved.after) {
+            if snapshot == content_snapshot(&moved.after, views) {
                 self.location = moved.new.clone();
                 break;
             }
@@ -174,13 +202,26 @@ fn live_paths(doc: &DocState, pending: &[Pending]) -> HashMap<Vec<Key>, Key> {
     paths
 }
 
+// The journal's Weak handles prevent reuse of these allocation addresses.
+type ViewCopies = HashMap<*const Workbook, *const Workbook>;
+
+fn content_snapshot(snapshot: &Weak<Workbook>, views: &ViewCopies) -> *const Workbook {
+    let address = snapshot.as_ptr();
+    views.get(&address).copied().unwrap_or(address)
+}
+
 pub(crate) fn surviving(docs: &[DocState], changes: &[Change]) -> Vec<String> {
     let mut pending: Vec<Pending> = Vec::new();
+    let mut views = ViewCopies::new();
     for change in changes {
         match change {
             Change::Observed(item) => pending.push(Pending { doc: item.doc, location: Some(item.location.clone()), moves: Vec::new() }),
             Change::Structural(change) => pending.iter_mut().filter(|item| item.doc == change.doc).for_each(|item| item.remap(change)),
-            Change::Restored { doc, snapshot } => pending.iter_mut().filter(|item| item.doc == *doc).for_each(|item| item.restore(snapshot)),
+            Change::Restored { doc, snapshot } => pending.iter_mut().filter(|item| item.doc == *doc).for_each(|item| item.restore(snapshot, &views)),
+            Change::ViewCopy { before, after } => {
+                let content = content_snapshot(before, &views);
+                views.insert(after.as_ptr(), content);
+            }
         }
     }
 

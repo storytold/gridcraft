@@ -206,17 +206,21 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_selection = e.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
-        if track {
-            restored.push(crate::circular::Change::restored(d.uid, &d.wb));
+        let snapshot = track.then(|| d.wb.clone());
+        if let Some(snapshot) = &snapshot {
+            restored.push(crate::circular::Change::restored(d.uid, snapshot));
         }
         d.selection = e.selection;
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
+        restored.extend(snapshot.and_then(|snapshot| crate::circular::Change::view_copy(&snapshot, &d.wb)));
         crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection);
     }
+    let snapshot = track.then(|| d.wb.clone());
     super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
+    restored.extend(snapshot.and_then(|snapshot| crate::circular::Change::view_copy(&snapshot, &d.wb)));
     d.calc.rebuild(&d.wb);
     d.revision += 1;
     s.circular_references.extend(restored);
@@ -236,16 +240,20 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_selection = d.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
-        if track {
-            restored.push(crate::circular::Change::restored(d.uid, &d.wb));
+        let snapshot = track.then(|| d.wb.clone());
+        if let Some(snapshot) = &snapshot {
+            restored.push(crate::circular::Change::restored(d.uid, snapshot));
         }
         d.selection = e.selection;
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
+        restored.extend(snapshot.and_then(|snapshot| crate::circular::Change::view_copy(&snapshot, &d.wb)));
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
     }
+    let snapshot = track.then(|| d.wb.clone());
     super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
+    restored.extend(snapshot.and_then(|snapshot| crate::circular::Change::view_copy(&snapshot, &d.wb)));
     d.calc.rebuild(&d.wb);
     d.revision += 1;
     s.circular_references.extend(restored);
