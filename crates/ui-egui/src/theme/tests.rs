@@ -581,6 +581,15 @@ fn cell_roles_carry_the_gap_of_the_face_they_draw_with() {
 }
 
 #[test]
+fn page_breaks_stand_out_from_the_grid_in_both_themes() {
+    // WCAG 1.4.11 asks 3:1 for graphical objects; the grid stays white in dark mode too.
+    for t in [Tokens::light(), Tokens::dark()] {
+        let ratio = contrast(t.page_break, t.grid_bg);
+        assert!(ratio >= 3.0, "page breaks at {ratio:.2}:1 on the grid (dark: {})", t.dark);
+    }
+}
+
+#[test]
 fn indic_text_is_shaped_not_drawn_letter_by_letter() {
     // epaint shapes each run with harfrust, so with a face in the chain a conjunct is one glyph
     // and a split vowel sign is drawn on both sides of its consonant. Drawn per character, क्ष
