@@ -604,7 +604,8 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
 }
 
 fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p: Pos2) -> bool {
-    if !input.primary_clicked {
+    // The table edge yields to the selection's fill handle and border, as in hover.
+    if !input.primary_clicked || input.on_handle(p) || input.on_current_border(p) {
         return false;
     }
     let Some((data, whole)) = column_selection_edge(app, &input.context, input.geo, input.sheet, p) else { return false };

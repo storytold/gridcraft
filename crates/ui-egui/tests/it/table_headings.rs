@@ -9,7 +9,7 @@ use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_engine::model::{Sheet, Style};
 use gridcraft_ui_egui::SheetApp;
-use gridcraft_ui_egui::grid::{Geo, filter_button_rect, heading_table, table_headings};
+use gridcraft_ui_egui::grid::{Drag, Geo, filter_button_rect, heading_table, table_headings};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -127,12 +127,69 @@ fn hidden_columns_leave_the_other_names_over_their_own_columns() {
     }
 }
 
+fn primary_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
 fn click(h: &mut Harness, at: Pos2) {
-    let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    h.input_mut().events.extend([Event::PointerMoved(at), press(true)]);
+    h.input_mut().events.extend([Event::PointerMoved(at), primary_button(at, true)]);
     h.step();
-    h.input_mut().events.push(press(false));
+    h.input_mut().events.push(primary_button(at, false));
     h.run_steps(3);
+}
+
+#[test]
+fn a_table_header_edge_yields_to_the_fill_handle_and_selection_border() {
+    for (cursor, after_click) in [(CursorIcon::Crosshair, "B2:C2"), (CursorIcon::Move, "C3")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D8", &["Region", "Units"]);
+        s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        let sh = sheet(&h.state().session);
+        let geo = h.state().grid.geo.clone().unwrap();
+        let selection = RangeRef::parse("B2:C2").unwrap();
+        let rect = geo.range_rect(&sh, selection);
+        let overlap = if cursor == CursorIcon::Crosshair {
+            // Just below and right of C2's corner, over the near edge of D3.
+            rect.right_bottom() + vec2(1.0, 1.0)
+        } else {
+            // Below the middle of C2's bottom border, away from its fill handle.
+            pos2(geo.cell_rect(&sh, selection.end).center().x, rect.bottom() + 1.0)
+        };
+        h.input_mut().events.push(Event::PointerMoved(overlap));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None, "this point is a table edge before selecting B2:C2");
+
+        let select_source = |h: &mut Harness| {
+            h.state_mut().session.execute("selection.set", json!({"range": selection.a1()})).unwrap();
+            h.run_steps(2);
+        };
+        select_source(&mut h);
+        assert_eq!(h.output().platform_output.cursor_icon, cursor);
+        click(&mut h, overlap);
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), after_click);
+
+        select_source(&mut h);
+        h.input_mut().events.push(primary_button(overlap, true));
+        h.step();
+        let target = geo.cell_rect(&sh, CellRef::parse("F2").unwrap()).center();
+        h.input_mut().events.push(Event::PointerMoved(target));
+        h.step();
+        assert!(matches!((cursor, &h.state().grid.drag), (CursorIcon::Crosshair, Drag::Fill { .. }) | (CursorIcon::Move, Drag::Move { .. })));
+        h.input_mut().events.push(primary_button(target, false));
+        h.run_steps(3);
+
+        h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        h.run_steps(2);
+        let d3 = geo.cell_rect(&sh, CellRef::parse("D3").unwrap());
+        let clear_edge = pos2(d3.center().x, d3.top() + geo.z);
+        h.input_mut().events.push(Event::PointerMoved(clear_edge));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None);
+        click(&mut h, clear_edge);
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "D4:D8");
+    }
 }
 
 #[test]
