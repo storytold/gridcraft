@@ -37,7 +37,7 @@ use gridcraft_model::Workbook;
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use crate::{DocState, EngineError, Result, Selection, Session};
+use crate::{CircularReference, DocState, EngineError, Result, Selection, Session};
 
 pub type Run = fn(&mut Session, &Json) -> Result<Json>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
@@ -476,7 +476,7 @@ impl PreviousCircular {
     }
 }
 
-pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<(R, Vec<String>)> {
+pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<(R, Vec<CircularReference>)> {
     // `GRIDCRAFT_PROFILE` timing, never on wasm where the clock traps. `elapsed` on the epoch
     // reads the wall clock without the (disallowed) `now`.
     let t0 = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("GRIDCRAFT_PROFILE").map(|_| wall_clock()) };
@@ -572,7 +572,11 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
             .iter()
             .copied()
             .filter(|key| !before.contains(&d.calc, *key))
-            .filter_map(|(sheet, cell)| wb.sheet(sheet).map(|sh| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), cell.a1())))
+            .map(|representative| CircularReference {
+                doc: d.uid,
+                representative,
+                path: d.calc.circular_path(representative).map(<[_]>::to_vec),
+            })
             .collect()
     });
     d.wb = std::sync::Arc::new(wb);
