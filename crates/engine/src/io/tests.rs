@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn imported_indirect_convention_applies_after_xlsx_reopen() {
+    use gridcraft_core::Value;
+    use gridcraft_model::IndirectReferenceSyntax;
+    use serde_json::json;
+
+    let mut book = Workbook::new();
+    book.calc.indirect_reference_syntax = Some(IndirectReferenceSyntax::ExcelR1C1);
+    let a1 = CellRef::parse("A1").unwrap();
+    let b1 = CellRef::parse("B1").unwrap();
+    book.sheet_mut(0).unwrap().set_value(a1, Value::Number(41.0));
+    let bytes = gridcraft_xlsx::write_xlsx(&book).unwrap();
+
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "refs.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": r#"=INDIRECT("R1C1")"#})).unwrap();
+    assert_eq!(session.doc().unwrap().wb.sheet(0).unwrap().value(b1), Value::Number(41.0));
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "refs.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A1", "input": "73"})).unwrap();
+    let book = &reopened.doc().unwrap().wb;
+    assert!(!book.calc.r1c1);
+    assert_eq!(book.calc.indirect_reference_syntax, Some(IndirectReferenceSyntax::ExcelR1C1));
+    assert_eq!(book.sheet(0).unwrap().value(b1), Value::Number(73.0));
+}
+
 fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlign)]) -> Workbook {
     let mut wb = Workbook::new();
     let ids: Vec<_> = cells.iter().map(|(_, _, h)| wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.align.h = *h)).collect();

@@ -1,5 +1,6 @@
 use super::{CellError, Value};
-use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
+use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, quote_sheet, unquote_sheet};
+use std::borrow::Cow;
 
 /// CELL("format") code for a number format.
 pub(super) fn cell_format_code(code: &str) -> String {
@@ -34,6 +35,59 @@ fn decimals(c: &str) -> usize {
 
 pub(super) fn same_kind(a: &Value, b: &Value) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b) || (a.is_empty() || b.is_empty())
+}
+
+/// Translate Calc's dot-qualified A1 text to the formula parser's syntax. Separators
+/// inside quoted sheet names are literal. Plain cell references need no translation.
+pub(super) fn calc_a1_to_excel<'a>(text: &'a str, calling_sheet: &str) -> Option<Cow<'a, str>> {
+    let mut quoted = false;
+    let mut colon = None;
+    let mut dots = [None, None];
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '\'' => quoted = !quoted,
+            '!' if !quoted => return None,
+            ':' if !quoted => {
+                if colon.replace(i).is_some() {
+                    return None;
+                }
+            }
+            '.' if !quoted => dots[usize::from(colon.is_some())] = Some(i),
+            _ => {}
+        }
+    }
+    if quoted {
+        return None;
+    }
+    if dots == [None, None] {
+        return Some(Cow::Borrowed(text));
+    }
+    let (left, right) = colon.map_or((text, None), |i| (&text[..i], Some(&text[i + 1..])));
+    let (left_sheet, left_addr) = calc_a1_endpoint(left, dots[0])?;
+    let (sheet, addr) = match (colon, right) {
+        (Some(i), Some(right)) => {
+            let (right_sheet, right_addr) = calc_a1_endpoint(right, dots[1].map(|dot| dot - i - 1))?;
+            let sheet = if let Some(right_sheet) = right_sheet {
+                // The first endpoint defaults to the calling sheet. An unqualified
+                // second endpoint instead inherits the first endpoint's sheet.
+                let left_sheet = left_sheet.as_deref().unwrap_or(calling_sheet);
+                if left_sheet.eq_ignore_ascii_case(&right_sheet) { right_sheet } else { format!("{left_sheet}:{right_sheet}") }
+            } else {
+                left_sheet?
+            };
+            (sheet, format!("{left_addr}:{right_addr}"))
+        }
+        _ => (left_sheet?, left_addr.to_owned()),
+    };
+    Some(Cow::Owned(format!("{}!{addr}", quote_sheet(&sheet))))
+}
+
+fn calc_a1_endpoint(text: &str, dot: Option<usize>) -> Option<(Option<String>, &str)> {
+    let Some(dot) = dot else { return Some((None, text)) };
+    let sheet = text[..dot].trim();
+    let sheet = unquote_sheet(sheet.strip_prefix('$').unwrap_or(sheet));
+    let addr = text[dot + 1..].trim();
+    (!sheet.is_empty() && !addr.is_empty()).then_some((Some(sheet), addr))
 }
 
 /// Converts an R1C1 reference text to A1 (for INDIRECT(…, FALSE)). `Ok(None)` means the text is
