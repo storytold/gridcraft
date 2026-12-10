@@ -18,7 +18,7 @@ push or PR publication is authorized; each requires fresh human approval of cont
 - `craft-ui` and `craft-print` both pin `c488caa9fbc2fb1a86e4674887e9b80b598ebbfa`.
   The shared capture slot is consumed through that revision. Canonical Cargo.lock SHA256 is
   `98209e84412b8ce08bf290ab706c20909389ca6d1e6668aca929f717ad55ea2f`.
-- CI, release and FreeBSD select craft-fonts `b076417b5880bd4154bd22f00695b1d28c6bea83`.
+- CI, nightly, SonarCloud, release and FreeBSD select craft-fonts `37827adc41fd165f9a9234ac40f94dbad353aa69`.
   Local validation uses command-scoped private Git mirrors for unpublished immutable inputs;
   clean remote fetching after approved publication remains a separate gate.
 - The shared capture contract fits GridCraft's requirements without changes: one slot per request,
@@ -189,8 +189,8 @@ has.
   set lacks a face. `⌃` comes from `Noto Sans Symbols`, `✕ ◀ ✓` from `Noto Sans Symbols 2`,
   `↘`/`↑` from either Symbols face (NanumGothic also has them), and `📋` from egui's emoji faces.
 - The required faces live in the pinned `craft-fonts` checkout at
-  `b076417b5880bd4154bd22f00695b1d28c6bea83`. Point `CRAFT_FONTS_DIR` at that checkout: the older `fixtures/craft-fonts` snapshot has no Korean or
-  symbol rows, and a loaded set without the required faces fails the extended checks by design.
+  `37827adc41fd165f9a9234ac40f94dbad353aa69`. Point `CRAFT_FONTS_DIR` at that checkout. The older
+  `fixtures/craft-fonts` snapshot has no Korean or symbol rows, so it cannot pass the extended checks.
 - `theme::fallback_covers_its_script` is strict whenever a system or craft-fonts face provides the
   script, now including Arabic and Georgian; its skip prints the script name and sample.
 - The production positive-rectangle fix in `formula_bar.rs`, the `Role::DisclosureTriangle`
