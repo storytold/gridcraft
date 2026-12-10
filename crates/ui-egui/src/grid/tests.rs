@@ -252,8 +252,8 @@ fn table_resize_handle_ignores_a_corner_hidden_under_frozen_panes() {
     assert_eq!(table_resize_handle(&sh, &geo, inside).map(|(t, _)| t.name.as_str()), None, "a frozen pane owns that point");
 }
 
-/// A resize drag keeps the header row and first column in place; a totals row stays the last row,
-/// so the drag then only changes columns.
+/// A resize drag keeps the header row and first column in place; a totals row moves with the
+/// table's bottom edge like any other last row.
 #[test]
 fn table_resize_drag_keeps_the_start_edges_and_a_totals_row() {
     use super::tables::table_resize_target;
@@ -283,7 +283,8 @@ fn table_resize_drag_keeps_the_start_edges_and_a_totals_row() {
     assert_eq!(table_resize_target(&plain, CellRef::new(0, 0)).a1(), "A1:A2", "keeps the header and one data row");
 
     let totals = table(RangeRef::new(start, CellRef::new(3, 1)), true);
-    assert_eq!(table_resize_target(&totals, CellRef::new(0, 3)).a1(), "A1:D4", "the totals row stays the last row");
+    assert_eq!(table_resize_target(&totals, CellRef::new(0, 3)).a1(), "A1:D2", "keeps the header and one data row, grows right");
+    assert_eq!(table_resize_target(&totals, CellRef::new(5, 1)).a1(), "A1:B6", "the totals row moves down with the drag");
 }
 
 /// The `("Label", "id")` keys written in `src`, without separators.
