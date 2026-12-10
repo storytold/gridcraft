@@ -137,9 +137,10 @@ fn paint_table_column_cursor(ctx: &egui::Context, at: Pos2) {
     ctx.set_cursor_icon(CursorIcon::None);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gridcraft.table_column_cursor")));
     let offset = |x, y| at + vec2(x, y);
-    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(5.0, Color32::WHITE));
-    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(3.0, Color32::BLACK));
-    painter.add(egui::Shape::convex_polygon(vec![at, offset(-5.0, -7.0), offset(5.0, -7.0)], Color32::BLACK, Stroke::new(1.0, Color32::WHITE)));
+    let tokens = crate::theme::Tokens::get(ctx);
+    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(5.0, tokens.grid_bg));
+    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(3.0, tokens.cell_text));
+    painter.add(egui::Shape::convex_polygon(vec![at, offset(-5.0, -7.0), offset(5.0, -7.0)], tokens.cell_text, Stroke::new(1.0, tokens.grid_bg)));
 }
 
 /// The resize cursor over a column or row header edge. Just past a hidden column or row, Excel
