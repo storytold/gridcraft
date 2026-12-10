@@ -167,3 +167,48 @@ fn a_hidden_row_below_the_table_is_shown_as_the_new_row() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "Undo hides it again");
 }
+
+/// The range of the first table on the sheet called `name`.
+fn table_on(s: &Session, name: &str) -> RangeRef {
+    let wb = &s.doc().unwrap().wb;
+    wb.sheets.iter().find(|sh| sh.name == name).unwrap().tables[0].range
+}
+
+/// Adds a sheet and leaves Sheet1 for it with `cell` active there, so that Sheet1's active cell
+/// is the one it remembers. Returns the new sheet's name.
+fn leave_sheet1_at(s: &mut Session, cell: &str) -> String {
+    s.execute("home.insertSheet", json!({})).unwrap();
+    let other = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.name.clone()).find(|n| n != "Sheet1").unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("selection.set", json!({"cell": cell})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": other})).unwrap();
+    other
+}
+
+#[test]
+fn a_named_sheet_adds_to_the_table_at_that_sheets_active_cell() {
+    let mut s = session();
+    let other = leave_sheet1_at(&mut s, "B2");
+    let before = table_on(&s, "Sheet1");
+    assert!(s.execute("table.addRow", json!({})).is_err(), "the active sheet has no table");
+    assert!(s.execute("table.addRow", json!({"sheet": other, "table": "Table1"})).is_err(), "Table1 isn't on that sheet");
+    assert_eq!(table_on(&s, "Sheet1"), before, "nothing changes");
+
+    let out = s.execute("table.addRow", json!({"sheet": "Sheet1"})).unwrap();
+    assert_eq!(out["range"], "A4:C4", "Sheet1 remembers B2, in Table1");
+    assert_eq!(table_on(&s, "Sheet1").end.row, before.end.row + 1);
+    let wb = &s.doc().unwrap().wb;
+    assert_eq!(wb.sheets[wb.active_sheet()].name, other, "the active sheet stays as it was");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(table_on(&s, "Sheet1"), before, "one Undo removes the added row");
+}
+
+#[test]
+fn a_named_sheet_whose_active_cell_is_outside_a_table_refuses_the_new_row() {
+    let mut s = session();
+    leave_sheet1_at(&mut s, "E1");
+    let before = table_on(&s, "Sheet1");
+    assert!(s.execute("table.addRow", json!({"sheet": "Sheet1"})).is_err(), "Sheet1 remembers E1, outside Table1");
+    assert_eq!(table_on(&s, "Sheet1"), before);
+}

@@ -75,7 +75,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Table Row",
             [],
             None,
-            "{table?} adds a row at the end of the table's data (Tab in its last cell)",
+            "{sheet?, table?} adds a row at the end of the table's data (Tab in its last cell)",
             has_doc,
             table_add_row
         ),

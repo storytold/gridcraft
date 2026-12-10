@@ -154,16 +154,23 @@ pub(super) fn format_as_table(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn find_table(s: &Session, p: &Json) -> Result<(usize, usize)> {
+    let sheet = s.doc()?.wb.active_sheet();
+    find_table_on(s, p, sheet)
+}
+
+/// The table `p` names, else the one at `sheet`'s active cell: the live selection on the active
+/// sheet, the one the sheet remembers on any other.
+fn find_table_on(s: &Session, p: &Json, sheet: usize) -> Result<(usize, usize)> {
     let d = s.doc()?;
     if let Some(n) = str_param(p, "table") {
         return d.wb.table(n).ok_or_else(|| bad("table", format!("no table named `{n}`")));
     }
-    let sheet = d.wb.active_sheet();
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let active = if sheet == d.wb.active_sheet() { d.selection.active } else { d.sheet_selections.get(sheet).map(|x| x.active).unwrap_or_default() };
     let ti = sh
         .tables
         .iter()
-        .position(|t| t.range.contains(d.selection.active))
+        .position(|t| t.range.contains(active))
         .ok_or_else(|| EngineError::Disabled("table".into(), "select a cell in a table".into()))?;
     Ok((sheet, ti))
 }
@@ -177,9 +184,15 @@ fn find_table(s: &Session, p: &Json) -> Result<(usize, usize)> {
 /// only part of a multi-cell array formula. A new row that was hidden is shown, as Unhide Rows
 /// would: it is where the person types next. The new row takes the formats, calculated-column
 /// formulas and validation of the row above, as a table grown by typing below it does. Returns
-/// the new row's range.
+/// the new row's range. `sheet` picks the sheet whose active cell decides the table when none is
+/// named; a named table on another sheet is refused rather than changed.
 pub(super) fn table_add_row(s: &mut Session, p: &Json) -> Result<Json> {
-    let (si, ti) = find_table(s, p)?;
+    let sheet = target_sheet(s, p)?;
+    let (si, ti) = find_table_on(s, p, sheet)?;
+    if si != sheet && p.get("sheet").is_some() {
+        let name = s.doc()?.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default();
+        return Err(bad("table", format!("no table named `{}` on `{name}`", str_param(p, "table").unwrap_or_default())));
+    }
     // As a table growing from data typed below it, never on a protected sheet: the new row's
     // cells may be locked. Its range alone is not something the locked-cell check sees.
     crate::cmd::refuse_unless_allowed(s, si, "Adding a table row", |_| false)?;
