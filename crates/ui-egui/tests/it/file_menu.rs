@@ -30,6 +30,110 @@ fn page(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<&'static str> {
 }
 
 #[test]
+fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
+    use egui::{Color32, Rect, Shape, pos2};
+    use serde_json::json;
+
+    const STOP_TEXT: &str = "Text that must stop before the empty checkbox";
+    const CROSS_TEXT: &str = "Text that can cross the suppressed checkbox";
+
+    let mut h = harness(Services::default());
+    h.state_mut().run("insert.checkbox", json!({"range": "A1:A3"})).unwrap();
+    h.state_mut().run("cell.toggleCheckbox", json!({"cell": "A2"})).unwrap();
+    h.state_mut().run("insert.checkbox", json!({"range": "B1"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "B1", "input": "=TRUE()"})).unwrap();
+    h.state_mut().run("insert.checkbox", json!({"range": "B2"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "B2", "input": "17"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C1", "input": "TRUE"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C2", "input": STOP_TEXT})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "D1", "input": "Preview edge"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C3", "input": CROSS_TEXT})).unwrap();
+    h.state_mut().run("insert.checkbox", json!({"range": "D2:D3"})).unwrap();
+    {
+        let doc = h.state_mut().session.active_mut().unwrap();
+        let wb = Arc::make_mut(&mut doc.wb);
+        let sheet = wb.sheet_mut(0).unwrap();
+        for cell in ["D2", "D3"] {
+            sheet.set_value(CellRef::parse(cell).unwrap(), Value::Empty);
+        }
+    }
+    h.state_mut()
+        .run(
+            "home.conditionalFormat",
+            json!({
+                "range": "A3,D3",
+                "rule": {"type": "expression", "formula": "=TRUE()", "style": {"num_fmt": "0.00"}}
+            }),
+        )
+        .unwrap();
+    h.state_mut().run("formulas.showFormulas", json!({"on": true})).unwrap();
+    h.state_mut().run("ui.backstage", json!({"page": "print"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(page(&h), Some("print"));
+
+    let shapes = &h.output().shapes;
+    let text_clip = |text, what| {
+        let matches: Vec<_> = shapes.iter().filter(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text)).collect();
+        assert_eq!(matches.len(), 1, "{what} should paint one {text:?} label");
+        matches[0].clip_rect
+    };
+    let c1 = text_clip("TRUE", "the plain Boolean");
+    let a3_text = text_clip("FALSE", "the Boolean whose checkbox format was overridden");
+    let b1 = text_clip("=TRUE()", "the formula displayed in a checkbox-formatted cell");
+    let b2 = text_clip("17", "the number in a checkbox-formatted cell");
+    let d1 = text_clip("Preview edge", "the text at the right edge of the print range");
+    let c2 = text_clip(STOP_TEXT, "the text before an ordinary empty checkbox");
+    let c3 = text_clip(CROSS_TEXT, "the text before a suppressed empty checkbox");
+
+    // Use the preview's text clips for the column and row edges. The navigation pane can use
+    // the same green fill as a checked box, so only look for box shapes clipped to each cell.
+    let cell_at = |(left, right), row: Rect| Rect::from_min_max(pos2(left, row.top()), pos2(right, row.bottom()));
+    let col_a = (a3_text.left(), b1.left());
+    let col_d = (d1.left(), d1.right());
+    let cell_boxes = |cell: Rect| {
+        shapes
+            .iter()
+            .filter_map(move |shape| match &shape.shape {
+                Shape::Rect(rect)
+                    if shape.clip_rect.min.distance(cell.min) < 0.5
+                        && shape.clip_rect.max.distance(cell.max) < 0.5
+                        && cell.contains_rect(rect.rect)
+                        && rect.rect.is_positive()
+                        && rect.rect.center().distance(cell.center()) < 0.5
+                        && (rect.rect.width() - rect.rect.height()).abs() < 0.5 =>
+                {
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let checkbox = |cell, address| {
+        let parts = cell_boxes(cell);
+        let fill =
+            parts.iter().find(|rect| rect.fill != Color32::TRANSPARENT).unwrap_or_else(|| panic!("{address} has no checkbox fill in {cell:?}"));
+        let outline = parts.iter().find(|rect| rect.stroke.width > 0.0).unwrap_or_else(|| panic!("{address} has no checkbox outline in {cell:?}"));
+        assert_eq!(fill.rect, outline.rect, "{address} box fill and outline should coincide");
+        (fill.fill, outline.stroke.color)
+    };
+    let unchecked = checkbox(cell_at(col_a, b1), "A1");
+    let checked = checkbox(cell_at(col_a, b2), "A2");
+    let d2 = cell_at(col_d, b2);
+    let d3 = cell_at(col_d, c3);
+    assert_ne!(unchecked.0, unchecked.1, "the unchecked box has a distinct outline");
+    assert_eq!(checked.0, checked.1, "the checked box has a solid appearance");
+    assert_ne!(checked.0, unchecked.0, "the checked and unchecked fills should differ");
+    assert_eq!(checkbox(d2, "D2"), unchecked, "an empty checkbox matches an unchecked one");
+    assert!(cell_boxes(b1).is_empty(), "B1 shows its formula without painting a box");
+    assert!(cell_boxes(b2).is_empty(), "B2 shows its number without painting a box");
+    assert!(cell_boxes(c1).is_empty(), "C1 shows its plain Boolean without painting a box");
+    assert!(cell_boxes(cell_at(col_a, c3)).is_empty(), "A3 shows FALSE without painting a box");
+    assert!(cell_boxes(d3).is_empty(), "D3 does not paint a box");
+    assert!(c2.right() <= d2.left() + 0.5, "C2 text stops before the empty checkbox");
+    assert!(c3.right() >= d3.right() - 0.5, "C3 text crosses the same column when its checkbox is suppressed");
+}
+
+#[test]
 fn new_and_open_from_the_file_tab_keep_the_ribbon_as_it_was() {
     let opened = Arc::new(Mutex::new(0));
     let capture = opened.clone();
@@ -245,6 +349,25 @@ fn file_options_opens_the_options_page_and_pages_are_reachable_by_command() {
     click(&mut h, "Back");
     h.check_accessibility();
     assert!(h.state().backstage.is_none());
+}
+
+/// Options › Show page breaks reflects and switches the active sheet's page breaks (Excel's
+/// "Display options for this worksheet").
+#[test]
+fn options_show_page_breaks_switches_the_active_sheet() {
+    let mut h = harness(Services::default());
+    let on = |h: &egui_kittest::Harness<'static, SheetApp>| h.state().session.active().unwrap().wb.active().unwrap().show_page_breaks;
+    h.state_mut().run("view.pageBreakPreview", serde_json::json!({})).unwrap();
+    h.state_mut().run("view.normal", serde_json::json!({})).unwrap();
+    h.state_mut().run("file.options", serde_json::json!({})).unwrap();
+    h.run_steps(3);
+    assert!(on(&h));
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").click();
+    h.run_steps(3);
+    assert!(!on(&h), "unchecking hides them");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").click();
+    h.run_steps(3);
+    assert!(on(&h));
 }
 
 #[test]
