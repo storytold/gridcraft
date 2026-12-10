@@ -1,19 +1,78 @@
 use super::*;
 
+use crate::document_properties::{CONTENT_TYPE as CUSTOM_PROPERTIES_CONTENT_TYPE, PropertyRoots, SourceProperties};
+
+#[derive(Clone)]
+struct RawRelationships {
+    rels: Vec<PreservedRel>,
+    custom_roots: PropertyRoots,
+    leaf: bool,
+}
+
+fn strict_relationships() -> craft_xml::Options<'static> {
+    craft_xml::Options::local().strict().with_limits(craft_xml::Limits {
+        max_input: MAX_META as usize,
+        max_depth: xml::MAX_DEPTH,
+        max_elements: xml::MAX_XML_NODES,
+        ..Default::default()
+    })
+}
+
+fn is_custom_property_type(ty: Option<&str>) -> bool {
+    ty.is_some_and(|ty| kind(ty).eq_ignore_ascii_case("custom-properties"))
+}
+
+fn incomplete_roots(has_custom_root: bool) -> RawRelationships {
+    let custom_roots = if has_custom_root { PropertyRoots::IncompleteWithEvidence } else { PropertyRoots::Unknown };
+    RawRelationships { rels: vec![], custom_roots, leaf: false }
+}
+
 /// A part's relationships with full type URIs. `Ok(vec![])` when it has none; an error when the
 /// rels part is damaged or too large (its part then can't be kept faithfully).
 fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
+    raw_rels_with_intent(cx, part, false).map(|source| source.rels)
+}
+
+/// Counts original records before filtering. Package roots always require complete metadata;
+/// a custom property's outgoing metadata is certified only when requested. Other retained
+/// graphs keep the same lenient relationship reader.
+fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Result<RawRelationships, String> {
     let name = rels_part_name(part);
     let bytes = match cx.pkg.read_limited(&name, MAX_META) {
         Ok(Some(b)) => b,
-        Ok(None) => return Ok(vec![]),
+        Ok(None) if part.is_empty() => return Ok(incomplete_roots(false)),
+        Ok(None) => return Ok(RawRelationships { rels: vec![], custom_roots: PropertyRoots::Complete(0), leaf: certify_leaf }),
         Err(e) => return Err(e.to_string()),
     };
-    let root = xml::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
+    let root = match xml::parse(&bytes) {
+        Ok(root) => root,
+        Err(_) if part.is_empty() => {
+            // A broken package root may still have a readable prefix with a typed relationship.
+            // It supplies evidence of loss without supplying any relationships to retain.
+            let (partial, _) = strict_relationships().parse_streaming_partial::<craft_xml::Error>(&bytes, &[], |_| Ok(()));
+            let has_custom_root = partial
+                .as_ref()
+                .filter(|root| root.local() == "Relationships")
+                .is_some_and(|root| root.children("Relationship").any(|r| is_custom_property_type(r.attr("Type"))));
+            return Ok(incomplete_roots(has_custom_root));
+        }
+        Err(e) => return Err(format!("{name}: {e}")),
+    };
     let (dir, _) = package::split_dir(part);
     let mut out = vec![];
+    let mut custom_roots = 0;
+    let mut original_rels = 0;
     for r in root.kids("Relationship") {
+        original_rels += 1;
+        if is_custom_property_type(r.attr("Type")) {
+            custom_roots += 1;
+        }
         if out.len() >= MAX_RELS {
+            if part.is_empty() {
+                let has_custom_root =
+                    custom_roots > 0 || root.kids("Relationship").skip(original_rels).any(|r| is_custom_property_type(r.attr("Type")));
+                return Ok(incomplete_roots(has_custom_root));
+            }
             return Err(format!("{name}: too many relationships"));
         }
         let (Some(id), Some(target)) = (r.attr("Id"), r.attr("Target")) else { continue };
@@ -25,7 +84,14 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
             external,
         });
     }
-    Ok(out)
+    drop(root);
+    let complete = (!part.is_empty() && !certify_leaf) || strict_relationships().parse(&bytes).is_ok_and(|root| root.local() == "Relationships");
+    let custom_roots = match (complete, custom_roots) {
+        (true, count) => PropertyRoots::Complete(count),
+        (false, 0) => PropertyRoots::Unknown,
+        (false, _) => PropertyRoots::IncompleteWithEvidence,
+    };
+    Ok(RawRelationships { rels: out, custom_roots, leaf: certify_leaf && complete && original_rels == 0 })
 }
 
 // ---------------------------------------------------------------- reading
@@ -49,6 +115,8 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
 pub struct KeptReader {
     on: bool,
     strict: bool,
+    /// Package metadata and its pre-filter intent, read once before graph retention starts.
+    package_rels: Result<RawRelationships, String>,
     defaults: HashMap<String, String>,
     overrides: HashMap<String, String>,
     budget: usize,
@@ -68,14 +136,15 @@ impl KeptReader {
         let mut k = KeptReader {
             on: true,
             strict: false,
+            package_rels: raw_rels_with_intent(cx, "", false),
             defaults: HashMap::new(),
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
             pivot_caches: vec![],
         };
-        if let Ok(root) = raw_rels(cx, "")
-            && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
+        if let Ok(root) = &k.package_rels
+            && root.rels.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
         {
             k.on = false;
             k.strict = true;
@@ -193,7 +262,8 @@ impl KeptReader {
         Ok(())
     }
 
-    /// Package-root and workbook-level content.
+    /// Package-root and workbook-level content, with original custom-property root intent and
+    /// proof of a complete leaf, before filtering or graph retention can remove dependencies.
     pub fn workbook(
         &mut self,
         cx: &mut Ctx<'_>,
@@ -201,7 +271,16 @@ impl KeptReader {
         wb_xml: &xml::El,
         file_to_model: &[Option<usize>],
         libreoffice_ref_syntax: Option<&str>,
-    ) -> Option<Arc<Preserved>> {
+    ) -> (Option<Arc<Preserved>>, SourceProperties) {
+        let mut custom_properties =
+            SourceProperties { roots: self.package_rels.as_ref().ok().map_or(PropertyRoots::Unknown, |source| source.custom_roots), leaf: false };
+        // A surviving part with this declared type is independent evidence when the root
+        // relationships could not identify its owner.
+        if custom_properties.roots == PropertyRoots::Unknown
+            && self.overrides.iter().any(|(name, ty)| ty == CUSTOM_PROPERTIES_CONTENT_TYPE && cx.pkg.has(name))
+        {
+            custom_properties.roots = PropertyRoots::IncompleteWithEvidence;
+        }
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -210,13 +289,16 @@ impl KeptReader {
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
             }
-            return None;
+            return (None, custom_properties);
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
-        if let Ok(root) = raw_rels(cx, "") {
-            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+        if let Ok(root) = self.package_rels.clone() {
+            for r in root.rels.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+                if custom_properties.roots == PropertyRoots::Complete(1) && !r.external && is_kind(r, &["custom-properties"]) {
+                    custom_properties.leaf = raw_rels_with_intent(cx, &r.target, true).is_ok_and(|source| source.leaf);
+                }
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
                     Ok(()) => {
@@ -305,7 +387,7 @@ impl KeptReader {
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
         crate::extlist::keep_workbook(cx, wb_xml.child("extLst"), libreoffice_ref_syntax, &mut p);
-        (!p.is_empty()).then(|| Arc::new(p))
+        ((!p.is_empty()).then(|| Arc::new(p)), custom_properties)
     }
 
     /// Keeps the original chart part, and the parts behind it, of each chart read into `sheet`
