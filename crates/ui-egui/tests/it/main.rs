@@ -55,6 +55,7 @@ mod formula_locale;
 mod formula_point_headers;
 mod formula_popup;
 mod freeze_handles;
+mod function_arguments;
 mod function_library;
 mod go_to_dialog;
 mod header_autofit;
@@ -134,4 +135,6 @@ mod wheel_zoom;
 mod whole_line_shortcuts;
 mod widgets;
 mod wrap_breaks;
+
+mod worksheet_density;
 mod zoom_dialog;
