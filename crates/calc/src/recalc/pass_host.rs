@@ -162,6 +162,18 @@ impl<'a> PassHost<'a> {
         self.in_pass
     }
 
+    /// Dirty formulas this pass has not calculated yet. A worker that reads one must defer:
+    /// the caller calculates it on demand, including a formula in a later level.
+    pub(super) fn unresolved(&self) -> HashSet<Key> {
+        let mut out = HashSet::default();
+        for k in self.in_pass.iter().chain(self.pending.iter()) {
+            if !self.results.contains_key(k) {
+                out.insert(*k);
+            }
+        }
+        out
+    }
+
     /// Records spills a worker already accepted, so a later formula on this thread can read the
     /// spilled cells. Range reads consult `spill_index`; the map alone is not enough.
     pub(super) fn index_spills(&mut self, spills: &HashMap<Key, std::sync::Arc<Array>>) {
@@ -810,12 +822,24 @@ impl Host for PassHost<'_> {
         if self.pending.contains(&k) || self.results.contains_key(&k) {
             return self.compute(k);
         }
-        // A cell covered by a spill computed in this pass. Where several overlap, the first in
-        // `spills`' iteration order counts, as it always has.
+        // A cell covered by a spill computed in this pass. Where several overlap, the anchor
+        // later in reading order wins, same as a worker's point read.
         let covering = match self.spill_index.covering(sheet, c) {
             Cover::None => None,
             Cover::One(a) => self.spills.get_key_value(&(sheet, a)),
-            Cover::Many => self.spills.iter().find(|(a, arr)| a.0 == sheet && spill_covers(a.1, arr, c)),
+            Cover::Many => {
+                let mut best: Option<CellRef> = None;
+                for (a, arr) in &self.spills {
+                    if a.0 == sheet && a.1 != c && spill_covers(a.1, arr, c) {
+                        best = match best {
+                            None => Some(a.1),
+                            Some(b) if (a.1.row, a.1.col) > (b.row, b.col) => Some(a.1),
+                            other => other,
+                        };
+                    }
+                }
+                best.and_then(|anchor| self.spills.get_key_value(&(sheet, anchor)))
+            }
         };
         if let Some((anchor, arr)) = covering {
             let (dr, dc) = ((c.row - anchor.1.row) as usize, (c.col - anchor.1.col) as usize);
@@ -871,8 +895,8 @@ impl Host for PassHost<'_> {
             if self.iterate && hits.iter().any(|a| self.tainted.contains(&(sheet, *a))) {
                 self.taint = true;
             }
-            // Where areas overlap inside the range, the last in `spills`' iteration order wins,
-            // as it always has; otherwise the order doesn't matter.
+            // Where areas overlap inside the range, the later anchor in reading order wins.
+            // Otherwise the order doesn't matter.
             let ordered = hits.len() > MAX_UNORDERED_HITS || spill_hits_overlap(&self.spill_index, sheet, &hits, range);
             let mut put = |anchor: CellRef, arr: &Array| {
                 if arr.rows == 0 || arr.cols == 0 {
@@ -892,10 +916,11 @@ impl Host for PassHost<'_> {
                 }
             };
             if ordered {
-                let wanted: HashSet<Key> = hits.iter().map(|a| (sheet, *a)).collect();
-                for (a, arr) in &self.spills {
-                    if wanted.contains(a) {
-                        put(a.1, arr);
+                let mut anchors = hits.clone();
+                anchors.sort_by_key(|a| (a.row, a.col));
+                for a in anchors {
+                    if let Some(arr) = self.spills.get(&(sheet, a)) {
+                        put(a, arr);
                     }
                 }
             } else {

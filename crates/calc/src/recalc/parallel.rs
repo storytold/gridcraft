@@ -279,6 +279,8 @@ struct FlatEnv<'a> {
     prior: &'a HashMap<Key, Value>,
     pending_parallel: &'a HashSet<Key>,
     cache: &'a mut Option<CachedCell>,
+    /// `spend_flat` ran out of `EVAL_WORK`. Distinct from "not a flat formula".
+    over_budget: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -287,14 +289,18 @@ fn eval_flat_scalar(env: &mut FlatEnv<'_>, sheet: usize, expr: &Expr, budget: &m
 }
 
 /// `false` when `n` does not fit in the caller's aggregate work budget.
+/// A failed spend sets `over_budget` so the host runs the formula instead of `FrozenHost`.
 #[cfg(not(target_arch = "wasm32"))]
-fn spend_flat(budget: &mut u64, n: u64) -> bool {
+fn spend_flat(env: &mut FlatEnv<'_>, budget: &mut u64, n: u64) -> bool {
     match budget.checked_sub(n) {
         Some(left) => {
             *budget = left;
             true
         }
-        None => false,
+        None => {
+            env.over_budget = true;
+            false
+        }
     }
 }
 
@@ -305,7 +311,7 @@ fn eval_flat_scalar_at(env: &mut FlatEnv<'_>, sheet: usize, expr: &Expr, depth: 
         return None;
     }
     // One unit per expression, as `Evaluator::enter` charges, plus each aggregate range below.
-    if !spend_flat(budget, 1) {
+    if !spend_flat(env, budget, 1) {
         return None;
     }
     let next = depth + 1;
@@ -366,7 +372,7 @@ fn eval_flat_scalar_at(env: &mut FlatEnv<'_>, sheet: usize, expr: &Expr, depth: 
 /// node is charged before its children, matching `Evaluator::enter`.
 #[cfg(not(target_arch = "wasm32"))]
 fn eval_root_snapped(env: &mut FlatEnv<'_>, sheet: usize, op: BinOp, a: &Expr, b: &Expr, budget: &mut u64) -> Option<Value> {
-    if !spend_flat(budget, 1) {
+    if !spend_flat(env, budget, 1) {
         return None;
     }
     let x = eval_flat_scalar_at(env, sheet, a, 1, budget)?;
@@ -387,17 +393,22 @@ fn acc_add(sum: &mut f64, last: &mut Option<f64>, n: f64) {
     }
 }
 
+/// Running total of a flat `SUM`, `COUNT` or `AVERAGE`.
+#[cfg(not(target_arch = "wasm32"))]
+struct FlatFold {
+    sum: f64,
+    last: Option<f64>,
+    count: u64,
+    error: Option<CellError>,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
-#[allow(clippy::too_many_arguments)]
 fn fold_stored_ref(
     wb: &Workbook,
     sheet: usize,
     range: RangeRef,
-    sum: &mut f64,
-    last: &mut Option<f64>,
-    count: &mut u64,
-    error: &mut Option<CellError>,
+    fold: &mut FlatFold,
     prior: &HashMap<Key, Value>,
     pending_parallel: &HashSet<Key>,
 ) -> bool {
@@ -413,13 +424,13 @@ fn fold_stored_ref(
         }
         match &cell.value {
             Value::Number(n) => {
-                acc_add(sum, last, *n);
-                *count = count.saturating_add(1);
+                acc_add(&mut fold.sum, &mut fold.last, *n);
+                fold.count = fold.count.saturating_add(1);
                 true
             }
             Value::Error(e) => {
-                if error.is_none() {
-                    *error = Some(*e);
+                if fold.error.is_none() {
+                    fold.error = Some(*e);
                 }
                 true
             }
@@ -453,60 +464,61 @@ fn eval_flat_agg(env: &mut FlatEnv<'_>, sheet: usize, name: &str, args: &[Expr],
     if args.is_empty() {
         return Some(Value::Error(CellError::Value));
     }
-    let mut sum = 0.0;
-    let mut last: Option<f64> = None;
-    let mut count = 0u64;
-    let mut error: Option<CellError> = None;
+    let mut fold = FlatFold { sum: 0.0, last: None, count: 0, error: None };
     for a in args {
         match a {
             Expr::Paren(e) => match eval_flat_scalar_at(env, sheet, e, depth + 1, budget)? {
                 Value::Number(n) => {
-                    acc_add(&mut sum, &mut last, n);
-                    count = count.saturating_add(1);
+                    acc_add(&mut fold.sum, &mut fold.last, n);
+                    fold.count = fold.count.saturating_add(1);
                 }
                 Value::Error(e) => {
-                    if error.is_none() {
-                        error = Some(e);
+                    if fold.error.is_none() {
+                        fold.error = Some(e);
                     }
                 }
                 Value::Bool(_) | Value::Text(_) | Value::Empty | Value::Array(_) => return None,
             },
             Expr::Number(n) => match Value::number(*n) {
                 Value::Number(n) => {
-                    acc_add(&mut sum, &mut last, n);
-                    count = count.saturating_add(1);
+                    acc_add(&mut fold.sum, &mut fold.last, n);
+                    fold.count = fold.count.saturating_add(1);
                 }
                 Value::Error(e) => {
-                    if error.is_none() {
-                        error = Some(e);
+                    if fold.error.is_none() {
+                        fold.error = Some(e);
                     }
                 }
                 _ => return None,
             },
             Expr::Ref(r) if matches!(r.sheet, SheetSel::Current) => {
                 // The reference node, then the cells the caller would charge for the walked block.
+                // COUNT reuses the host's constant-block count and does not charge the rectangle.
                 let range = r.range();
-                if !spend_flat(budget, 1) || !spend_flat(budget, crate::eval::aggregate_ref_charge(env.wb, sheet, range)) {
+                if !spend_flat(env, budget, 1) {
                     return None;
                 }
-                if !fold_stored_ref(env.wb, sheet, range, &mut sum, &mut last, &mut count, &mut error, env.prior, env.pending_parallel) {
+                if name != "COUNT" && !spend_flat(env, budget, crate::eval::aggregate_ref_charge(env.wb, sheet, range)) {
+                    return None;
+                }
+                if !fold_stored_ref(env.wb, sheet, range, &mut fold, env.prior, env.pending_parallel) {
                     return None;
                 }
             }
             _ => return None,
         }
     }
-    let plain = sum + last.unwrap_or(0.0);
+    let plain = fold.sum + fold.last.unwrap_or(0.0);
     let value = if name != "COUNT"
-        && let Some(e) = error
+        && let Some(e) = fold.error
     {
         Value::Error(e)
     } else if name == "COUNT" {
-        Value::number(count as f64)
+        Value::number(fold.count as f64)
     } else if name == "AVERAGE" {
-        if count == 0 { Value::Error(CellError::Div0) } else { Value::number(plain / count as f64) }
+        if fold.count == 0 { Value::Error(CellError::Div0) } else { Value::number(plain / fold.count as f64) }
     } else {
-        Value::number(last.map_or(sum, |l| gridcraft_core::arith::snap_add(sum, l)))
+        Value::number(fold.last.map_or(fold.sum, |l| gridcraft_core::arith::snap_add(fold.sum, l)))
     };
     Some(value)
 }
@@ -534,11 +546,16 @@ fn eval_frozen(
     // and does not snap. A bare root `+` or `-` snaps when both sides are numbers.
     if !spills_live && legacy.is_none() {
         let mut work = crate::eval::EVAL_WORK;
-        let mut env = FlatEnv { wb: inp.wb, prior: inp.prior, pending_parallel: inp.pending_parallel, cache };
+        let mut env = FlatEnv { wb: inp.wb, prior: inp.prior, pending_parallel: inp.pending_parallel, cache, over_budget: false };
         let flat = match expr.as_ref() {
             Expr::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) => eval_root_snapped(&mut env, k.0, *op, a, b, &mut work),
             _ => eval_flat_scalar(&mut env, k.0, expr, &mut work),
         };
+        // A flat formula that ran out of work is finished on the host. `PassHost` does not
+        // charge a constant block for COUNT; `FrozenHost` would publish `#CALC!`.
+        if env.over_budget {
+            return Err(());
+        }
         if let Some(v) = flat
             && !v.is_empty()
             && !matches!(v, Value::Array(_))
@@ -577,27 +594,29 @@ fn eval_frozen(
     Ok(finish_formula(inp.wb, inp.in_pass, k, expr, v, None, true))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn eval_level(
-    wb: &Workbook,
-    graph: &Graph,
-    keys: &[Key],
-    prior: &HashMap<Key, Value>,
-    spills: &HashMap<Key, std::sync::Arc<Array>>,
-    spill_index: &SpillIndex,
-    now: f64,
-    threads: usize,
-    pending: &HashSet<Key>,
-    in_pass: &HashSet<Key>,
-) -> Option<EvalLevelOut> {
+/// One level handed to the workers. One value so the call is not a long argument list.
+pub(super) struct LevelIn<'a> {
+    pub(super) wb: &'a Workbook,
+    pub(super) graph: &'a Graph,
+    pub(super) keys: &'a [Key],
+    pub(super) prior: &'a HashMap<Key, Value>,
+    pub(super) spills: &'a HashMap<Key, std::sync::Arc<Array>>,
+    pub(super) spill_index: &'a SpillIndex,
+    pub(super) now: f64,
+    pub(super) threads: usize,
+    pub(super) pending: &'a HashSet<Key>,
+    pub(super) in_pass: &'a HashSet<Key>,
+}
+
+pub(super) fn eval_level(inp: &LevelIn<'_>) -> Option<EvalLevelOut> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (wb, graph, keys, prior, spills, spill_index, now, threads, pending, in_pass);
+        let _ = (inp.wb, inp.graph, inp.keys, inp.prior, inp.spills, inp.spill_index, inp.now, inp.threads, inp.pending, inp.in_pass);
         None
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        eval_level_native(wb, graph, keys, prior, spills, spill_index, now, threads, pending, in_pass)
+        eval_level_native(inp)
     }
 }
 
@@ -628,28 +647,16 @@ fn chunk_pieces(n: usize, threads: usize) -> usize {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::too_many_arguments)]
-fn eval_level_native(
-    wb: &Workbook,
-    graph: &Graph,
-    keys: &[Key],
-    prior: &HashMap<Key, Value>,
-    spills: &HashMap<Key, std::sync::Arc<Array>>,
-    spill_index: &SpillIndex,
-    now: f64,
-    threads: usize,
-    pending: &HashSet<Key>,
-    in_pass: &HashSet<Key>,
-) -> Option<EvalLevelOut> {
-    if keys.is_empty() {
+fn eval_level_native(inp: &LevelIn<'_>) -> Option<EvalLevelOut> {
+    if inp.keys.is_empty() {
         return Some(EvalLevelOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() });
     }
-    let spill_ref = spill_index;
+    let spill_ref = inp.spill_index;
     // Once per level: workers only read these maps, and the sheets do not change until write-back.
-    let spills_live = !spills.is_empty() || wb.sheets.iter().any(|sheet| !sheet.spill.is_empty() || !sheet.spill_ranges.is_empty());
-    let pieces = chunk_pieces(keys.len(), threads);
-    let width = keys.len().div_ceil(pieces);
-    let slices: Vec<&[Key]> = keys.chunks(width).collect();
+    let spills_live = !inp.spills.is_empty() || inp.wb.sheets.iter().any(|sheet| !sheet.spill.is_empty() || !sheet.spill_ranges.is_empty());
+    let pieces = chunk_pieces(inp.keys.len(), inp.threads);
+    let width = inp.keys.len().div_ceil(pieces);
+    let slices: Vec<&[Key]> = inp.keys.chunks(width).collect();
     let mut outs: Vec<WorkerOut> = Vec::new();
     let mut failed = false;
     std::thread::scope(|scope| {
@@ -661,12 +668,21 @@ fn eval_level_native(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut out = WorkerOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() };
                     // One precision cache per worker: it is a local format table, not shared state.
-                    let mut precision = wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new);
+                    let mut precision = inp.wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new);
                     let mut cache = None;
-                    let inp = FrozenIn { wb, graph, prior, spills, spill_index: spill_ref, now, pending_parallel: pending, in_pass };
+                    let frozen = FrozenIn {
+                        wb: inp.wb,
+                        graph: inp.graph,
+                        prior: inp.prior,
+                        spills: inp.spills,
+                        spill_index: spill_ref,
+                        now: inp.now,
+                        pending_parallel: inp.pending,
+                        in_pass: inp.in_pass,
+                    };
                     for &k in chunk {
-                        let legacy = graph.nodes.get(&k).and_then(|n| n.legacy);
-                        match eval_frozen(&inp, k, legacy, precision.as_mut(), spills_live, &mut cache) {
+                        let legacy = inp.graph.nodes.get(&k).and_then(|n| n.legacy);
+                        match eval_frozen(&frozen, k, legacy, precision.as_mut(), spills_live, &mut cache) {
                             Ok((v, sp)) => {
                                 if let Some(a) = sp {
                                     out.spills.insert(k, a);

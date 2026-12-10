@@ -88,22 +88,23 @@ fn run_level(graph: &Graph, host: &mut PassHost<'_>, level: &[Key], threads: usi
         return;
     }
     let (host_side, parallel): (Vec<Key>, Vec<Key>) = level.iter().copied().partition(|k| held_back_on_host(graph, *k));
+    let mut deferred = Vec::new();
     if !parallel.is_empty() {
-        // Host-side formulas of this level are not calculated yet. A worker that reads one
-        // (a shifted criterion, a Python cell) must defer, same as for a sibling worker formula.
-        let pending: HashSet<Key> = level.iter().copied().filter(|k| !host.results.contains_key(k)).collect();
-        if let Some(mut out) = parallel::eval_level(
-            host.wb(),
+        // A worker that reads a dirty formula not yet calculated (this level or a later one)
+        // must defer. The caller calculates it on demand, as one thread does.
+        let pending = host.unresolved();
+        if let Some(mut out) = parallel::eval_level(&parallel::LevelIn {
+            wb: host.wb(),
             graph,
-            &parallel,
-            &host.results,
-            &host.spills,
-            host.spill_index(),
-            host.now_value(),
+            keys: &parallel,
+            prior: &host.results,
+            spills: &host.spills,
+            spill_index: host.spill_index(),
+            now: host.now_value(),
             threads,
-            &pending,
-            host.in_pass(),
-        ) {
+            pending: &pending,
+            in_pass: host.in_pass(),
+        }) {
             host.direct.append(&mut out.values);
             // Index before later formulas on this thread read spilled cells. Workers of this
             // level do not see each other's spills; readers of those tails are recalculated below.
@@ -112,23 +113,31 @@ fn run_level(graph: &Graph, host: &mut PassHost<'_>, level: &[Key], threads: usi
             host.spills.extend(out.spills);
             host.thread_log.extend(out.threads);
             let mut fresh = fresh_spills(host, &produced, 1);
-            settle_level_spills(host, graph, &parallel, &out.deferred, &mut fresh);
+            // Parallel tails only. Deferred criteria and host formulas draw later, in level order.
+            settle_level_spills(host, graph, &parallel, &[], &mut fresh, &[]);
+            deferred = out.deferred;
         } else {
             for k in &parallel {
                 host.calculate(*k);
             }
         }
     }
-    // Fold worker values only when a formula still to run on the caller may read them.
-    // Otherwise they stay in order for the direct write.
-    if !host_side.is_empty() {
+    // Replay host formulas and deferred worker formulas in level order, so an earlier RAND
+    // draws before a deferred criterion in the same level.
+    if !host_side.is_empty() || !deferred.is_empty() {
         flush_direct(host);
-        for k in &host_side {
-            host.calculate(*k);
+        let follow: HashSet<Key> = host_side.iter().copied().chain(deferred.iter().copied()).collect();
+        let mut calculated = Vec::new();
+        for &k in level {
+            if follow.contains(&k) {
+                host.calculate(k);
+                calculated.push(k);
+            }
         }
-        // A caller-thread formula can spill into a cell a worker already read.
-        let mut fresh = fresh_spills(host, &host_side, 1);
-        settle_level_spills(host, graph, &parallel, &[], &mut fresh);
+        let mut fresh = fresh_spills(host, &calculated, 1);
+        let rescan: Vec<Key> =
+            host_side.iter().copied().filter(|&k| graph.nodes.get(&k).is_some_and(|n| n.expr.as_ref().is_some_and(|e| !uses_random(e)))).collect();
+        settle_level_spills(host, graph, &parallel, &[], &mut fresh, &rescan);
     }
 }
 
@@ -188,82 +197,253 @@ fn fresh_tails(
     out
 }
 
+fn max_fresh_epoch(fresh: &HashMap<Key, FreshSpill>, tombstones: &[(Key, RangeRef, u32)]) -> u32 {
+    let spill = fresh.values().map(|s| s.epoch).max().unwrap_or(0);
+    let tomb = tombstones.iter().map(|(_, _, e)| *e).max().unwrap_or(0);
+    spill.max(tomb)
+}
+
+fn tail_need(
+    host: &PassHost<'_>,
+    graph: &Graph,
+    k: Key,
+    fresh: &HashMap<Key, FreshSpill>,
+    tombstones: &[(Key, RangeRef, u32)],
+    hits: &mut Vec<CellRef>,
+) -> u32 {
+    fresh_tails(host, graph, k, fresh, tombstones, hits).into_iter().map(|(_, e)| e).max().unwrap_or(0)
+}
+
+/// Generation of rescan keys calculated before index `i`. Starts at 1 and grows by one each
+/// time a rescan key is calculated. Later keys see that generation; earlier keys do not, or a
+/// later spill would draw the whole chain again until the iteration cap.
+struct RescanGen {
+    before: Vec<u32>,
+    generation: u32,
+}
+
+impl RescanGen {
+    fn new(n: usize) -> Self {
+        Self { before: vec![0; n], generation: 1 }
+    }
+
+    fn earlier(&self, i: usize) -> u32 {
+        self.before.get(i).copied().unwrap_or(0)
+    }
+
+    fn note(&mut self, i: usize) {
+        self.generation = self.generation.saturating_add(1);
+        let g = self.generation;
+        for b in self.before.iter_mut().skip(i.saturating_add(1)) {
+            *b = (*b).max(g);
+        }
+    }
+}
+
+/// Spill epoch a key was calculated against, and for a dynamic rescan key the earlier
+/// generation it has already seen. `spill == u32::MAX` means a later spill must not draw it again.
+#[derive(Clone, Copy)]
+struct SeenNeed {
+    spill: u32,
+    generation: u32,
+}
+
+struct WaitIn<'a> {
+    host: &'a PassHost<'a>,
+    graph: &'a Graph,
+    fresh: &'a HashMap<Key, FreshSpill>,
+    tombstones: &'a [(Key, RangeRef, u32)],
+    seen_at: &'a HashMap<Key, SeenNeed>,
+    dynamic_rescan: &'a HashSet<Key>,
+    rescan_at: &'a HashMap<Key, usize>,
+    gens: &'a RescanGen,
+    hits: &'a mut Vec<CellRef>,
+}
+
+fn note_calculated_spill(
+    host: &PassHost<'_>,
+    fresh: &mut HashMap<Key, FreshSpill>,
+    tombstones: &mut Vec<(Key, RangeRef, u32)>,
+    k: Key,
+    old: Option<RangeRef>,
+    old_arr: Option<std::sync::Arc<Array>>,
+    epoch: u32,
+) {
+    let new_arr = host.spills.get(&k).cloned();
+    match host.spill_rect(k) {
+        Some(rect) => {
+            if let Some(prev) = old
+                && prev != rect
+            {
+                tombstones.push((k, prev, epoch));
+            }
+            // Same rectangle and values: keep the epoch. A reader already calculated against
+            // this array must not be drawn again.
+            let same = old == Some(rect) && old_arr == new_arr;
+            if !same {
+                fresh.insert(k, FreshSpill { epoch, rect });
+            }
+        }
+        None => {
+            if let Some(rect) = old {
+                tombstones.push((k, rect, epoch));
+            }
+            fresh.remove(&k);
+        }
+    }
+}
+
 /// Workers share the spills from earlier levels only. A formula that reads a tail produced in
 /// this level is calculated here, after that anchor, so one recalculation matches a single thread
-/// even when the chain is longer than the write-back rounds.
-fn settle_level_spills(host: &mut PassHost<'_>, graph: &Graph, parallel: &[Key], deferred: &[Key], fresh: &mut HashMap<Key, FreshSpill>) {
+/// even when the chain is longer than the write-back rounds. `rescan` is host formulas that do
+/// not draw (`RAND` / `RANDBETWEEN` / `RANDARRAY` stay out): a dynamic one names cells it does
+/// not record, so it meets every fresh spill and tombstone.
+fn settle_level_spills(
+    host: &mut PassHost<'_>,
+    graph: &Graph,
+    parallel: &[Key],
+    deferred: &[Key],
+    fresh: &mut HashMap<Key, FreshSpill>,
+    rescan: &[Key],
+) {
     if fresh.is_empty() && deferred.is_empty() {
         return;
     }
-    let mut seen_at: HashMap<Key, u32> = HashMap::default();
+    let rescan_at: HashMap<Key, usize> = rescan.iter().copied().enumerate().map(|(i, k)| (k, i)).collect();
+    let dynamic_rescan: HashSet<Key> = rescan.iter().copied().filter(|k| graph.nodes.get(k).is_some_and(|n| n.dynamic)).collect();
+    let start_epoch = max_fresh_epoch(fresh, &[]);
+    let mut seen_at: HashMap<Key, SeenNeed> = HashMap::default();
+    for &k in &dynamic_rescan {
+        // Just calculated on the host against this epoch. Wait for a newer spill or an earlier rescan write.
+        seen_at.insert(k, SeenNeed { spill: start_epoch, generation: 0 });
+    }
+    let mut gens = RescanGen::new(rescan.len());
     let mut still_deferred: HashSet<Key> = deferred.iter().copied().collect();
     let mut tombstones: Vec<(Key, RangeRef, u32)> = Vec::new();
     let mut drop_direct: HashSet<Key> = HashSet::default();
     let mut hits = Vec::new();
     let mut epoch = 1u32;
-    let limit = parallel.len().saturating_add(deferred.len()).saturating_add(2);
+    let limit = parallel.len().saturating_add(rescan.len()).saturating_add(deferred.len()).saturating_add(2);
     for _ in 0..limit {
-        let mut waiting = Vec::new();
-        let mut marked: HashSet<Key> = HashSet::default();
-        if !fresh.is_empty() || !tombstones.is_empty() {
-            for &k in parallel {
-                let need = fresh_tails(host, graph, k, fresh, &tombstones, &mut hits).into_iter().map(|(_, e)| e).max().unwrap_or(0);
-                if need > seen_at.get(&k).copied().unwrap_or(0) && marked.insert(k) {
-                    waiting.push(k);
-                }
-            }
-        }
-        for &k in &still_deferred {
-            if marked.insert(k) {
-                waiting.push(k);
-            }
-        }
+        let waiting = {
+            let mut inp = WaitIn {
+                host,
+                graph,
+                fresh,
+                tombstones: &tombstones,
+                seen_at: &seen_at,
+                dynamic_rescan: &dynamic_rescan,
+                rescan_at: &rescan_at,
+                gens: &gens,
+                hits: &mut hits,
+            };
+            keys_waiting(&mut inp, parallel, rescan, &still_deferred)
+        };
         if waiting.is_empty() {
             break;
         }
-        let waiting_set: HashSet<Key> = waiting.iter().copied().collect();
-        let mut ready = Vec::new();
-        for &k in &waiting {
-            let blocked = fresh_tails(host, graph, k, fresh, &tombstones, &mut hits).iter().any(|(p, _)| waiting_set.contains(p));
-            if !blocked {
-                ready.push(k);
-            }
-        }
-        if ready.is_empty() {
-            ready.push(waiting[0]);
-        }
+        let ready = {
+            let mut inp = WaitIn {
+                host,
+                graph,
+                fresh,
+                tombstones: &tombstones,
+                seen_at: &seen_at,
+                dynamic_rescan: &dynamic_rescan,
+                rescan_at: &rescan_at,
+                gens: &gens,
+                hits: &mut hits,
+            };
+            ready_keys(&mut inp, &waiting)
+        };
         epoch = epoch.saturating_add(1);
         for k in ready {
             drop_direct.insert(k);
             let old = host.spill_rect(k);
+            let old_arr = host.spills.get(&k).cloned();
             host.results.remove(&k);
             host.calculate(k);
-            seen_at.insert(k, epoch);
             still_deferred.remove(&k);
-            match host.spill_rect(k) {
-                Some(rect) => {
-                    if let Some(prev) = old
-                        && prev != rect
-                        && fresh.contains_key(&k)
-                    {
-                        tombstones.push((k, prev, epoch));
-                    }
-                    fresh.insert(k, FreshSpill { epoch, rect });
+            if let Some(&i) = rescan_at.get(&k) {
+                let earlier = gens.earlier(i);
+                gens.note(i);
+                if dynamic_rescan.contains(&k) {
+                    // A later spill must not draw this key again: the chain would not reach the last anchor.
+                    seen_at.insert(k, SeenNeed { spill: u32::MAX, generation: earlier });
+                } else {
+                    seen_at.insert(k, SeenNeed { spill: epoch, generation: 0 });
                 }
-                None => {
-                    if let Some(rect) = old
-                        && fresh.contains_key(&k)
-                    {
-                        tombstones.push((k, rect, epoch));
-                    }
-                    fresh.remove(&k);
-                }
+            } else {
+                seen_at.insert(k, SeenNeed { spill: epoch, generation: 0 });
             }
+            note_calculated_spill(host, fresh, &mut tombstones, k, old, old_arr, epoch);
         }
     }
     if !drop_direct.is_empty() {
         host.direct.retain(|(k, _)| !drop_direct.contains(k));
     }
+}
+
+fn keys_waiting(inp: &mut WaitIn<'_>, parallel: &[Key], rescan: &[Key], still_deferred: &HashSet<Key>) -> Vec<Key> {
+    let mut waiting = Vec::new();
+    let mut marked: HashSet<Key> = HashSet::default();
+    let max_epoch = max_fresh_epoch(inp.fresh, inp.tombstones);
+    if !inp.fresh.is_empty() || !inp.tombstones.is_empty() {
+        for &k in parallel {
+            let need = tail_need(inp.host, inp.graph, k, inp.fresh, inp.tombstones, inp.hits);
+            let seen = inp.seen_at.get(&k).map(|s| s.spill).unwrap_or(0);
+            if need > seen && marked.insert(k) {
+                waiting.push(k);
+            }
+        }
+    }
+    for &k in rescan {
+        let seen = inp.seen_at.get(&k).map(|s| (s.spill, s.generation)).unwrap_or((0, 0));
+        let due = if inp.dynamic_rescan.contains(&k) {
+            let i = inp.rescan_at.get(&k).copied().unwrap_or(0);
+            // No recorded area for the address INDIRECT or OFFSET names: every fresh spill and
+            // tombstone counts, and so does an earlier rescan key that has since written.
+            max_epoch > seen.0 || inp.gens.earlier(i) > seen.1
+        } else {
+            tail_need(inp.host, inp.graph, k, inp.fresh, inp.tombstones, inp.hits) > seen.0
+        };
+        if due && marked.insert(k) {
+            waiting.push(k);
+        }
+    }
+    for &k in still_deferred {
+        if marked.insert(k) {
+            waiting.push(k);
+        }
+    }
+    waiting
+}
+
+fn ready_keys(inp: &mut WaitIn<'_>, waiting: &[Key]) -> Vec<Key> {
+    let waiting_set: HashSet<Key> = waiting.iter().copied().collect();
+    let nondynamic_waiting = waiting.iter().any(|k| !inp.dynamic_rescan.contains(k));
+    let mut ready = Vec::new();
+    for &k in waiting {
+        if inp.dynamic_rescan.contains(&k) {
+            // After every non-dynamic key. Several dynamics and nothing else: leave `ready` empty
+            // so the caller runs `waiting[0]` alone and a later one sees the scalar just written.
+            continue;
+        }
+        let blocked = fresh_tails(inp.host, inp.graph, k, inp.fresh, inp.tombstones, inp.hits).iter().any(|(p, _)| waiting_set.contains(p));
+        if !blocked {
+            ready.push(k);
+        }
+    }
+    if ready.is_empty() {
+        if nondynamic_waiting {
+            if let Some(k) = waiting.iter().copied().find(|k| !inp.dynamic_rescan.contains(k)) {
+                ready.push(k);
+            }
+        } else if let Some(&k) = waiting.first() {
+            ready.push(k);
+        }
+    }
+    ready
 }
 
 /// Calculation state kept beside a workbook.
@@ -790,7 +970,6 @@ impl Calc {
     }
 
     /// Evaluates the dirty set and writes results (and spills) back.
-    #[allow(clippy::cognitive_complexity)]
     fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
@@ -800,106 +979,112 @@ impl Calc {
         }
         self.last_formula_thread.clear();
         for _round in 0..8 {
-            if dirty.is_empty() {
+            if self.recalc_round(wb, &mut dirty, full, &mut dynamic_again, &mut seen) {
                 break;
             }
-            if !full {
-                // What each formula held before this calculation touched it.
-                for &k in &dirty {
-                    if seen.insert(k) {
-                        match wb.sheet(k.0).and_then(|s| s.spill_ranges.get(&k.1)) {
-                            Some(r) => {
-                                self.standing.areas.insert(k, *r);
-                            }
-                            None => {
-                                self.standing.keys.insert(k);
-                            }
-                        }
-                    }
-                }
-            }
-            // Row-major order is a good topological guess; on-demand evaluation fixes the rest.
-            dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
-            dirty.dedup();
-            // A Python cell is a graph node with no expression. With none in the workbook, no
-            // dirty cell has a kept result to lay out.
-            let python: HashMap<Key, Value> = if self.graph.python_nodes == 0 {
-                HashMap::default()
-            } else {
-                dirty
-                    .iter()
-                    .filter_map(|k| {
-                        wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref()).and_then(|p| p.result_value()).map(|v| (*k, v))
-                    })
-                    .collect()
-            };
-            let now = self.now();
-            let mut rng = self.rng;
-            let in_pass: HashSet<Key> = dirty.iter().copied().collect();
-            let threads = if wb.calc.iterative { 1 } else { thread_count(&wb.calc) };
-            let tp = prof_now();
-            let plan = self.graph.levels(&dirty);
-            let (results, spills, cycles, direct) = {
-                let mut host = PassHost::new(wb, &self.graph, &in_pass, &mut rng, now).with_python(python);
-                host.standing = Some(&self.standing);
-                host.iterate = wb.calc.iterative;
-                for level in plan.levels() {
-                    run_level(&self.graph, &mut host, level, threads);
-                }
-                if !plan.rest().is_empty() || host.iterate {
-                    for (k, v) in std::mem::take(&mut host.direct) {
-                        host.pending.remove(&k);
-                        host.results.insert(k, v);
-                    }
-                }
-                for &k in plan.rest() {
-                    host.calculate(k);
-                }
-                if host.iterate && !host.members.is_empty() {
-                    let order: Vec<Key> = plan.levels().flatten().chain(plan.rest()).copied().collect();
-                    let passes = host.iterate_loops(&order, wb.calc.max_iterations, wb.calc.max_change);
-                    if profile_enabled() {
-                        eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
-                    }
-                }
-                self.last_formula_thread.extend(host.thread_log.iter().map(|(k, id)| (*k, *id)));
-                let direct = std::mem::take(&mut host.direct);
-                (host.results, host.spills, host.cycles, direct)
-            };
-            self.rng = rng;
-            if profile_enabled() {
-                eprintln!("  eval {} formulas {:.1} ms", results.len() + direct.len(), prof_now() - tp);
-            }
-            let tw = prof_now();
-            self.last_recalc_cells += results.len() + direct.len();
-            if !self.circular.is_empty() {
-                let evaluated: HashSet<Key> = dirty.iter().copied().collect();
-                self.circular.retain(|k| !evaluated.contains(k));
-            }
-            self.circular.extend(cycles);
-            let mut spill_changes = self.write_back(wb, &dirty, results, &spills, direct);
-            if dynamic_again && !spills.is_empty() {
-                dynamic_again = false;
-                spill_changes.extend(self.graph.dynamic.iter().copied());
-            }
-            if full {
-                // Everything was already evaluated once; spill dependents need another pass.
-            }
-            if profile_enabled() {
-                eprintln!("  write-back {:.1} ms", prof_now() - tw);
-            }
-            spill_changes.sort_by_key(|(s, c)| (*s, c.row, c.col));
-            spill_changes.dedup();
-            if spill_changes.is_empty() {
-                break;
-            }
-            dirty = self.dirty_closure(wb, &spill_changes, &[]);
         }
         if wb.calc.iterative {
             self.circular.clear();
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
         }
+    }
+
+    /// One pass over `dirty`. `true` when nothing further has to be calculated.
+    fn recalc_round(&mut self, wb: &mut Workbook, dirty: &mut Vec<Key>, full: bool, dynamic_again: &mut bool, seen: &mut HashSet<Key>) -> bool {
+        if dirty.is_empty() {
+            return true;
+        }
+        if !full {
+            // What each formula held before this calculation touched it.
+            for &k in dirty.iter() {
+                if seen.insert(k) {
+                    match wb.sheet(k.0).and_then(|s| s.spill_ranges.get(&k.1)) {
+                        Some(r) => {
+                            self.standing.areas.insert(k, *r);
+                        }
+                        None => {
+                            self.standing.keys.insert(k);
+                        }
+                    }
+                }
+            }
+        }
+        // Row-major order is a good topological guess; on-demand evaluation fixes the rest.
+        dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
+        dirty.dedup();
+        // A Python cell is a graph node with no expression. With none in the workbook, no
+        // dirty cell has a kept result to lay out.
+        let python: HashMap<Key, Value> = if self.graph.python_nodes == 0 {
+            HashMap::default()
+        } else {
+            dirty
+                .iter()
+                .filter_map(|k| wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref()).and_then(|p| p.result_value()).map(|v| (*k, v)))
+                .collect()
+        };
+        let now = self.now();
+        let mut rng = self.rng;
+        let in_pass: HashSet<Key> = dirty.iter().copied().collect();
+        let threads = if wb.calc.iterative { 1 } else { thread_count(&wb.calc) };
+        let tp = prof_now();
+        let plan = self.graph.levels(dirty);
+        let (results, spills, cycles, direct) = {
+            let mut host = PassHost::new(wb, &self.graph, &in_pass, &mut rng, now).with_python(python);
+            host.standing = Some(&self.standing);
+            host.iterate = wb.calc.iterative;
+            for level in plan.levels() {
+                run_level(&self.graph, &mut host, level, threads);
+            }
+            if !plan.rest().is_empty() || host.iterate {
+                for (k, v) in std::mem::take(&mut host.direct) {
+                    host.pending.remove(&k);
+                    host.results.insert(k, v);
+                }
+            }
+            for &k in plan.rest() {
+                host.calculate(k);
+            }
+            if host.iterate && !host.members.is_empty() {
+                let order: Vec<Key> = plan.levels().flatten().chain(plan.rest()).copied().collect();
+                let passes = host.iterate_loops(&order, wb.calc.max_iterations, wb.calc.max_change);
+                if profile_enabled() {
+                    eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
+                }
+            }
+            self.last_formula_thread.extend(host.thread_log.iter().map(|(k, id)| (*k, *id)));
+            let direct = std::mem::take(&mut host.direct);
+            (host.results, host.spills, host.cycles, direct)
+        };
+        self.rng = rng;
+        if profile_enabled() {
+            eprintln!("  eval {} formulas {:.1} ms", results.len() + direct.len(), prof_now() - tp);
+        }
+        let tw = prof_now();
+        self.last_recalc_cells += results.len() + direct.len();
+        if !self.circular.is_empty() {
+            let evaluated: HashSet<Key> = dirty.iter().copied().collect();
+            self.circular.retain(|k| !evaluated.contains(k));
+        }
+        self.circular.extend(cycles);
+        let mut spill_changes = self.write_back(wb, dirty, results, &spills, direct);
+        if *dynamic_again && !spills.is_empty() {
+            *dynamic_again = false;
+            spill_changes.extend(self.graph.dynamic.iter().copied());
+        }
+        if full {
+            // Everything was already evaluated once; spill dependents need another pass.
+        }
+        if profile_enabled() {
+            eprintln!("  write-back {:.1} ms", prof_now() - tw);
+        }
+        spill_changes.sort_by_key(|(s, c)| (*s, c.row, c.col));
+        spill_changes.dedup();
+        if spill_changes.is_empty() {
+            return true;
+        }
+        *dirty = self.dirty_closure(wb, &spill_changes, &[]);
+        false
     }
 
     fn write_back(
@@ -2039,11 +2224,13 @@ pub(crate) mod tests {
         let mut parallel_wb = Workbook::new();
         build(&mut parallel_wb);
         parallel_wb.calc.multi_threaded = true;
-        parallel_wb.calc.threads = 0;
+        parallel_wb.calc.threads = 4;
         let mut parallel_calc = Calc::new();
         parallel_calc.recalc_all(&mut parallel_wb);
 
         assert_eq!(snapshot(&serial_wb), snapshot(&parallel_wb));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&parallel_calc) > 1, "expected worker threads, got {:?}", parallel_calc.last_formula_thread);
         let sh = parallel_wb.sheet(0).unwrap();
         let h1 = sh.value(CellRef::parse("H1").unwrap());
         let i1 = sh.value(CellRef::parse("I1").unwrap());
@@ -2177,12 +2364,17 @@ pub(crate) mod tests {
         let mut parallel = Workbook::new();
         build(&mut parallel);
         parallel.calc.multi_threaded = true;
-        parallel.calc.threads = 0;
-        Calc::new().recalc_all(&mut parallel);
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
 
         assert_eq!(snapshot(&serial), snapshot(&parallel));
         assert_eq!(parallel.sheet(0).unwrap().value(CellRef::parse("B1").unwrap()), Value::Number(2.0));
         assert_eq!(parallel.sheet(0).unwrap().value(CellRef::parse("C1").unwrap()), Value::Number(2.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
     }
 
     /// Workers round to the cell format when precision-as-displayed is on, including inside a spill.
@@ -2213,10 +2405,15 @@ pub(crate) mod tests {
         build(&mut parallel);
         parallel.calc.precision_as_displayed = true;
         parallel.calc.multi_threaded = true;
-        parallel.calc.threads = 0;
-        Calc::new().recalc_all(&mut parallel);
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
 
         assert_eq!(snapshot(&serial), snapshot(&parallel));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
         let sh = parallel.sheet(0).unwrap();
         // `=1/3` and the anchor display as 0.33. SEQUENCE steps by 1/3, so the spilled cell is
         // 2/3 and displays as 0.67. The later formula reads that spilled cell.
@@ -2509,6 +2706,248 @@ pub(crate) mod tests {
             assert_eq!(calc.last_formula_thread.get(&(0, CellRef::parse("H3").unwrap())), Some(&caller));
             assert_ne!(calc.last_formula_thread.get(&(0, CellRef::new(10, 0))), Some(&caller));
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// A parallel spill becomes a scalar once the host fills the cell the `IF` tests. The tail
+    /// reader and an `INDIRECT` of that tail must both drop the old spilled value.
+    #[test]
+    fn parallel_scalar_replaces_a_spill_tail() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("Z1").unwrap(), Cell::value(Value::Number(1.0)));
+            sh.cells.set(CellRef::parse("D1").unwrap(), Cell::formula(Formula::new("=RANDARRAY(1,2)")));
+            sh.cells.set(CellRef::parse("F1").unwrap(), Cell::formula(Formula::new("=IF(E1=\"\",SEQUENCE(1,2),7)")));
+            sh.cells.set(CellRef::parse("H1").unwrap(), Cell::formula(Formula::new("=G1")));
+            sh.cells.set(CellRef::parse("I1").unwrap(), Cell::formula(Formula::new("=INDIRECT(\"G1\")")));
+            for r in 0..520 {
+                sh.cells.set(CellRef::new(r, 1), Cell::formula(Formula::new(&format!("=$Z$1+{r}"))));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::parse("F1").unwrap()), Value::Number(7.0));
+        assert_eq!(sh.value(CellRef::parse("H1").unwrap()), Value::Number(0.0));
+        assert_eq!(sh.value(CellRef::parse("I1").unwrap()), Value::Number(0.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// Nine host anchors alternate with parallel spills. Each host anchor names the previous
+    /// tail through `INDIRECT`, so the last anchor has to be recalculated after that tail is.
+    #[test]
+    fn parallel_indirect_spill_chain_matches_the_caller() {
+        const ROWS: u32 = 520;
+        const HOSTS: u32 = 9;
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            // Row 0 holds the seed. The anchors are 1×2 spills, so a chain on row 0 would cover Z1.
+            sh.cells.set(CellRef::parse("Z1").unwrap(), Cell::value(Value::Number(1.0)));
+            for row in 1..=ROWS {
+                for host in 0..HOSTS {
+                    let col = host * 4;
+                    let formula = if host == 0 {
+                        "=SEQUENCE(1,2,INDIRECT(\"Z1\"),1)".to_string()
+                    } else {
+                        let tail = CellRef::new(row, col - 1).a1();
+                        format!("=SEQUENCE(1,2,{tail}+INDIRECT(\"Z1\"),0)")
+                    };
+                    sh.cells.set(CellRef::new(row, col), Cell::formula(Formula::new(&formula)));
+                    if host + 1 < HOSTS {
+                        let prev = CellRef::new(row, col + 1).a1();
+                        let pcol = col + 2;
+                        sh.cells.set(CellRef::new(row, pcol), Cell::formula(Formula::new(&format!("=SEQUENCE(1,2,{prev}+1,1)"))));
+                    }
+                }
+                // No spill and no rescan, so the worker that calculated it stays in the log.
+                sh.cells.set(CellRef::new(row, 40), Cell::formula(Formula::new("=1+1")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let ninth = CellRef::new(1, (HOSTS - 1) * 4);
+        // Z1=1, then each parallel tail feeds the next host: the ninth anchor is 26.
+        assert_eq!(serial.sheet(0).unwrap().value(ninth), Value::Number(26.0));
+        assert_eq!(parallel.sheet(0).unwrap().value(ninth), Value::Number(26.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// `DSUM` criteria shift onto `H3`, which depends on `B3` and is a later level than `E1`.
+    #[test]
+    fn parallel_dsum_reads_a_later_level() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("A1").unwrap(), Cell::value(Value::text("v")));
+            sh.cells.set(CellRef::parse("A2").unwrap(), Cell::value(Value::Number(10.0)));
+            sh.cells.set(CellRef::parse("A3").unwrap(), Cell::value(Value::Number(20.0)));
+            sh.cells.set(CellRef::parse("C1").unwrap(), Cell::value(Value::text("Formula")));
+            sh.cells.set(CellRef::parse("C2").unwrap(), Cell::formula(Formula::new("=H2>0")));
+            sh.cells.set(CellRef::parse("H2").unwrap(), Cell::value(Value::Number(0.0)));
+            sh.cells.set(CellRef::parse("B1").unwrap(), Cell::value(Value::Number(1.0)));
+            sh.cells.set(CellRef::parse("B2").unwrap(), Cell::formula(Formula::new("=B1+1")));
+            sh.cells.set(CellRef::parse("B3").unwrap(), Cell::formula(Formula::new("=B2+1")));
+            sh.cells.set(CellRef::parse("H3").unwrap(), Cell::formula(Formula::new("=B3+10")));
+            sh.cells.set(CellRef::parse("E1").unwrap(), Cell::formula(Formula::new("=DSUM(A1:A3,\"v\",C1:C2)")));
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(10, col), Cell::formula(Formula::new("=C2*0+1")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        // B1=1, B2=2, B3=3, so H3 is 13. The shifted criterion keeps A3.
+        assert_eq!(sh.value(CellRef::parse("H3").unwrap()), Value::Number(13.0));
+        assert_eq!(sh.value(CellRef::parse("E1").unwrap()), Value::Number(20.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// An earlier `RAND` in the level draws before a deferred `DSUM` that redraws its criterion.
+    #[test]
+    fn parallel_rand_draws_before_a_deferred_dsum() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("A1").unwrap(), Cell::value(Value::text("v")));
+            sh.cells.set(CellRef::parse("A2").unwrap(), Cell::value(Value::Number(10.0)));
+            sh.cells.set(CellRef::parse("A3").unwrap(), Cell::value(Value::Number(20.0)));
+            sh.cells.set(CellRef::parse("A4").unwrap(), Cell::value(Value::Number(30.0)));
+            sh.cells.set(CellRef::parse("A5").unwrap(), Cell::value(Value::Number(40.0)));
+            sh.cells.set(CellRef::parse("C1").unwrap(), Cell::value(Value::text("Formula")));
+            sh.cells.set(CellRef::parse("B1").unwrap(), Cell::formula(Formula::new("=1+1")));
+            sh.cells.set(CellRef::parse("C2").unwrap(), Cell::formula(Formula::new("=RAND()<0.5")));
+            sh.cells.set(CellRef::parse("D1").unwrap(), Cell::formula(Formula::new("=B1+RAND()")));
+            sh.cells.set(CellRef::parse("E1").unwrap(), Cell::formula(Formula::new("=DSUM(A1:A5,\"v\",C1:C2)")));
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(10, col), Cell::formula(Formula::new("=C2*0+1")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// `COUNT` over a used range past the work limit is the stored count, not `#CALC!`.
+    #[test]
+    fn parallel_flat_count_over_a_wide_range_matches_the_caller() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("XFD20000").unwrap(), Cell::value(Value::Number(1.0)));
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(20000, col), Cell::formula(Formula::new("=COUNT(A1:XFD20000)")));
+            }
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        assert_eq!(parallel.sheet(0).unwrap().value(CellRef::new(20000, 0)), Value::Number(1.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// Two spills from a short earlier level overlap at B2 (3 from B1, 101 from A2). A later
+    /// level reads that cell and a sum of the overlap. The later anchor wins the pass read.
+    #[test]
+    fn parallel_overlapping_spills_keep_the_later_anchor() {
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.cells.set(CellRef::parse("B1").unwrap(), Cell::formula(Formula::new("=SEQUENCE(3,2,1,1)")));
+            sh.cells.set(CellRef::parse("A2").unwrap(), Cell::formula(Formula::new("=SEQUENCE(2,2,100,1)")));
+            for col in 0..520 {
+                sh.cells.set(CellRef::new(10, col), Cell::formula(Formula::new("=B2+(B1-B1)")));
+            }
+            sh.cells.set(CellRef::parse("A12").unwrap(), Cell::formula(Formula::new("=SUM(B2:B3)+(B1-B1)")));
+        }
+        let mut serial = Workbook::new();
+        build(&mut serial);
+        serial.calc.multi_threaded = false;
+        Calc::new().recalc_all(&mut serial);
+
+        let mut parallel = Workbook::new();
+        build(&mut parallel);
+        parallel.calc.multi_threaded = true;
+        parallel.calc.threads = 4;
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut parallel);
+
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
+        let sh = parallel.sheet(0).unwrap();
+        // A pass read of the overlap keeps the later anchor (101 from A2, not 3 from B1).
+        // The sheet then keeps the earlier spill, so the cell that remains is B1's 3, and the
+        // sum of what's left in B2:B3 is 3+5. Both paths have to agree on that.
+        assert_eq!(serial.sheet(0).unwrap().value(CellRef::parse("B2").unwrap()), Value::Number(3.0));
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(3.0));
+        assert_eq!(sh.value(CellRef::new(10, 0)), Value::Number(3.0));
+        assert_eq!(sh.value(CellRef::parse("A12").unwrap()), Value::Number(8.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
         #[cfg(target_arch = "wasm32")]
         let _ = calc;
     }

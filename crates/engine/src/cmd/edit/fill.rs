@@ -51,7 +51,7 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
     };
     // A whole column filled right is every row, which is over the cell cap even when only a few
     // rows store anything. The cap is what will be copied, not the blank rectangle around it.
-    let total = bands.iter().fold(0u64, |n, band| n.saturating_add(band.count()));
+    let total = bands.iter().fold(0u64, |n, band| n.saturating_add(copied_cells(*band, dr, dc)));
     if total > crate::fill::MAX_FILL_CELLS {
         return Err(bad("edit.fill", "range too large"));
     }
@@ -67,6 +67,20 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
 
 /// Above this many lanes, Copy fill visits only lanes that already store a cell.
 const SPARSE_COPY_LANES: u32 = 10_000;
+
+/// Cells `fill_except` writes for `band`: lanes of the source edge times the steps past it.
+/// The source edge itself is not part of the product.
+fn copied_cells(band: RangeRef, dr: i64, dc: i64) -> u64 {
+    let src = source_edge(band, dr, dc);
+    let (lane_count, steps) = if dr != 0 {
+        let steps = if dr > 0 { band.end.row.saturating_sub(src.end.row) } else { src.start.row.saturating_sub(band.start.row) };
+        (src.width(), steps)
+    } else {
+        let steps = if dc > 0 { band.end.col.saturating_sub(src.end.col) } else { src.start.col.saturating_sub(band.start.col) };
+        (src.height(), steps)
+    };
+    u64::from(lane_count).saturating_mul(u64::from(steps))
+}
 
 fn source_edge(r: RangeRef, dr: i64, dc: i64) -> RangeRef {
     if dr == 1 {
@@ -91,7 +105,7 @@ fn band_range(r: RangeRef, vertical: bool, a: u32, b: u32) -> RangeRef {
 /// One band per contiguous run of lanes that store a cell, or the whole range when it is small.
 fn copy_bands(sh: &gridcraft_model::Sheet, r: RangeRef, vertical: bool) -> Vec<RangeRef> {
     let lanes_n = if vertical { r.width() } else { r.height() };
-    if lanes_n <= SPARSE_COPY_LANES {
+    if lanes_n <= SPARSE_COPY_LANES && r.count() <= crate::fill::MAX_FILL_CELLS {
         return vec![r];
     }
     let lanes: Vec<u32> = if vertical {

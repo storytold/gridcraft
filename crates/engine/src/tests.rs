@@ -4608,6 +4608,20 @@ fn whole_columns_fill_right_counts_stored_rows_not_the_full_grid() {
 }
 
 #[test]
+fn fill_right_over_the_cell_cap_bands_when_the_lane_count_does_not() {
+    // 10_000 rows by 501 columns is over the cell cap, and 10_000 lanes is not over the
+    // sparse-lane cutoff. The source edge is one stored cell, so the fill writes that row only.
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("edit.fillRight", json!({"range": "A1:SG10000"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Number(1.0));
+    assert_eq!(v(&s, "B2"), Value::Empty);
+    assert_eq!(v(&s, "A10000"), Value::Empty);
+    let n = s.doc().unwrap().wb.active().unwrap().cells.len();
+    assert!(n < 1_000, "fill allocated the rectangle ({n} cells)");
+}
+
+#[test]
 fn whole_column_fill_right_copies_the_column_to_the_left() {
     // Ctrl+R on a whole column copies the column to the left down the whole column, including a
     // cell past the first contiguous block, and overwrites what the destination already holds.
