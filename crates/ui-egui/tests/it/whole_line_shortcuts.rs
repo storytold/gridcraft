@@ -79,3 +79,14 @@ fn other_selections_still_ask_which_way_to_shift() {
     press(&mut h, Key::Minus, false);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("deleteCells"));
 }
+
+#[test]
+fn delete_dialog_starts_on_the_selection_shape() {
+    for (selection, shift) in [("2:3", "row"), ("A:B", "column"), ("A2:B3", "up")] {
+        let mut h = harness(selection);
+        h.state_mut().open_dialog("deleteCells", json!({}));
+        h.run_steps(2);
+        let d = h.state().dialog.as_ref().expect("the Delete dialog opens");
+        assert_eq!(d.values.get("shift").and_then(|v| v.as_str()), Some(shift), "{selection}");
+    }
+}

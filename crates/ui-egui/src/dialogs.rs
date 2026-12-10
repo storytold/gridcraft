@@ -113,6 +113,16 @@ struct RefPick {
     applies_to: String,
 }
 
+/// The shift a Delete dialog starts on for the active selection: whole rows delete as rows,
+/// whole columns as columns, anything else shifts cells up.
+fn delete_shift(app: &SheetApp) -> &'static str {
+    match app.session.active().map(|d| d.selection.current()) {
+        Some(r) if r.is_full_rows() => "row",
+        Some(r) if r.is_full_cols() => "column",
+        _ => "up",
+    }
+}
+
 impl Dialog {
     pub fn name(&self) -> &str {
         &self.name
@@ -299,6 +309,8 @@ impl Dialog {
     }
 
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
+        // Deleting a whole-line selection starts on Entire row or Entire column, as the selection
+        // shows; a partial selection starts on Shift cells up.
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
         let p = |k: &str| params.get(k).cloned().unwrap_or(Json::Null);
@@ -351,7 +363,7 @@ impl Dialog {
                     label: "Delete",
                     options: vec![("left", "Shift cells left"), ("up", "Shift cells up"), ("row", "Entire row"), ("column", "Entire column")],
                 }],
-                json!({"shift": "up"}),
+                json!({"shift": delete_shift(app)}),
             ),
             "rowHeight" => Dialog::form(
                 "rowHeight",
