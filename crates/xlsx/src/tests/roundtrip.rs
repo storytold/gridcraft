@@ -823,6 +823,34 @@ fn concurrent_calculation_settings_roundtrip() {
 }
 
 #[test]
+fn xlsx_import_warns_when_iteration_limits_change() {
+    let cases: [(&str, u32, f64, &[&str]); 5] = [
+        (r#"iterateCount="1" iterateDelta="0""#, 1, 0.0, &[]),
+        (r#"iterateCount="32767" iterateDelta="0.25""#, CalcSettings::MAX_ITERATIONS, 0.25, &[]),
+        (
+            r#"iterateCount="0" iterateDelta="-2""#,
+            1,
+            2.0,
+            &["Maximum Iterations changed from 0 to 1 on import.", "Maximum Change changed from -2 to 2 on import."],
+        ),
+        (
+            r#"iterateCount="32768" iterateDelta="NaN""#,
+            CalcSettings::MAX_ITERATIONS,
+            CalcSettings::DEFAULT_CHANGE,
+            &["Maximum Iterations changed from 32768 to 32767 on import."],
+        ),
+        (r#"iterateCount="true" iterateDelta="oops""#, CalcSettings::DEFAULT_ITERATIONS, CalcSettings::DEFAULT_CHANGE, &[]),
+    ];
+    for (attrs, iterations, change, warnings) in cases {
+        let bytes = super::minimal("<sheetData/>", &[], "", &format!("<calcPr {attrs}/>"));
+        let (wb, report) = read_xlsx(&bytes).unwrap();
+        assert_eq!((wb.calc.max_iterations, wb.calc.max_change), (iterations, change), "{attrs}");
+        let actual: Vec<_> = report.warnings.iter().map(String::as_str).filter(|w| w.starts_with("Maximum ")).collect();
+        assert_eq!(actual.as_slice(), warnings, "{attrs}");
+    }
+}
+
+#[test]
 fn show_objects_roundtrip() {
     let saved = |wb: &Workbook| {
         let bytes = write_xlsx(wb).unwrap();
