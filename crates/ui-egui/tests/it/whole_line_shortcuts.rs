@@ -82,7 +82,15 @@ fn other_selections_still_ask_which_way_to_shift() {
 
 #[test]
 fn delete_dialog_starts_on_the_selection_shape() {
-    for (selection, shift) in [("2:3", "row"), ("A:B", "column"), ("A2:B3", "up")] {
+    for (selection, shift) in [
+        ("2:3", "row"),
+        ("A:B", "column"),
+        ("A2:B3", "up"),
+        // Every selected area must agree; a mixed whole-line/cell-range selection keeps Shift up.
+        ("2:2,5:5", "row"),
+        ("A:A,C:C", "column"),
+        ("A2:B2,5:5", "up"),
+    ] {
         let mut h = harness(selection);
         h.state_mut().open_dialog("deleteCells", json!({}));
         h.run_steps(2);

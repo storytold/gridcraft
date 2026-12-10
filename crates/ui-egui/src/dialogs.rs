@@ -113,13 +113,18 @@ struct RefPick {
     applies_to: String,
 }
 
-/// The shift a Delete dialog starts on for the active selection: whole rows delete as rows,
-/// whole columns as columns, anything else shifts cells up.
+/// The shift a Delete dialog starts on for the active selection: all whole rows delete as rows,
+/// all whole columns as columns, and a mixed selection (including whole-line and cell-range areas)
+/// keeps the previous Shift cells up default.
 fn delete_shift(app: &SheetApp) -> &'static str {
-    match app.session.active().map(|d| d.selection.current()) {
-        Some(r) if r.is_full_rows() => "row",
-        Some(r) if r.is_full_cols() => "column",
-        _ => "up",
+    let Some(d) = app.session.active() else { return "up" };
+    let ranges = &d.selection.ranges;
+    if !ranges.is_empty() && ranges.iter().all(RangeRef::is_full_rows) {
+        "row"
+    } else if !ranges.is_empty() && ranges.iter().all(RangeRef::is_full_cols) {
+        "column"
+    } else {
+        "up"
     }
 }
 
