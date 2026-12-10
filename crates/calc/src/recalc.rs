@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{CalcMode, Workbook};
+use gridcraft_model::{CalcMode, Formula, Workbook};
 
-use crate::eval::{Evaluator, Host, precedents, stack_position};
+use crate::eval::{Area, Evaluator, Host, NameCache, precedents_with, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
 
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
@@ -55,6 +55,15 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    /// Areas the formulas of the graph hold from names, so the budget on them holds across edits
+    /// as well as within one build (see [`NameCache`]), and what each formula holding some was
+    /// charged, given back when the formula is resolved again or removed.
+    name_areas: usize,
+    name_charges: HashMap<Key, usize>,
+    /// The workbook's iterative calculation setting the graph was built for: while it is on, a
+    /// formula holding a name is dynamic (see `precedents`). [`Calc::cells_changed`] and
+    /// [`Calc::resolve_again`] build the graph again first when the workbook's setting differs.
+    iterative: bool,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -163,6 +172,9 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
+            name_areas: 0,
+            name_charges: HashMap::default(),
+            iterative: false,
         }
     }
 }
@@ -246,16 +258,17 @@ impl Calc {
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
         self.graph = Graph::default();
+        self.iterative = wb.calc.iterative;
         let mut circ = Vec::new();
         self.spill_errors.clear();
+        let mut names = NameCache::default();
+        self.name_charges.clear();
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
                 if cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
-                if let Some(f) = &cell.formula
-                    && let Some((areas, dynamic)) = f.with_expr(|e| precedents(wb, si, e))
-                {
+                if let Some((areas, dynamic)) = self.resolve_charged(&mut names, wb, (si, c), cell.formula.as_deref()) {
                     self.graph.insert((si, c), Node { areas, dynamic });
                     if cell.value == Value::Error(CellError::Circ) {
                         circ.push((si, c));
@@ -268,7 +281,42 @@ impl Calc {
             }
         }
         self.graph.settle();
+        self.name_areas = names.stored();
         self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
+    }
+
+    /// Gives back to `names` what the formulas at `keys` were charged, each key once: a batch does
+    /// this for all its cells before it resolves any, so whether a new reader fits within the budget
+    /// doesn't depend on whether a cell it replaces comes before or after it.
+    fn give_back_charges(&mut self, names: &mut NameCache, keys: &[Key]) {
+        if self.name_charges.is_empty() {
+            return;
+        }
+        for k in keys {
+            if let Some(old) = self.name_charges.remove(k) {
+                names.give_back(old);
+            }
+        }
+    }
+
+    /// Resolves the precedents of the formula at `k` (none when `formula` is `None` or doesn't
+    /// parse) against `names`, giving back what the cell was charged before (a key met twice in one
+    /// batch) and recording what it is charged now, so the running total in `names` stays the sum
+    /// of the charges in `name_charges`.
+    fn resolve_charged(&mut self, names: &mut NameCache, wb: &Workbook, k: Key, formula: Option<&Formula>) -> Option<(Vec<Area>, bool)> {
+        // Most workbooks charge no formula: then nothing is looked up.
+        if !self.name_charges.is_empty()
+            && let Some(old) = self.name_charges.remove(&k)
+        {
+            names.give_back(old);
+        }
+        let before = names.stored();
+        let resolved = formula.and_then(|f| f.with_expr(|e| precedents_with(wb, k.0, e, names)))?;
+        let charge = names.stored().saturating_sub(before);
+        if charge > 0 {
+            self.name_charges.insert(k, charge);
+        }
+        Some(resolved)
     }
 
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
@@ -356,29 +404,106 @@ impl Calc {
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
-        self.run(wb, all, true);
+        self.run_and_resolve(wb, all, true);
         self.standing = Standing::default();
+    }
+
+    /// Runs a pass ([`Calc::run`]), full or incremental, then resolves the GETPIVOTDATA readers
+    /// again if the pass built the value index of some report ([`Calc::resolve_indexed_readers`]).
+    fn run_and_resolve(&mut self, wb: &mut Workbook, dirty: Vec<Key>, full: bool) {
+        let unindexed = Self::unindexed_reports(wb);
+        self.run(wb, dirty, full);
+        if unindexed > 0 && Self::unindexed_reports(wb) < unindexed {
+            self.resolve_indexed_readers(wb);
+        }
+    }
+
+    /// After a pass that built the value index of some PivotTable report (one read from a
+    /// file carries none, and its first GETPIVOTDATA lookup builds it), resolves the dynamic
+    /// formulas mentioning GETPIVOTDATA again: the graph was built before the index, while a call
+    /// on a plain reference into an unindexed report is dynamic, and with the index set it is a
+    /// static reader of the report, as it is in a workbook whose report was refreshed. The values
+    /// stay the pass's; only what later edits recalculate changes. A formula whose text only
+    /// spells the word is resolved again to what it was.
+    ///
+    /// Cost: a look at the text of each dynamic formula, and a resolution of each one mentioning
+    /// GETPIVOTDATA, once per pass that built an index.
+    fn resolve_indexed_readers(&mut self, wb: &Workbook) {
+        let readers: Vec<Key> = self
+            .graph
+            .dynamic
+            .iter()
+            .copied()
+            .filter(|k| {
+                wb.sheet(k.0)
+                    .and_then(|s| s.cell(k.1))
+                    .and_then(|c| c.formula.as_ref())
+                    .is_some_and(|f| f.text.to_ascii_uppercase().contains("GETPIVOTDATA"))
+            })
+            .collect();
+        if !readers.is_empty() {
+            self.resolve_again(wb, &readers);
+        }
+    }
+
+    /// The PivotTable reports of `wb` with a range and no value index yet: each builds its index
+    /// at its first GETPIVOTDATA lookup ([`Calc::resolve_indexed_readers`]).
+    fn unindexed_reports(wb: &Workbook) -> usize {
+        wb.sheets.iter().flat_map(|s| &s.pivots).filter(|p| p.last_range.is_some() && p.data_index.cells().is_none()).count()
+    }
+
+    /// Resolves the precedents of the formulas at `keys` again from the workbook's current defined
+    /// names, as [`Calc::cells_changed`] does, without calculating anything: for formulas whose
+    /// names were rewritten in manual mode, whose values wait for the next calculation while Trace
+    /// Precedents and the what-if trials read the graph at once. A formula that doesn't parse
+    /// leaves the graph, as [`Calc::rebuild`] leaves it out; a cell without a formula is skipped.
+    pub fn resolve_again(&mut self, wb: &Workbook, keys: &[Key]) {
+        self.rebuild_for_iteration(wb);
+        let mut names = NameCache::with_stored(self.name_areas);
+        self.give_back_charges(&mut names, keys);
+        for &k in keys {
+            let Some(f) = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_deref()) else { continue };
+            match self.resolve_charged(&mut names, wb, k, Some(f)) {
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic }),
+                None => self.graph.remove(k),
+            }
+        }
+        self.name_areas = names.stored();
+        self.graph.settle();
+    }
+
+    /// Builds the graph again when the workbook's iterative calculation setting differs from the
+    /// one it was built for (see [`Calc::iterative`]): the setting changed in manual mode, which
+    /// calculates nothing, or the graph came with a copy of another workbook.
+    fn rebuild_for_iteration(&mut self, wb: &Workbook) {
+        if self.iterative != wb.calc.iterative {
+            self.rebuild(wb);
+        }
     }
 
     /// Updates the graph for cells whose content changed and recalculates what depends on them.
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
+        self.rebuild_for_iteration(wb);
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
+        // The budget on areas taken from names counts on from what the graph's formulas hold: an
+        // edited formula gives its charge back before it is resolved again, so editing or refilling
+        // the same readers doesn't spend it. The whole batch gives its charges back first.
+        let mut names = NameCache::with_stored(self.name_areas);
+        self.give_back_charges(&mut names, changed);
         for &k in changed {
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
                 self.spill_errors.insert(k);
             } else {
                 self.spill_errors.remove(&k);
             }
-            let precedent =
-                wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.with_expr(|e| precedents(wb, k.0, e)));
+            let formula = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_deref());
+            let precedent = self.resolve_charged(&mut names, wb, k, formula);
             let py = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref());
             let python = py.is_some();
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
-                Some((areas, dynamic)) => {
-                    self.graph.insert(k, Node { areas, dynamic });
-                }
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic }),
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
                     self.graph.insert(k, Node { areas: Vec::new(), dynamic: false });
@@ -414,11 +539,12 @@ impl Calc {
                 }
             }
         }
+        self.name_areas = names.stored();
         self.graph.settle();
         if wb.calc.mode == CalcMode::Manual {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
-            self.run(wb, own, false);
+            self.run_and_resolve(wb, own, false);
             return;
         }
         let mut seeds: Vec<Key> = changed.to_vec();
@@ -491,7 +617,7 @@ impl Calc {
         let dirty = self.dirty_closure(wb, &seeds, &areas);
         let t1 = prof_now();
         let n = dirty.len();
-        self.run(wb, dirty, false);
+        self.run_and_resolve(wb, dirty, false);
         if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
             eprintln!("recalc: {} seeds, closure {} cells {:.1} ms, run {:.1} ms", seeds.len(), n, t1 - t0, prof_now() - t1);
         }
@@ -564,6 +690,11 @@ impl Calc {
             if dirty.is_empty() {
                 break;
             }
+            // Names are parsed when written: the evaluator reads the stored trees and never parses
+            // one at the depth of a use, so every tree must be the one parsed from its definition's
+            // present text. That each stored parse sits beside its present text is checked here,
+            // at the top of the round.
+            debug_assert!(wb.names.parses_follow_texts(), "a defined name's stored parse is not its text's");
             if !full {
                 // What each formula held before this calculation touched it.
                 for &k in &dirty {
@@ -838,6 +969,7 @@ fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root:
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    host.one_shot = true;
     let mut ev = Evaluator::new(&mut host, sheet, at);
     if root { ev.value_root(expr) } else { ev.value(expr) }
 }
@@ -862,6 +994,7 @@ pub fn evaluate_bounded(wb: &Workbook, sheet: usize, at: CellRef, formula: &str,
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    host.one_shot = true;
     let mut ev = Evaluator::new(&mut host, sheet, at).with_work(work);
     let r = ev.eval(&expr);
     if ev.is_exhausted() {
