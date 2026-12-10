@@ -281,9 +281,33 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             ui.set_min_width(r.width().max(100.0));
             // Only the rows in view are drawn: a long list costs what eight rows cost.
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show_rows(ui, row_h, items.len(), |ui, rows| {
-                for it in rows.filter_map(|i| items.get(i)) {
+                for i in rows {
+                    let Some(it) = items.get(i) else { continue };
                     if list_row(ui, r.width().max(100.0), row_h, egui::Button::new(it.as_str()).frame_when_inactive(false)).clicked() {
-                        app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
+                        let commit = match list.source.values.get(i) {
+                            Some(gridcraft_engine::core::Value::Number(n)) => json!(n),
+                            Some(gridcraft_engine::core::Value::Bool(b)) => json!(b),
+                            Some(gridcraft_engine::core::Value::Error(error)) => json!({"error": error.as_str()}),
+                            Some(gridcraft_engine::core::Value::Text(text)) => json!(text.as_ref()),
+                            _ => json!(it),
+                        };
+                        match &commit {
+                            serde_json::Value::Number(_) | serde_json::Value::Bool(_) => {
+                                app.run_or_alert("range.setValues", json!({"range": c.a1(), "values": [[commit]]}));
+                            }
+                            serde_json::Value::Object(_) => {
+                                app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": commit}));
+                            }
+                            serde_json::Value::String(text) if text.starts_with('=') => {
+                                let is_text = wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "@";
+                                let input = if is_text { text.clone() } else { format!("'{text}") };
+                                app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": input}));
+                            }
+                            serde_json::Value::String(text) => {
+                                app.run_or_alert("range.setValues", json!({"range": c.a1(), "values": [[text]], "parse": false}));
+                            }
+                            _ => {}
+                        }
                         close = true;
                     }
                 }

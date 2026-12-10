@@ -134,7 +134,21 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let input_value = p.get("input").or_else(|| p.get("value")).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let error = if let Json::Object(object) = input_value {
+        if object.contains_key("error") {
+            if object.len() != 1 {
+                return Err(bad("cell.set", "an error input must contain only the `error` code"));
+            }
+            let code = object.get("error").and_then(Json::as_str).ok_or_else(|| bad("cell.set", "the `error` code must be a string"))?;
+            Some(gridcraft_core::CellError::parse(code).ok_or_else(|| bad("cell.set", format!("unknown error code {code}")))?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let input = if error.is_some() { String::new() } else { json_to_input(input_value) };
     let array = bool_param(p, "array").unwrap_or(false);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
@@ -152,7 +166,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.
             let selected = cx.sel.current();
             let range = if sheet == active_sheet && selected.contains(at) { selected } else { RangeRef::cell(at) };
-            let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
+            let mut cell = input_or_error_to_cell(&input, error, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
             // Excel forms no array from a constant: every cell of the selection takes the value.
             if cell.formula.is_none() && !range.is_single() {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
@@ -164,7 +178,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
-                            let filled = input_to_cell(&input, sheet, c, &mut cx.wb)?;
+                            let filled = input_or_error_to_cell(&input, error, sheet, c, &mut cx.wb)?;
                             by_style.insert(style, filled.clone());
                             filled
                         }
@@ -214,7 +228,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        let cell = input_or_error_to_cell(&input, error, sheet, at, &mut cx.wb)?;
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
@@ -228,6 +242,20 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     })?;
     let v = s.doc()?.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
     Ok(json!({"cell": at.a1(), "value": v.display()}))
+}
+
+fn input_or_error_to_cell(
+    input: &str,
+    error: Option<gridcraft_core::CellError>,
+    sheet: usize,
+    at: CellRef,
+    wb: &mut gridcraft_model::Workbook,
+) -> Result<Option<Cell>> {
+    if let Some(error) = error {
+        let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+        return Ok(Some(Cell { value: Value::Error(error), formula: None, style, py: None }));
+    }
+    input_to_cell(input, sheet, at, wb)
 }
 
 pub(crate) fn json_to_input(v: &Json) -> String {

@@ -75,6 +75,7 @@ pub struct EditState {
 #[derive(Clone, Debug, Default)]
 pub struct ListSearch {
     pub items: Vec<String>,
+    pub values: Vec<gridcraft_engine::core::Value>,
     /// `items` folded for search once, so each keystroke only compares.
     folded: Vec<String>,
     /// Indices into `items` of the entries matching the typed text, in list order.
@@ -155,8 +156,13 @@ impl EditState {
     /// against the text right away (an edit started by typing); otherwise the list waits for
     /// the first change (F2 on an existing value).
     pub fn set_list_items(&mut self, items: Vec<String>, search_now: bool) {
+        let values = items.iter().map(|item| gridcraft_engine::core::Value::text(item.as_str())).collect();
+        self.set_list_data(items, values, false, search_now);
+    }
+
+    fn set_list_data(&mut self, items: Vec<String>, values: Vec<gridcraft_engine::core::Value>, truncated: bool, search_now: bool) {
         let folded = items.iter().map(|i| gridcraft_engine::cmd::data::search_fold(i)).collect();
-        self.list = Some(ListSearch { items, folded, ..Default::default() });
+        self.list = Some(ListSearch { items, values, folded, truncated, ..Default::default() });
         if search_now {
             self.update_list();
         }
@@ -165,10 +171,7 @@ impl EditState {
     /// Gives this edit a list read within the source budget
     /// ([`gridcraft_engine::cmd::data::list_search_source`]), remembering whether it was cut short.
     pub fn set_list_source(&mut self, source: gridcraft_engine::cmd::data::ListSource, search_now: bool) {
-        self.set_list_items(source.items, search_now);
-        if let Some(l) = self.list.as_mut() {
-            l.truncated = source.truncated;
-        }
+        self.set_list_data(source.items, source.values, source.truncated, search_now);
     }
 
     /// Refilters the list against the typed text (call when the text changes).
@@ -216,6 +219,12 @@ impl EditState {
     pub fn list_choice(&self) -> Option<&str> {
         let l = self.list.as_ref().filter(|_| self.list_open())?;
         l.matches.get(l.index).and_then(|&i| l.items.get(i)).map(String::as_str)
+    }
+
+    /// The stored value of the highlighted entry, so formatted labels are not reparsed on commit.
+    pub fn list_value_choice(&self) -> Option<&gridcraft_engine::core::Value> {
+        let l = self.list.as_ref().filter(|_| self.list_open())?;
+        l.matches.get(l.index).and_then(|&i| l.values.get(i))
     }
 
     /// Moves the highlight down (or up), wrapping around.
