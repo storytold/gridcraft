@@ -381,15 +381,23 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "saveChanges" => {
                     ui.label(format!("Do you want to save the changes you made to {}?", d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook")));
                     let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
+                    let lang = app.ui.language;
+                    let mut buttons = Vec::new();
                     ui.horizontal(|ui| {
                         for (label, answer) in
                             [("Don't Save", crate::SaveAnswer::DontSave), ("Cancel", crate::SaveAnswer::Cancel), ("Save", crate::SaveAnswer::Save)]
                         {
-                            if ui.button(label).clicked() && app.answer_save_changes(answer, quitting, ui.ctx()) {
+                            let r = ui.button(lang.tr(label));
+                            if answer == crate::SaveAnswer::Save {
+                                take_default_button_focus(&mut d, &r);
+                            }
+                            if r.clicked() && app.answer_save_changes(answer, quitting, ui.ctx()) {
                                 open = false;
                             }
+                            buttons.push(r);
                         }
                     });
+                    cycle_buttons(&mut d, &buttons);
                 }
                 "saveLoss" => {
                     let lang = app.ui.language;
@@ -397,17 +405,24 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     for loss in pending.iter().flat_map(|p| p.losses.messages()) {
                         ui.add(egui::Label::new(loss).wrap());
                     }
+                    let mut buttons = Vec::new();
                     ui.horizontal(|ui| {
                         for (label, answer) in [
                             ("Cancel", crate::SaveLossAnswer::Cancel),
                             ("Save Anyway", crate::SaveLossAnswer::Anyway),
                             ("Save as GridCraft Workbook…", crate::SaveLossAnswer::Json),
                         ] {
-                            if ui.button(lang.tr(label)).clicked() && pending.clone().is_none_or(|p| app.answer_save_loss(answer, p, ui.ctx())) {
+                            let r = ui.button(lang.tr(label));
+                            if answer == crate::SaveLossAnswer::Cancel {
+                                take_default_button_focus(&mut d, &r);
+                            }
+                            if r.clicked() && pending.clone().is_none_or(|p| app.answer_save_loss(answer, p, ui.ctx())) {
                                 open = false;
                             }
+                            buttons.push(r);
                         }
                     });
+                    cycle_buttons(&mut d, &buttons);
                 }
                 "start" => {
                     ui.heading("Start a new workbook");
@@ -649,6 +664,45 @@ pub(super) fn take_first_focus(d: &mut Dialog, r: &egui::Response) {
     state.cursor.set_char_range(Some(all));
     state.store(&r.ctx, r.id);
     d.focus_first_field = false;
+}
+
+/// Gives keyboard focus to a custom dialog's default button the first time it is drawn,
+/// keeping asking until it lands (a new window's first frame is an invisible sizing pass
+/// where a focus request is ignored), as [`take_first_focus`] does for fields.
+pub(super) fn take_default_button_focus(d: &mut Dialog, r: &egui::Response) {
+    if !d.focus_initialized {
+        if r.has_focus() {
+            d.focus_initialized = true;
+        } else {
+            r.request_focus();
+        }
+    }
+}
+
+/// Tab and Shift+Tab cycle a custom dialog's buttons instead of walking the focus on into
+/// the worksheet behind it. Mid-dialog Tabs land on the neighbouring button by egui's own
+/// navigation; one that steps past either end (or otherwise leaves the buttons while the
+/// dialog is open) is brought back around from the button that held focus last frame —
+/// the first button after Tab from the last, the last button after Shift+Tab from the
+/// first. egui consumes the Tab press itself before any widget code runs, so the leaving
+/// is the signal there is to read.
+pub(super) fn cycle_buttons(d: &mut Dialog, buttons: &[egui::Response]) {
+    if buttons.is_empty() {
+        return;
+    }
+    if let Some(cur) = buttons.iter().position(|r| r.has_focus()) {
+        d.button_focus = Some(cur);
+        return;
+    }
+    if let Some(cur) = d.button_focus {
+        let next = match cur {
+            0 => buttons.len() - 1,
+            last if last == buttons.len() - 1 => 0,
+            _ => cur,
+        };
+        buttons[next].request_focus();
+        d.button_focus = Some(next);
+    }
 }
 
 /// Keeps a picking formula box's caret, and gives it the keyboard back after a grid click put a

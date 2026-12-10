@@ -546,6 +546,44 @@ fn closing_the_window_can_save_first_and_a_saved_workbook_closes_at_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn press(h: &mut egui_kittest::Harness<'static, SheetApp>, key: egui::Key, modifiers: egui::Modifiers) {
+    h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
+    h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers });
+    h.run_steps(2);
+}
+
+/// The Save Changes prompt focuses Save, so Enter saves and closes; Tab and Shift+Tab cycle
+/// its buttons (on to Don't Save, back to Cancel) instead of leaving the dialog (#5259).
+#[test]
+fn save_prompt_enter_saves_and_tab_cycles_to_dont_save() {
+    // (Tab first, with Shift): the answer Enter then gives, whether it saved, and whether
+    // the workbook it asked about is still the (still dirty) active one afterwards.
+    for (tab, saved, dirty_after) in [(None, true, false), (Some(false), false, false), (Some(true), false, true)] {
+        let dir = std::env::temp_dir().join(format!("gridcraft-save-prompt-keys-{}-{tab:?}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Book.xlsx").to_string_lossy().into_owned();
+        let mut h = harness(Services::default());
+        h.state_mut().run("file.save", serde_json::json!({"path": &path})).unwrap();
+        h.input_mut().events.push(egui::Event::Text("123".into()));
+        h.run_steps(2);
+        assert!(h.state().editor.is_some());
+        let sent = request_window_close(&mut h);
+        assert!(sent.contains(&egui::ViewportCommand::CancelClose), "{sent:?}");
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").is_focused(), "Save holds focus when the prompt opens");
+        if let Some(shift) = tab {
+            press(&mut h, egui::Key::Tab, if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE });
+        }
+        press(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(h.state().dialog.is_none(), "Enter answered the prompt (tab={tab:?})");
+        assert_eq!(h.state().session.active().unwrap().is_dirty(), dirty_after, "tab={tab:?}");
+        let (wb, _) = gridcraft_engine::io::open_bytes("Book.xlsx", &std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), if saved { Value::Number(123.0) } else { Value::Empty }, "tab={tab:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn quitting_with_one_of_two_workbooks_unsaved_asks_once() {
     let mut h = harness(Services::default());
