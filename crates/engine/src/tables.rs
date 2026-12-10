@@ -412,7 +412,7 @@ pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
                 o => o,
             });
             if hit && let Some(cell) = cx.wb.sheet_mut(i).and_then(|s| s.cells.get_mut(c)) {
-                cell.formula = Some(std::sync::Arc::new(Formula::from_expr(ne)));
+                cell.formula = Some(std::sync::Arc::new(f.rewritten(ne)));
             }
         }
     }
@@ -595,17 +595,16 @@ fn grow_down(
             let style = if own_style != StyleId::DEFAULT { own_style } else { prev_style };
             // A column is calculated when its first data row holds the same formula as the
             // row above, moved: a formula typed into one cell only isn't filled down, as
-            // in Excel. The copy keeps the dynamic-array mark (so a file saves it as Excel
-            // wrote it) and a one-cell array stays an array.
+            // in Excel. The copy keeps the formula's legacy/dynamic mode, and a one-cell array
+            // stays an array.
             let first_cell = CellRef::new(first_data_row, target_cell.col);
             let first = sh_mut.cell(first_cell).and_then(|cl| cl.formula.as_ref()).and_then(|f| f.expr());
             let shifted = sh_mut.cell(prev_cell).and_then(|cl| cl.formula.as_ref()).and_then(|f| {
                 let expr = f.expr()?;
                 let moved = gridcraft_formula::adjust::shift_relative(first?, i64::from(prev_cell.row.saturating_sub(first_data_row)), 0);
                 (moved == expr).then(|| Formula {
-                    dynamic: f.dynamic,
                     array: f.array.filter(|a| a.is_single()).map(|_| RangeRef::new(target_cell, target_cell)),
-                    ..Formula::from_expr(gridcraft_formula::adjust::shift_relative(expr, 1, 0))
+                    ..f.rewritten(gridcraft_formula::adjust::shift_relative(expr, 1, 0))
                 })
             });
             if let Some(shifted) = shifted {

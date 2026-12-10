@@ -270,8 +270,10 @@ fn remap_workbook_external_ordinals(wb: &mut Workbook, remap: &[Option<usize>], 
             let Some(fm) = &cell.formula else { continue };
             match remap_external_formula(&fm.text, remap) {
                 Ok(Some(rewritten)) => {
-                    let mut updated = (**fm).clone();
-                    updated.text = rewritten;
+                    let mut updated = Formula::new(&rewritten);
+                    updated.array = fm.array;
+                    updated.legacy = fm.legacy;
+                    updated.dynamic = fm.dynamic;
                     cell.formula = Some(Arc::new(updated));
                 }
                 Ok(None) => {}
@@ -321,6 +323,7 @@ pub(crate) fn remap_external_formula(text: &str, remap: &[Option<usize>]) -> Res
                 && bytes[j] == b']'
                 && is_external_ordinal(text, i, j)
                 && let Ok(old) = text[i + 1..j].parse::<usize>()
+                && old > 0
             {
                 let Some(&Some(new_n)) = remap.get(old) else {
                     return Err(());
