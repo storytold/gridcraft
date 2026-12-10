@@ -176,6 +176,9 @@ pub(super) struct Block<'a> {
     pub(super) k: f32,
     pub(super) scale: f32,
     pub(super) mirror_axis: f32,
+    /// The front end's measure of text in a cell's own font, in pixels at 96 dpi
+    /// ([`crate::Session::text_width`]); `None` headless.
+    pub(super) measure: Option<&'a crate::TextWidth>,
 }
 
 impl Block<'_> {
@@ -576,12 +579,12 @@ pub(super) fn draw_headings(pg: &mut Page, b: &Block, col_heads: bool, row_heads
 /// Builds a block for rows × cols positioned at (x, y) on the page.
 pub(super) fn make_block<'a>(
     wb: &'a Workbook,
-    si: usize,
     sh: &'a Sheet,
     rows: (u32, u32),
     cols: (u32, u32),
     origin: (f32, f32),
     lay: &SheetLayout,
+    measure: Option<&'a crate::TextWidth>,
 ) -> Block<'a> {
     let (x, y) = origin;
     let k = lay.k();
@@ -599,7 +602,7 @@ pub(super) fn make_block<'a>(
         acc += sh.row_height(r) * k;
         ys.push(acc);
     }
-    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror_axis: lay.page_w }
+    Block { wb, si: lay.sheet, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror_axis: lay.page_w, measure }
 }
 
 #[cfg(test)]
