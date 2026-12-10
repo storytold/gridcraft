@@ -377,12 +377,7 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
             _ => CalcMode::Automatic,
         };
         wb.calc.iterative = c.flag("iterate", false);
-        if let Some(n) = c.attr_u32("iterateCount") {
-            wb.calc.set_max_iterations(n);
-        }
-        if let Some(d) = c.attr_f64("iterateDelta") {
-            wb.calc.set_max_change(d);
-        }
+        crate::import_iteration_limits(&mut wb.calc, c.attr_u32("iterateCount"), c.attr_f64("iterateDelta"), &mut cx.report);
         wb.calc.precision_as_displayed = !c.flag("fullPrecision", true);
         wb.calc.r1c1 = c.attr("refMode") == Some("R1C1");
     }
