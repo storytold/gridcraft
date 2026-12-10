@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
-use gridcraft_formula::{BinOp, Expr, Reference, SheetSel, StructItem, StructRef, UnOp};
+use gridcraft_formula::{BinOp, Expr, OutOfStack, Reference, SheetSel, StackLimit, StructItem, StructRef, UnOp};
 use gridcraft_functions::{Arg, Ctx};
 use gridcraft_model::Workbook;
 
@@ -117,12 +117,8 @@ const MAX_TAIL_CALLS: usize = 5460;
 /// outermost formula ([`Host::stack_top`]).
 const STACK_BUDGET: usize = 896 * 1024;
 
-/// The address of a local variable, which shows how far down the native stack this call is.
-#[inline(always)]
-pub(crate) fn stack_position() -> usize {
-    let marker = 0u8;
-    std::hint::black_box(&marker) as *const u8 as usize
-}
+// How far down the native stack a call is, measured as the parser measures a definition's parse.
+pub(crate) use gridcraft_formula::stack_position;
 
 /// What the evaluator needs from its surroundings.
 pub trait Host {
@@ -534,7 +530,17 @@ impl<'h> Evaluator<'h> {
             if !self.spend(text.len() as u64) {
                 return err(CellError::Calc);
             }
-            return match gridcraft_formula::parse_name(&text) {
+            // The definition is parsed down here, so its parse shares this evaluation's stack budget.
+            let parsed = match gridcraft_formula::parse_name_within(&text, StackLimit { top: self.stack_top, budget: STACK_BUDGET }) {
+                Ok(parsed) => parsed,
+                Err(OutOfStack) => {
+                    // The host's flag drives the suspension, not the value, so an `IFERROR` around
+                    // the name can't hide it.
+                    self.host.stack_exhausted();
+                    return err(CellError::Num);
+                }
+            };
+            return match parsed {
                 Ok(expr) => {
                     // Relative references in a name are relative to A1: used here, they move by
                     // this cell's offset from it.
