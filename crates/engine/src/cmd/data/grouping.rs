@@ -119,7 +119,7 @@ pub(super) fn detail(s: &mut Session, p: &Json, hide: bool) -> Result<Json> {
 fn set_hidden(e: &mut LineInfo, hidden: bool) {
     e.hidden = hidden;
     if !hidden && e.size == Some(0.0) {
-        e.size = None;
+        e.set_size(None);
     }
 }
 
