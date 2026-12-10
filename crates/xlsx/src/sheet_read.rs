@@ -573,10 +573,28 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
                     sheet.view_top_left = c;
                 }
             }
+        } else if matches!(p.state.as_deref(), None | Some("split")) {
+            let position = |value: &f64| value.is_finite() && *value >= 0.0;
+            let x = p.x_split.filter(position);
+            let y = p.y_split.filter(position);
+            if x.unwrap_or(0.0) > 0.0 || y.unwrap_or(0.0) > 0.0 {
+                sheet.split_pane = Some(gridcraft_model::sheet::SplitPane {
+                    x,
+                    y,
+                    top_left: p.top_left_cell.as_deref().and_then(CellRef::parse),
+                    active_pane: p.active_pane.clone().filter(|pane| matches!(pane.as_str(), "topLeft" | "topRight" | "bottomLeft" | "bottomRight")),
+                });
+            }
         }
         active_pane = p.active_pane.as_deref();
     }
-    let sel = v.selections.iter().find(|s| s.pane.as_deref() == active_pane).or_else(|| v.selections.last());
+    let sel = if let Some(split) = &sheet.split_pane {
+        // Both pane@activePane and selection@pane default to topLeft in SpreadsheetML.
+        let active = split.active_pane.as_deref().unwrap_or("topLeft");
+        v.selections.iter().find(|s| s.pane.as_deref().unwrap_or("topLeft") == active)
+    } else {
+        v.selections.iter().find(|s| s.pane.as_deref() == active_pane).or_else(|| v.selections.last())
+    };
     if let Some(c) = sel.and_then(|s| s.active_cell.as_deref()).and_then(CellRef::parse) {
         sheet.view_active = c;
     }
