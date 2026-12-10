@@ -2064,3 +2064,34 @@ fn damaged_or_oversized_kept_charts_fall_back_to_the_model() {
         check(&wb, what);
     }
 }
+
+/// The scan that finds `pageSetup` skips the cells; a closing tag it can't match by text, or
+/// a lookalike in a comment, must not lose what follows them.
+#[test]
+fn page_setup_after_unusual_cell_markup_survives_save() {
+    let bin: Vec<u8> = (0..=255u8).cycle().take(64).collect();
+    let after =
+        r#"<pageMargins left="0.75" right="0.75" top="1" bottom="1" header="0.5" footer="0.5"/><pageSetup orientation="landscape" r:id="rIdPs1"/>"#;
+    for cells in [
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><!-- </sheetData><drawing/> --><row r="2"><c r="A2"><v>2</v></c></row></sheetData>"#
+            .to_string(),
+        format!(r#"<x:sheetData xmlns:x="{NS_MAIN}"><x:row r="1"><x:c r="A1"><x:v>1</x:v></x:c></x:row></x:sheetData>"#),
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData >"#.to_string(),
+    ] {
+        let pkg = super::minimal(
+            &format!("{cells}{after}"),
+            &[("xl/worksheets/_rels/sheet1.xml.rels", &rels(&[("rIdPs1", "printerSettings", "../printerSettings/printerSettings1.bin")]))],
+            "",
+            "",
+        );
+        let mut u = Unpacked::new(&pkg);
+        u.parts.insert("[Content_Types].xml".into(), CONTENT_TYPES.as_bytes().to_vec());
+        u.parts.insert("xl/printerSettings/printerSettings1.bin".into(), bin.clone());
+        let list: Vec<(&str, &[u8])> = u.parts.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+        let (wb, _) = read_xlsx(&make_zip(&list)).unwrap();
+        let out = Unpacked::new(&write_xlsx(&wb).unwrap());
+        let sx = out.text("xl/worksheets/sheet1.xml");
+        let (_, target) = out.target("xl/worksheets/sheet1.xml", &attr_of(&sx, "pageSetup", "r:id"));
+        assert_eq!(out.parts.get(&target), Some(&bin), "{cells}");
+    }
+}

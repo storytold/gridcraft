@@ -663,17 +663,26 @@ fn scan_sheet(bytes: &[u8]) -> Option<SheetScan> {
             // The cells hold nothing this scan looks for: skip them without reading their
             // markup, which is most of a large sheet. The reader goes on over the rest of the
             // part behind a stand-in root and an empty `sheetData`, so its depth stays balanced;
-            // `base` maps its positions back into `text`.
+            // `base` maps its positions back into `text`. When the closing tag can't be found
+            // that way, the cells are read through as before.
             Event::Start(e) if e.local_name().as_ref() == "sheetData" && rest.get().is_none() => {
                 const STAND_IN: &str = "<w><sheetData>";
                 let open_end = base + usize::try_from(reader.buffer_position()).ok()?;
-                let close = text.get(open_end..)?.find("</sheetData>")? + open_end;
-                let tail = rest.get_or_init(|| format!("{STAND_IN}{}", text.get(close..).unwrap_or_default()));
-                base = close.checked_sub(STAND_IN.len())?;
-                reader = Reader::from_str(tail);
-                reader.config_mut().check_end_names = false;
-                for _ in 0..3 {
-                    reader.read_event().ok()?;
+                let name = e.name().as_ref().to_string();
+                match plain_close(text.get(open_end..)?, &name) {
+                    Some(at) => {
+                        let close = open_end + at;
+                        let tail = rest.get_or_init(|| format!("{STAND_IN}{}", text.get(close..).unwrap_or_default()));
+                        base = close.checked_sub(STAND_IN.len())?;
+                        reader = Reader::from_str(tail);
+                        reader.config_mut().check_end_names = false;
+                        for _ in 0..3 {
+                            reader.read_event().ok()?;
+                        }
+                    }
+                    None => {
+                        reader.read_to_end(e.name()).ok()?;
+                    }
                 }
             }
             Event::Start(e) => {
@@ -712,6 +721,20 @@ fn scan_sheet(bytes: &[u8]) -> Option<SheetScan> {
         }
     }
     Some(out)
+}
+
+/// Where the first `</name>` (spaces allowed before its `>`) starts in `content`, when no
+/// comment, CDATA section or processing instruction before it could hold a lookalike: element
+/// content and attribute values can't hold an unescaped `<`, so that tag closes the element.
+fn plain_close(content: &str, name: &str) -> Option<usize> {
+    let tag = format!("</{name}");
+    let at = content.find(&tag)?;
+    let before = content.get(..at)?;
+    if before.contains("<!") || before.contains("<?") {
+        return None;
+    }
+    let after = content.get(at + tag.len()..)?.trim_start_matches([' ', '\t', '\r', '\n']);
+    after.starts_with('>').then_some(at)
 }
 
 /// The `r:id` of an element (an `id` attribute with a namespace prefix).
