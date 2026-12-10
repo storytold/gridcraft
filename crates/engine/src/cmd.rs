@@ -572,11 +572,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
             .iter()
             .copied()
             .filter(|key| !before.contains(&d.calc, *key))
-            .map(|representative| CircularReference {
-                doc: d.uid,
-                representative,
-                path: d.calc.circular_path(representative).map(<[_]>::to_vec),
-            })
+            .map(|representative| CircularReference { doc: d.uid, representative, path: d.calc.circular_path(representative).map(<[_]>::to_vec) })
             .collect()
     });
     d.wb = std::sync::Arc::new(wb);
