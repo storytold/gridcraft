@@ -46,3 +46,27 @@ fn confirming_text_to_columns_splits_on_the_ticked_delimiter() {
     let read = h.state_mut().run("sheet.read", json!({"range": "A1:B2"})).unwrap();
     assert_eq!(read["values"], json!([["a", "b"], ["c", "d"]]), "{read}");
 }
+
+#[test]
+fn create_from_selection_rejects_a_non_boolean_edge_until_corrected() {
+    let mut h = harness();
+    h.state_mut().run("range.setValues", json!({"range": "A1:B1", "values": [["Revenue", 42]]})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "A1:B1"})).unwrap();
+    control(&mut h, "ui.dialog", json!({"name": "createFromSelection"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "top", "value": null}));
+    control(&mut h, "ui.dialog.set", json!({"field": "left", "value": true}));
+
+    let r = control(&mut h, "ui.dialog.confirm", json!({}));
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(h.state().dialog.is_some());
+    assert!(h.state().session.active().unwrap().wb.names.is_empty());
+
+    control(&mut h, "ui.dialog.set", json!({"field": "top", "value": false}));
+    let r = control(&mut h, "ui.dialog.confirm", json!({}));
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert!(h.state().dialog.is_none());
+    let names = &h.state().session.active().unwrap().wb.names;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name, "Revenue");
+    assert_eq!(names[0].formula, "Sheet1!$B$1:$B$1");
+}
