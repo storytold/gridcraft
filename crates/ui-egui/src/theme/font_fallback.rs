@@ -120,9 +120,6 @@ pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u
         HanOrder::Chinese => (zh, ja),
     };
     vec![
-        // Explicit Latin Extended-A/Additional and Vietnamese coverage (ẞ, ự), first so its key
-        // is present even when a later script face would load the same file.
-        ("sys-latin", latin()),
         first,
         second,
         ("sys-cjk-hangul", cjk_hangul()),
@@ -139,6 +136,10 @@ pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u
         ("sys-telugu", indic(Indic::Telugu)),
         ("sys-kannada", indic(Indic::Kannada)),
         ("sys-malayalam", indic(Indic::Malayalam)),
+        // Latin Extended-A/Additional and Vietnamese (ẞ, ự) catch only what the Latin primaries
+        // and the script faces above leave. DejaVu Sans also maps Hebrew and Arabic, so it must
+        // stay behind their dedicated faces; it sits just before the symbol faces it backs up.
+        ("sys-latin", latin()),
         ("sys-symbols", symbols()),
         ("sys-symbols-2", symbols_more()),
     ]
