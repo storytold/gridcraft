@@ -579,6 +579,7 @@ fn add_tail(sh: &mut Sheet, kind: &str, rows: bool, tail: u32) {
                     totals_label: None,
                     formula: None,
                     unique_name: None,
+                    query_field_id: None,
                     xml: None,
                 })
                 .collect(),
@@ -591,6 +592,7 @@ fn add_tail(sh: &mut Sheet, kind: &str, rows: bool, tail: u32) {
             filter: vec![],
             table_type: None,
             connection_id: None,
+            query_table: None,
         }),
         "autofilter" => sh.autofilter = Some(AutoFilter { range, criteria: vec![] }),
         "comment" => {
