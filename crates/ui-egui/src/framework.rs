@@ -114,8 +114,42 @@ impl SheetApp {
 
     /// The framework dialogs open on [`SheetApp::framework_dialogs`], once per frame after GridCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (commands_before, releases_url) = (
+            ui.ctx().output(|output| output.commands.len()),
+            // The result dialog can emit its link and close during the same pass.
+            self.services.open_url.as_ref().and_then(|_| crate::updates_ui::result_releases_link(self)),
+        );
         self.framework_dialogs.run(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(open) = &self.services.open_url {
+            let prompt_url =
+                self.framework_dialogs.get::<craft_update::stack_dialogs::UpdatePromptDialog>().map(|prompt| prompt.release().html_url.as_str());
+            // Closing the result can open a queued prompt at the end of this pass.
+            for url in prompt_url.into_iter().chain(releases_url.as_deref()) {
+                if take_update_dialog_link(ui.ctx(), commands_before, url) && !self.synthetic_pending {
+                    open(url);
+                }
+            }
+        }
     }
+}
+
+/// The shared update dialogs emit egui URL commands that desktop eframe leaves unhandled.
+/// Take the expected link from this pass, leaving earlier and unrelated commands in place.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_update_dialog_link(ctx: &egui::Context, commands_before: usize, url: &str) -> bool {
+    ctx.output_mut(|output| {
+        let mut index = 0;
+        let mut clicked = false;
+        output.commands.retain(|command| {
+            let release_link = index >= commands_before && matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == url);
+            index += 1;
+            clicked |= release_link;
+            !release_link
+        });
+        clicked
+    })
 }
 
 /// Declares the grid `id`, drawn in this pass, as the window's document canvas. Tab, the edit chords and the
@@ -149,4 +183,59 @@ fn window_cancel(ctx: &egui::Context, take: bool) -> bool {
         take && pending
     });
     pending
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use craft_ui::dialog::StartupStage;
+    use craft_update::{release::Release, stack_dialogs::UpdatePromptDialog};
+    use egui_kittest::kittest::Queryable as _;
+
+    use super::*;
+
+    #[test]
+    fn startup_release_notes_open_through_the_host() {
+        const RELEASE_URL: &str = "https://github.com/storytold/gridcraft/releases/tag/v0.20.0";
+
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&opened);
+        let services = crate::Services { open_url: Some(Box::new(move |url| sink.borrow_mut().push(url.to_owned()))), ..Default::default() };
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), services);
+        let release = Release { tag: "v0.20.0".into(), html_url: RELEASE_URL.into(), ..Default::default() };
+        app.framework_dialogs.enqueue(StartupStage::Update, UpdatePromptDialog::new(release, "0.19.1", false));
+        let ctx = egui::Context::default();
+        install_headless(&ctx);
+        app.before_input(&ctx);
+        let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_context(ctx).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                // An earlier widget may also have emitted this URL. It is not the prompt's request.
+                ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASE_URL));
+                app.run_framework_dialogs(ui);
+            },
+            app,
+        );
+        harness.run_steps(4);
+        assert!(opened.borrow().is_empty());
+
+        harness.state_mut().synthetic_pending = true;
+        harness.get_by_label("What's New").click();
+        harness.run();
+        assert!(opened.borrow().is_empty(), "control-channel input cannot open a browser");
+
+        harness.state_mut().synthetic_pending = false;
+        harness.get_by_label("What's New").click();
+        harness.run();
+        assert_eq!(opened.borrow().as_slice(), [RELEASE_URL]);
+        assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>());
+
+        let remaining = harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter(|command| matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == RELEASE_URL));
+        assert_eq!(remaining.count(), 1, "the command from the earlier widget is still pending");
+    }
 }
