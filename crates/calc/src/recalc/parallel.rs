@@ -263,16 +263,27 @@ struct WorkerOut {
     threads: HashMap<Key, ThreadId>,
 }
 
+/// One stored cell already read in this chunk. The workbook does not change while the chunk runs,
+/// so the next formula that reads the same cell skips the sheet lookup. A miss, a deferral and a
+/// value taken from `prior` are not stored: those are not the sheet's value.
 #[cfg(not(target_arch = "wasm32"))]
-fn eval_flat_scalar(
-    wb: &Workbook,
+struct CachedCell {
     sheet: usize,
-    expr: &Expr,
-    prior: &HashMap<Key, Value>,
-    pending_parallel: &HashSet<Key>,
-    budget: &mut u64,
-) -> Option<Value> {
-    eval_flat_scalar_at(wb, sheet, expr, 0, prior, pending_parallel, budget)
+    cell: CellRef,
+    value: Value,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FlatEnv<'a> {
+    wb: &'a Workbook,
+    prior: &'a HashMap<Key, Value>,
+    pending_parallel: &'a HashSet<Key>,
+    cache: &'a mut Option<CachedCell>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn eval_flat_scalar(env: &mut FlatEnv<'_>, sheet: usize, expr: &Expr, budget: &mut u64) -> Option<Value> {
+    eval_flat_scalar_at(env, sheet, expr, 0, budget)
 }
 
 /// `false` when `n` does not fit in the caller's aggregate work budget.
@@ -289,15 +300,7 @@ fn spend_flat(budget: &mut u64, n: u64) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
-fn eval_flat_scalar_at(
-    wb: &Workbook,
-    sheet: usize,
-    expr: &Expr,
-    depth: u32,
-    prior: &HashMap<Key, Value>,
-    pending_parallel: &HashSet<Key>,
-    budget: &mut u64,
-) -> Option<Value> {
+fn eval_flat_scalar_at(env: &mut FlatEnv<'_>, sheet: usize, expr: &Expr, depth: u32, budget: &mut u64) -> Option<Value> {
     if depth > 64 {
         return None;
     }
@@ -307,13 +310,13 @@ fn eval_flat_scalar_at(
     }
     let next = depth + 1;
     match expr {
-        Expr::Paren(e) => eval_flat_scalar_at(wb, sheet, e, next, prior, pending_parallel, budget),
+        Expr::Paren(e) => eval_flat_scalar_at(env, sheet, e, next, budget),
         Expr::Number(n) => Some(Value::number(*n)),
         Expr::Bool(b) => Some(Value::Bool(*b)),
         Expr::Text(t) => Some(Value::Text(std::sync::Arc::clone(t))),
         Expr::Error(e) => Some(Value::Error(*e)),
         Expr::Unary(op, e) => {
-            let Value::Number(n) = eval_flat_scalar_at(wb, sheet, e, next, prior, pending_parallel, budget)? else {
+            let Value::Number(n) = eval_flat_scalar_at(env, sheet, e, next, budget)? else {
                 return None;
             };
             match op {
@@ -332,22 +335,45 @@ fn eval_flat_scalar_at(
                 return None;
             }
             let key = (sheet, range.start);
-            if pending_parallel.contains(&key) && !prior.contains_key(&key) {
+            if env.pending_parallel.contains(&key) && !env.prior.contains_key(&key) {
                 return None;
             }
-            if let Some(v) = prior.get(&key) {
+            if let Some(v) = env.prior.get(&key) {
                 return Some(v.clone());
             }
-            Some(wb.sheet(sheet)?.value(range.start))
+            if let Some(hit) = env.cache.as_ref()
+                && hit.sheet == sheet
+                && hit.cell == range.start
+            {
+                return Some(hit.value.clone());
+            }
+            let value = env.wb.sheet(sheet)?.value(range.start);
+            *env.cache = Some(CachedCell { sheet, cell: range.start, value: value.clone() });
+            Some(value)
         }
         Expr::Binary(op, a, b) if !matches!(op, BinOp::Range | BinOp::Union | BinOp::Intersect) => {
-            let x = eval_flat_scalar_at(wb, sheet, a, next, prior, pending_parallel, budget)?;
-            let y = eval_flat_scalar_at(wb, sheet, b, next, prior, pending_parallel, budget)?;
-            Some(binary_values(*op, &x, &y, wb.date_system))
+            let x = eval_flat_scalar_at(env, sheet, a, next, budget)?;
+            let y = eval_flat_scalar_at(env, sheet, b, next, budget)?;
+            Some(binary_values(*op, &x, &y, env.wb.date_system))
         }
-        Expr::Call(name, args) if matches!(name.as_str(), "SUM" | "COUNT" | "AVERAGE") => {
-            eval_flat_agg(wb, sheet, name, args, next, prior, pending_parallel, budget)
-        }
+        Expr::Call(name, args) if matches!(name.as_str(), "SUM" | "COUNT" | "AVERAGE") => eval_flat_agg(env, sheet, name, args, next, budget),
+        _ => None,
+    }
+}
+
+/// A root `+` or `-` snaps, and only when both sides are numbers. Anything else (an array, a
+/// blank, text, an error, a budget miss) returns `None` so `value_root` runs instead. The root
+/// node is charged before its children, matching `Evaluator::enter`.
+#[cfg(not(target_arch = "wasm32"))]
+fn eval_root_snapped(env: &mut FlatEnv<'_>, sheet: usize, op: BinOp, a: &Expr, b: &Expr, budget: &mut u64) -> Option<Value> {
+    if !spend_flat(budget, 1) {
+        return None;
+    }
+    let x = eval_flat_scalar_at(env, sheet, a, 1, budget)?;
+    let y = eval_flat_scalar_at(env, sheet, b, 1, budget)?;
+    match (op, x, y) {
+        (BinOp::Add, Value::Number(x), Value::Number(y)) => Some(Value::number(gridcraft_core::arith::snap_add(x, y))),
+        (BinOp::Sub, Value::Number(x), Value::Number(y)) => Some(Value::number(gridcraft_core::arith::snap_add(x, -y))),
         _ => None,
     }
 }
@@ -420,17 +446,7 @@ fn fold_stored_ref(
 
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
-#[allow(clippy::too_many_arguments)]
-fn eval_flat_agg(
-    wb: &Workbook,
-    sheet: usize,
-    name: &str,
-    args: &[Expr],
-    depth: u32,
-    prior: &HashMap<Key, Value>,
-    pending_parallel: &HashSet<Key>,
-    budget: &mut u64,
-) -> Option<Value> {
+fn eval_flat_agg(env: &mut FlatEnv<'_>, sheet: usize, name: &str, args: &[Expr], depth: u32, budget: &mut u64) -> Option<Value> {
     if depth > 64 {
         return None;
     }
@@ -443,7 +459,7 @@ fn eval_flat_agg(
     let mut error: Option<CellError> = None;
     for a in args {
         match a {
-            Expr::Paren(e) => match eval_flat_scalar_at(wb, sheet, e, depth + 1, prior, pending_parallel, budget)? {
+            Expr::Paren(e) => match eval_flat_scalar_at(env, sheet, e, depth + 1, budget)? {
                 Value::Number(n) => {
                     acc_add(&mut sum, &mut last, n);
                     count = count.saturating_add(1);
@@ -470,10 +486,10 @@ fn eval_flat_agg(
             Expr::Ref(r) if matches!(r.sheet, SheetSel::Current) => {
                 // The reference node, then the cells the caller would charge for the walked block.
                 let range = r.range();
-                if !spend_flat(budget, 1) || !spend_flat(budget, crate::eval::aggregate_ref_charge(wb, sheet, range)) {
+                if !spend_flat(budget, 1) || !spend_flat(budget, crate::eval::aggregate_ref_charge(env.wb, sheet, range)) {
                     return None;
                 }
-                if !fold_stored_ref(wb, sheet, range, &mut sum, &mut last, &mut count, &mut error, prior, pending_parallel) {
+                if !fold_stored_ref(env.wb, sheet, range, &mut sum, &mut last, &mut count, &mut error, env.prior, env.pending_parallel) {
                     return None;
                 }
             }
@@ -501,6 +517,8 @@ fn eval_frozen(
     k: Key,
     legacy: Option<RangeRef>,
     precision: Option<&mut crate::DisplayedPrecision>,
+    spills_live: bool,
+    cache: &mut Option<CachedCell>,
 ) -> Result<(Value, Option<std::sync::Arc<Array>>), ()> {
     #[cfg(test)]
     if WORKER_PANIC_AT.load(std::sync::atomic::Ordering::Relaxed) == worker_panic_bits(k) {
@@ -511,17 +529,23 @@ fn eval_frozen(
         // No formula (a Python cell): the host lays out the kept result.
         return Err(());
     };
-    // A root + or - snaps. The flat path does not, so leave it for `value_root`. `(A1-B1)` is a
-    // Paren at the root and still takes the flat path.
-    let mut work = crate::eval::EVAL_WORK;
-    if legacy.is_none()
-        && !matches!(expr.as_ref(), Expr::Binary(BinOp::Add | BinOp::Sub, ..))
-        && let Some(v) = eval_flat_scalar(inp.wb, k.0, expr, inp.prior, inp.pending_parallel, &mut work)
-        && !v.is_empty()
-        && !matches!(v, Value::Array(_))
-    {
-        // Round before returning: this path never reaches `finish_formula`.
-        return Ok((apply_displayed_precision(precision, inp.wb, k, v), None));
+    // The flat path reads stored cells, not spills. A spill still only in this pass, or already
+    // on a sheet, has to go through `FrozenHost`. `(A1-B1)` is a Paren: it takes the flat path
+    // and does not snap. A bare root `+` or `-` snaps when both sides are numbers.
+    if !spills_live && legacy.is_none() {
+        let mut work = crate::eval::EVAL_WORK;
+        let mut env = FlatEnv { wb: inp.wb, prior: inp.prior, pending_parallel: inp.pending_parallel, cache };
+        let flat = match expr.as_ref() {
+            Expr::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) => eval_root_snapped(&mut env, k.0, *op, a, b, &mut work),
+            _ => eval_flat_scalar(&mut env, k.0, expr, &mut work),
+        };
+        if let Some(v) = flat
+            && !v.is_empty()
+            && !matches!(v, Value::Array(_))
+        {
+            // Round before returning: this path never reaches `finish_formula`.
+            return Ok((apply_displayed_precision(precision, inp.wb, k, v), None));
+        }
     }
     let mut host = FrozenHost {
         wb: inp.wb,
@@ -577,6 +601,32 @@ pub(super) fn eval_level(
     }
 }
 
+/// A chunk thinner than this costs more to spawn than the formulas save. 512 formulas and a cap
+/// of 64 would otherwise be 64 chunks of 8.
+#[cfg(not(target_arch = "wasm32"))]
+const MIN_FORMULAS_PER_CHUNK: usize = 32;
+
+/// How many chunks `keys.chunks(n.div_ceil(pieces))` may use. The last chunk stays at least
+/// [`MIN_FORMULAS_PER_CHUNK`] long, unless the whole level is shorter than that. `threads == 1`
+/// and an empty level stay one piece so the caller never divides by zero.
+#[cfg(not(target_arch = "wasm32"))]
+fn chunk_pieces(n: usize, threads: usize) -> usize {
+    if n == 0 || threads <= 1 {
+        return 1;
+    }
+    let mut pieces = threads.min(n);
+    while pieces > 1 {
+        let width = n.div_ceil(pieces);
+        let remainder = n % width;
+        let last = if remainder == 0 { width } else { remainder };
+        if last >= MIN_FORMULAS_PER_CHUNK {
+            return pieces;
+        }
+        pieces -= 1;
+    }
+    1
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 fn eval_level_native(
@@ -595,11 +645,9 @@ fn eval_level_native(
         return Some(EvalLevelOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() });
     }
     let spill_ref = spill_index;
-    // A chunk thinner than this costs more to spawn than the formulas save. 512 formulas
-    // and a cap of 64 would otherwise be 64 chunks of 8.
-    const MIN_FORMULAS_PER_CHUNK: usize = 32;
-    let cap = (keys.len() / MIN_FORMULAS_PER_CHUNK).max(1).min(keys.len());
-    let pieces = threads.clamp(1, cap);
+    // Once per level: workers only read these maps, and the sheets do not change until write-back.
+    let spills_live = !spills.is_empty() || wb.sheets.iter().any(|sheet| !sheet.spill.is_empty() || !sheet.spill_ranges.is_empty());
+    let pieces = chunk_pieces(keys.len(), threads);
     let width = keys.len().div_ceil(pieces);
     let slices: Vec<&[Key]> = keys.chunks(width).collect();
     let mut outs: Vec<WorkerOut> = Vec::new();
@@ -614,10 +662,11 @@ fn eval_level_native(
                     let mut out = WorkerOut { values: Vec::new(), spills: HashMap::default(), deferred: Vec::new(), threads: HashMap::default() };
                     // One precision cache per worker: it is a local format table, not shared state.
                     let mut precision = wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new);
+                    let mut cache = None;
                     let inp = FrozenIn { wb, graph, prior, spills, spill_index: spill_ref, now, pending_parallel: pending, in_pass };
                     for &k in chunk {
                         let legacy = graph.nodes.get(&k).and_then(|n| n.legacy);
-                        match eval_frozen(&inp, k, legacy, precision.as_mut()) {
+                        match eval_frozen(&inp, k, legacy, precision.as_mut(), spills_live, &mut cache) {
                             Ok((v, sp)) => {
                                 if let Some(a) = sp {
                                     out.spills.insert(k, a);
@@ -662,4 +711,33 @@ fn eval_level_native(
         thread_map.extend(out.threads);
     }
     Some(EvalLevelOut { values, spills: spill_out, deferred, threads: thread_map })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{MIN_FORMULAS_PER_CHUNK, chunk_pieces};
+
+    #[test]
+    fn every_chunk_meets_the_floor_when_the_level_does() {
+        let ns = [512usize, 513, 1000, 1057, 100_000];
+        let threads = [2usize, 31, 33, 48, 64];
+        for n in ns {
+            for t in threads {
+                let pieces = chunk_pieces(n, t);
+                let width = n.div_ceil(pieces);
+                let mut left = n;
+                while left > 0 {
+                    let take = width.min(left);
+                    assert!(take >= MIN_FORMULAS_PER_CHUNK, "n={n} threads={t} pieces={pieces} width={width} take={take}");
+                    left -= take;
+                }
+                if n == 512 && t >= 16 {
+                    assert_eq!(pieces, 16, "threads={t}");
+                    assert_eq!(width, 32, "threads={t}");
+                }
+            }
+        }
+        assert_eq!(chunk_pieces(0, 64), 1);
+        assert_eq!(chunk_pieces(512, 1), 1);
+    }
 }

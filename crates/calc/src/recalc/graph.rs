@@ -240,6 +240,9 @@ pub struct Graph {
     /// sheet → row intervals of wider ranges, with their columns: (first, last, dependent)
     wide_deps: HashMap<usize, Intervals<(u32, u32, Key)>>,
     pub(super) dynamic: HashSet<Key>,
+    /// Nodes with no expression. Those are Python cells, so a recalc with none skips the scan
+    /// that would otherwise look up every dirty cell.
+    pub(super) python_nodes: usize,
     /// Range indexes changed since the last [`Graph::settle`].
     unsettled_cols: HashSet<(usize, u32)>,
     unsettled_wide: HashSet<usize>,
@@ -281,6 +284,7 @@ impl Graph {
     }
 
     pub(super) fn insert(&mut self, k: Key, node: Node) {
+        let python = node.expr.is_none();
         self.remove(k);
         let (cells, cols, wide) = Self::entries(&node.areas);
         for c in cells {
@@ -297,11 +301,17 @@ impl Graph {
         if node.dynamic {
             self.dynamic.insert(k);
         }
+        if python {
+            self.python_nodes = self.python_nodes.saturating_add(1);
+        }
         self.nodes.insert(k, node);
     }
 
     pub(super) fn remove(&mut self, k: Key) {
         let Some(old) = self.nodes.remove(&k) else { return };
+        if old.expr.is_none() {
+            self.python_nodes = self.python_nodes.saturating_sub(1);
+        }
         let (cells, cols, wide) = Self::entries(&old.areas);
         for c in cells {
             if let Some(v) = self.cell_deps.get_mut(&c) {

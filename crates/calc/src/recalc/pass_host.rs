@@ -596,6 +596,7 @@ impl PassHost<'_> {
         // FILTER or SORT of a range with blanks). GROUPBY and PIVOTBY lay out blank cells
         // of their own, which stay blank.
         let keep_blanks = matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
+        let mut kept_spill = false;
         let v = match v {
             Value::Array(a) => {
                 let a = if keep_blanks || !a.data.iter().any(|x| matches!(x, Value::Empty)) {
@@ -613,6 +614,7 @@ impl PassHost<'_> {
                     Value::Array(a) => {
                         self.spill_index.insert(k, a.rows, a.cols);
                         self.spills.insert(k, a.clone());
+                        kept_spill = true;
                         a.data.first().cloned().unwrap_or_default()
                     }
                     v => v,
@@ -627,10 +629,17 @@ impl PassHost<'_> {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
+                kept_spill = false;
                 Value::Error(CellError::Spill)
             }
             _ => v,
         };
+        // A scalar replaces a spill this anchor laid out earlier in the pass. Both the map and
+        // the index still name the old rectangle until both are dropped. An empty map means this
+        // pass has not spilled, so the lookup is skipped.
+        if !kept_spill && !self.spills.is_empty() && self.spills.remove(&k).is_some() {
+            self.spill_index.remove(k);
+        }
         self.results.insert(k, v.clone());
         self.thread_log.push((k, std::thread::current().id()));
         v
@@ -641,6 +650,7 @@ impl PassHost<'_> {
     /// crafted file holds one), which shows `#SPILL!`.
     fn python_result(&mut self, k: Key, result: Value) -> Value {
         self.pending.remove(&k);
+        let mut kept_spill = false;
         let v = match result {
             Value::Array(a) => {
                 let sane = a.rows >= 1
@@ -649,6 +659,7 @@ impl PassHost<'_> {
                 if sane {
                     self.spill_index.insert(k, a.rows, a.cols);
                     self.spills.insert(k, a.clone());
+                    kept_spill = true;
                     a.data.first().cloned().unwrap_or_default()
                 } else {
                     Value::Error(CellError::Spill)
@@ -660,10 +671,14 @@ impl PassHost<'_> {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
+                kept_spill = false;
                 Value::Error(CellError::Spill)
             }
             _ => v,
         };
+        if !kept_spill && self.spills.remove(&k).is_some() {
+            self.spill_index.remove(k);
+        }
         self.results.insert(k, v.clone());
         self.thread_log.push((k, std::thread::current().id()));
         v

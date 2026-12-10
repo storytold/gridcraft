@@ -19,6 +19,23 @@ fn has_value(cell: &Cell) -> bool {
     cell.has_content()
 }
 
+/// The last write for each address, which is what a sorted `group` would leave behind.
+fn band_value_changes(band: &Band, group: &[(CellRef, Value)]) -> bool {
+    let mut i = 0;
+    while i < group.len() {
+        let mut j = i + 1;
+        while j < group.len() && group[j].0 == group[i].0 {
+            j += 1;
+        }
+        let (cell, value) = &group[j - 1];
+        if band.rows.get(&cell.row).and_then(|cols| cols.get(&cell.col)).is_some_and(|stored| stored.value != *value) {
+            return true;
+        }
+        i = j;
+    }
+    false
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Band {
     /// row → (col → cell)
@@ -87,6 +104,49 @@ impl CellStore {
                 }
             }
             i = end;
+        }
+    }
+    /// Writes `updates` into cells that are already stored. Missing addresses stay missing.
+    /// Duplicate addresses keep the last value. A band shared with a snapshot is copied only
+    /// when a stored value changes.
+    pub fn write_existing(&mut self, updates: &mut [(CellRef, Value)]) {
+        updates.sort_by(|a, b| a.0.row.cmp(&b.0.row).then(a.0.col.cmp(&b.0.col)));
+        let mut i = 0;
+        while i < updates.len() {
+            let band_key = updates[i].0.row / BAND;
+            let mut end = i + 1;
+            while end < updates.len() && updates[end].0.row / BAND == band_key {
+                end += 1;
+            }
+            self.write_band(band_key, &mut updates[i..end]);
+            i = end;
+        }
+    }
+    /// `group` is sorted by `(row, col)` and lies in `band_key`.
+    fn write_band(&mut self, band_key: u32, group: &mut [(CellRef, Value)]) {
+        let changes = self.bands.get(&band_key).is_some_and(|band| band_value_changes(band, group));
+        if !changes {
+            return;
+        }
+        let Some(band) = self.bands.get_mut(&band_key) else { return };
+        let band = Arc::make_mut(band);
+        let Some(first) = group.first().map(|(c, _)| c.row) else { return };
+        let Some(last) = group.last().map(|(c, _)| c.row) else { return };
+        let mut gi = 0;
+        for (row, cols) in band.rows.range_mut(first..=last) {
+            while gi < group.len() && group[gi].0.row < *row {
+                gi += 1;
+            }
+            while gi < group.len() && group[gi].0.row == *row {
+                let col = group[gi].0.col;
+                let value = std::mem::replace(&mut group[gi].1, Value::Empty);
+                if let Some(cell) = cols.get_mut(&col)
+                    && cell.value != value
+                {
+                    cell.value = value;
+                }
+                gi += 1;
+            }
         }
     }
     /// Stores a cell; a default (empty, unstyled) cell is removed instead.
@@ -560,6 +620,31 @@ mod tests {
         assert!(!Arc::ptr_eq(store.bands.get(&b0).unwrap(), snap_b0));
         assert!(Arc::ptr_eq(store.bands.get(&b1).unwrap(), snap_b1));
         assert_eq!(store.get(c(0, 0)).map(|cell| cell.value.clone()), Some(Value::Number(9.0)));
+    }
+
+    #[test]
+    fn write_existing_skips_missing_cells_and_keeps_a_shared_band() {
+        let mut store = CellStore::new();
+        store.set(c(0, 0), crate::cell::Cell::value(Value::Number(1.0)));
+        store.set(c(70, 1), crate::cell::Cell::value(Value::Number(2.0)));
+        let snap = store.clone();
+        let b0 = 0u32;
+        let b1 = 70 / BAND;
+        let snap_b0 = Arc::clone(snap.bands.get(&b0).unwrap());
+        let snap_b1 = Arc::clone(snap.bands.get(&b1).unwrap());
+
+        let mut same = vec![(c(70, 1), Value::Number(2.0)), (c(0, 0), Value::Number(1.0)), (c(3, 3), Value::Number(9.0))];
+        store.write_existing(&mut same);
+        assert!(store.get(c(3, 3)).is_none());
+        assert_eq!(store.len(), 2);
+        assert!(Arc::ptr_eq(store.bands.get(&b0).unwrap(), &snap_b0));
+        assert!(Arc::ptr_eq(store.bands.get(&b1).unwrap(), &snap_b1));
+
+        let mut twice = vec![(c(0, 0), Value::Number(4.0)), (c(0, 0), Value::Number(7.0))];
+        store.write_existing(&mut twice);
+        assert_eq!(store.get(c(0, 0)).map(|cell| cell.value.clone()), Some(Value::Number(7.0)));
+        assert!(!Arc::ptr_eq(store.bands.get(&b0).unwrap(), &snap_b0));
+        assert!(Arc::ptr_eq(store.bands.get(&b1).unwrap(), &snap_b1));
     }
 
     fn c(r: u32, col: u32) -> CellRef {

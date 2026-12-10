@@ -821,10 +821,18 @@ impl Calc {
             // Row-major order is a good topological guess; on-demand evaluation fixes the rest.
             dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
             dirty.dedup();
-            let python: HashMap<Key, Value> = dirty
-                .iter()
-                .filter_map(|k| wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref()).and_then(|p| p.result_value()).map(|v| (*k, v)))
-                .collect();
+            // A Python cell is a graph node with no expression. With none in the workbook, no
+            // dirty cell has a kept result to lay out.
+            let python: HashMap<Key, Value> = if self.graph.python_nodes == 0 {
+                HashMap::default()
+            } else {
+                dirty
+                    .iter()
+                    .filter_map(|k| {
+                        wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref()).and_then(|p| p.result_value()).map(|v| (*k, v))
+                    })
+                    .collect()
+            };
             let now = self.now();
             let mut rng = self.rng;
             let in_pass: HashSet<Key> = dirty.iter().copied().collect();
@@ -904,33 +912,35 @@ impl Calc {
     ) -> Vec<Key> {
         let mut spill_changes = Vec::new();
         let mut freed = Vec::new();
-        for (key, value) in direct {
-            let Some(sheet) = wb.sheet_mut(key.0) else { continue };
-            if let Some(cell) = sheet.cells.get_mut(key.1) {
-                if value == Value::Error(CellError::Spill) {
-                    self.spill_errors.insert(key);
-                } else {
-                    self.spill_errors.remove(&key);
-                }
-                if cell.value != value {
-                    cell.value = value;
-                }
+        // `results` follows `direct`, so a cell present in both keeps the value from this pass.
+        let mut writes = direct;
+        writes.extend(results);
+        for (key, value) in &writes {
+            // A blocked array is `#SPILL!` with nothing left in `spills`. Remember it, or
+            // clearing the cell in its way never recalculates the anchor. The set stays empty
+            // on a pass with no spill, so the removal is not looked up.
+            if *value == Value::Error(CellError::Spill) {
+                self.spill_errors.insert(*key);
+            } else if !self.spill_errors.is_empty() {
+                self.spill_errors.remove(key);
             }
         }
-        for (key, value) in results {
-            let Some(sheet) = wb.sheet_mut(key.0) else { continue };
-            if let Some(cell) = sheet.cells.get_mut(key.1) {
-                // A blocked array is `#SPILL!` with nothing left in `spills`. Remember it, or
-                // clearing the cell in its way never recalculates the anchor.
-                if value == Value::Error(CellError::Spill) {
-                    self.spill_errors.insert(key);
-                } else {
-                    self.spill_errors.remove(&key);
-                }
-                if cell.value != value {
-                    cell.value = value;
-                }
+        writes.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.0.1.row.cmp(&b.0.1.row)).then(a.0.1.col.cmp(&b.0.1.col)));
+        let mut start = 0;
+        while start < writes.len() {
+            let sheet_i = writes[start].0.0;
+            let mut end = start + 1;
+            while end < writes.len() && writes[end].0.0 == sheet_i {
+                end += 1;
             }
+            if let Some(sheet) = wb.sheet_mut(sheet_i) {
+                let mut cells = Vec::with_capacity(end - start);
+                for (key, value) in &mut writes[start..end] {
+                    cells.push((key.1, std::mem::replace(value, Value::Empty)));
+                }
+                sheet.cells.write_existing(&mut cells);
+            }
+            start = end;
         }
         if spills.is_empty() && wb.sheets.iter().all(|sheet| sheet.spill.is_empty() && sheet.spill_ranges.is_empty()) {
             return spill_changes;
