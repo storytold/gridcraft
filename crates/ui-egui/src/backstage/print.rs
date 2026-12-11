@@ -35,7 +35,10 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         ui.vertical(|ui| {
             ui.set_width(340.0);
             if let Some(discover) = &app.services.printers {
-                crate::printing::show(&mut app.printing, ui, discover, |label| lang.tr(label).to_owned());
+                let properties = app.services.printer_properties.is_some();
+                if crate::printing::show(&mut app.printing, ui, discover, |label| lang.tr(label).to_owned(), properties) {
+                    app.open_printer_properties();
+                }
             }
             let can_print = app.services.print_native.is_none() || app.printing.ready();
             if ui.add_enabled_ui(can_print, |ui| square_button(ui, Icon::Print, lang.tr("Print"))).inner.clicked()

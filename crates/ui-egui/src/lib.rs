@@ -271,6 +271,8 @@ pub struct SheetApp {
     pub services: Services,
     pub printing: printing::State,
     print_feedback_seen: Option<printing::Feedback>,
+    /// The printer driver's own settings dialog is open on a worker; its outcome arrives here.
+    properties_pending: Option<std::sync::mpsc::Receiver<Result<bool, String>>>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
     /// The current wheel touch has seen Ctrl/Cmd (see `grid::end_stuck_ctrl_wheel`).

@@ -65,10 +65,50 @@ impl SheetApp {
         Ok(json!({"printing": true, "bytes": len, "pending": self.services.print_native.is_some()}))
     }
 
+    /// Opens the chosen printer's own settings dialog (Properties… on the Print page). The dialog
+    /// runs on a worker; [`Self::poll_printing`] reports how it ended. A second press while one
+    /// is open does nothing.
+    pub fn open_printer_properties(&mut self) {
+        if self.properties_pending.is_some() {
+            return;
+        }
+        let printing::Destination::Printer(name) = &self.printing.settings.destination else { return };
+        if name.is_empty() {
+            return;
+        }
+        if let Some(open) = &self.services.printer_properties {
+            self.properties_pending = Some(open(name));
+        }
+    }
+
+    /// Reads how the printer's own settings dialog ended: a toast when settings were kept, an
+    /// alert when it could not open. A canceled dialog says nothing.
+    fn poll_printer_properties(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(receiver) = &self.properties_pending else { return };
+        let outcome = match receiver.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => {
+                // The worker sends no repaint of its own.
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("the printer settings worker stopped".to_owned()),
+        };
+        self.properties_pending = None;
+        let language = self.ui.language;
+        match outcome {
+            Ok(true) => self.toast = Some((language.tr("Printer settings will be used for the next print.").to_owned(), now_ms())),
+            Ok(false) => {}
+            Err(error) => self.alert(language.tr("Printer settings failed: {error}").replace("{error}", &language.tr_error(&error))),
+        }
+    }
+
     /// Terminal feedback also reaches the normal window when printing starts through control.
     /// Polls printing feedback. Called once per frame from [`Self::logic`]; the direct calls in
     /// `tests/native_print.rs` deliberately bypass the lifecycle to test this helper alone.
     pub fn poll_printing(&mut self, ctx: &egui::Context) {
+        self.poll_printer_properties(ctx);
         self.printing.poll(ctx);
         if self.printing.message == self.print_feedback_seen {
             return;
