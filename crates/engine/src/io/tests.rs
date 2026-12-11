@@ -442,6 +442,93 @@ fn macros_are_saved_only_into_xlsm() {
 }
 
 #[test]
+fn html_import_ignores_literal_example_tables_in_title_and_textarea() {
+    // Handwritten table fixtures for the WHATWG RCDATA end tag name rules.
+    let example = "<table><tr><td>EXAMPLE_ONLY</td></tr></table>";
+    let escaped = "&lt;table&gt;&lt;tr&gt;&lt;td&gt;EXAMPLE_ONLY&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;";
+    let table = "<table><tr><td>ACTUAL_A1</td><td>ACTUAL_B1</td></tr><tr><td>ACTUAL_A2</td><td>ACTUAL_B2</td></tr></table>";
+    for preceding in [
+        format!("<head><title></title-copy>{example}</TITLE   ></head><body>"),
+        format!("<body><textarea data-label='>'></textareax>{example}</TEXTAREA>"),
+        format!("<head><title>{escaped}</title></head><body>"),
+        format!("<body><textarea>{escaped}</textarea>"),
+        format!("<head><title />{example}</title></head><body>"),
+        format!("<body><textarea />{example}</textarea>"),
+        format!("<svg><foreignObject><textarea />{example}</textarea></foreignObject><title /></svg>"),
+        format!("<svg><title><textarea />{example}</textarea></title></svg>"),
+        format!("<svg data-name='icon'/><textarea />{example}</textarea>"),
+        format!("<body><!--{example}-->"),
+        "<body>".into(),
+    ] {
+        let html = format!("<!doctype html><html>{preceding}{table}</body></html>");
+        let (wb, _) = open_bytes("example.htm", html.as_bytes()).unwrap();
+        let saved = save_bytes(&wb, "example.xlsx").unwrap();
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&saved).unwrap();
+        let sheet = reopened.sheet(0).unwrap();
+        assert_eq!(sheet.used_range(), RangeRef::parse("A1:B2"), "{preceding}");
+        for address in ["A1", "B1", "A2", "B2"] {
+            assert_eq!(sheet.value(CellRef::parse(address).unwrap()), gridcraft_core::Value::text(format!("ACTUAL_{address}")), "{preceding}");
+        }
+    }
+    let unclosed = format!("<title>{example}");
+    assert!(crate::clip_html::table_cells(&unclosed, 4, 4).is_empty());
+}
+
+#[test]
+fn html_import_keeps_tables_after_svg_titles_and_non_html_rcdata_names() {
+    let table = "<table><tr><td>REAL</td></tr></table>";
+    for prefix in [
+        "<svg><title /></svg>",
+        "<SVG><g><svg><title /></svg></g><TITLE /></SVG>",
+        "<svg data-name=icon/><title /></svg>",
+        "<svg><title>Artwork</title></svg>",
+        "<title\u{a0}>",
+        "<textarea\u{a0}>",
+    ] {
+        let fragment = format!("{prefix}{table}");
+        let rows = crate::clip_html::table_cells(&fragment, 2, 2);
+        assert_eq!(rows, vec![vec![crate::clip_html::HtmlCell { text: "REAL".into(), ..Default::default() }]], "fragment {prefix:?}");
+
+        // File import sniffs the document start, while clipboard HTML can be a bare fragment.
+        let html = format!("<!doctype html><html><body>{fragment}</body></html>");
+        let (workbook, _) = open_bytes("report.html", html.as_bytes()).unwrap();
+        assert_eq!(workbook.sheets[0].value(CellRef::new(0, 0)), gridcraft_core::Value::text("REAL"), "{prefix:?}");
+    }
+}
+
+#[test]
+fn html_import_respects_svg_breakout_before_html_rcdata() {
+    let example = "<table><tr><td>EXAMPLE</td></tr></table>";
+    let table = r#"<table><tr><td>REAL</td><td x:num="42">shown text</td></tr></table>"#;
+    let expected = vec![vec![
+        crate::clip_html::HtmlCell { text: "REAL".into(), ..Default::default() },
+        crate::clip_html::HtmlCell { text: "shown text".into(), num: Some(42.0), ..Default::default() },
+    ]];
+    for prefix in [
+        format!("<svg><p><title>{example}</title>"),
+        format!("<svg><g><DIV><textarea>{example}</textarea></DIV>"),
+        format!("<svg></p><textarea>{example}</textarea>"),
+        format!("<svg></br><title>{example}</title>"),
+        format!("<svg><font COLOR><title>{example}</title></font>"),
+        format!("<svg><font face='serif'><textarea>{example}</textarea></font>"),
+        format!("<svg><font size=3><title>{example}</title></font>"),
+        format!("<svg><foreignObject><svg><p><textarea>{example}</textarea></p></foreignObject><title /></svg>"),
+        "<svg><font class='color=red' data-color='red'><title /></font></svg>".into(),
+        "<svg><font style\u{a0}color><title /></font></svg>".into(),
+        "<svg><g><title /></g></svg>".into(),
+    ] {
+        let fragment = format!("{prefix}{table}");
+        assert_eq!(crate::clip_html::table_cells(&fragment, 2, 2), expected, "fragment {prefix:?}");
+
+        let html = format!("<!doctype html><html><body>{fragment}</body></html>");
+        let (workbook, _) = open_bytes("report.html", html.as_bytes()).unwrap();
+        let sheet = workbook.sheet(0).unwrap();
+        assert_eq!(sheet.value(CellRef::new(0, 0)), gridcraft_core::Value::text("REAL"), "file {prefix:?}");
+        assert_eq!(sheet.value(CellRef::new(0, 1)), gridcraft_core::Value::number(42.0), "file {prefix:?}");
+    }
+}
+
+#[test]
 fn csv_named_history_does_not_get_the_reserved_sheet_name() {
     for file in ["History.csv", "hIsToRy.csv", "history.tsv"] {
         let (wb, _) = open_bytes(file, b"1\n").unwrap();
