@@ -129,3 +129,8 @@ real_name = "Madhav Agarwal"
 
 [people.alosslessdev]
 real_name = "Francisco Herrera"
+
+[people.ebignumber]
+real_name = "Michael Majeski"
+display_name = "Michael Majeski"
+sync_github_name = false
