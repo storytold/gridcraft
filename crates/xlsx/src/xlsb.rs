@@ -91,6 +91,8 @@ fn map_formula(f: &craft_xlsx::CellFormula, at: craft_xlsx::CellRef, report: &mu
 }
 
 fn import_defined_names(book: &craft_xlsx::Workbook, file_to_model: &[Option<usize>], wb: &mut Workbook) {
+    // One guard for the batch: its drop parses the definitions once.
+    let mut names = wb.names_mut();
     for d in &book.defined_names {
         let scope = match d.local_sheet_id {
             Some(i) => match file_to_model.get(i as usize).copied().flatten() {
@@ -103,7 +105,7 @@ fn import_defined_names(book: &craft_xlsx::Workbook, file_to_model: &[Option<usi
         if lname == "_xlnm._filterdatabase" || lname.starts_with("_xlchart.") || lname == "_xlnm.print_area" || lname == "_xlnm.print_titles" {
             continue;
         }
-        wb.names.push(DefinedName {
+        names.push(DefinedName {
             name: d.name.clone(),
             scope,
             formula: crate::fmla::from_file(d.formula.trim()),
@@ -282,8 +284,10 @@ fn remap_workbook_external_ordinals(wb: &mut Workbook, remap: &[Option<usize>], 
             }
         }
     }
-    let mut kept_names = Vec::with_capacity(wb.names.len());
-    for mut name in std::mem::take(&mut wb.names) {
+    // One guard for the batch: its drop parses the changed definitions once.
+    let mut names = wb.names_mut();
+    let mut kept_names = Vec::with_capacity(names.len());
+    for mut name in std::mem::take(&mut *names) {
         match remap_external_formula(&name.formula, remap) {
             Ok(Some(rewritten)) => {
                 name.formula = rewritten;
@@ -293,7 +297,8 @@ fn remap_workbook_external_ordinals(wb: &mut Workbook, remap: &[Option<usize>], 
             Err(()) => dropped = true,
         }
     }
-    wb.names = kept_names;
+    *names = kept_names;
+    drop(names);
     if dropped {
         report.warn("XLSB: formulas referencing unresolved external links were replaced with their cached values");
     }

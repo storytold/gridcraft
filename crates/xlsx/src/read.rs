@@ -3,10 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use gridcraft_core::count::{WrittenCount, cut_for_warning, read_count};
 use gridcraft_core::{DateSystem, RangeRef};
 use gridcraft_model::{
-    CalcMode, CellPicture, DefinedName, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility,
-    Workbook, WorkbookView,
+    CalcMode, CalcSettings, CellPicture, DefinedName, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable,
+    Visibility, Workbook, WorkbookView,
 };
 
 use crate::package::{Package, Rel};
@@ -380,6 +381,45 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
         crate::import_iteration_limits(&mut wb.calc, c.attr_u32("iterateCount"), c.attr_f64("iterateDelta"), &mut cx.report);
         wb.calc.precision_as_displayed = !c.flag("fullPrecision", true);
         wb.calc.r1c1 = c.attr("refMode") == Some("R1C1");
+        wb.calc.multi_threaded = match c.attr("concurrentCalc") {
+            None => true,
+            Some(v) => match c.attr_bool("concurrentCalc") {
+                Some(b) => b,
+                None => {
+                    cx.warn(format!("calcPr: concurrentCalc {:?} is not a boolean; multi-threaded calculation stays on", cut_for_warning(v)));
+                    true
+                }
+            },
+        };
+        // A count is digits, after an optional `+`, with any number of leading zeros
+        // (`gridcraft_core::count::read_count`, the rule `GRIDCRAFT_CALC_THREADS` follows too).
+        wb.calc.threads = match c.attr("concurrentManualCount").map(str::trim) {
+            None => 0,
+            Some(v) => match read_count(v) {
+                WrittenCount::NotACount => {
+                    cx.warn(format!("calcPr: concurrentManualCount {:?} is not a count; the automatic count is used", cut_for_warning(v)));
+                    0
+                }
+                // Excel writes the automatic count by leaving the attribute out, not as 0, and
+                // opens a file that says 0 with a manual count of one thread (observed in
+                // Microsoft 365, 2026-10-27).
+                WrittenCount::Within(0) => {
+                    cx.warn("calcPr: concurrentManualCount is 0; Excel reads that as one thread".to_string());
+                    1
+                }
+                WrittenCount::Within(n) if n <= u64::from(CalcSettings::MAX_THREADS) => n as u32,
+                WrittenCount::Within(n) => {
+                    cx.warn(format!("Calculation threads changed from {n} to {} on import.", CalcSettings::MAX_THREADS));
+                    CalcSettings::MAX_THREADS
+                }
+                // A count too long for u64 is still above the limit; it is shown as the arm above
+                // shows a count, without a sign or leading zeros, cut short.
+                WrittenCount::Overflowing(digits) => {
+                    cx.warn(format!("Calculation threads changed from {} to {} on import.", cut_for_warning(digits), CalcSettings::MAX_THREADS));
+                    CalcSettings::MAX_THREADS
+                }
+            },
+        };
     }
     if let Some(p) = xml.child("workbookProtection") {
         wb.protected_structure = p.flag("lockStructure", false);
@@ -563,6 +603,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names = Vec::new();
+    // Written in one batch after the loop: each write parses the changed definitions.
+    let mut defined = Vec::new();
     if let Some(dn) = wb_xml.child("definedNames") {
         for d in dn.kids("definedName") {
             let Some(name) = d.attr("name") else { continue };
@@ -596,7 +638,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 }
                 continue;
             }
-            wb.names.push(DefinedName {
+            defined.push(DefinedName {
                 name: name.to_string(),
                 scope,
                 formula: crate::fmla::from_file(text),
@@ -605,6 +647,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             });
         }
     }
+    wb.names_mut().extend(defined);
 
     if !chart_names.is_empty() {
         for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {

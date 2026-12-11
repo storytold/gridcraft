@@ -1,6 +1,6 @@
 # Gaps
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-11-13 · **Change:** minor (§14: page breaks in Normal view; earlier: `cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-10 · **Change:** minor (§2: multi-threaded recalculation landed; earlier: §2: defined names are static precedents; earlier: §14: page breaks in Normal view; earlier: `cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
 
 
 Every known shortfall against Excel, one entry each, ranked by user impact (what blocks someone
@@ -27,15 +27,46 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Impact:** the main format; a repair prompt or silent loss destroys trust.
 - **Estimate:** 15–25 h, plus owner time in Excel. [file-format-parity.md](file-format-parity.md)
 
-### 2. Large workbooks don't open; recalc is single-threaded (P, H)
-- **Missing:** streaming read for ~100 MB XLSX; multi-threaded recalc; faster whole-column
-  SUMIFS and lookups (100 of either over 100k rows take 0.16–0.59 s per edit); whole-sheet
-  operations bounded. A 100k-dependent edit measures 90–106 ms, around the 100 ms target
-  (`cargo xtask bench`).
-- **Evidence:** #175; `cargo xtask bench`; no threading in `crates/calc`; PR #152 (whole-sheet Fill/Remove Duplicates
-  out of memory), PR #151 (current region past 10,000 rows).
+### 2. Large workbooks don't open (P, H)
+- **Missing:** streaming read for ~100 MB XLSX; faster whole-column SUMIFS and lookups (100 of
+  either over 100k rows take 0.16–0.59 s per edit); whole-sheet operations bounded. A
+  100k-dependent edit measures 90–106 ms, around the 100 ms target (`cargo xtask bench`).
+  Multi-threaded recalculation (PR #2319): a planned round's wide dependency levels (at least 512
+  formulas by default) run on worker threads when more than one thread is in use, and a planned
+  round is kept only when it gives what a row-major round gives. Still to do: skipping the threads
+  for levels too cheap to gain from them, iterative calculation (never planned), the `.xls`
+  multi-thread record, and spill ranges read from the file.
+- **Evidence:** #175; `cargo xtask bench`; PR #152 (whole-sheet Fill/Remove Duplicates
+  out of memory), PR #151 (current region past 10,000 rows). Landed 2026-12-10: formulas
+  referencing most defined names, or using LET variables or LAMBDA parameters (also dynamic
+  before), are static dependencies with iterative calculation off, the default (with it on they
+  stay dynamic, as before, so loops through or fed by them move at every calculation; a formula
+  calling a database function or reading a spill inside a range operand (`B2:(B1#)`) is dynamic
+  now without any name, so a loop through or fed by one moves at each unrelated edit, where it
+  previously stayed still and Excel moves it at every calculation; were dynamic: a 49K-cell column
+  of LAMBDA calls recalculated on every edit; each name is resolved once per graph build and sheet,
+  so a definition mentioning another name many times costs its size, not k^depth), names parsed
+  when written, as cells are; on a 2011 four-core iMac (i5-2500S, Linux, release
+  build, measured 2026-12-09 and 10 on this change against main as of `eef35f26`) a LAMBDA-heavy
+  workbook of 51,014 formulas is opened, edited three times and saved about 8× faster, in ~165 s
+  instead of ~1,292 s, and opened alone about 2× faster, in ~164 s instead of ~312 s (one run
+  each; the other figures are medians of three runs); a lookup-heavy one of 41,232 formulas is opened, edited and saved about 7×
+  faster, in ~21 s instead of ~145 s, and opened alone about 2× faster, in ~17 s instead of ~36 s. When another formula reads a formula's spill cells through a defined name, the
+  name now behaves as a direct reference does: a loop of that shape runs to the round limit,
+  where it previously stopped after two evaluations. Such a loop is wrong both ways (#4470), and
+  the follow-up reports it as a circular reference. A known regression: when an array is laid out
+  in a later round of a calculation because its condition reads a cell through a name, a dynamic
+  formula (INDIRECT, OFFSET) that read the array's cells earlier keeps a stale value until a full
+  recalculation, where it previously got the settled one; a direct reference is left stale in the
+  same shape, before this change and after it (#4469). Another: a formula holding a LET over a
+  name that reads an array, whose own spill collides with that array, can recalculate to the
+  8-round limit and stop in a different state from a full recalculation, where it was previously
+  dynamic and settled in two to four rounds; for example B1
+  `=LET(seen,N(Feed),IF(seen,SEQUENCE(2)+seen,0))` with `Feed` naming `Sheet1!$A$2` and A2
+  `=SEQUENCE(1,MOD($F$1+1,3)+1)*10` (28 of about 700,000 enumerated steps). Cached
+  values are still ignored on open.
 - **Impact:** finance and data users routinely have big workbooks.
-- **Estimate:** 25–40 h. [target-app-parity.md](target-app-parity.md#performance), [hardware-parity.md](hardware-parity.md)
+- **Estimate:** 20–30 h for beta (30–50 h full). [target-app-parity.md](target-app-parity.md#performance), [hardware-parity.md](hardware-parity.md)
 
 ### 3. Some unmodelled XLSX content is dropped on save (FF)
 - **Missing:** slicers and their caches, timelines, unmodelled `extLst` entries (among them x14 data bar settings beyond a solid fill,
@@ -193,6 +224,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-10 | minor | §2: names as static precedents, names parsed when written; measured 2026-12-09 and 10 against main as of `eef35f26`: about 8× faster (~1,292 s → ~165 s) to open, edit three times and save a LAMBDA-heavy workbook of 51,014 formulas |
+| 2026-12-10 | minor | §2: multi-threaded recalculation landed; the entry keeps the streaming reader and the edit-latency target |
 | 2026-11-03 | minor | §9: key-tip sequences cover permanent ribbon tabs; Table Design, Chart Design and Header & Footer remain unbound |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
 | 2026-11-02 | minor | §13: Solver Sensitivity report: shadow prices, reduced costs and allowable ranges for Simplex LP; Lagrange multipliers and reduced gradients for GRG Nonlinear |

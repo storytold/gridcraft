@@ -6,6 +6,7 @@
 pub mod addr;
 pub mod arith;
 pub mod color;
+pub mod count;
 pub mod date;
 pub mod parse;
 pub mod region;

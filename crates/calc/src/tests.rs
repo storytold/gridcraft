@@ -3,6 +3,14 @@ use gridcraft_model::{Cell, Formula, Workbook};
 
 use crate::Calc;
 
+mod iterative_names;
+mod keyed_draws;
+mod levels;
+mod name_forms;
+mod names;
+mod reference_order;
+mod stored_spill;
+
 fn c(s: &str) -> CellRef {
     CellRef::parse(s).unwrap()
 }
@@ -33,6 +41,29 @@ impl T {
     }
 }
 
+/// The cells whose values in `ours` and `theirs` differ, labelled `Sheet!A1`, with both values,
+/// `what` naming the second.
+fn value_differences(ours: &Workbook, theirs: &Workbook, what: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (mine, other) in ours.sheets.iter().zip(&theirs.sheets) {
+        let cells: std::collections::BTreeSet<CellRef> =
+            [mine, other].iter().flat_map(|sheet| sheet.cells.iter().map(|(at, _)| at).chain(sheet.spill.keys().copied())).collect();
+        for at in cells {
+            if mine.value(at) != other.value(at) {
+                wrong.push(format!("{}!{}: {:?}, {what} {:?}", mine.name, at.a1(), mine.value(at), other.value(at)));
+            }
+        }
+    }
+    wrong
+}
+
+/// The cells of `t` whose values a full recalculation of a copy gives otherwise.
+fn full_recalc_differences(t: &T) -> Vec<String> {
+    let mut full = t.wb.clone();
+    Calc::new().recalc_all(&mut full);
+    value_differences(&t.wb, &full, "full recalculation")
+}
+
 #[test]
 fn spill_range_operator() {
     let mut t = T::new();
@@ -54,7 +85,7 @@ fn spill_range_operator() {
     t.set("D1", "=SUM(A1#)");
     assert_eq!(t.get("D1"), Value::Error(CellError::Ref));
     // Through a defined name.
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Seq".into(),
         scope: None,
         formula: "Sheet1!$B$1#".into(),
@@ -911,7 +942,7 @@ fn references_functions() {
     t.set("C2", "=INDIRECT(\"A3\",FALSE)");
     assert_eq!(t.get("C2"), Value::Error(CellError::Ref));
     // Defined names don't depend on the reference style.
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Third".into(),
         scope: None,
         formula: "Sheet1!$A$3".into(),
@@ -1039,7 +1070,7 @@ fn relative_names() {
     // As files store them: relative to A1. `Left` is the cell to the left, `Above3` the three
     // cells above, `Mixed` column A of the same row.
     for (name, formula) in [("Left", "Sheet1!XFD1"), ("Above3", "Sheet1!A1048574:A1048576"), ("Mixed", "Sheet1!$A1")] {
-        t.wb.names.push(gridcraft_model::DefinedName {
+        t.wb.names_mut().push(gridcraft_model::DefinedName {
             name: name.into(),
             scope: None,
             formula: formula.into(),
@@ -1216,7 +1247,7 @@ fn groupby_and_pivotby_take_a_lambda() {
 #[test]
 fn lambda_argument_count() {
     let mut t = T::new();
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "AddPair".into(),
         scope: None,
         formula: "LAMBDA(a,b,a+b)".into(),
@@ -1252,7 +1283,7 @@ fn a_lambda_that_calls_itself_without_end_is_num_on_a_small_stack() {
         .stack_size(1 << 20)
         .spawn(|| {
             let mut t = T::new();
-            t.wb.names.push(gridcraft_model::DefinedName {
+            t.wb.names_mut().push(gridcraft_model::DefinedName {
                 name: "LOOP".into(),
                 scope: None,
                 formula: "LAMBDA(n,LOOP(n))".into(),
@@ -1284,7 +1315,7 @@ fn a_recursive_lambda_stops_at_the_same_call_on_any_stack_size() {
             .stack_size(stack)
             .spawn(|| {
                 let mut wb = Workbook::new();
-                wb.names.push(gridcraft_model::DefinedName {
+                wb.names_mut().push(gridcraft_model::DefinedName {
                     name: "CNT".into(),
                     scope: None,
                     formula: "LAMBDA(n,IF(n=0,0,1+CNT(n-1)))".into(),
@@ -1315,7 +1346,7 @@ fn a_tail_recursive_lambda_reaches_excels_depth_on_a_small_stack() {
             .stack_size(stack)
             .spawn(|| {
                 let mut wb = Workbook::new();
-                wb.names.push(gridcraft_model::DefinedName {
+                wb.names_mut().push(gridcraft_model::DefinedName {
                     name: "TAILN".into(),
                     scope: None,
                     formula: "LAMBDA(n,IF(n=0,0,TAILN(n-1)))".into(),
@@ -1392,7 +1423,13 @@ fn a_recursive_lambda_that_reads_another_cells_recursive_lambda_shares_the_stack
 #[test]
 fn names_and_sheets() {
     let mut t = T::new();
-    t.wb.names.push(gridcraft_model::DefinedName { name: "Rate".into(), scope: None, formula: "0.5".into(), comment: String::new(), hidden: false });
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
+        name: "Rate".into(),
+        scope: None,
+        formula: "0.5".into(),
+        comment: String::new(),
+        hidden: false,
+    });
     t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
     t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(8.0));
     t.calc.rebuild(&t.wb);
@@ -1408,7 +1445,13 @@ fn name_referring_to_several_ranges() {
     let mut t = T::new();
     // As Excel writes it in `<definedName>`: a union with no parentheses around it.
     let union = "Sheet1!$A$1:$A$2,Sheet1!$C$1:$C$2";
-    t.wb.names.push(gridcraft_model::DefinedName { name: "u".into(), scope: None, formula: union.into(), comment: String::new(), hidden: false });
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
+        name: "u".into(),
+        scope: None,
+        formula: union.into(),
+        comment: String::new(),
+        hidden: false,
+    });
     for (at, v) in [("A1", "1"), ("A2", "2"), ("C1", "5"), ("C2", "7")] {
         t.set(at, v);
     }
@@ -1772,7 +1815,7 @@ fn sumif_resized_sum_range_stops_at_the_sheet_edge() {
 fn sumif_resized_sum_range_on_another_sheet_and_through_a_name() {
     let mut t = T::new();
     t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Amounts".into(),
         scope: None,
         formula: "Data!$B$1".into(),
@@ -1951,7 +1994,7 @@ fn the_snap_leaves_error_and_text_operands_alone() {
 
 impl T {
     fn name(&mut self, name: &str, body: &str) {
-        self.wb.names.push(gridcraft_model::DefinedName {
+        self.wb.names_mut().push(gridcraft_model::DefinedName {
             name: name.into(),
             scope: None,
             formula: body.into(),
@@ -2068,7 +2111,7 @@ fn a_sheet_scoped_name_snaps_on_its_own_sheet() {
     t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("S2")));
     t.wb.sheet_mut(1).unwrap().cells.set(c("A1"), Cell::value(Value::Number(1.0)));
     t.wb.sheet_mut(1).unwrap().cells.set(c("B1"), Cell::value(Value::Number(1.0 + ULP1)));
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Loc".into(),
         scope: Some(1),
         formula: "S2!$A$1-S2!$B$1".into(),
@@ -2413,18 +2456,32 @@ fn sum_count_average_over_spilled_values() {
 
 #[test]
 fn aggregate_arguments_are_read_in_order() {
-    // Volatile cells draw a random number each time they are calculated, so the order in which
-    // the arguments are read decides which draw each one gets. `B1:B2` comes first, so B2 must
-    // draw before the `RAND()` argument does. (Reading the plain `RAND()` first once gave
-    // 7.9043 here.) The expected values are what the array path gave; they depend on the random
-    // generator and its seed, and must be updated if either changes.
-    let mut t = T::new();
-    t.set("B1", "1");
-    t.set("B2", "=RAND()*10");
-
-    t.set("A1", "=SUM(B1:B2,RAND())");
-
-    assert_eq!((t.num("A1"), t.num("B2")), (4.968520165759784, 3.3112028100185356));
+    // SUM, COUNT and AVERAGE fold their ranges in place, but evaluate their arguments one after
+    // another, as the array path does. A draw is keyed to its formula and its number within the
+    // formula's evaluation, so the order shows in the formula's own draws: each aggregate in A1
+    // gives what the same arguments written out with `+` in the same order give, and the
+    // arguments reordered give another value. (A range's formulas draw under their own keys,
+    // whenever the aggregate calculates them.)
+    let book = |formula: &str| {
+        let mut t = T::new();
+        t.set("B1", "1");
+        t.set("B2", "=RAND()*10");
+        t.set("B3", "text");
+        t.set("B4", "=RANDBETWEEN(1,1000000)");
+        t.set("A1", formula);
+        t.num("A1")
+    };
+    let shapes = [
+        ("=SUM(RAND()*10,B1:B4,RAND()*1000,5)", "=RAND()*10+B1+B2+B4+RAND()*1000+5", "=RAND()*1000+B1+B2+B4+RAND()*10+5"),
+        ("=AVERAGE(RAND()*100,IF(RAND()<2,B1:B2),RAND())", "=(RAND()*100+IF(RAND()<2,B1)+B2+RAND())/4", "=(RAND()+IF(RAND()<2,B1)+B2+RAND()*100)/4"),
+        ("=COUNT(B4,IF(RAND()<0.5,\"x\",7),B1:B2,IF(RAND()<0.3,8,\"y\"))", "=1+(RAND()>=0.5)+2+(RAND()<0.3)", "=1+(RAND()<0.3)+2+(RAND()>=0.5)"),
+    ];
+    for (aggregate, in_order, _) in shapes {
+        let (folded, written) = (book(aggregate), book(in_order));
+        assert!((folded - written).abs() <= 1e-9 * written.abs().max(1.0), "{aggregate}: {folded}, {in_order}: {written}");
+    }
+    let differ = shapes.iter().filter(|(_, in_order, reordered)| book(in_order) != book(reordered)).count();
+    assert!(differ >= 2, "the order decides the draws in at least two shapes, {differ} did");
 }
 
 #[test]
@@ -2875,7 +2932,7 @@ fn analysis_toolpak_value_params_reject_multi_cell_references() {
     ] {
         t.set(a, v);
     }
-    t.wb.names.push(gridcraft_model::DefinedName {
+    t.wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Dates".into(),
         scope: None,
         formula: "Sheet1!$A$1:$A$3".into(),

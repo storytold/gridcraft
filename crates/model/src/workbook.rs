@@ -1,7 +1,7 @@
 //! Workbooks.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use gridcraft_core::{DateSystem, RangeRef};
 use gridcraft_formula::{BinOp, Expr, SheetSel};
@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::cell::Formula;
 use crate::sheet::Sheet;
 use crate::style::{StyleTable, Theme};
+
+#[cfg(test)]
+mod name_parses;
 
 /// Most equation source, in bytes, one [`Workbook::refresh_equations`] lays out: about 2,500
 /// typical equations, or a few seconds of the slowest 4 KB sources.
@@ -113,6 +116,38 @@ pub struct CalcSettings {
     /// The separate LibreOffice reference-string setting. Absent in ordinary Excel workbooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indirect_reference_syntax: Option<IndirectReferenceSyntax>,
+    /// Calculate on several threads (Excel's "Enable multi-threaded calculation"; XLSX
+    /// `calcPr concurrentCalc`); off, one thread.
+    /// Left out of the JSON workbook while on, so files written before it existed save back as they were.
+    ///
+    /// The calculation goes by this field and `threads` (`thread_count` in the calc crate) unless
+    /// the environment variable `GRIDCRAFT_CALC_THREADS`, a testing override read once per
+    /// process, holds a whole number: then that count is used whatever the two fields say, this
+    /// one off included (0: the processors present), still at most the processors present and 64.
+    /// A wasm build calculates on one thread, and so does iterative calculation, with or without
+    /// the variable.
+    #[serde(default = "multi_threaded_default", skip_serializing_if = "multi_threaded_is_default")]
+    pub multi_threaded: bool,
+    /// Calculation threads; 0 is the automatic count: the processors present, at most 64. A larger
+    /// count is cut to the processors present, and with `multi_threaded` off one thread is used;
+    /// both unless `GRIDCRAFT_CALC_THREADS` overrides them (see `multi_threaded`). XLSX
+    /// `concurrentManualCount`, left out for 0; a file that says 0 opens with one thread, as in
+    /// Excel.
+    /// Left out of the JSON workbook while 0, as `multi_threaded` is while on.
+    #[serde(default, skip_serializing_if = "threads_is_default")]
+    pub threads: u32,
+}
+
+fn multi_threaded_default() -> bool {
+    true
+}
+
+fn multi_threaded_is_default(multi_threaded: &bool) -> bool {
+    *multi_threaded
+}
+
+fn threads_is_default(threads: &u32) -> bool {
+    *threads == 0
 }
 
 impl Default for CalcSettings {
@@ -125,6 +160,8 @@ impl Default for CalcSettings {
             precision_as_displayed: false,
             r1c1: false,
             indirect_reference_syntax: None,
+            multi_threaded: true,
+            threads: 0,
         }
     }
 }
@@ -134,6 +171,8 @@ impl CalcSettings {
     pub const DEFAULT_CHANGE: f64 = 0.001;
     /// The largest Maximum Iterations Excel accepts.
     pub const MAX_ITERATIONS: u32 = 32_767;
+    /// The most calculation threads Excel accepts (`concurrentManualCount`).
+    pub const MAX_THREADS: u32 = 1024;
 
     /// Sets Maximum Iterations, kept within 1 to [`CalcSettings::MAX_ITERATIONS`].
     pub fn set_max_iterations(&mut self, n: u32) {
@@ -209,6 +248,165 @@ impl TextDefaults {
     }
 }
 
+/// A workbook's defined names, in order, with a revision that moves on every write and each
+/// definition's parse.
+///
+/// Read through `Deref` (it reads as `&[DefinedName]`); every write goes through
+/// [`Workbook::names_mut`], which takes a new revision first. So a writer can't leave the
+/// revision behind, and when two workbooks' revisions are equal their names are too: the engine's
+/// commit then skips comparing the names definition by definition. Revisions are drawn from one
+/// process-wide counter, also for a new or deserialised list, so two lists that weren't copied one
+/// from the other never share one. The counter wraps (`fetch_add`): it would have to take 2^64
+/// revisions to come back to one in use, where saturating would give every later write the same
+/// revision and skip real changes.
+///
+/// A definition is parsed when it is written, as a cell's formula is (`Formula::new`), never
+/// where it is used: the writer's guard parses every definition whose text changed when it is
+/// dropped, and [`DefinedNames::parsed`] hands the tree to the evaluator and the precedent walk.
+///
+/// Serialised as the list alone, and compared by the list alone: two workbooks with the same names
+/// are equal whatever their revisions.
+#[derive(Clone)]
+pub struct DefinedNames {
+    list: Vec<DefinedName>,
+    /// The parse of each definition in `list`, at the same place: its text and its tree.
+    parsed: Vec<ParsedDefinition>,
+    revision: u64,
+}
+
+/// A definition's text and its tree (`None` when the text doesn't parse). The tree depends on
+/// the text alone, so a definition that moves or comes back keeps it.
+#[derive(Clone)]
+struct ParsedDefinition {
+    text: Arc<str>,
+    expr: Option<Arc<Expr>>,
+}
+
+impl ParsedDefinition {
+    fn new(text: &str) -> ParsedDefinition {
+        ParsedDefinition { text: text.into(), expr: gridcraft_formula::parse_name(text).ok().map(Arc::new) }
+    }
+}
+
+/// The next revision of any workbook's defined names.
+fn next_names_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl DefinedNames {
+    fn new(list: Vec<DefinedName>) -> DefinedNames {
+        let mut names = DefinedNames { list, parsed: Vec::new(), revision: next_names_revision() };
+        names.parse_changed();
+        names
+    }
+    /// The parsed definition of the name at `position`, `None` when there is none or its text
+    /// doesn't parse.
+    pub fn parsed(&self, position: usize) -> Option<&Arc<Expr>> {
+        self.parsed.get(position)?.expr.as_ref()
+    }
+    /// Whether every definition's stored parse is kept beside its present text, for a cheap check
+    /// in debug builds that texts and parses stay aligned. It compares texts, in time linear in
+    /// their length, and parses nothing, so it doesn't check the trees themselves: that a tree is
+    /// the parse of the text beside it rests on `parse_changed`.
+    pub fn parses_follow_texts(&self) -> bool {
+        self.parsed.len() == self.list.len() && self.list.iter().zip(&self.parsed).all(|(n, p)| *p.text == *n.formula)
+    }
+    /// Parses each definition whose text differs from the one its stored parse came from. The
+    /// definitions before the first change keep their parses as they are, so names added at the
+    /// end cost their own parses and a comparison of the others' text; past the first change, a
+    /// definition whose old parse isn't at its own place finds it by its text, so one that moved
+    /// keeps its tree whether the list's length changed or not (one name removed and another
+    /// pushed leaves the length as it was).
+    fn parse_changed(&mut self) {
+        let first = self.list.iter().zip(&self.parsed).take_while(|(n, p)| *p.text == *n.formula).count();
+        if first == self.list.len() && first == self.parsed.len() {
+            return;
+        }
+        let old = self.parsed.split_off(first);
+        let mut moved: Option<std::collections::HashMap<&str, &ParsedDefinition>> = None;
+        for (offset, n) in self.list[first..].iter().enumerate() {
+            let kept = match old.get(offset) {
+                Some(p) if *p.text == *n.formula => Some(p),
+                _ if old.is_empty() => None,
+                _ => moved.get_or_insert_with(|| old.iter().map(|p| (&*p.text, p)).collect()).get(n.formula.as_str()).copied(),
+            };
+            self.parsed.push(kept.cloned().unwrap_or_else(|| ParsedDefinition::new(&n.formula)));
+        }
+    }
+}
+
+/// The defined names for writing, from [`Workbook::names_mut`]: when dropped, it parses each
+/// definition whose text changed. Take one for a batch of writes, not one per write, since the
+/// drop compares every definition's text.
+pub struct NamesMut<'a>(&'a mut DefinedNames);
+
+impl std::ops::Deref for NamesMut<'_> {
+    type Target = Vec<DefinedName>;
+    fn deref(&self) -> &Vec<DefinedName> {
+        &self.0.list
+    }
+}
+
+impl std::ops::DerefMut for NamesMut<'_> {
+    fn deref_mut(&mut self) -> &mut Vec<DefinedName> {
+        &mut self.0.list
+    }
+}
+
+impl Drop for NamesMut<'_> {
+    fn drop(&mut self) {
+        self.0.parse_changed();
+    }
+}
+
+impl Default for DefinedNames {
+    fn default() -> Self {
+        DefinedNames::new(Vec::new())
+    }
+}
+
+impl Serialize for DefinedNames {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.list.serialize(serializer)
+    }
+}
+
+/// Read as the list alone, and parsed once.
+impl<'de> Deserialize<'de> for DefinedNames {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::deserialize(deserializer).map(DefinedNames::new)
+    }
+}
+
+impl std::ops::Deref for DefinedNames {
+    type Target = [DefinedName];
+    fn deref(&self) -> &[DefinedName] {
+        &self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a DefinedNames {
+    type Item = &'a DefinedName;
+    type IntoIter = std::slice::Iter<'a, DefinedName>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl PartialEq for DefinedNames {
+    fn eq(&self, other: &Self) -> bool {
+        self.list == other.list
+    }
+}
+
+/// Printed as the list alone, as it is serialised and compared: the revision is not content.
+impl std::fmt::Debug for DefinedNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.list.fmt(f)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocProps {
     pub title: String,
@@ -263,7 +461,8 @@ pub struct PhoneticString {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workbook {
     pub sheets: Vec<Arc<Sheet>>,
-    pub names: Vec<DefinedName>,
+    /// Written through [`Workbook::names_mut`] only (see [`DefinedNames`]).
+    pub names: DefinedNames,
     pub styles: StyleTable,
     pub theme: Theme,
     pub date_system: DateSystem,
@@ -505,7 +704,7 @@ impl Workbook {
     /// stays shared.
     pub fn rewrite_references(&mut self, f: &dyn Fn(RefHost<'_>, Expr) -> Expr) {
         let sheet_names: Vec<String> = self.sheets.iter().map(|s| s.name.clone()).collect();
-        for n in &mut self.names {
+        for n in self.names_mut().iter_mut() {
             let name = n.scope.and_then(|i| sheet_names.get(i)).map_or(NAME_HOST, String::as_str);
             let host = RefHost { sheet: n.scope, name };
             rewrite_with(&mut n.formula, &|e| f(host, e), gridcraft_formula::parse_name);
@@ -667,7 +866,7 @@ impl Workbook {
     pub fn new() -> Workbook {
         Workbook {
             sheets: vec![Arc::new(Sheet::new("Sheet1"))],
-            names: vec![],
+            names: DefinedNames::default(),
             styles: StyleTable::default(),
             theme: Theme::default(),
             date_system: DateSystem::D1900,
@@ -694,6 +893,18 @@ impl Workbook {
             region: gridcraft_core::region::default_region(),
             source_path: None,
         }
+    }
+    /// The defined names for writing. Every write to them goes through here, which moves
+    /// [`Workbook::names_revision`] first; the guard parses the changed definitions when dropped.
+    pub fn names_mut(&mut self) -> NamesMut<'_> {
+        self.names.revision = next_names_revision();
+        NamesMut(&mut self.names)
+    }
+    /// The revision of the defined names: equal in two workbooks only when one's names are a copy
+    /// of the other's, unchanged since (see [`DefinedNames`]). A write may leave the names as they
+    /// were and still move it.
+    pub fn names_revision(&self) -> u64 {
+        self.names.revision
     }
     pub fn sheet(&self, i: usize) -> Option<&Sheet> {
         self.sheets.get(i).map(|s| s.as_ref())
@@ -748,11 +959,18 @@ impl Workbook {
         Ok(())
     }
     /// Finds a defined name visible from `sheet`: sheet scope first, then workbook scope.
+    /// Its indexed twin is `NameIndex::find` in the calc crate, which must find the same name.
     pub fn name(&self, name: &str, sheet: usize) -> Option<&DefinedName> {
-        self.names
-            .iter()
-            .find(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name))
-            .or_else(|| self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name)))
+        self.names.get(self.name_position(name, sheet)?)
+    }
+    /// Where in `names` [`Workbook::name`] finds `name` seen from `sheet`.
+    pub fn name_position(&self, name: &str, sheet: usize) -> Option<usize> {
+        self.names.iter().position(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name)).or_else(|| self.workbook_name_position(name))
+    }
+    /// Where in `names` the workbook-wide name `name` is: the definition
+    /// [`Workbook::parsed_name_reference`] finds for `[0]!name`, whatever the sheets define.
+    pub fn workbook_name_position(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name))
     }
     /// A formula that is a defined-name reference, allowing enclosing parentheses: its
     /// explicitly qualified sheet (if any), bare name, and definition visible there. An
@@ -853,7 +1071,7 @@ impl Workbook {
                 }
             }
         }
-        for n in self.names.iter_mut() {
+        for n in self.names_mut().iter_mut() {
             if let Ok(e) = gridcraft_formula::parse_name(&n.formula) {
                 let ne = spell_calls(e.clone(), &lambdas);
                 if ne != e {
@@ -1087,7 +1305,7 @@ mod tests {
         let mut wb = Workbook::new();
         for i in 0..=6 {
             let formula = if i == 0 { "$A$1".into() } else { format!("Block{},Block{}", i - 1, i - 1) };
-            wb.names.push(DefinedName { name: format!("Block{i}"), scope: None, formula, comment: String::new(), hidden: false });
+            wb.names_mut().push(DefinedName { name: format!("Block{i}"), scope: None, formula, comment: String::new(), hidden: false });
         }
         assert!(wb.reference_areas(0, "Block5").is_some(), "a bounded union of repeated names resolves");
         assert!(wb.reference_areas(0, "Block6").is_none(), "sibling branches share the expansion budget");

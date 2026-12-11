@@ -267,6 +267,20 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -> Res
     write_xlsx_named_with(wb, kind, None, functions)
 }
 
+/// The `<calcPr>` attributes for multi-threaded calculation, written only when they differ from
+/// the format's defaults (calculation on several threads, their count left to the app). A count
+/// past Excel's limit is written at it, as the reader keeps one.
+fn concurrency_attrs(calc: &CalcSettings) -> String {
+    let mut s = String::new();
+    if !calc.multi_threaded {
+        s.push_str(" concurrentCalc=\"0\"");
+    }
+    if calc.threads > 0 {
+        let _ = write!(s, " concurrentManualCount=\"{}\"", calc.threads.min(CalcSettings::MAX_THREADS));
+    }
+    s
+}
+
 /// The `<workbookView>` attributes beyond `activeTab`: the window's display settings
 /// that differ from the format's defaults. An ordinary workbook gets none, so its file
 /// is unchanged; a workbook Excel saved with the sheet tabs or scroll bars hidden
@@ -559,6 +573,7 @@ fn write_workbook_xml(
         // Write the ordinary reference style explicitly beside the separate string setting.
         w.push_str(" refMode=\"A1\"");
     }
+    w.push_str(&concurrency_attrs(&wb.calc));
     if needs_calc {
         w.push_str(" fullCalcOnLoad=\"1\"");
     }
