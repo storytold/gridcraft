@@ -27,6 +27,12 @@ pub(super) fn act(app: &mut SheetApp, id: &str, params: serde_json::Value) {
 
 /// Keytips are painted, not focusable widgets: the grid retains keyboard focus.
 pub(super) fn keytip(app: &SheetApp, ui: &Ui, sequence: &str, at: egui::Pos2) {
+    keytip_named(app, ui, sequence, "", at);
+}
+
+/// A keytip that also names its control: an overflowed tab's badge carries the tab's name, so the
+/// letter stays associated with the tab it selects even when the tab is scrolled out of view.
+pub(super) fn keytip_named(app: &SheetApp, ui: &Ui, sequence: &str, label: &str, at: egui::Pos2) {
     let Some(rest) = app
         .keytips
         .prefix()
@@ -38,7 +44,7 @@ pub(super) fn keytip(app: &SheetApp, ui: &Ui, sequence: &str, at: egui::Pos2) {
     };
     let t = Tokens::get(ui.ctx());
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("ribbon_keytips"))).with_clip_rect(ui.clip_rect());
-    let text = painter.layout_no_wrap(rest.into(), theme::ui_bold(10.5), t.text);
+    let text = painter.layout_no_wrap(if label.is_empty() { rest.to_string() } else { format!("{rest} {label}") }, theme::ui_bold(10.5), t.text);
     let rect = Rect::from_center_size(at, text.size() + vec2(7.0, 3.0));
     painter.rect_filled(rect, 2.0, t.input_bg);
     painter.rect_stroke(rect, 2.0, Stroke::new(1.0, t.text_dim), StrokeKind::Inside);
