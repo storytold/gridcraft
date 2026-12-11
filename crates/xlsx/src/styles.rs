@@ -386,7 +386,8 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     }
     // Inline dxf format codes are interned: a code repeated by many dxfs is one allocation.
     let mut inline_fmts = HashMap::new();
-    let dxfs = root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
+    let dxfs: Vec<_> =
+        root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
     StylesIn { xfs, dxfs, palette, named, num_fmts: fmts }
 }
 
@@ -761,6 +762,10 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     for f in extra_fmts {
         nf.id(f);
     }
+    let table_styles = wb.preserved_table_styles.as_deref();
+    if let Some(styles) = table_styles {
+        crate::table_styles::write_dxfs(styles, &mut dx, &mut nf);
+    }
 
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
@@ -789,8 +794,22 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     let _ = write!(s, "</borders><cellStyleXfs count=\"{named}\">{style_xfs}</cellStyleXfs>");
     let _ = write!(s, "<cellXfs count=\"{count}\">{xfs}</cellXfs>");
     let _ = write!(s, "<cellStyles count=\"{named}\">{cell_styles}</cellStyles>");
-    let _ = write!(s, "<dxfs count=\"{}\">{dx}</dxfs>", dxfs.len());
-    s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/></styleSheet>");
+    let dxf_count = dxfs.len() + table_styles.map_or(0, |styles| styles.dxfs.len());
+    let _ = write!(s, "<dxfs count=\"{dxf_count}\"");
+    if let Some(styles) = table_styles {
+        for (prefix, uri) in &styles.dxf_namespaces {
+            if craft_xml::is_name(prefix) && !prefix.contains(':') {
+                let _ = write!(s, " xmlns:{prefix}=\"{}\"", esc_attr(uri));
+            }
+        }
+    }
+    let _ = write!(s, ">{dx}</dxfs>");
+    if let Some(styles) = table_styles {
+        crate::table_styles::write(styles, dxfs.len(), &mut s);
+    } else {
+        s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>");
+    }
+    s.push_str("</styleSheet>");
     (s, nf.map)
 }
 
