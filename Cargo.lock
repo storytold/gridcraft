@@ -2973,6 +2973,8 @@ dependencies = [
  "gridcraft-engine",
  "gridcraft-mcp",
  "gridcraft-sandbox",
+ "gridcraft-script",
+ "gridcraft-script-bun",
  "gridcraft-ui-egui",
  "image",
  "log",
@@ -3019,6 +3021,8 @@ dependencies = [
  "gridcraft-engine",
  "gridcraft-mcp",
  "gridcraft-sandbox",
+ "gridcraft-script",
+ "gridcraft-script-bun",
  "log",
  "quick-xml 0.42.0",
  "serde_json",
@@ -3064,6 +3068,7 @@ dependencies = [
  "gridcraft-model",
  "gridcraft-numfmt",
  "gridcraft-pdf",
+ "gridcraft-script",
  "gridcraft-xlsx",
  "image",
  "log",
@@ -3162,6 +3167,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "gridcraft-script"
+version = "0.20.0"
+dependencies = [
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "web-time",
+]
+
+[[package]]
+name = "gridcraft-script-bun"
+version = "0.20.0"
+dependencies = [
+ "gridcraft-script",
+ "serde_json",
+]
+
+[[package]]
 name = "gridcraft-ui-egui"
 version = "0.20.0"
 dependencies = [
@@ -3181,6 +3206,7 @@ dependencies = [
  "epaint_default_fonts",
  "gridcraft-chart",
  "gridcraft-engine",
+ "gridcraft-script",
  "gridcraft-xlsx",
  "image",
  "log",
@@ -8463,6 +8489,7 @@ name = "xtask"
 version = "0.20.0"
 dependencies = [
  "gridcraft-engine",
+ "gridcraft-script",
  "serde_json",
 ]
 
