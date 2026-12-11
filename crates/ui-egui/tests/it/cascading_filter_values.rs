@@ -100,7 +100,10 @@ fn switching_filter_columns_keeps_another_windows_pending_choices() {
     let image = std::env::var("GRIDCRAFT_FILTER_WINDOW_SNAPSHOT").ok();
     let builder = common::builder().with_os(egui::os::OperatingSystem::Windows).with_size(egui::vec2(1200.0, 800.0));
     let builder = if image.is_some() { builder.wgpu() } else { builder };
-    let mut h = common::harness_with(builder, common::app(session), 4);
+    let mut app = common::app(session);
+    // The desktop case: each window is its own OS window, so no tab strip shifts the grid under an open popup.
+    app.native_windows = true;
+    let mut h = common::harness_with(builder, app, 4);
     let first = h.state().session.active_window().unwrap();
     key(&mut h, Key::ArrowDown, Modifiers::ALT);
     h.state_mut().run("view.newWindow", json!({})).unwrap();
