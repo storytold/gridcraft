@@ -77,6 +77,7 @@ fn the_required_craft_faces_keep_their_exact_scripts() {
         ("Noto Sans Symbols", "Regular", ["Zsym"].as_slice()),
         ("Noto Sans Symbols 2", "Regular", ["Zsym"].as_slice()),
         ("Noto Sans Arabic", "Regular", ["Arab"].as_slice()),
+        ("Noto Sans Georgian", "Regular", ["Geor"].as_slice()),
     ] {
         assert!(
             faces.iter().any(|(f, s, declared)| *f == family && *s == style && *declared == scripts),
@@ -139,6 +140,7 @@ fn language_reorders_only_the_han_faces() {
             "sys-telugu",
             "sys-kannada",
             "sys-malayalam",
+            "sys-georgian",
             "sys-symbols",
             "sys-symbols-2"
         ]
@@ -162,6 +164,7 @@ fn language_reorders_only_the_han_faces() {
             "sys-telugu",
             "sys-kannada",
             "sys-malayalam",
+            "sys-georgian",
             "sys-symbols",
             "sys-symbols-2"
         ]
@@ -223,7 +226,7 @@ fn fallback_covers_its_script() {
     // face or the optional craft-fonts input provides one; the printed skip is a recorded
     // gate, and a present face that is not wired in fails.
     type Case = (&'static str, Vec<(String, u32)>, &'static str);
-    let cases: [Case; 20] = [
+    let cases: [Case; 21] = [
         ("sys-cjk-han-ja", cjk_han_japanese(), "カテゴリ"),
         // Chinese uses a system Han face or the native-only permitted LXGW craft face; the
         // barred Noto CJK collection never supplies it.
@@ -243,6 +246,7 @@ fn fallback_covers_its_script() {
         ("sys-telugu", indic(Indic::Telugu), "తెలుగు"),
         ("sys-kannada", indic(Indic::Kannada), "ಕನ್ನಡ"),
         ("sys-malayalam", indic(Indic::Malayalam), "മലയാളം"),
+        ("sys-georgian", georgian(), "ქართული"),
         ("craft-noto-sans-arabic", Vec::new(), "مرحبا"),
         ("craft-noto-sans-georgian", Vec::new(), "ქართული"),
         ("ui", candidates(UI), "Русский"),
@@ -351,6 +355,7 @@ fn installed_latin_fonts_keep_system_script_fallbacks() {
 /// The craft Arabic face reaches workbook fonts and the pinned web set, without help from system faces.
 fn the_craft_arabic_face_reaches_every_chain() {
     assert!(crate::craft_fonts_policy::web_allowed("Noto Sans Arabic", "Regular"));
+    assert!(crate::craft_fonts_policy::web_allowed("Noto Sans Georgian", "Regular"));
     if !craft_fonts_cover("العربية١٢٣") {
         assert!(!craft_fonts_required(), "CRAFT_FONTS_REQUIRED=1 but no craft-fonts face covers Arabic");
         return;
@@ -511,7 +516,7 @@ fn fedora_package_folders_are_searched_after_the_other_linux_layouts() {
     // after the existing Linux folders for the same font, so wherever one of those matched,
     // nothing changes.
     let paths = |cands: Vec<(String, u32)>| cands.into_iter().map(|(p, _)| p).collect::<Vec<_>>();
-    let cases: [(&str, Vec<String>, &str, &str); 9] = [
+    let cases: [(&str, Vec<String>, &str, &str); 10] = [
         (CELL, paths(candidates(CELL)), "google-carlito-fonts/Carlito-Regular.ttf", "/carlito/Carlito-Regular.ttf"),
         (CELL_BOLD, paths(candidates(CELL_BOLD)), "google-carlito-fonts/Carlito-Bold.ttf", "/carlito/Carlito-Bold.ttf"),
         (CELL_ITALIC, paths(candidates(CELL_ITALIC)), "google-carlito-fonts/Carlito-Italic.ttf", "/carlito/Carlito-Italic.ttf"),
@@ -521,6 +526,7 @@ fn fedora_package_folders_are_searched_after_the_other_linux_layouts() {
         (MONO, paths(candidates(MONO)), "liberation-mono-fonts/LiberationMono-Regular.ttf", "/dejavu/DejaVuSansMono.ttf"),
         ("thai", paths(thai()), "google-noto-vf/NotoSansThai[wght].ttf", "/NotoSansThai-Regular.ttf"),
         ("hebrew", paths(hebrew()), "google-noto-vf/NotoSansHebrew[wght].ttf", "/NotoSansHebrew-Regular.ttf"),
+        ("georgian", paths(georgian()), "google-noto-vf/NotoSansGeorgian[wght].ttf", "/NotoSansGeorgian-Regular.ttf"),
     ];
     for (role, list, fedora_file, earlier) in &cases {
         let at = list.iter().position(|p| *p == format!("/usr/share/fonts/{fedora_file}"));
