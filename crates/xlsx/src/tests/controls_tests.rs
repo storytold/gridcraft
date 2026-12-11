@@ -483,25 +483,34 @@ fn hostile_form_controls_are_capped_and_repaired() {
     assert_eq!(back.sheet(0).unwrap().controls.len(), c.len());
 }
 
-/// Each listed control finds its VML shape through an index, so a sheet of many controls reads in
-/// linear time (it used to scan every shape for every control).
+/// Listed controls round-trip with bounded VML shape visits.
 #[test]
-#[allow(clippy::disallowed_methods)] // a native-only timing test: the clock is read off wasm
-fn many_listed_controls_read_in_linear_time() {
+fn many_listed_controls_read_with_linear_shape_visits() {
     let mut wb = Workbook::default();
-    if let Some(sh) = wb.sheet_mut(0) {
-        for i in 0..10_000u32 {
-            let a = anchor(&format!("B{}", i + 1), 60.0, 18.0);
-            sh.controls.push(FormControl { id: i + 1, kind: ControlKind::Spin, anchor: a, ..Default::default() });
-        }
+    let sh = wb.sheet_mut(0).unwrap();
+    for id in 1..=10_000u32 {
+        let anchor = anchor(&format!("B{id}"), 60.0, 18.0);
+        sh.controls.push(FormControl { id, kind: ControlKind::Spin, anchor, value: id % 101, ..Default::default() });
     }
+    let source = &wb.sheet(0).unwrap().controls;
+    let count = source.len();
     let bytes = write_xlsx(&wb).unwrap();
-    let t0 = std::time::Instant::now();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let vml = text(&mut pkg, "xl/drawings/vmlDrawing1.vml");
+    assert_eq!(vml.matches("<v:shape ").count(), count);
+
+    crate::controls::VML_SHAPE_VISITS.with(|visits| visits.set(0));
     let (back, _) = read_xlsx(&bytes).unwrap();
-    let took = t0.elapsed();
-    assert_eq!(back.sheet(0).unwrap().controls.len(), 10_000);
-    // About 0.4 s here; scanning every shape for every control took over 8 s.
-    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    let visits = crate::controls::VML_SHAPE_VISITS.with(std::cell::Cell::get);
+    // At most one pass each to index shapes, find unlisted controls, and prune modelled shapes
+    // from retained VML. The old lookup would visit 1 + 2 + ... + count shapes just to find them.
+    assert!((count..=3 * count).contains(&visits), "{visits} VML shape visits for {count} controls");
+
+    let controls = &back.sheet(0).unwrap().controls;
+    assert_eq!(controls.len(), count);
+    for (actual, expected) in controls.iter().zip(source) {
+        assert_eq!((actual.kind, actual.anchor.cell, actual.value), (expected.kind, expected.anchor.cell, expected.value));
+    }
 }
 
 /// The sheet relates each control properties part with the relationship type MS-XLSX defines and
