@@ -1,7 +1,12 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::fonts::{FontInstallError, install_font, runtime_covers_language};
+use gridcraft_ui_egui::i18n::{Language, saved_language};
+use gridcraft_ui_egui::{Inbox, Services, SheetApp, StatusInbox};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::JsValue;
 
@@ -59,7 +64,10 @@ pub fn start() {
                     } else if q.contains("sample") {
                         let _ = session.execute("file.new", serde_json::json!({"sample": "sales"}));
                     }
-                    let mut services = services(inbox.clone(), cc.egui_ctx.clone());
+                    let status_inbox = StatusInbox::default();
+                    let initial_fonts_done = Arc::new(AtomicBool::new(false));
+                    spawn_startup_fonts(cc.egui_ctx.clone(), Arc::clone(&initial_fonts_done));
+                    let mut services = services(inbox.clone(), status_inbox, cc.egui_ctx.clone());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
                     }
@@ -76,21 +84,23 @@ pub fn start() {
                             _ => {}
                         }
                     }
-                    // Follow the browser's language, except a CJK one. CJK coverage comes from
-                    // optional craft-fonts input, not a guaranteed web font set, so a CJK browser
-                    // cannot be assumed to render localized labels without tofu. Users can still
-                    // choose a language explicitly.
-                    let browser = gridcraft_ui_egui::i18n::Language::system();
-                    if !matches!(
-                        browser,
-                        gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko
-                    ) {
+                    // Follow the browser's non-CJK language immediately; hold back CJK until
+                    // startup runtime fonts confirm glyph coverage for that script.
+                    let browser = Language::system();
+                    let is_cjk = matches!(browser, Language::Zh | Language::Ja | Language::Ko);
+                    if !is_cjk {
                         app.ui.language = browser;
                     }
                     // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
                     // and `prefs.json`; a saved language replaces the browser's.
                     let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));
+                    let has_saved_language = stored_ui
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                        .and_then(|v| saved_language(&v))
+                        .is_some();
                     crate::prefs::restore(&mut app, stored_ui.as_deref(), stored_prefs.as_deref());
+                    let pending_browser_cjk = (!has_saved_language && is_cjk).then_some(browser);
                     let mut prefs = crate::prefs::PrefsSync::new(stored_ui, stored_prefs);
                     SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
                     if let Some(bridge) = &app_bridge {
@@ -101,7 +111,7 @@ pub fn start() {
                         bridge.post_ready();
                     }
                     crate::api::install(&mut app, cc.egui_ctx.clone());
-                    Ok(Box::new(WebShell { app, inbox, bridge: app_bridge, prefs }))
+                    Ok(Box::new(WebShell { app, inbox, bridge: app_bridge, prefs, pending_browser_cjk, initial_fonts_done }))
                 }),
             )
             .await;
@@ -125,11 +135,55 @@ fn query_param(key: &str) -> Option<String> {
     web_sys::UrlSearchParams::new_with_str(&query()).ok()?.get(key)
 }
 
+fn spawn_startup_fonts(ctx: egui::Context, initial_fonts_done: Arc<AtomicBool>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        match crate::font_store::load_all().await {
+            Ok(entries) => {
+                let mut added = 0usize;
+                for (name, bytes) in entries {
+                    match install_font(&name, bytes) {
+                        Ok(_) => added += 1,
+                        Err(FontInstallError::AlreadyAvailable) => {}
+                        Err(e) => log::warn!("stored font {name} skipped: {e}"),
+                    }
+                }
+                if added > 0 {
+                    log::info!("stored fonts: {added} loaded");
+                    ctx.request_repaint();
+                }
+            }
+            Err(e) => log::warn!("no stored fonts: {e}"),
+        }
+        crate::server_fonts::load_all(&ctx).await;
+        initial_fonts_done.store(true, Ordering::Release);
+        ctx.request_repaint();
+    });
+}
+
 struct WebShell {
     app: SheetApp,
     inbox: Inbox,
     bridge: Option<crate::host::Bridge>,
     prefs: crate::prefs::PrefsSync,
+    pending_browser_cjk: Option<Language>,
+    initial_fonts_done: Arc<AtomicBool>,
+}
+
+impl WebShell {
+    fn sync_pending_cjk_language(&mut self, ctx: &egui::Context) {
+        let Some(lang) = self.pending_browser_cjk else {
+            return;
+        };
+        if self.app.ui.language != Language::En {
+            self.pending_browser_cjk = None;
+        } else if runtime_covers_language(lang) {
+            self.app.ui.language = lang;
+            self.pending_browser_cjk = None;
+            ctx.request_repaint();
+        } else if self.initial_fonts_done.load(Ordering::Acquire) {
+            self.pending_browser_cjk = None;
+        }
+    }
 }
 
 fn local_storage() -> Option<web_sys::Storage> {
@@ -158,20 +212,24 @@ impl eframe::App for WebShell {
                 }
             });
         }
+        self.sync_pending_cjk_language(ctx);
         self.app.logic(ctx);
         self.app.close_path(ctx);
-        // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
-        let changed = self.prefs.changed(&self.app);
-        if !changed.is_empty() {
-            match local_storage() {
-                Some(store) => {
-                    for (key, json) in changed {
-                        if let Err(e) = store.set_item(key, &json) {
-                            log::warn!("preferences: cannot save {key}: {e:?}");
+        // Store changed preferences straight away once startup CJK detection has settled:
+        // a reload or closed tab runs no exit code (#1562).
+        if self.pending_browser_cjk.is_none() {
+            let changed = self.prefs.changed(&self.app);
+            if !changed.is_empty() {
+                match local_storage() {
+                    Some(store) => {
+                        for (key, json) in changed {
+                            if let Err(e) = store.set_item(key, &json) {
+                                log::warn!("preferences: cannot save {key}: {e:?}");
+                            }
                         }
                     }
+                    None => log::warn!("preferences: browser storage is unavailable"),
                 }
-                None => log::warn!("preferences: browser storage is unavailable"),
             }
         }
     }
@@ -190,9 +248,11 @@ impl eframe::App for WebShell {
     }
 }
 
-fn services(inbox: Inbox, ctx: egui::Context) -> Services {
+fn services(inbox: Inbox, status_inbox: StatusInbox, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
     let picture_ctx = ctx.clone();
+    let local_ctx = ctx.clone();
+    let local_status = status_inbox.clone();
     Services {
         copy_html: Some(Box::new(copy_html)),
         open_async: Some(Box::new(move || {
@@ -200,7 +260,9 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let Some(file) = rfd::AsyncFileDialog::new()
+                    .add_filter("Supported files", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json", "ttf", "otf", "ttc", "otc"])
                     .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
+                    .add_filter("Fonts", &["ttf", "otf", "ttc", "otc"])
                     .pick_file()
                     .await
                 else {
@@ -243,6 +305,9 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
             }
         })),
         inbox: Some(inbox),
+        store_font: Some(Box::new(crate::font_store::store)),
+        load_system_fonts: Some(Box::new(move || crate::local_fonts::spawn_load(local_ctx.clone(), local_status.clone()))),
+        status_inbox: Some(status_inbox),
         ..Default::default()
     }
 }
