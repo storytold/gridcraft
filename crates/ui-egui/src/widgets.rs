@@ -132,9 +132,12 @@ pub fn big_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (Res
         ui.painter().rect_filled(rect, 5.0, t.hover);
         ui.painter().line_segment([pos2(rect.left() + 4.0, split), pos2(rect.right() - 4.0, split)], Stroke::new(1.0, t.separator));
     }
-    for (part, r) in [(&main, main_rect), (&arrow, arrow_rect)] {
+    for (part, rect) in [(&main, main_rect), (&arrow, arrow_rect)] {
         if part.is_pointer_button_down_on() {
-            ui.painter().rect_filled(r, 5.0, t.pressed);
+            ui.painter().rect_filled(rect, 5.0, t.pressed);
+        }
+        if part.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
         }
     }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(30.0, 30.0)), icon, t.text);
