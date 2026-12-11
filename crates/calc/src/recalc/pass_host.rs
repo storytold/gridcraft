@@ -593,6 +593,10 @@ fn fit_to_range(v: Value, range: RangeRef) -> Value {
 
 /// The most cells a pass remembers in shared blocks: past it, blocks are read each time.
 const MAX_SHARED_CELLS: u64 = 16_000_000;
+/// The most blocks a pass counts reads of. Every large block read gets a count, even one read
+/// once (an expanding `A$2:A9`, `A$2:A10`, ... gets one per formula); past this, new blocks are
+/// read each time without one.
+const MAX_COUNTED_BLOCKS: usize = 1 << 20;
 
 impl PassHost<'_> {
     /// Whether an array could still lay itself over a block: any spill on the sheet, or a formula
@@ -625,7 +629,12 @@ impl Host for PassHost<'_> {
     /// that isn't final yet is tried again at the next power of two of reads, so waiting on the
     /// rest of the pass doesn't cost a look at it for each read.
     fn shared_block(&mut self, sheet: usize, range: RangeRef) -> Option<std::sync::Arc<Array>> {
-        let entry = self.blocks.entry((sheet, range)).or_insert((0, None));
+        let full = self.blocks.len() >= MAX_COUNTED_BLOCKS;
+        let entry = match self.blocks.entry((sheet, range)) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(_) if full => return None,
+            std::collections::hash_map::Entry::Vacant(e) => e.insert((0, None)),
+        };
         entry.0 = entry.0.saturating_add(1);
         if let Some(block) = &entry.1 {
             return Some(std::sync::Arc::clone(block));
@@ -635,10 +644,11 @@ impl Host for PassHost<'_> {
         if entry.0 < 2 || !entry.0.is_power_of_two() || self.iterate || self.block_cells.saturating_add(cells) > MAX_SHARED_CELLS {
             return None;
         }
-        // Deciding looks through the unfinished formulas twice. Reads pay for those looks, so with
-        // many of them and many blocks the looks can't cost more than the reads they try to save.
-        // A `HashSet` is walked by its capacity, which doesn't shrink as formulas finish.
-        let look = 2 * (self.pending.capacity() + self.in_progress.capacity() + self.waiting.capacity()) as u64;
+        // Deciding looks through the formulas still to come three times, those being calculated
+        // or waiting once and the new spills twice. Reads pay for those looks, so with many of
+        // them and many blocks the looks can't cost more than the reads they try to save. A hash
+        // table is walked by its capacity, which doesn't shrink as formulas finish.
+        let look = (3 * self.pending.capacity() + self.in_progress.capacity() + self.waiting.capacity() + 2 * self.spills.capacity()) as u64;
         if look > self.block_look_budget {
             return None;
         }

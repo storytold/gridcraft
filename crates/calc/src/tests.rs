@@ -3711,21 +3711,25 @@ fn a_large_block_with_a_later_spill_shows_the_spill_to_every_reader() {
     }
 }
 
+/// A large block read while a cell in it is being calculated: that cell reads as #CIRC! and ends
+/// as #CIRC!, so readers during the cycle and after it count the same. (A cell read while it is
+/// being calculated always ends as #CIRC!, so a block remembered then would hold its final values
+/// too; the pass still doesn't remember it, in case that ever changes.)
 #[test]
-fn a_large_block_holding_a_cell_being_calculated_isnt_remembered() {
+fn a_large_block_read_inside_a_cycle_gives_every_reader_the_cycles_values() {
     let mut t = T::new();
-    for r in 1..=1100 {
+    for r in 1..=1099 {
         t.set(&format!("A{r}"), "1");
     }
-    t.set("A1100", "=C1");
+    t.set("A1100", "=SUM(C1:C5)");
     for r in 1..=5 {
-        t.set(&format!("C{r}"), "=COUNTIF(A1:A1100,1)");
+        t.set(&format!("C{r}"), "=COUNT(A1:A1100)");
+        t.set(&format!("D{r}"), "=COUNT(A1:A1100)");
     }
     t.calc.recalc_all(&mut t.wb);
-    // COUNTIF skips the #CIRC! it reads in A1100 while that cell is being calculated. That read must
-    // not be what later readers see: each counts the same, from the cell's final value.
+    assert_eq!(t.get("A1100"), Value::Error(CellError::Circ));
     for r in 1..=5 {
-        assert_eq!(t.num(&format!("C{r}")), 1099.0, "C{r}");
+        assert_eq!((t.num(&format!("C{r}")), t.num(&format!("D{r}"))), (1099.0, 1099.0), "row {r}");
     }
 }
 
