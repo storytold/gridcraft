@@ -63,16 +63,28 @@ fn click_at(h: &mut Harness, cell: &str, fraction: f32, modifiers: Modifiers) {
     click(h, pos, modifiers);
 }
 
-fn click(h: &mut Harness, pos: Pos2, modifiers: Modifiers) {
-    h.input_mut().events.push(Event::ModifiersChanged(modifiers));
+fn press(h: &mut Harness, pos: Pos2, modifiers: Modifiers) {
+    let before = h.state().session.active().unwrap().selection.active;
     h.input_mut().events.extend([
+        Event::ModifiersChanged(modifiers),
         Event::PointerMoved(pos),
         Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers },
-        Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers },
     ]);
+    h.step();
+    assert!(h.state().dialog.is_none(), "pressing must not open a link");
+    assert_eq!(h.state().session.active().unwrap().selection.active, before, "pressing must not navigate to a link target");
+}
+
+fn release(h: &mut Harness, pos: Pos2, modifiers: Modifiers) {
+    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
     h.run_steps(3);
     h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
-    h.run_steps(1);
+    h.step();
+}
+
+fn click(h: &mut Harness, pos: Pos2, modifiers: Modifiers) {
+    press(h, pos, modifiers);
+    release(h, pos, modifiers);
 }
 
 #[test]
@@ -129,6 +141,21 @@ fn right_aligned_formula_hyperlink_follows_its_painted_label() {
         click(&mut h, pos, modifiers);
         assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "F11");
     }
+}
+
+#[test]
+fn dragging_off_a_hyperlink_label_selects_cells_without_following() {
+    let mut h = harness();
+    let label = painted_label(&h, "B2", "web").center();
+    let end = at_fraction(&h, "C2", 0.5);
+    press(&mut h, label, Modifiers::NONE);
+    h.input_mut().events.push(Event::PointerMoved(end));
+    h.step();
+    assert!(h.state().dialog.is_none(), "dragging must not open the link");
+    release(&mut h, end, Modifiers::NONE);
+    let state = h.state();
+    assert!(state.dialog.is_none(), "releasing a drag must not open the link");
+    assert_eq!(state.session.active().unwrap().selection.current().a1(), "B2:C2");
 }
 
 #[test]
