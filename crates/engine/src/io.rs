@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{LineIndex, Sheet, Workbook};
+use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
 
 use crate::{EngineError, Result};
 
@@ -374,6 +374,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
             warnings.extend(drop_damaged_values(&mut wb));
+            normalize_json_calculation_settings(name, &mut wb.calc, &mut warnings);
             Ok((wb, warnings))
         }
         Some(FileKind::Sylk) => {
@@ -392,9 +393,28 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         _ => {
             let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            if let Some(sh) = wb.sheet_mut(0)
+                && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
+            {
+                sh.csv_min_columns = report.fields;
+            }
             rename_first_sheet(&mut wb, name);
             Ok((wb, report.warnings))
         }
+    }
+}
+
+fn normalize_json_calculation_settings(name: &str, calc: &mut CalcSettings, warnings: &mut Vec<String>) {
+    let iterations = calc.max_iterations;
+    calc.set_max_iterations(iterations);
+    if calc.max_iterations != iterations {
+        warnings.push(format!("{name}: Maximum Iterations changed from {iterations} to {} on import.", calc.max_iterations));
+    }
+
+    let change = calc.max_change;
+    calc.set_max_change(change);
+    if calc.max_change != change {
+        warnings.push(format!("{name}: Maximum Change changed from {change} to {} on import.", calc.max_change));
     }
 }
 
@@ -610,7 +630,7 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
     let text = |c| crate::display::value_text(wb, sh, c);
     match delimiter {
-        Some(d) => gridcraft_xlsx::write_csv(sh, d, text),
+        Some(d) => gridcraft_xlsx::write_csv_with_min_columns(sh, d, sh.csv_min_columns, text),
         None => gridcraft_xlsx::write_tsv(sh, text),
     }
     .map_err(|e| EngineError::Other(e.to_string()))
