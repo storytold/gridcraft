@@ -828,6 +828,83 @@ fn borders_keytip_opens_the_borders_menu() {
     assert!(!egui::Popup::is_any_open(&h.ctx), "and closes the menu");
 }
 
+fn table_gallery_session(selection: &str) -> Session {
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Score"], ["Ada", 42]]})).unwrap();
+    s.execute("selection.set", json!({"range": selection})).unwrap();
+    s
+}
+
+fn tables(h: &Harness) -> &[gridcraft_engine::model::Table] {
+    &h.state().session.active().unwrap().wb.active().unwrap().tables
+}
+
+#[test]
+fn format_as_table_keytip_opens_the_home_gallery() {
+    for selection in ["A1:B2", "B2"] {
+        let mut h = harness(table_gallery_session(selection));
+
+        alt_down(&mut h, Key::AltLeft);
+        alt_up(&mut h, Key::AltLeft);
+        letter(&mut h, Key::H, false);
+        letter(&mut h, Key::T, false);
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        assert!(h.state().toast.is_none() && h.state().message.is_none());
+        assert!(tables(&h).is_empty(), "opening the gallery does not create a table");
+        assert!(h.query_by_label("TableStyleLight1").is_some(), "the gallery exposes its styles");
+
+        key(&mut h, Key::Escape);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert!(tables(&h).is_empty(), "Escape cancels without applying a style");
+
+        sequence(&mut h, &[Key::H, Key::T], false);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "TableStyleLight1").click();
+        h.run_steps(2);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        assert_eq!(tables(&h).len(), 1);
+        assert_eq!(tables(&h)[0].range.a1(), "A1:B2");
+        assert_eq!(tables(&h)[0].style, "TableStyleLight1");
+
+        sequence(&mut h, &[Key::H, Key::T], false);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "TableStyleLight2").click();
+        h.run_steps(2);
+        assert_eq!(tables(&h).len(), 1, "inside a table, Format as Table restyles it");
+        assert_eq!(tables(&h)[0].style, "TableStyleLight2");
+        assert!(h.state().toast.is_none() && h.state().message.is_none());
+    }
+}
+
+#[test]
+fn format_as_table_keytip_focuses_and_applies_styles_by_keyboard() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(table_gallery_session("B2"));
+    alt_down(&mut h, Key::AltLeft);
+    alt_up(&mut h, Key::AltLeft);
+    letter(&mut h, Key::H, false);
+    letter(&mut h, Key::T, false);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    assert!(h.get_by_role_and_label(Role::Button, "TableStyleLight1").is_focused());
+
+    key(&mut h, Key::Enter);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(tables(&h).len(), 1);
+    assert_eq!(tables(&h)[0].range.a1(), "A1:B2");
+    assert_eq!(tables(&h)[0].style, "TableStyleLight1");
+
+    sequence(&mut h, &[Key::H, Key::T], false);
+    assert_eq!(h.state().keytips.prefix(), None, "the gallery owns the keyboard after HT");
+    assert!(h.get_by_role_and_label(Role::Button, "TableStyleLight1").is_focused());
+    key(&mut h, Key::ArrowRight);
+    assert!(h.get_by_role_and_label(Role::Button, "TableStyleLight2").is_focused());
+    key(&mut h, Key::Enter);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(tables(&h).len(), 1);
+    assert_eq!(tables(&h)[0].range.a1(), "A1:B2");
+    assert_eq!(tables(&h)[0].style, "TableStyleLight2");
+    assert!(h.state().toast.is_none() && h.state().message.is_none());
+}
+
 #[test]
 fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     let mut h = harness(blank());
