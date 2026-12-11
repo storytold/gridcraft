@@ -508,6 +508,51 @@ fn save_writes_exact_bytes_and_fails_cleanly_without_a_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A writable workbook in a folder that allows no new files (a read-only folder on a share)
+/// is saved in place: the temporary file cannot be created there, but the file itself can
+/// be overwritten (#4683).
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn save_overwrites_a_writable_file_in_a_read_only_folder() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = save_fixture("readonly-folder");
+    let dir = fixture.path();
+    let dest = dir.join("Book.xlsx");
+    std::fs::write(&dest, b"old workbook that is longer than the new one").unwrap();
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let saved = write_file(dest.to_str().unwrap(), b"new");
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    saved.unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "overwriting in place keeps the file's permissions");
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "no temporary file is left behind");
+}
+
+/// The in-place overwrite needs an existing writable file: in a read-only folder a new
+/// workbook still cannot be created, and an unwritable existing one keeps its bytes (#4683).
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[test]
+fn save_in_a_read_only_folder_still_refuses_without_a_writable_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = save_fixture("readonly-refused");
+    let dir = fixture.path();
+    let dest = dir.join("Book.xlsx");
+    std::fs::write(&dest, b"old workbook").unwrap();
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let unwritable = write_file(dest.to_str().unwrap(), b"new");
+    let fresh = write_file(dir.join("Fresh.xlsx").to_str().unwrap(), b"new");
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(unwritable.is_err());
+    assert!(fresh.is_err(), "a new file still needs a writable folder");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old workbook");
+    assert!(!dir.join("Fresh.xlsx").exists());
+}
+
 /// Only "this file system cannot flush" errors are tolerated when syncing a saved file.
 /// The fallback on a real network mount is not tested.
 #[cfg(not(target_arch = "wasm32"))]

@@ -1115,6 +1115,8 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
 
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
 /// file never blocks a later save; creation, cleanup and rename stay on the pinned directory.
+/// When the folder refuses a new temporary file but the destination is an existing regular
+/// file, the save overwrites it in place instead (#4683).
 #[cfg(not(target_arch = "wasm32"))]
 fn atomic_write(
     dir: &cap_std::fs::Dir,
@@ -1159,6 +1161,15 @@ fn atomic_write(
                 break;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                // The folder allows modifying the workbook but not creating files in it
+                // (#4683): overwrite an existing regular file in place. Only that case
+                // loses the rename's crash safety; anything else keeps this error.
+                return match overwrite_in_place(dir, name, bytes) {
+                    Some(result) => result,
+                    None => Err(e),
+                };
+            }
             Err(e) => return Err(e),
         }
     }
@@ -1205,6 +1216,35 @@ fn atomic_write(
         let _ = directory.sync_all();
     }
     result
+}
+
+/// Overwrites an existing regular file in place, for a folder that allows modifying the file
+/// but not creating the save's temporary one (#4683). `None` when the leaf is not a regular
+/// file (missing, a symlink, a directory), so the caller keeps its own error. The pinned
+/// directory still confines the open, and the file keeps its permissions and owner.
+#[cfg(not(target_arch = "wasm32"))]
+fn overwrite_in_place(dir: &cap_std::fs::Dir, name: &std::ffi::OsStr, bytes: &[u8]) -> Option<std::io::Result<()>> {
+    use std::io::Write;
+
+    if !dir.symlink_metadata(name).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut opts = cap_std::fs::OpenOptions::new();
+    opts.write(true).truncate(true);
+    Some(match dir.open_with(name, &opts) {
+        Err(e) => Err(e),
+        Ok(file) => {
+            #[cfg(unix)]
+            let mut file = file.into_std();
+            #[cfg(not(unix))]
+            let mut file = file;
+            // As the temporary path: flush and sync before reporting success, tolerating
+            // only file systems that cannot flush.
+            file.write_all(bytes)
+                .and_then(|()| file.flush())
+                .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }))
+        }
+    })
 }
 
 /// True when a flush failed only because the file system cannot do it: on Unix ENOTTY (25, what
