@@ -11,6 +11,8 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of GridCraft is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
+    <!-- The Add/Remove Programs icon only. Windows Installer keeps it under
+         %WINDIR%\Installer\{ProductCode}, which every update replaces, so no shortcut uses it. -->
     <Icon Id="GridcraftIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="GridcraftIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://getartcraft.com/apps/gridcraft" />
@@ -153,9 +155,7 @@
     <?endif?>
     <ComponentGroup Id="GridcraftFiles" Directory="INSTALLFOLDER">
       <Component Id="GridcraftApp" Guid="0507D4B6-12FF-4882-84E1-59083E74A4EB">
-        <File Id="GridcraftExe" Source="$(var.BinDir)\gridcraft.exe" KeyPath="yes">
-          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="GridCraft" Description="GridCraft spreadsheet" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="GridcraftIcon.ico" IconIndex="0" />
-        </File>
+        <File Id="GridcraftExe" Source="$(var.BinDir)\gridcraft.exe" KeyPath="yes" />
 
         <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\gridcraft.exe" Value="[#GridcraftExe]" Type="string" />
 
@@ -193,13 +193,25 @@
         <File Id="GridcraftCliExe" Source="$(var.BinDir)\gridcraft-cli.exe" KeyPath="yes" />
       </Component>
 
+      <!-- Shortcuts are plain links to gridcraft.exe and show the icon embedded in it
+           (apps/gridcraft/build.rs). An advertised shortcut names the package by its ProductCode,
+           and an Icon-table icon lives under %WINDIR%\Installer\{ProductCode}. Every update is a
+           major upgrade with a new ProductCode, so a desktop copy or taskbar pin of such a
+           shortcut lost its icon and stopped opening ("The parameter is incorrect") after an
+           update (#3808). The exe's path stays the same across updates. -->
+      <Component Id="StartMenuShortcutComponent" Directory="ProgramMenuFolder">
+        <Shortcut Id="StartMenuShortcut" Name="GridCraft" Description="GridCraft spreadsheet" Target="[#GridcraftExe]" WorkingDirectory="INSTALLFOLDER" />
+        <!-- A registry key path, as for the desktop shortcut below (ICE43). -->
+        <RegistryValue Root="HKMU" Key="Software\GridCraft\Installer" Name="StartMenuShortcutComponent" Value="1" Type="integer" KeyPath="yes" />
+      </Component>
+
       <!-- Persist both on and off, independently of the optional shortcut. AppSearch reads
            this before MajorUpgrade removes the previous product. -->
       <Component Id="DesktopShortcutPreference">
         <RegistryValue Root="HKMU" Key="Software\GridCraft\Installer" Name="DesktopShortcut" Value="[DESKTOPSHORTCUT]" Type="string" KeyPath="yes" />
       </Component>
       <Component Id="DesktopShortcutComponent" Directory="DesktopFolder" Condition="DESKTOPSHORTCUT = &quot;1&quot;">
-        <Shortcut Id="DesktopShortcut" Name="GridCraft" Description="GridCraft spreadsheet" Target="[#GridcraftExe]" WorkingDirectory="INSTALLFOLDER" Icon="GridcraftIcon.ico" IconIndex="0" />
+        <Shortcut Id="DesktopShortcut" Name="GridCraft" Description="GridCraft spreadsheet" Target="[#GridcraftExe]" WorkingDirectory="INSTALLFOLDER" />
         <!-- HKMU resolves to HKLM for this per-machine package, so another account can
              uninstall the marker too. MSI root -1 also satisfies ICE43 for this shortcut. -->
         <RegistryValue Root="HKMU" Key="Software\GridCraft\Installer" Name="DesktopShortcutComponent" Value="1" Type="integer" KeyPath="yes" />
