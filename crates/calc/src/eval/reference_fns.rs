@@ -381,7 +381,33 @@ impl<'h> Evaluator<'h> {
         if args.len() < min_args {
             return err(CellError::Value);
         }
-        let code = match self.arg_num(args, 0, 0.0) {
+        let code = match &args[0] {
+            Expr::Missing => Value::Number(0.0),
+            e => self.value(e),
+        };
+        // One budget for the whole call, however many function numbers it is asked for.
+        let mut budget = MAX_CELLS;
+        // An array of function numbers gives one result per element, in its shape (#4274); once the
+        // budget is spent, the remaining elements are #NUM!.
+        if let Value::Array(codes) = &code {
+            let data = codes
+                .data
+                .iter()
+                .map(|c| match self.subtotal_with(name, c.to_number(), args, &mut budget) {
+                    Ev::V(Value::Array(a)) => a.data.first().cloned().unwrap_or(Value::Error(CellError::Value)),
+                    Ev::V(v) => v,
+                    _ => Value::Error(CellError::Value),
+                })
+                .collect();
+            return Ev::V(Array::new(codes.rows, codes.cols, data).map(Value::from).unwrap_or(Value::Error(CellError::Value)));
+        }
+        self.subtotal_with(name, code.scalar().to_number(), args, &mut budget)
+    }
+
+    /// SUBTOTAL or AGGREGATE for one function number (`args[0]` is already read as `code`); the
+    /// cells and values it reads come out of `budget`, which the whole call shares.
+    fn subtotal_with(&mut self, name: &str, code: Result<f64, CellError>, args: &[Expr], budget: &mut u64) -> Ev {
+        let code = match code {
             Ok(n) => n.trunc() as u32,
             Err(e) => return err(e),
         };
@@ -420,13 +446,12 @@ impl<'h> Evaluator<'h> {
             Values(Value),
         }
         let mut inputs = Vec::new();
-        let mut budget = MAX_CELLS;
         for e in refs {
             match self.eval(e) {
                 Ev::R(areas) => {
                     for a in areas {
                         let range = self.trim(&a);
-                        budget = match budget.checked_sub(range.count()) {
+                        *budget = match budget.checked_sub(range.count()) {
                             Some(left) => left,
                             None => return err(CellError::Num),
                         };
@@ -438,7 +463,7 @@ impl<'h> Evaluator<'h> {
                         Value::Array(a) => u64::try_from(a.data.len()).unwrap_or(u64::MAX),
                         _ => 1,
                     };
-                    budget = match budget.checked_sub(n) {
+                    *budget = match budget.checked_sub(n) {
                         Some(left) => left,
                         None => return err(CellError::Num),
                     };
