@@ -447,22 +447,76 @@ fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, full: bool)
     }
 }
 
-/// A small per-thread cache of parsed format codes for callers that format many values with the
-/// same code (`TEXT` over a range, chart labels). A parsed format depends on the code text only
-/// (the date system and values are applied when formatting), so the code is the whole key.
+/// A per-thread cache of parsed format codes, used by every caller that formats many values (cell
+/// display, `TEXT` over a range, chart labels). Its budget accounts for retained format storage.
+/// A parsed format depends on the code text only (the date system and values are applied when
+/// formatting), so the code is the whole key.
 mod parse_cache {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::mem::size_of;
 
-    use super::NumberFormat;
+    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok};
 
-    /// Most codes kept per thread. A full cache is emptied, so memory stays bounded.
-    pub(super) const CAPACITY: usize = 64;
-    /// Longer codes are parsed every time and never stored.
-    pub(super) const MAX_CODE_LEN: usize = 256;
+    /// Budget for one generation's live entries. The map can retain spare buckets and callers may
+    /// keep format clones after eviction, so this is not a bound on total allocator use.
+    const GENERATION_BYTES: usize = 1 << 20;
+    /// Allowance for the map entry, the shared format header and allocation overhead.
+    const ENTRY_BYTES: usize = 384;
+    /// Longer codes are parsed every time and never stored. Every code within the character limit
+    /// fits (a character is at most 4 bytes); a longer one parses as General at once.
+    pub(super) const MAX_CODE_LEN: usize = 4 * MAX_FORMAT_CODE_CHARS;
+
+    /// Two generations: new codes go into `recent`; when the next code would take it past
+    /// `GENERATION_BYTES` it becomes `older` and the previous `older` is dropped. A code found
+    /// in `older` moves back to `recent`, so codes still in use survive.
+    #[derive(Default)]
+    struct Cache {
+        recent: HashMap<String, NumberFormat>,
+        /// Estimated bytes held by `recent`.
+        recent_bytes: usize,
+        older: HashMap<String, NumberFormat>,
+    }
+
+    impl Cache {
+        fn get(&mut self, code: &str) -> NumberFormat {
+            if let Some(f) = self.recent.get(code) {
+                return f.clone();
+            }
+            let (code, f) = self.older.remove_entry(code).unwrap_or_else(|| (code.to_string(), NumberFormat::parse(code)));
+            self.insert(code, f.clone());
+            f
+        }
+
+        fn insert(&mut self, code: String, f: NumberFormat) {
+            let parsed = &f.inner;
+            let token_bytes = parsed
+                .sections
+                .iter()
+                .map(|section| {
+                    let text_bytes = section
+                        .toks
+                        .iter()
+                        .map(|tok| match tok {
+                            Tok::Lit(text) | Tok::FixedDenom(text) => text.capacity(),
+                            _ => 0,
+                        })
+                        .sum::<usize>();
+                    section.toks.capacity() * size_of::<Tok>() + text_bytes
+                })
+                .sum::<usize>();
+            let bytes = ENTRY_BYTES + code.capacity() + parsed.code.capacity() + parsed.sections.capacity() * size_of::<Section>() + token_bytes;
+            if self.recent_bytes + bytes > GENERATION_BYTES && !self.recent.is_empty() {
+                self.older = std::mem::take(&mut self.recent);
+                self.recent_bytes = 0;
+            }
+            self.recent_bytes += bytes;
+            self.recent.insert(code, f);
+        }
+    }
 
     thread_local! {
-        static CACHE: RefCell<HashMap<String, NumberFormat>> = RefCell::new(HashMap::new());
+        static CACHE: RefCell<Cache> = RefCell::default();
     }
 
     pub(super) fn get(code: &str) -> NumberFormat {
@@ -470,21 +524,7 @@ mod parse_cache {
             return NumberFormat::parse(code);
         }
         // Not usable (thread shutting down, re-entered): parse without the cache.
-        let cached = CACHE
-            .try_with(|c| {
-                let mut c = c.try_borrow_mut().ok()?;
-                if let Some(f) = c.get(code) {
-                    return Some(f.clone());
-                }
-                let f = NumberFormat::parse(code);
-                if c.len() >= CAPACITY {
-                    c.clear();
-                }
-                c.insert(code.to_string(), f.clone());
-                Some(f)
-            })
-            .ok()
-            .flatten();
+        let cached = CACHE.try_with(|c| Some(c.try_borrow_mut().ok()?.get(code))).ok().flatten();
         cached.unwrap_or_else(|| NumberFormat::parse(code))
     }
 
@@ -507,7 +547,7 @@ mod parse_cache {
     /// Empties this thread's cache (tests only).
     #[cfg(test)]
     pub(super) fn clear() {
-        let _ = CACHE.try_with(|c| c.borrow_mut().clear());
+        let _ = CACHE.try_with(|c| *c.borrow_mut() = Cache::default());
     }
 }
 
