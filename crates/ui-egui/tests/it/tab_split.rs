@@ -307,6 +307,31 @@ fn control_tab_strip_ratio_does_not_reuse_another_workbooks_layout() {
 }
 
 #[test]
+fn control_tab_strip_ratio_waits_for_layout_after_backstage() {
+    let mut h = control_harness(400.0);
+    let window = h.state().session.active_window();
+    let doc = h.state().session.doc().unwrap().uid;
+    let ratio = |h: &mut Harness| control(h, "ui.inspect", json!({}))["result"]["tabStripRatio"].clone();
+
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.8}))["ok"], true);
+    assert_eq!(control(&mut h, "ui.backstage", json!({"page": "info"}))["ok"], true);
+    h.run_steps(5);
+    assert!(ratio(&mut h).is_null());
+    assert!(!h.state().grid.tab_shares.contains_key(&doc));
+
+    assert_eq!(control(&mut h, "ui.backstage", json!({"page": "close"}))["ok"], true);
+    h.run_steps(5);
+    assert_eq!(h.state().session.active_window(), window);
+    let applied = ratio(&mut h).as_f64().unwrap();
+    assert!((0.65..0.79).contains(&applied), "ratio applied using the restored narrow layout: {applied}");
+    assert!(track(&h).width() >= 99.5);
+
+    h.set_size(vec2(1200.0, 700.0));
+    h.run_steps(5);
+    assert!((ratio(&mut h).as_f64().unwrap() - applied).abs() < 0.002, "a later resize must not replay the request");
+}
+
+#[test]
 fn control_tab_strip_ratio_clamps_once_against_the_resized_layout() {
     let mut h = control_harness(400.0);
     let ratio = |h: &mut Harness| control(h, "ui.inspect", json!({}))["result"]["tabStripRatio"].as_f64().unwrap();

@@ -149,9 +149,9 @@ pub(crate) fn apply_tab_strip_ratio(app: &mut SheetApp, ctx: &egui::Context) {
     if app.session.active_window() != Some(request.window) {
         return;
     }
-    app.tab_strip_ratio_request = None;
     let Some(layout) = active_tab_strip_layout(app).filter(|layout| layout.document == request.document) else { return };
     let Some(grid) = app.grid.rect else { return };
+    app.tab_strip_ratio_request = None;
     let (left, width) = layout.bar;
     let right = grid.right().min(left + width);
     let share = dragged_share(left + width * request.ratio, layout.bar, right);

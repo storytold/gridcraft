@@ -246,6 +246,7 @@ impl SheetApp {
         }
         if self.backstage.is_some() {
             // File tab: the Backstage view replaces everything below the title bar.
+            self.grid.tab_strip_layout = None;
             backstage::show(self, ui);
         } else {
             ribbon::show(self, ui);
