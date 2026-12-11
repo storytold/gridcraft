@@ -194,7 +194,7 @@ mod tests {
             r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1025"><x:ClientData ObjectType="Checkbox"><x:Checked>1</x:Checked></x:ClientData></v:shape></xml>"#,
         );
 
-        let shape = |id, row, attrs, ext| {
+        let shape = |id, row, attrs, ext: &str| {
             let marker = |kind, row| {
                 format!("<xdr:{kind}><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{kind}>",)
             };
@@ -223,7 +223,7 @@ mod tests {
         let mut edit = Some(edit);
         for i in 0..source.len() {
             let mut file = source.by_index(i).unwrap();
-            let name = file.name().unwrap().to_owned();
+            let name = file.name().unwrap().into_owned();
             let renamed = name.replace("drawing1.xml", "renamed.xml");
             output.start_file(renamed, zip::write::SimpleFileOptions::default()).unwrap();
             match name.as_str() {
