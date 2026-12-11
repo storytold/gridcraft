@@ -433,6 +433,94 @@ fn array_entering_a_constant_grows_an_autofilter_below_it() {
 }
 
 #[test]
+fn current_array_selects_the_legacy_range_containing_the_active_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(3,1,20,20)", "array": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "E1", "input": "=SEQUENCE(3,1,20,20)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H5", "input": "Outside"})).unwrap();
+    let book = s.execute("document.inspect", json!({})).unwrap();
+    for cell in ["C1", "C2", "C3"] {
+        s.execute("selection.set", json!({"cell": cell})).unwrap();
+        let selected = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap();
+        assert_eq!(selected["selection"], "C1:C3");
+        assert_eq!(selected["active"], cell);
+    }
+    let values = s.execute("sheet.read", json!({"range": "C1:E3"})).unwrap();
+    assert_eq!(values["values"], json!([[20.0, null, 20.0], [40.0, null, 40.0], [60.0, null, 60.0]]));
+    for active in ["E1", "E2", "H5"] {
+        // Even when another area overlaps the array, lookup starts from the active cell.
+        s.execute("selection.set", json!({"range": format!("C1:C3,{active}"), "active": active})).unwrap();
+        let before = s.doc().unwrap().selection.clone();
+        let err = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap_err();
+        assert_eq!(err.to_string(), "No cells were found.");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+    let after = s.execute("document.inspect", json!({})).unwrap();
+    for key in ["dirty", "undo", "redo"] {
+        assert_eq!(book[key], after[key]);
+    }
+}
+
+#[test]
+fn current_array_selects_the_realized_legacy_spill_when_an_overlap_is_blocked() {
+    use gridcraft_model::{Cell, Formula, Workbook};
+
+    let at = |name| CellRef::parse(name).unwrap();
+    let mut wb = Workbook::new();
+    let mut owner = Formula::new("=SEQUENCE(1,3,10,10)");
+    owner.array = RangeRef::parse("B2:D2");
+    wb.sheet_mut(0).unwrap().cells.set(at("B2"), Cell::formula(owner));
+    // Establish B2's spill first, as in a workbook that already showed this array.
+    gridcraft_calc::Calc::new().recalc_all(&mut wb);
+    let mut blocked = Formula::new("=SEQUENCE(3,1,100,100)");
+    blocked.array = RangeRef::parse("C1:C3");
+    wb.sheet_mut(0).unwrap().cells.set(at("C1"), Cell::formula(blocked));
+
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Overlap".into(), crate::Trust::FromFile));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(at("C1")), Value::Error(gridcraft_core::CellError::Spill));
+    assert_eq!(sh.value(at("C2")), Value::number(20.0));
+    assert_eq!(sh.spill_anchor(at("C2")), Some(at("B2")));
+    assert!(!sh.spill_ranges.contains_key(&at("C1")));
+    s.execute("selection.set", json!({"cell": "C2"})).unwrap();
+    let result = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap();
+    assert_eq!(result["selection"], "B2:D2");
+    assert_eq!(result["active"], "C2");
+}
+
+#[test]
+fn current_array_ignores_malformed_anchor_metadata_and_keeps_a_single_cell_array() {
+    use gridcraft_model::{Cell, Formula, Workbook};
+
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for (cell, range) in [("A1", "B1:B2"), ("E1", "E1")] {
+        let mut formula = Formula::new("=2+3");
+        formula.array = RangeRef::parse(range);
+        sh.cells.set(CellRef::parse(cell).unwrap(), Cell::formula(formula));
+    }
+
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Misanchored".into(), crate::Trust::FromFile));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.spill_anchor(CellRef::parse("A2").unwrap()), CellRef::parse("A1"));
+    for active in ["A1", "A2", "B1"] {
+        s.execute("selection.set", json!({"range": format!("{active},H5"), "active": active})).unwrap();
+        let before = s.doc().unwrap().selection.clone();
+        let err = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap_err();
+        assert_eq!(err.to_string(), "No cells were found.");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+    s.execute("selection.set", json!({"cell": "E1"})).unwrap();
+    let result = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap();
+    assert_eq!(result["selection"], "E1");
+    assert_eq!(result["active"], "E1");
+}
+
+#[test]
 fn array_entering_a_formula_fills_every_cell_as_an_array() {
     let mut s = Session::new();
     s.new_workbook();

@@ -221,8 +221,32 @@ pub fn go_to_names(wb: &gridcraft_model::Workbook, sheet: usize) -> Vec<String> 
     out
 }
 
+fn select_current_array(s: &mut Session) -> Result<Json> {
+    let d = s.doc()?;
+    let sheet = d.wb.active().ok_or(EngineError::NoDocument)?;
+    let active = d.selection.active;
+    // An overlapping formula can retain its declared range even when it failed to fill it.
+    // Follow the calculated spill owner when the active cell has no stored value of its own.
+    let anchor = if sheet.cell(active).is_some_and(|cell| cell.formula.is_some() || !cell.value.is_empty()) {
+        active
+    } else {
+        sheet.spill_anchor(active).unwrap_or(active)
+    };
+    let range = sheet
+        .cell(anchor)
+        .and_then(|cell| cell.formula.as_ref()?.array)
+        .filter(|range| {
+            range.start == anchor && range.contains(active) && (range.start == range.end || sheet.spill_ranges.get(&anchor) == Some(range))
+        })
+        .ok_or_else(|| EngineError::Other("No cells were found.".into()))?;
+    selection_set(s, &json!({"range": range.a1(), "active": active.a1()}))
+}
+
 pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     let kind = str_param(p, "kind").unwrap_or("blanks");
+    if kind == "currentArray" {
+        return select_current_array(s);
+    }
     let d = s.doc()?;
     let Some(sheet) = d.wb.active() else { return Err(EngineError::NoDocument) };
     let scope = if d.selection.is_single_cell() { sheet.used_range().unwrap_or(RangeRef::cell(d.selection.active)) } else { d.selection.bounds() };
