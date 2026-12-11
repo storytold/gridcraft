@@ -10,27 +10,28 @@
 //! corpus can never masquerade as a passing suite. The hand-built packages
 //! below (items: no index, over-long varint, garbage) need no fixture.
 
-use std::panic::catch_unwind;
-
 use gridcraft_numbers::{Cell, CellValue, Error, Guard, Refusal, read_numbers};
 
 /// Every document that has a test below, with the variable pinning its file.
 fn fixture(var: &str) -> Option<Vec<u8>> {
-    let path = match std::env::var(var) {
-        Ok(path) => path,
-        Err(_) => {
+    // `var_os`, not `var`: a configured path is a path, and a path whose
+    // bytes are not valid UTF-8 is still configured — it must reach the
+    // file read and fail there, never be re-labelled "not configured".
+    let path = match std::env::var_os(var) {
+        Some(path) => path,
+        None => {
             eprintln!("skipping {var}: not configured");
             return None;
         }
     };
-    Some(load_pinned(var, &path))
+    Some(load_pinned(var, std::path::Path::new(&path)))
 }
 
 /// A configured path that cannot be read is a hard failure, never a skip.
-fn load_pinned(var: &str, path: &str) -> Vec<u8> {
+fn load_pinned(var: &str, path: &std::path::Path) -> Vec<u8> {
     match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) => panic!("{var} is set to {path} but the file cannot be read: {error}"),
+        Err(error) => panic!("{var} is set to {} but the file cannot be read: {error}", path.display()),
     }
 }
 
@@ -176,8 +177,14 @@ fn dates_beyond_the_kind_two_gate_read_as_dates() {
         assert!(matches!(error, Some(Error::Refusal(Refusal::DurationCell))), "row {row} stays a duration refusal, got {error:?}");
     }
 
-    // The formatted-date fixture: rows 9 to 11 read as the date row 8 holds
-    // (the same instant), and the row-7 cell with byte 10 = `0x10` refuses.
+    // The formatted-date fixture reads in its own test below: a fixture
+    // test must not depend on another fixture variable being set.
+}
+
+#[test]
+fn formatted_dates_read_as_the_same_instant_and_byte_ten_refuses() {
+    // Each fixture runs when its own variable is set — one variable, one
+    // early return, never two fixtures chained through one test.
     let bytes = match fixture("GRIDCRAFT_NUMBERS_FMT_FORMATS") {
         Some(bytes) => bytes,
         None => return,
@@ -206,15 +213,42 @@ fn sheets_refuse_rather_than_claim_an_unproven_model() {
 }
 
 #[test]
+#[should_panic(expected = "but the file cannot be read")]
 fn a_configured_missing_fixture_panics_rather_than_skipping() {
-    // Silence the expected panic's print, run the loader, restore the hook.
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_: &std::panic::PanicHookInfo<'_>| {}));
-    let outcome = catch_unwind(|| load_pinned("GRIDCRAFT_NUMBERS_TEST_MISSING", "/nonexistent/fixture.numbers"));
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(previous);
-    drop(hook);
-    assert!(outcome.is_err(), "a set-but-unreadable fixture must fail the run, not skip it");
+    // `should_panic` isolates this test's own panic; replacing the
+    // process-wide hook would silence a concurrent test's real failure.
+    load_pinned("GRIDCRAFT_NUMBERS_TEST_MISSING", std::path::Path::new("/nonexistent/fixture.numbers"));
+}
+
+#[test]
+fn a_configured_non_unicode_path_reaches_the_file_read() {
+    // A path with a byte that is not valid UTF-8 is still a configured
+    // path: `var` would report `NotUnicode` and let the loader skip, so it
+    // must reach the file read and fail there. `set_var` is unsafe and the
+    // crate forbids unsafe, so the variable is set on a child process of
+    // this same binary, which runs the loader through its ignored test.
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::Command;
+    let bad = std::ffi::OsString::from_vec(b"/nonexistent/not-utf8-\xff.numbers".to_vec());
+    let child = Command::new(std::env::current_exe().expect("the test binary locates itself"))
+        .arg("--exact")
+        .arg("non_unicode_child_loads_its_configured_path")
+        .arg("--nocapture")
+        .env("GRIDCRAFT_NUMBERS_NON_UNICODE", bad)
+        .output()
+        .expect("the child test runs");
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    assert!(!child.status.success(), "the child must fail the run, not skip; it said: {stderr}");
+    assert!(stderr.contains("but the file cannot be read"), "the failure must name the read, not a skip: {stderr}");
+}
+
+#[test]
+fn non_unicode_child_loads_its_configured_path() {
+    // Runs standalone as a no-op when the variable is unset (the loader
+    // skips an unset variable), and as the child of the parent test with
+    // the configured non-UTF-8 path. No `#[ignore]`: libtest does not
+    // select ignored tests even under `--exact`.
+    fixture("GRIDCRAFT_NUMBERS_NON_UNICODE");
 }
 
 #[test]
@@ -226,7 +260,7 @@ fn a_package_without_an_index_part_is_refused() {
     let error = read_numbers(&readme).err();
     assert!(matches!(error, Some(Error::Guard(Guard::NoIndexParts))), "a readme-only zip refuses, got {error:?}");
     // The empty archive: the 22-byte end-of-central-directory record alone.
-    let empty = read_numbers(b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").err();
+    let empty = read_numbers(b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").err();
     assert!(matches!(empty, Some(Error::Guard(Guard::NoIndexParts))), "an empty zip refuses, got {empty:?}");
 }
 
@@ -241,7 +275,15 @@ fn an_over_long_varint_part_never_reads_as_an_empty_document() {
     part.push(0x02);
     let package = stored_zip(&[("Index/Broken.iwa", part.as_slice())]);
     let outcome = read_numbers(&package);
-    assert!(outcome.is_err(), "a ten-byte over-long varint part is an error, never Ok: {outcome:?}");
+    // The decoder unit test proves the varint refusal exists; only a
+    // package-level match proves the stream reader propagates it instead
+    // of dropping the chunk — a dropped chunk would answer `IndexEmpty`,
+    // which a bare `is_err` would accept.
+    let error = outcome.err();
+    assert!(
+        matches!(error, Some(Error::Format(gridcraft_numbers::FormatError::Snappy { .. }))),
+        "the Snappy error must reach the caller, not an empty-document excuse: {error:?}"
+    );
 }
 
 #[test]

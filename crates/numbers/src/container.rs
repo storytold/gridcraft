@@ -184,7 +184,19 @@ fn find_eocd(bytes: &[u8]) -> Result<usize, FormatError> {
     while i > start + 4 {
         i -= 1;
         if bytes[i - 4..i] == SIG {
-            return Ok(i - 4);
+            // A signature is not a record: a candidate is accepted only
+            // when a complete 22-byte header sits there whose stated
+            // comment length matches the bytes after it exactly. ZIP
+            // comments that quote the signature — `50 4b 05 06 78`, for
+            // instance — fail this test and the scan continues to the
+            // real record below them.
+            let candidate = i - 4;
+            if bytes.len() - candidate >= 22 {
+                let comment = u16::from_le_bytes([bytes[candidate + 20], bytes[candidate + 21]]);
+                if u64::try_from(bytes.len() - candidate - 22) == Ok(u64::from(comment)) {
+                    return Ok(candidate);
+                }
+            }
         }
     }
     Err(FormatError::NotZip { searched: window })
@@ -324,9 +336,18 @@ mod tests {
         }
     }
 
+    /// Builds a zip with a trailing end-of-central-directory comment.
+    fn zip_of_comment(items: &[Item], comment: &[u8]) -> Vec<u8> {
+        zip_of_inner(items, comment)
+    }
+
     /// Builds a zip: all local headers in order, then the central directory,
     /// then the end-of-central-directory record.
     fn zip_of(items: &[Item]) -> Vec<u8> {
+        zip_of_inner(items, &[])
+    }
+
+    fn zip_of_inner(items: &[Item], comment: &[u8]) -> Vec<u8> {
         let mut bytes: Vec<u8> = Vec::new();
         let mut local_offsets: Vec<u32> = Vec::new();
         for item in items {
@@ -385,7 +406,8 @@ mod tests {
         bytes.extend_from_slice(&u16le(items.len() as u16));
         bytes.extend_from_slice(&u32le(cd_len));
         bytes.extend_from_slice(&u32le(cd_at));
-        bytes.extend_from_slice(&u16le(0));
+        bytes.extend_from_slice(&u16le(comment.len() as u16));
+        bytes.extend_from_slice(comment);
         bytes
     }
 
@@ -547,6 +569,23 @@ mod tests {
         body.extend_from_slice(&u32le(cd_at));
         body.extend_from_slice(&u16le(0));
         assert!(matches!(Package::open(&body), Err(Error::Format(FormatError::NameNotUtf8 { .. }))));
+    }
+
+    #[test]
+    fn a_zip_comment_holding_the_directory_signature_does_not_hide_the_record() {
+        // `50 4b 05 06 78` as the archive comment: the backward scan meets
+        // the comment's copy of the signature before the real
+        // end-of-central-directory record. A candidate is accepted only
+        // when a complete 22-byte record sits there whose comment length
+        // matches the bytes that follow it exactly — so the real record,
+        // 5 bytes further down, is the one returned.
+        let bytes = zip_of_comment(&[iwa()], &[0x50, 0x4b, 0x05, 0x06, 0x78]);
+        let package = Package::open(&bytes);
+        assert!(package.is_ok(), "the comment's copy of the signature must not win: {:?}", package.err());
+        // The real record still has to be the one a scan without the
+        // validation would find only after rejecting the impostor.
+        let position = find_eocd(&bytes).expect("the record is found");
+        assert_eq!(bytes.len() - position, 22 + 5, "the record named is the real one, comment included");
     }
 
     #[test]

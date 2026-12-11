@@ -150,17 +150,30 @@ impl Date {
         if !self.seconds.is_finite() {
             return None;
         }
-        let total = self.seconds + EPOCH_2001_TO_UNIX as f64;
-        let whole = total.floor();
-        let fraction = total - whole;
+        // The stored value is split BEFORE the epoch offset is added. In
+        // binary64 the epoch's magnitude, 978,307,200, is spaced 2^-22
+        // seconds apart, so adding first would erase any fraction finer
+        // than about 238 ns — a 50 ns date would read as its whole second.
+        let whole = self.seconds.floor();
+        let fraction = self.seconds - whole;
         // Outside the range an i64 can name, chrono has no instant for the
         // value either; the raw seconds stay available to the caller.
         if whole < i64::MIN as f64 || whole > i64::MAX as f64 {
             return None;
         }
-        let secs = whole as i64;
-        let nanos = (fraction * 1e9).round().clamp(0.0, 999_999_999.0) as u32;
-        chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos)
+        let mut secs = whole as i64;
+        // `floor` leaves the fraction in [0, 1) even for negative stored
+        // values, so a negative fraction lands in the second BELOW, which
+        // is the calendar's own convention.
+        let mut nanos = (fraction * 1e9).round();
+        if nanos >= 1e9 {
+            // The fraction rounded up to a whole second; `from_timestamp`
+            // takes at most 999,999,999 ns, so carry the second here.
+            nanos -= 1e9;
+            secs += 1;
+        }
+        let secs = secs.checked_add(EPOCH_2001_TO_UNIX)?;
+        chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nanos as u32)
     }
 }
 
@@ -193,16 +206,22 @@ impl StringList {
             }
             let (3, crate::stream::Field::Bytes(entry)) = (number, &value) else { continue };
             let mut index: Option<u64> = None;
-            let mut text: Option<Arc<str>> = None;
+            let mut text: Option<&str> = None;
             for item in crate::stream::fields(entry, "string entry") {
                 let (g, v) = item.map_err(malformed)?;
                 match (g, &v) {
                     (1, crate::stream::Field::Varint(v)) => crate::stream::set_once_u64(&mut index, *v, 1).map_err(malformed)?,
                     (3, crate::stream::Field::Bytes(v)) => {
-                        let seen = Arc::<str>::from(std::str::from_utf8(v).map_err(|_| malformed("string entry is not UTF-8".to_string()))?);
-                        match &text {
+                        // The text stays BORROWED from the payload here:
+                        // validation and duplicate comparison need no
+                        // second copy. The retained `Arc<str>` is created
+                        // below, after the index checks and the charge —
+                        // an entry the budget cannot pay for, or one with
+                        // no index at all, allocates nothing of its own.
+                        let seen = std::str::from_utf8(v).map_err(|_| malformed("string entry is not UTF-8".to_string()))?;
+                        match text {
                             None => text = Some(seen),
-                            Some(held) if **held == *seen => {}
+                            Some(held) if held == seen => {}
                             Some(held) => {
                                 return Err(malformed(format!(
                                     "field 3 is declared twice with different text values ({} characters then {} characters)",
@@ -225,7 +244,7 @@ impl StringList {
             if let (Some(raw), Some(text)) = (index, text) {
                 let index = u32::try_from(raw).map_err(|_| malformed(format!("string index {raw} is past the addressable range")))?;
                 charge(text.len() + Self::ENTRY_RETENTION_OVERHEAD)?;
-                if entries.insert(index, text).is_some() {
+                if entries.insert(index, Arc::<str>::from(text)).is_some() {
                     return Err(malformed(format!("string index {index} appears twice")));
                 }
             }
@@ -400,6 +419,31 @@ fn finish(negative: bool, coefficient: u128, exponent: i32) -> Result<Number, Er
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_seconds_survive_the_epoch_offset() {
+        // The epoch adds 978,307,200 seconds; in binary64 that magnitude is
+        // spaced 2^-22 seconds apart, so an epoch-then-split conversion
+        // erases anything finer than ~238 ns. 50 ns must survive.
+        let fine = Date { seconds: 0.000_000_05 };
+        let instant = fine.to_utc().expect("a representable instant");
+        assert_eq!(instant.timestamp_subsec_nanos(), 50, "the fraction was not rounded away by the epoch offset");
+        // The same second without the fraction names the same whole second,
+        // so the two differ only in nanoseconds.
+        let whole = Date { seconds: 0.0 }.to_utc().expect("the epoch instant");
+        assert_eq!(instant.timestamp(), whole.timestamp(), "the same whole second");
+
+        // A fraction that rounds up to a whole second carries into it —
+        // chrono has no 1,000,000,000-nanosecond field value.
+        let carried = Date { seconds: 0.999_999_999_9 }.to_utc().expect("a representable instant");
+        assert_eq!(carried.timestamp(), whole.timestamp() + 1, "the rounded nanoseconds carry");
+        assert_eq!(carried.timestamp_subsec_nanos(), 0, "nothing is left in the fraction");
+
+        // Negative fractions land below their whole second, never above it.
+        let before = Date { seconds: -0.5 }.to_utc().expect("a representable instant");
+        assert_eq!(before.timestamp(), whole.timestamp() - 1, "the floor of a negative fraction is the second before");
+        assert_eq!(before.timestamp_subsec_nanos(), 500_000_000, "half a second, measured from the earlier second");
+    }
 
     /// Rebuilds a plain-form decimal128 the way the fixtures store one, so a
     /// broken bit layout fails here before it ever reaches a file test.

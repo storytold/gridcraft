@@ -632,9 +632,15 @@ fn choose_unit(raw: &[u16], buffer: &[u8]) -> Result<Vec<u32>, String> {
     }
 }
 
+/// The shortest cell record in the measurement: every record, empty ones
+/// included, runs at least this long, so a span shorter than this between
+/// two declared starts cannot hold the record the earlier start names.
+const MIN_RECORD_LENGTH: usize = 12;
+
 /// One candidate unit: scale every filled slot value, then require record
-/// starts, order and room for the last record. Returns the byte offsets,
-/// with `u32::from(NO_CELL)` marks for the gaps.
+/// starts, order, a whole record between every pair of starts, and room
+/// for the last record. Returns the byte offsets, with `u32::from(NO_CELL)`
+/// marks for the gaps.
 fn fit_slots(raw: &[u16], buffer: &[u8], scale: u32) -> Result<Vec<u32>, String> {
     let mut offsets = Vec::with_capacity(raw.len());
     let mut previous: Option<usize> = None;
@@ -651,10 +657,20 @@ fn fit_slots(raw: &[u16], buffer: &[u8], scale: u32) -> Result<Vec<u32>, String>
         if buffer[offset] != 0x05 {
             return Err(format!("slot {column} points at {:02x}, not a 05 record start", buffer[offset]));
         }
-        if let Some(previous) = previous
-            && offset <= previous
-        {
-            return Err(format!("cell offsets do not ascend: byte {previous} then byte {offset}"));
+        if let Some(previous) = previous {
+            if offset <= previous {
+                return Err(format!("cell offsets do not ascend: byte {previous} then byte {offset}"));
+            }
+            // The record at `previous` ends where the next declared start
+            // begins, so that span IS the record's length — a span below
+            // the measured minimum makes this reading structurally
+            // impossible, not merely unlucky.
+            if offset - previous < MIN_RECORD_LENGTH {
+                return Err(format!(
+                    "the record at byte {previous} has only {} bytes before byte {offset}, below the {MIN_RECORD_LENGTH}-byte minimum record length",
+                    offset - previous
+                ));
+            }
         }
         previous = Some(offset);
         last = Some(offset);
@@ -662,7 +678,7 @@ fn fit_slots(raw: &[u16], buffer: &[u8], scale: u32) -> Result<Vec<u32>, String>
     }
     if let Some(last) = last {
         let remaining = buffer.len() - last;
-        if remaining < 12 {
+        if remaining < MIN_RECORD_LENGTH {
             return Err("the last record has no room for a minimum-length record".to_string());
         }
         if !remaining.is_multiple_of(4) {
@@ -769,10 +785,15 @@ impl Tile {
             if !offsets.len().is_multiple_of(2) {
                 return Err(bad("the column index array ends mid-slot".to_string()));
             }
-            let raw_slots: Vec<u16> = offsets.as_chunks::<2>().0.iter().map(|w| u16::from_le_bytes(*w)).collect();
-            if raw_slots.len() != expected_slots {
-                return Err(Guard::SlotCountsDiffer { at, expected: expected_slots, found: raw_slots.len() }.into());
+            // The count gate reads the array's LENGTH, so an oversized
+            // array refuses here, before any of its bytes are decoded
+            // into slot values: a hostile 64 MiB field 7 must not buy a
+            // 64 MiB `Vec` on its way to a refusal.
+            let slot_count = offsets.len() / 2;
+            if slot_count != expected_slots {
+                return Err(Guard::SlotCountsDiffer { at, expected: expected_slots, found: slot_count }.into());
             }
+            let raw_slots: Vec<u16> = offsets.as_chunks::<2>().0.iter().map(|w| u16::from_le_bytes(*w)).collect();
             let stored = raw_slots.iter().filter(|o| **o != NO_CELL).count() as u64;
             if count != Some(stored) {
                 // An absent count field stays absent in the message: the row
@@ -1100,15 +1121,19 @@ mod tests {
 
     #[test]
     fn a_row_where_both_readings_fit_with_different_offsets_refuses() {
-        // Slots 0 and 4 over a 36-byte buffer whose bytes 0, 4 and 16 all
-        // start records: the direct reading sees [0, 4], the word reading
-        // [0, 16], both pass every other rule. Two or more filled slots
-        // with different offsets are a non-vacuous tie — refused, named.
-        let mut buffer = vec![0u8; 36];
+        // Slots 0 and 12 over a 60-byte buffer whose bytes 0, 12 and 48
+        // all start records: the direct reading sees [0, 12], the word
+        // reading [0, 48], and every span between starts holds a whole
+        // record under BOTH readings — a genuine structural tie between
+        // two valid candidates, which is refused and named. (The earlier
+        // buffer for this test, slots [0, 4] over 36 bytes, is not a tie:
+        // the four-byte direct span cannot hold a record, so only the
+        // word reading is valid there — the span test below covers that.)
+        let mut buffer = vec![0u8; 60];
         buffer[0] = 0x05;
-        buffer[4] = 0x05;
-        buffer[16] = 0x05;
-        let slots = [0u16, 4];
+        buffer[12] = 0x05;
+        buffer[48] = 0x05;
+        let slots = [0u16, 12];
         let err = choose_unit(&slots, &buffer);
         let detail = err.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(detail.contains("both slot readings fit") && detail.contains("refusing rather than choosing"), "{detail}");
@@ -1372,6 +1397,61 @@ mod tests {
         }
         c.extend(vfield(2, rows_per_tile));
         c
+    }
+
+    #[test]
+    fn a_slot_unit_candidate_is_rejected_when_a_record_span_cannot_hold_a_record() {
+        // The reviewer's buffer: 28 bytes, a text record at byte 0 whose
+        // header byte 4 is `05`, and the empty record at byte 16. The word
+        // reading frames both records; the direct reading puts the next
+        // start 4 bytes after a record that cannot be shorter than 12, so
+        // only the word candidate is structurally valid and it must win —
+        // the span between EVERY pair of starts is checked, not only the
+        // room after the last one.
+        let mut buffer = vec![0u8; 28];
+        buffer[0] = 0x05;
+        buffer[1] = 0x02;
+        buffer[4] = 0x05;
+        buffer[16] = 0x05;
+        let unit = choose_unit(&[0u16, 4], &buffer).expect("the word reading is the only structurally valid candidate");
+        assert_eq!(unit, vec![0u32, 16], "the word reading frames both records");
+    }
+
+    #[test]
+    fn an_oversized_slot_array_refuses_on_its_count_before_its_values_decode() {
+        // A 1 MiB field 7 is 524,288 slots: the count gate refuses on the
+        // array's length, so the bytes are never decoded into slot values.
+        let mut huge_slots = vec![0u8; 1 << 20];
+        huge_slots[0] = 0;
+        huge_slots[1] = 0;
+        let row = [vfield(1, 0), vfield(2, 1), vfield(5, 5), bfield(6, &empty_cell()), bfield(7, &huge_slots)].concat();
+        let err =
+            assemble(vec![tile_object(Some(TILE_VERSION), &[row]), list_object(), table_object(900, 0, 3, Some(TABLE_VERSION))], true, &mut |_| {
+                Ok(())
+            })
+            .err();
+        assert!(matches!(err, Some(Error::Guard(Guard::SlotCountsDiffer { expected: 255, found: 524_288, .. }))), "{err:?}");
+    }
+
+    #[test]
+    fn the_row_charge_is_reached_and_can_refuse_on_its_own() {
+        // The budget test must reach the row charge in `Tile::parse`, not
+        // stop at an earlier charge elsewhere: call `Tile::parse` directly,
+        // where the row is the only charge, and refuse it by size.
+        let payload = bfield(5, &plain_row(0));
+        let mut calls: Vec<usize> = Vec::new();
+        let err = Tile::parse(TILE_ID, &payload, 255, 900, &mut |used| {
+            calls.push(used);
+            if used > 512 {
+                return Err(Error::from(Guard::BudgetExceeded { limit: 512 }));
+            }
+            Ok(())
+        })
+        .err();
+        assert!(matches!(err, Some(Error::Guard(Guard::BudgetExceeded { limit: 512 }))), "{err:?}");
+        assert!(calls.iter().any(|&used| used > 512), "the refusal came from the row charge, whose size is {calls:?}");
+        // Control: the same tile reads when the row fits the budget.
+        Tile::parse(TILE_ID, &payload, 255, 900, &mut |_| Ok(())).expect("the tile reads when the row fits");
     }
 
     #[test]

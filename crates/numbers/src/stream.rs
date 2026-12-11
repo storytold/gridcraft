@@ -64,6 +64,10 @@ pub(crate) const WALKED_RETENTION_OVERHEAD: usize = 128;
 /// package full of stylesheets costs its framing, never a second copy.
 pub(crate) const WALKED_TYPES: [u64; 3] = [6001, 6002, 6005];
 
+/// What one collected `MessageInfo` entry costs the temporary vector: the
+/// tuple, its slot in the growing vector and the version copy's header.
+const MESSAGE_INFO_TEMPORARY_OVERHEAD: usize = 64;
+
 /// Walks the fields of one message body LAZILY: each `next` parses exactly
 /// one field and yields `Err` naming the message once, when a walk breaks.
 /// Nothing here collects: a message of many small wire fields costs its
@@ -254,7 +258,22 @@ pub(crate) fn part_stream(package: &mut Package, part: &str, bytes: &[u8]) -> Re
         // past it is the proven refusal.
         // The decoded block itself is a temporary bounded by the chunk
         // ceiling and freed every pass; what stays is `out`'s capacity.
+        // The growth is PLANNED, CHARGED and only then allocated: a part
+        // whose decoded stream crosses the budget must be refused before
+        // the allocator ever reserves the oversized buffer, so the peak
+        // stays inside what the budget allows instead of running one
+        // doubling ahead of the refusal.
+        let needed = out.len() + decoded.len();
+        if needed > out.capacity() {
+            let planned = (out.capacity() * 2).max(needed).max(1024);
+            package.charge((planned - charged_capacity) as u64)?;
+            charged_capacity = planned;
+            out.reserve_exact(planned - out.len());
+        }
         out.extend_from_slice(&decoded);
+        // Insurance only: `reserve_exact` normally delivers exactly the
+        // planned capacity, so this delta is zero. If the allocator ever
+        // commits more than planned, the budget hears about it.
         let capacity = out.capacity();
         if capacity > charged_capacity {
             package.charge((capacity - charged_capacity) as u64)?;
@@ -348,6 +367,15 @@ fn parse_objects(
                         return Err(broken(pos, format!("MessageInfo in {part} lacks its type or length")));
                     };
                     let length = usize::try_from(length).map_err(|_| broken(pos, "message length overflows".to_string()))?;
+                    // The envelope walk collects one temporary entry per
+                    // declaration, and a single `ArchiveInfo` may repeat
+                    // six stored bytes millions of times. The entry — its
+                    // tuple, its vector slot, the growth slack and the
+                    // version copy — is charged as it arrives, so the
+                    // temporary can never outrun the budget that pays for
+                    // it. The charge is not refunded: the same budget
+                    // that limits retention limits declaration storms.
+                    charge(MESSAGE_INFO_TEMPORARY_OVERHEAD + version.as_ref().map_or(0, |held| held.len()))?;
                     infos.push((type_number, version, length));
                 }
                 (2, _) => return Err(broken(pos, "ArchiveInfo carries a MessageInfo with the wrong wire type".to_string())),
@@ -384,6 +412,9 @@ fn parse_objects(
             // allocations and their headers, so the kept memory stays
             // within a small factor of the charged bytes. Every other
             // object leaves no trace in memory.
+            // The temporary entry this loop already consumed charged its
+            // way in (see the `infos` walk above); only the retained copy
+            // is charged again here, for the types the reader keeps.
             if WALKED_TYPES.contains(&type_number) {
                 // The version vector is retained beside the payload, so it
                 // is charged with the same care as both.
@@ -449,6 +480,63 @@ mod tests {
     }
 
     #[test]
+    fn message_info_declarations_pay_their_way_as_they_arrive() {
+        // The reviewer's attack in miniature: one `ArchiveInfo` repeating
+        // `12 04 08 01 18 00` declares thousands of zero-payload objects of
+        // unwalked type 1. Nothing is retained from them, but the walk
+        // still collects one temporary entry per declaration — so every
+        // declaration must charge its temporary as it arrives, or a few
+        // stored bytes buy unbounded allocation.
+        fn vi(mut value: u64) -> Vec<u8> {
+            let mut out = Vec::new();
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    out.push(byte);
+                    return out;
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        let per = [0x12u8, 0x04, 0x08, 0x01, 0x18, 0x00];
+        let mut env: Vec<u8> = vec![0x08, 0x09];
+        for _ in 0..1_000 {
+            env.extend(per);
+        }
+        let mut stream = vi(env.len() as u64);
+        stream.extend(&env);
+        let mut out = Vec::new();
+        let mut charged = Vec::new();
+        let mut saw = false;
+        parse_objects("t.iwa", &stream, &mut out, &mut saw, &mut |used| {
+            charged.push(used);
+            Ok(())
+        })
+        .expect("zero-length messages of an unwalked type parse");
+        assert!(saw);
+        assert!(out.is_empty(), "unwalked type 1 keeps nothing");
+        assert_eq!(charged.len(), 1_000, "every declaration charged its temporary entry; charges seen: {}", charged.len());
+        assert!(
+            charged.iter().all(|&used| used >= per.len()),
+            "a charge below the declaration's own size would be an apology, not accounting: {charged:?}"
+        );
+
+        // And the charge refuses mid-walk: a budget that fits 10 temporary
+        // entries refuses the 11th declaration, before the vector holds it.
+        let mut held = 0usize;
+        let err = parse_objects("t.iwa", &stream, &mut Vec::new(), &mut saw, &mut |used| {
+            held += used;
+            if held > 10 * 64 {
+                return Err(Error::from(Guard::BudgetExceeded { limit: 10 * 64 }));
+            }
+            Ok(())
+        })
+        .err();
+        assert!(matches!(err, Some(Error::Guard(Guard::BudgetExceeded { .. }))), "{err:?}");
+    }
+
+    #[test]
     fn an_empty_envelope_is_housekeeping_not_framing_failure() {
         // ArchiveInfo{ id=3 } with no MessageInfo: legal, owns no payload.
         let env = [0x08, 0x03];
@@ -502,7 +590,16 @@ mod tests {
         .expect("the housekeeping-only stream parses");
         assert!(saw, "a MessageInfo is an object of the index even when the reader keeps nothing of it");
         assert!(out.is_empty(), "unwalked objects leave no Object behind");
-        assert!(charged.is_empty(), "unwalked objects retain nothing, so nothing is charged: {charged:?}");
+        // Every declaration still charges its temporary entry as it is
+        // collected (the reviewer's declaration-storm accounting); what
+        // nothing pays for is RETENTION — no payload, no Object, no
+        // version copy. The temporary charge is one flat entry cost plus
+        // the version bytes, and nothing else: 64 + 3 for these envelopes.
+        assert_eq!(
+            charged,
+            vec![MESSAGE_INFO_TEMPORARY_OVERHEAD + 3; 1_000],
+            "unwalked objects charge their temporary entry, once each, and retain nothing"
+        );
 
         let mut stream = Vec::new();
         for id in 0..3u64 {
@@ -516,20 +613,25 @@ mod tests {
         })
         .expect("three walked tiles parse");
         assert_eq!(out.len(), 3);
+        let mut expected = Vec::new();
+        for _ in 0..3 {
+            expected.push(MESSAGE_INFO_TEMPORARY_OVERHEAD + 3);
+            expected.push(9 + 3 + WALKED_RETENTION_OVERHEAD);
+        }
         assert_eq!(
-            charged,
-            vec![9 + 3 + WALKED_RETENTION_OVERHEAD; 3],
-            "each retained object charges its payload, its version bytes and its structure"
+            charged, expected,
+            "each object charges its temporary entry as it is declared, then, if walked, its payload, its version bytes and its structure"
         );
 
         // And the charge can refuse: a budget that fits two of the three
         // objects refuses the third, naming itself, before it is kept.
+        let per_object = MESSAGE_INFO_TEMPORARY_OVERHEAD + 3 + 9 + 3 + WALKED_RETENTION_OVERHEAD;
         let mut held = 0usize;
         let mut out = Vec::new();
         let err = parse_objects("t.iwa", &stream, &mut out, &mut saw, &mut |used| {
             held += used;
-            if held > 2 * (9 + 3 + WALKED_RETENTION_OVERHEAD) {
-                return Err(Error::from(Guard::BudgetExceeded { limit: 2 * (9 + 3 + WALKED_RETENTION_OVERHEAD) as u64 }));
+            if held > 2 * per_object {
+                return Err(Error::from(Guard::BudgetExceeded { limit: 2 * per_object as u64 }));
             }
             Ok(())
         })
