@@ -291,13 +291,14 @@ impl Assistant {
 
     /// Starts a turn with the person's message and the files attached in the pane. When it can't
     /// start, the files stay attached and the reason is shown; the error says why.
-    pub fn send(&mut self, ctx: &egui::Context, text: String) -> Result<(), String> {
+    /// `origin` is the window or document the turn works on: the one in front when it starts.
+    pub fn send(&mut self, ctx: &egui::Context, text: String, origin: Option<u64>) -> Result<(), String> {
         let text = text.trim().to_string();
         if (text.is_empty() && self.pending.is_empty()) || self.busy() {
             return Err("Nothing to send.".into());
         }
         let files = std::mem::take(&mut self.pending);
-        let started = self.start_turn(ctx, &text, &files);
+        let started = self.start_turn(ctx, &text, &files, origin);
         if let Err(e) = &started {
             self.pending = files;
             self.transcript.push(Entry::Notice(e.clone()));
@@ -308,7 +309,7 @@ impl Assistant {
 
     /// Starts a turn with `text` and `files`. The message joins the conversation only once its
     /// thread runs; otherwise nothing changes and the error says why.
-    fn start_turn(&mut self, ctx: &egui::Context, text: &str, files: &[attach::Attachment]) -> Result<(), String> {
+    fn start_turn(&mut self, ctx: &egui::Context, text: &str, files: &[attach::Attachment], origin: Option<u64>) -> Result<(), String> {
         if self.busy() {
             return Err("The assistant is still answering the last message.".into());
         }
@@ -338,7 +339,7 @@ impl Assistant {
         })?;
         self.history = history;
         self.push_message(text, files.iter().map(|f| f.name.clone()).collect());
-        self.job = Some(Job { requests: req_rx, events: ev_rx, stop, origin: None });
+        self.job = Some(Job { requests: req_rx, events: ev_rx, stop, origin });
         self.stick_to_bottom = true;
         Ok(())
     }
@@ -364,7 +365,7 @@ impl Assistant {
 /// as shown, since focus stays in the message box: whether it started.
 fn send_now(app: &mut SheetApp, ctx: &egui::Context, text: String) -> bool {
     let shown = app.assistant.transcript.len();
-    match app.assistant.send(ctx, text) {
+    match app.assistant.send(ctx, text, app.session.active_window()) {
         Ok(()) => true,
         Err(e) => {
             if app.assistant.transcript.len() > shown {
@@ -430,9 +431,11 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
                     app.assistant.transcript.push(Entry::Notice(e));
                 }
                 if signed_out {
-                    // The pane shows the sign-in form again; the conversation stays.
+                    // The pane shows the sign-in form again; the conversation stays. The sign-in is
+                    // not looked for again until the person signs in: the CLI may still hand out
+                    // the token the API just refused.
                     app.assistant.profile = None;
-                    app.assistant.checked = false;
+                    app.assistant.checked = true;
                 }
                 finished = true;
             }
@@ -544,7 +547,8 @@ pub fn pane(app: &mut SheetApp, ui: &mut Ui) {
     }
     let area = ui.available_rect_before_wrap();
     app.assistant.drop_rect = Some((ctx.viewport_id(), ctx.cumulative_frame_nr(), area));
-    if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+    // The pane says it takes the files only where a drop would be attached: over it.
+    if ui.ctx().input(|i| !i.raw.hovered_files.is_empty() && i.pointer.latest_pos().is_some_and(|p| area.contains(p))) {
         ui.painter().rect_stroke(area, 10.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
         ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, lang.tr("Drop files to attach them"), theme::ui_bold(BODY_SIZE), t.accent);
     }
@@ -787,7 +791,7 @@ pub fn ask(app: &mut SheetApp, ctx: &egui::Context, p: &Json) -> Result<Json, St
     }
     // This request's files only: none of the pane's attachments, and nothing kept if one fails.
     let attached = files.iter().map(|f| attach::load(std::path::Path::new(f))).collect::<Result<Vec<_>, _>>()?;
-    a.start_turn(ctx, &text, &attached)?;
+    a.start_turn(ctx, &text, &attached, app.session.active_window())?;
     Ok(json!({"sent": true}))
 }
 
@@ -820,8 +824,9 @@ pub fn take_drops(app: &mut SheetApp, ctx: &egui::Context, paths: Vec<String>) -
         // The pane wasn't drawn in the last frame (another view covers it): the files open.
         (Some((_, frame, _)), _) if ctx.cumulative_frame_nr().saturating_sub(frame) > 1 => false,
         (Some((_, _, rect)), Some(pos)) => rect.contains(pos),
-        // No pointer position during the drag: the open assistant takes the files.
-        _ => true,
+        // No pointer position during the drag (some platforms give none), or no pane drawn: the
+        // drop may be meant for the grid, so the files open as usual.
+        _ => false,
     };
     if !over_pane {
         return paths;
@@ -1489,19 +1494,25 @@ mod tests {
         events.send(Event::Finished { history: Vec::new(), error: Some("refused".into()), signed_out: true }).expect("listening");
         poll(&mut app, &egui::Context::default());
         assert!(app.assistant.profile.is_none());
-        assert!(!app.assistant.checked, "the sign-in is looked for again");
+        app.assistant.check_sign_in();
+        assert!(app.assistant.check.is_none(), "the refused sign-in isn't taken up again by itself");
         assert!(matches!(app.assistant.transcript.first(), Some(Entry::User(_))));
     }
 
-    /// A pane that isn't drawn any more (another view covers it) takes no dropped files.
+    /// Only a drop over the pane as last drawn is attached: not one with no pointer position, nor
+    /// one on a pane that isn't drawn any more (another view covers it).
     #[test]
-    fn a_pane_not_drawn_takes_no_drops() {
+    fn only_drops_over_a_drawn_pane_are_attached() {
         let (mut app, _requests, _events) = app_with_job();
         let ctx = egui::Context::default();
         app.assistant.saved_key = Some("test-key".into());
         app.grid.pane = Some(PANE.to_string());
-        // Drawn in this frame: the pane takes the drop.
+        // Drawn in this frame, but no pointer position came with the drop: the files open.
         app.assistant.drop_rect = Some((ctx.viewport_id(), ctx.cumulative_frame_nr(), egui::Rect::EVERYTHING));
+        assert_eq!(take_drops(&mut app, &ctx, vec!["missing.txt".into()]).len(), 1);
+        // Dropped over the pane drawn in the last frame: the pane takes the drop.
+        let over = egui::RawInput { events: vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))], ..Default::default() };
+        ctx.run_ui(over, |_| {}).textures_delta.clear();
         assert!(take_drops(&mut app, &ctx, vec!["missing.txt".into()]).is_empty());
         // Two frames later without being drawn (another view covers it): the files open as usual.
         for _ in 0..2 {
