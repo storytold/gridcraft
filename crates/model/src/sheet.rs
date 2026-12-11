@@ -23,6 +23,16 @@ pub enum Visibility {
     VeryHidden,
 }
 
+/// The position and active corner of an unfrozen split read from XLSX.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitPane {
+    /// Horizontal and vertical positions in twentieths of a point.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub top_left: Option<CellRef>,
+    pub active_pane: Option<String>,
+}
+
 /// How a sheet is displayed (View › Workbook Views; `<sheetView view="…">` in XLSX).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +60,41 @@ impl SheetViewMode {
             "pageBreakPreview" => Some(SheetViewMode::PageBreakPreview),
             _ => None,
         }
+    }
+}
+
+/// Zooms remembered for the individual worksheet views by XLSX.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetViewZooms {
+    pub normal: Option<u16>,
+    pub page_layout: Option<u16>,
+    pub page_break_preview: Option<u16>,
+}
+
+impl SheetViewZooms {
+    pub fn get(self, mode: SheetViewMode) -> Option<u16> {
+        match mode {
+            SheetViewMode::Normal => self.normal,
+            SheetViewMode::PageLayout => self.page_layout,
+            SheetViewMode::PageBreakPreview => self.page_break_preview,
+        }
+    }
+
+    pub fn remember(&mut self, mode: SheetViewMode, zoom: u16) {
+        match mode {
+            SheetViewMode::Normal => self.normal = Some(zoom),
+            SheetViewMode::PageLayout => self.page_layout = Some(zoom),
+            SheetViewMode::PageBreakPreview => self.page_break_preview = Some(zoom),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Workbooks without separate saved zooms continue to share their current zoom across views.
+    pub fn is_independent(self) -> bool {
+        [self.normal, self.page_layout, self.page_break_preview].into_iter().flatten().nth(1).is_some()
     }
 }
 
@@ -96,6 +141,10 @@ pub struct Sheet {
     #[serde(skip)]
     pub file_id: u32,
     pub cells: CellStore,
+    /// Imported CSV width when empty trailing fields extend beyond the used range.
+    /// This constrains CSV saves without making empty fields into cells.
+    #[serde(skip)]
+    pub csv_min_columns: u32,
     /// Static pictures are sparse rich content. Ordinary cells carry no picture pointer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "picture_map")]
     pub cell_pictures: BTreeMap<CellRef, Arc<CellPicture>>,
@@ -109,10 +158,16 @@ pub struct Sheet {
     pub rows: BTreeMap<u32, LineInfo>,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
     pub default_col_width: f32,
+    /// The XLSX default column width when saving the pixel value would change or omit it.
+    #[serde(skip)]
+    pub xlsx_default_col_width: Option<f64>,
     pub default_row_height: f32,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
+    /// XLSX split panes are kept for save. The grid only displays frozen panes.
+    #[serde(skip)]
+    pub split_pane: Option<SplitPane>,
     pub tab_color: Option<Color>,
     pub visibility: Visibility,
     pub show_gridlines: bool,
@@ -131,6 +186,10 @@ pub struct Sheet {
     #[serde(default = "yes")]
     pub summary_right: bool,
     pub right_to_left: bool,
+    /// Excel's Show page breaks (Options › Advanced, "Display options for this worksheet"): dashed
+    /// page boundaries in Normal view. Page Break Preview turns it on; not saved with the file.
+    #[serde(skip)]
+    pub show_page_breaks: bool,
     pub zoom: u16,
     pub cond_formats: Vec<CondFormat>,
     pub validations: Vec<Validation>,
@@ -165,6 +224,8 @@ pub struct Sheet {
     /// Normal, Page Layout or Page Break Preview.
     #[serde(default)]
     pub view: SheetViewMode,
+    #[serde(default, skip_serializing_if = "SheetViewZooms::is_empty")]
+    pub view_zooms: SheetViewZooms,
     /// Unmodelled file content of this sheet kept for saving (form controls, OLE objects, query
     /// tables). Goes away with the sheet; not in JSON.
     #[serde(skip)]
@@ -192,15 +253,18 @@ impl Sheet {
             uid: SheetUid::fresh(),
             file_id: 0,
             cells: CellStore::new(),
+            csv_min_columns: 0,
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
             cols: BTreeMap::new(),
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
+            xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
             merges: vec![],
             freeze: None,
+            split_pane: None,
             tab_color: None,
             visibility: Visibility::Visible,
             show_gridlines: true,
@@ -211,6 +275,7 @@ impl Sheet {
             show_formulas: false,
             show_zeros: true,
             right_to_left: false,
+            show_page_breaks: false,
             zoom: 100,
             cond_formats: vec![],
             validations: vec![],
@@ -231,12 +296,19 @@ impl Sheet {
             view_active: CellRef::default(),
             view_top_left: CellRef::default(),
             view: SheetViewMode::Normal,
+            view_zooms: SheetViewZooms::default(),
             preserved: None,
         }
     }
 
     pub fn cell(&self, c: CellRef) -> Option<&Cell> {
         self.cells.get(c)
+    }
+
+    /// Replaces the pane layout when freezing or unfreezing panes, or restoring a custom view's freeze setting.
+    pub fn set_frozen_panes(&mut self, freeze: Option<(u32, u32)>) {
+        self.freeze = freeze;
+        self.split_pane = None;
     }
     /// The source of a non-anchor dynamic-array spill cell, from the current calc state.
     /// Anchors, ordinary cells and cells outside successfully generated spills return `None`.
@@ -491,12 +563,14 @@ impl Sheet {
     /// sheet AutoFilter while it has criteria, or a hidden data row of a filtered table.
     /// Other hidden rows were hidden by hand.
     pub fn is_row_filtered(&self, row: u32) -> bool {
-        if !self.is_row_hidden(row) {
-            return false;
-        }
-        let in_sheet_filter =
-            self.autofilter.as_ref().is_some_and(|af| !af.criteria.is_empty() && row > af.range.start.row && row <= af.range.end.row);
-        in_sheet_filter || self.tables.iter().any(|t| !t.filter.is_empty() && t.data_range().is_some_and(|r| row >= r.start.row && row <= r.end.row))
+        self.is_row_hidden(row) && self.filter_row_spans().iter().any(|&(first, last)| row >= first && row <= last)
+    }
+    /// The row spans (first, last) an applied filter can hide: the data rows of the sheet
+    /// AutoFilter while it has criteria, and of each filtered table.
+    pub fn filter_row_spans(&self) -> Vec<(u32, u32)> {
+        let sheet = self.autofilter.as_ref().filter(|af| !af.criteria.is_empty()).map(|af| (af.range.start.row.saturating_add(1), af.range.end.row));
+        let tables = self.tables.iter().filter(|t| !t.filter.is_empty()).filter_map(|t| t.data_range()).map(|r| (r.start.row, r.end.row));
+        sheet.into_iter().chain(tables).collect()
     }
     pub fn is_col_hidden(&self, col: u32) -> bool {
         self.cols.get(&col).is_some_and(|r| r.hidden)
@@ -564,7 +638,9 @@ impl LineIndex {
         let mut prev = 0u32;
         for (&line, info) in custom {
             pos += (line - prev) as f64 * default;
-            let size = if info.hidden { 0.0 } else { info.size.map_or(default, |s| s as f64) };
+            // A negative size (only a malformed file has one) counts as zero, so positions only
+            // grow and the searches below stay valid.
+            let size = if info.hidden { 0.0 } else { info.size.map_or(default, |s| s as f64).max(0.0) };
             lines.push((line, pos, size));
             pos += size;
             prev = line + 1;
@@ -581,6 +657,44 @@ impl LineIndex {
                 None => line as f64 * self.default,
             },
         }
+    }
+    /// The first line at or after `line` (and before the axis end) with a size above zero, or
+    /// `None` when every line from there on is hidden or zero-sized. O(log n): a run of hidden
+    /// lines all start where the next shown line starts, so one search steps over the whole run.
+    pub fn next_visible(&self, line: u32) -> Option<u32> {
+        if line >= self.max {
+            return None;
+        }
+        let i = self.lines.partition_point(|e| e.0 < line);
+        let custom = self.lines.get(i).is_some_and(|e| e.0 == line);
+        if !custom && self.default > 0.0 {
+            return Some(line);
+        }
+        // Every line from `line` up to the answer is zero-sized, so they all start at `p`; the
+        // last custom line starting at `p` either has a size (the answer) or is the end of the run.
+        let p = self.start(line);
+        let k = self.lines.partition_point(|e| e.1 <= p);
+        let &(last, _, size) = self.lines.get(k.checked_sub(1)?)?;
+        if last < line {
+            return None;
+        }
+        if size > 0.0 {
+            return Some(last).filter(|l| *l < self.max);
+        }
+        // The line after the run has no custom line (a custom one would start at `p` too and be
+        // part of the run): it is shown when the default size is.
+        let next = last.checked_add(1).filter(|n| *n < self.max)?;
+        (self.default > 0.0).then_some(next)
+    }
+    /// The lines from `first` to `last` (inclusive) with a size above zero, in order. Runs of
+    /// hidden lines cost one O(log n) step each, not one per line.
+    pub fn visible(&self, first: u32, last: u32) -> impl Iterator<Item = u32> + '_ {
+        let mut next = self.next_visible(first);
+        std::iter::from_fn(move || {
+            let line = next.filter(|l| *l <= last)?;
+            next = line.checked_add(1).and_then(|n| self.next_visible(n));
+            Some(line)
+        })
     }
     /// The line containing `pos`.
     pub fn at(&self, pos: f64) -> u32 {
@@ -641,6 +755,63 @@ fn line_at(pos: f64, default: f64, custom: &BTreeMap<u32, LineInfo>, max: u32) -
 mod tests {
     use super::*;
     use crate::cell::Formula;
+
+    /// `LineIndex::visible` lists exactly the lines a line-by-line size check shows, for hidden
+    /// runs at the start, in the middle and up to the end of the axis, custom sizes (zero and
+    /// negative included), lines with only a style, and a zero default size.
+    #[test]
+    fn visible_lines_match_a_line_by_line_check() {
+        let max = 400u32;
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for case in 0..300 {
+            let mut custom = BTreeMap::new();
+            let runs = rnd(6);
+            for _ in 0..runs {
+                let start = rnd(u64::from(max)) as u32;
+                let len = rnd(if case % 3 == 0 { 400 } else { 30 }) as u32;
+                for l in start..(start + len).min(max) {
+                    custom.insert(l, LineInfo { hidden: true, ..Default::default() });
+                }
+            }
+            // Runs that start at the first line or end at the last one.
+            if case % 5 == 0 {
+                for l in 0..rnd(20) as u32 {
+                    custom.insert(l, LineInfo { hidden: true, ..Default::default() });
+                }
+            }
+            if case % 5 == 1 {
+                for l in max - rnd(20) as u32 - 1..max {
+                    custom.insert(l, LineInfo { hidden: true, ..Default::default() });
+                }
+            }
+            for _ in 0..rnd(8) {
+                let size = [Some(0.0), Some(3.0), Some(20.0), Some(-5.0), None][rnd(5) as usize];
+                custom.insert(rnd(u64::from(max)) as u32, LineInfo { size, ..Default::default() });
+            }
+            let default = if case % 7 == 0 { 0.0 } else { 15.0 };
+            let size = |l: u32| match custom.get(&l) {
+                Some(i) if i.hidden => 0.0,
+                Some(LineInfo { size: Some(s), .. }) => s.max(0.0),
+                _ => default,
+            };
+            let index = LineIndex::new(&custom, default, max);
+            for (first, last) in [(0, max - 1), (rnd(u64::from(max)) as u32, max - 1), (5, 5), (max - 1, max - 1)] {
+                let want: Vec<u32> = (first..=last).filter(|&l| size(l) > 0.0).collect();
+                assert_eq!(index.visible(first, last).collect::<Vec<_>>(), want, "case {case}, {first}..={last}");
+            }
+            assert_eq!(index.next_visible(max), None);
+        }
+        // The row after a million hidden rows comes straight after the last shown one.
+        let custom: BTreeMap<u32, LineInfo> = (47..1_048_422).map(|r| (r, LineInfo { hidden: true, ..Default::default() })).collect();
+        let index = LineIndex::new(&custom, 15.0, 1_048_576);
+        assert_eq!(index.visible(40, 1_048_424).collect::<Vec<_>>(), [40, 41, 42, 43, 44, 45, 46, 1_048_422, 1_048_423, 1_048_424]);
+    }
 
     #[test]
     fn a_sheet_keeps_its_identity_through_clones_and_a_new_sheet_gets_its_own() {
@@ -847,6 +1018,7 @@ mod tests {
                 fill: Color::default(),
                 line: Color::default(),
                 text: String::new(),
+                rotation: 0.0,
                 format: ShapeFormat::default(),
                 math: EquationCache::default(),
             }),
