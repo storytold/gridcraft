@@ -1248,7 +1248,8 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     gridcraft_model::b64::decode(s)
 }
 
-/// Pixel size of a PNG or JPEG from its header.
+/// Pixel size of a picture from its header: PNG and JPEG read directly, any other format the
+/// image decoder reads (GIF, TIFF) through it.
 pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     if data.starts_with(&[0x89, b'P', b'N', b'G']) {
         let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
@@ -1272,7 +1273,7 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
             i += 2 + len;
         }
     }
-    None
+    image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
 #[cfg(test)]
