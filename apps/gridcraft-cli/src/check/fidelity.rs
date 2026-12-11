@@ -6,8 +6,13 @@ use super::{BTreeSet, Category, Cell, CellError, CellRef, Diffs, Options, RoundT
 
 /// Writes `wb` with GridCraft's XLSX writer, validates the package against itself and against
 /// `source` (the file `wb` was read from), reads it back and compares.
+///
+/// When the workbook carries a VBA project the round trip uses `.xlsm`, matching how GridCraft
+/// saves macro-enabled files. Writing `.xlsx` would drop `vbaProject` on purpose (as Excel does)
+/// and then report a false "lost relationship vbaProject".
 pub fn round_trip(wb: &Workbook, source: &[u8], opts: &Options) -> RoundTrip {
-    let bytes = match gridcraft_engine::io::save_bytes(wb, "roundtrip.xlsx") {
+    let path = if wb.vba_project.is_some() { "roundtrip.xlsm" } else { "roundtrip.xlsx" };
+    let bytes = match gridcraft_engine::io::save_bytes(wb, path) {
         Ok(b) => b,
         Err(e) => return RoundTrip { error: Some(format!("write failed: {e}")), categories: vec![] },
     };
@@ -23,7 +28,7 @@ pub fn round_trip(wb: &Workbook, source: &[u8], opts: &Options) -> RoundTrip {
             }
         }
     }
-    let back = match gridcraft_engine::io::open_bytes("roundtrip.xlsx", &bytes) {
+    let back = match gridcraft_engine::io::open_bytes(path, &bytes) {
         Ok((b, _)) => b,
         Err(e) => return RoundTrip { error: Some(format!("reading the written file failed: {e}")), categories: vec![package.done()] },
     };
