@@ -82,10 +82,21 @@ pub struct ReadReport {
 }
 
 impl ReadReport {
+    const WARNING_LIMIT: usize = 1000;
+
     pub(crate) fn warn(&mut self, msg: impl Into<String>) {
         let m = msg.into();
-        if self.warnings.len() < 1000 && !self.warnings.contains(&m) {
+        if self.warnings.len() < Self::WARNING_LIMIT && !self.warnings.contains(&m) {
             self.warnings.push(m);
+        }
+    }
+
+    pub(crate) fn warn_first(&mut self, message: String) {
+        if let Some(index) = self.warnings.iter().position(|warning| *warning == message) {
+            self.warnings[..=index].rotate_right(1);
+        } else {
+            self.warnings.insert(0, message);
+            self.warnings.truncate(Self::WARNING_LIMIT);
         }
     }
 }

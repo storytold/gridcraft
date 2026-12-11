@@ -28,9 +28,9 @@ impl SheetApp {
     }
 
     /// Turns the `warnings` a `file.open` result carries into an info-bar notice, choosing the
-    /// most important one (a preserved VBA project outranks, say, a skipped optional part).
-    /// Kept deliberately generic: any open-time warning can reach the user this way.
+    /// most important one. The Sheets fallback advisory stays visible alongside other warnings.
     pub fn show_open_warnings(&mut self, r: &Json) {
+        const SHEETS_ADVISORY_PREFIX: &str = "Some Google Sheets formulas ";
         // The opened workbook's window shows them, however it was opened (a script may have run
         // `file.open` on the session directly).
         self.follow_active_window();
@@ -44,7 +44,15 @@ impl SheetApp {
             self.notice = None;
             return;
         }
-        let vba: Vec<&str> = msgs.iter().copied().filter(|m| m.to_lowercase().contains("macro") || m.contains("VBA")).collect();
+        let sheets = msgs.iter().copied().find(|m| m.starts_with(SHEETS_ADVISORY_PREFIX));
+        let vba: Vec<&str> = msgs
+            .iter()
+            .copied()
+            .filter(|m| {
+                // The Sheets advisory can include a worksheet or function name containing these words.
+                !m.starts_with(SHEETS_ADVISORY_PREFIX) && (m.to_lowercase().contains("macro") || m.contains("VBA"))
+            })
+            .collect();
         if !vba.is_empty() {
             // The reader says "dropped" when the VBA project was missing or unreadable; never promise to keep it then.
             let dropped = vba.iter().any(|m| m.contains("dropped"));
@@ -53,13 +61,22 @@ impl SheetApp {
             } else {
                 "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
             };
-            self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
+            let mut text = text.to_owned();
+            if let Some(sheets) = sheets {
+                text.push('\n');
+                text.push_str(sheets);
+            }
+            self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
         } else {
-            let text = if msgs.len() == 1 {
+            let mut text = if msgs.len() == 1 {
                 msgs[0].to_string()
             } else {
                 format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
             };
+            if let Some(sheets) = sheets.filter(|warning| *warning != msgs[0]) {
+                text.push('\n');
+                text.push_str(sheets);
+            }
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
         }
     }
@@ -172,5 +189,38 @@ impl SheetApp {
     /// preferences, so it stays as the user left it across restarts (#1901).
     pub fn toggle_autosave(&mut self) {
         self.ui.autosave = !self.ui.autosave;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn google_sheets_warning_uses_the_regular_file_open_notice() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        let warning = "Some Google Sheets formulas could not be restored and may keep returning saved fallback values when inputs change. Affected cells (1 total): 'VBA macros'!A1.";
+        app.show_open_warnings(&json!({"warnings": [warning]}));
+        let notice = app.notice.as_ref().unwrap();
+        assert_eq!(notice.text, warning);
+        assert_eq!(notice.kind, NoticeKind::Info);
+        assert!(notice.action.is_none());
+
+        let kept = "macros (VBA project) were kept but not executed";
+        let dropped = "macros (VBA project) reference a missing part and were dropped";
+        let other = "links to external workbooks are not supported";
+        for (warnings, macro_text) in
+            [(vec![warning, kept, other], "keeps them when you save as .xlsm"), (vec![dropped, warning], "could not be loaded and were dropped")]
+        {
+            app.show_open_warnings(&json!({"warnings": warnings}));
+            let notice = app.notice.as_ref().unwrap();
+            assert!(notice.text.contains(warning), "missing Sheets advisory in {:?}", notice.text);
+            assert!(notice.text.contains(macro_text), "missing macro summary in {:?}", notice.text);
+            assert!(!notice.text.contains(other), "unexpected warning in {:?}", notice.text);
+            assert_eq!(notice.kind, NoticeKind::Warning);
+            assert_eq!(notice.action.as_ref().map(|(_, action)| action.as_str()), Some("macros"));
+        }
     }
 }
