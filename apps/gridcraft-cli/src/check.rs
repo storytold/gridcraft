@@ -27,6 +27,7 @@ use serde_json::{Value as Json, json};
 use super::{Args, USAGE, number_text, pretty};
 
 mod calc;
+mod control_drawings;
 mod fidelity;
 mod package;
 mod report;

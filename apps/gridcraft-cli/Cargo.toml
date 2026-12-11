@@ -22,5 +22,7 @@ craft-control = { workspace = true, features = ["agents"] }
 serde_json = { workspace = true }
 log = { workspace = true }
 # `check`: validating the packages GridCraft writes (content types, relationships).
+craft-xlsx = { workspace = true }
+craft-xml = { workspace = true }
 zip = { workspace = true }
 quick-xml = { workspace = true }

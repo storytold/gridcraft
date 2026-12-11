@@ -17,6 +17,9 @@ pub fn round_trip(wb: &Workbook, source: &[u8], opts: &Options) -> RoundTrip {
         Err(e) => package.push(|| e),
     }
     if let (Ok(before), Ok(after)) = (relationship_kinds(source), relationship_kinds(&bytes)) {
+        if ["drawing", "vmldrawing", "ctrlprop"].iter().all(|kind| before.contains_key(*kind)) {
+            super::control_drawings::compare(source, &bytes, &mut package);
+        }
         for (key, kind) in &before {
             if !after.contains_key(key) && !REBUILT_KINDS.contains(&key.as_str()) {
                 package.push(|| format!("lost relationship {kind}"));
