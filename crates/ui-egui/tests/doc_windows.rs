@@ -148,6 +148,66 @@ fn sent_to(sent: &[(ViewportId, ViewportCommand)], vp: ViewportId, cmd: &Viewpor
     sent.iter().any(|(id, c)| *id == vp && c == cmd)
 }
 
+fn tab_strip_control(app: &mut SheetApp, ctx: &Context, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let gridcraft_ui_egui::control::Outcome::Done(reply) = gridcraft_ui_egui::control::handle(app, ctx, method, &params) else {
+        panic!("{method} must reply without waiting");
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn tab_strip_ratio_waits_for_the_foreground_child_after_root_draws() {
+    let mut desk = Desk::new(true);
+    let root = desk.window_of(0);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let child = desk.window_of(1);
+    assert_eq!(desk.viewport(root), ViewportId::ROOT);
+    assert_ne!(desk.viewport(child), ViewportId::ROOT);
+    assert_eq!(desk.app.session.active_window(), Some(child));
+
+    desk.frame_with(|app, ctx| {
+        assert_eq!(app.session.active_window(), Some(child));
+        tab_strip_control(app, ctx, "view.setTabStripRatio", json!({"ratio": 0.55}));
+    });
+    desk.frames(3);
+    desk.frame_with(|app, ctx| {
+        assert_eq!(app.session.active_window(), Some(child));
+        let ratio = tab_strip_control(app, ctx, "ui.inspect", json!({}))["tabStripRatio"].as_f64().unwrap();
+        assert!((ratio - 0.55).abs() < 0.002, "child ratio: {ratio}");
+        app.enter_window(root);
+        assert!(app.grid.tab_shares.is_empty(), "root kept its default splitter");
+    });
+}
+
+#[test]
+fn tab_strip_ratio_is_discarded_after_a_real_window_switch_or_close() {
+    let mut desk = Desk::new(true);
+    let root = desk.window_of(0);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let child = desk.window_of(1);
+
+    desk.frame_with(|app, ctx| {
+        assert_eq!(app.session.active_window(), Some(child));
+        tab_strip_control(app, ctx, "view.setTabStripRatio", json!({"ratio": 0.55}));
+        app.enter_window(root);
+        app.enter_window(child);
+    });
+    assert_eq!(desk.app.session.active_window(), Some(child));
+    assert!(desk.app.grid.tab_shares.is_empty(), "switching back must not replay the request");
+
+    desk.frame_with(|app, ctx| {
+        tab_strip_control(app, ctx, "view.setTabStripRatio", json!({"ratio": 0.55}));
+        app.session.close_window(child);
+    });
+    desk.frames(2);
+    assert!(desk.app.session.window(child).is_none());
+    assert_eq!(desk.app.session.active_window(), Some(root));
+    assert!(desk.app.grid.tab_shares.is_empty(), "closing the target leaves the survivor untouched");
+}
+
 #[test]
 fn each_window_keeps_its_own_selection_and_draft() {
     let mut desk = Desk::new(true);

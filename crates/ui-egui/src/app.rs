@@ -66,6 +66,7 @@ impl SheetApp {
                 last_font_color: "#C00000".into(),
                 ..Default::default()
             },
+            tab_strip_ratio_request: None,
             perf: Perf::default(),
             fonts_ready: false,
             fonts_set: false,
@@ -245,6 +246,7 @@ impl SheetApp {
         }
         if self.backstage.is_some() {
             // File tab: the Backstage view replaces everything below the title bar.
+            self.grid.tab_strip_layout = None;
             backstage::show(self, ui);
         } else {
             ribbon::show(self, ui);
@@ -266,6 +268,7 @@ impl SheetApp {
                 self.perf.grid_ms = now_ms() - g0;
             });
         }
+        tabs::apply_tab_strip_ratio(self, &ctx);
         // An existing message owns Enter/Escape before the underlying dialog.
         // A newly created message is still shown in the same frame (#2189).
         let had_message = self.message.is_some();
