@@ -367,6 +367,8 @@ pub(crate) fn cell_param_on(s: &Session, p: &Json, key: &str, sheet: usize) -> R
 /// `changed` collects cells whose content changed; set `structural` for row/column/sheet edits
 /// (full recalc).
 pub struct Ctx<'a> {
+    before: &'a Workbook,
+    unlocked_ranges: &'a [(String, String)],
     pub wb: Workbook,
     pub changed: Vec<Key>,
     pub structural: bool,
@@ -418,6 +420,8 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     let since = |t0: std::time::Duration| wall_clock().saturating_sub(t0);
     let mut sel = d.selection.clone();
     let mut ctx = Ctx {
+        before: &d.wb,
+        unlocked_ranges: &d.unlocked_ranges,
         wb: (*d.wb).clone(),
         changed: Vec::new(),
         structural: false,
@@ -923,6 +927,18 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
 }
 
 impl Ctx<'_> {
+    /// Applies the same protection rule to cell metadata as to the cell's contents.
+    pub(crate) fn require_cell_editable(&self, sheet: usize, at: CellRef) -> Result<()> {
+        if let Some(sh) = self.before.sheet(sheet)
+            && sh.is_protected()
+            && self.before.styles.get(sh.style_id(at)).protection.locked
+            && let Some(message) = locked_cell_error(sh, at, self.unlocked_ranges)
+        {
+            return Err(EngineError::Other(message));
+        }
+        Ok(())
+    }
+
     pub fn sheet_index(&self) -> usize {
         self.wb.active_sheet()
     }

@@ -96,6 +96,207 @@ fn entering_empty_cells_preserves_whole_sheet_formatting() {
 }
 
 #[test]
+fn pasting_a_web_address_creates_a_styled_link_in_the_same_undo_step() {
+    let mut s = s();
+    let url = "https://example.com/report?section=1";
+    let at = CellRef::parse("C3").unwrap();
+    let pasted = format!("{url}\n");
+    s.take_ui_requests();
+    s.execute("edit.paste", json!({"at": "C3", "text": pasted})).unwrap();
+    assert!(s.take_ui_requests().is_empty());
+    assert_eq!(v(&s, "C3"), Value::text(url));
+
+    let wb = &s.doc().unwrap().wb;
+    let sheet = wb.active().unwrap();
+    let link = crate::links::cell_link(wb, 0, at).unwrap();
+    assert_eq!(link.target, url);
+    assert!(link.external);
+    let style = wb.styles.get(sheet.style_id(at));
+    assert_eq!(style.font.color, gridcraft_model::Color::Theme(10, 0));
+    assert_eq!(style.font.underline, gridcraft_model::Underline::Single);
+    let error = s.execute("link.open", json!({"cell": "C3"})).unwrap_err();
+    assert!(error.to_string().contains(crate::links::NEEDS_CONFIRMATION));
+    assert!(s.take_ui_requests().is_empty());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(v(&s, "C3").is_empty());
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, at).is_none());
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(crate::links::cell_link(&s.doc().unwrap().wb, 0, at).unwrap().target, url);
+
+    for text in ["See https://example.com/report", "https://", "mailto:someone@example.com", "'https://example.com/report"] {
+        s.execute("edit.paste", json!({"at": "A1", "text": text})).unwrap();
+        assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap()).is_none(), "{text}");
+    }
+    s.execute("edit.paste", json!({"at": "A1", "text": format!("{url}\tLabel")})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text(url));
+    assert_eq!(v(&s, "B1"), Value::text("Label"));
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap()).is_none());
+}
+
+#[test]
+fn replacing_a_pasted_address_drops_its_link_but_keeps_descriptive_links() {
+    let mut s = s();
+    let address = "https://example.com/report";
+    let at = CellRef::parse("A1").unwrap();
+    let link = |s: &Session, at| crate::links::cell_link(&s.doc().unwrap().wb, 0, at);
+    s.execute("edit.paste", json!({"at": "A1", "text": address})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": format!("{address}\tOther")})).unwrap();
+    assert_eq!(link(&s, at).unwrap().target, address);
+
+    s.execute("edit.paste", json!({"at": "A1", "text": "Label"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Label"));
+    assert!(link(&s, at).is_none());
+    let wb = &s.doc().unwrap().wb;
+    let font = &wb.styles.get(wb.active().unwrap().style_id(at)).font;
+    assert_eq!(font.color, gridcraft_model::Color::Auto);
+    assert_eq!(font.underline, gridcraft_model::Underline::None);
+    assert!(font.bold);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text(address));
+    assert_eq!(link(&s, at).unwrap().target, address);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Label"));
+    assert!(link(&s, at).is_none());
+
+    s.execute("edit.paste", json!({"at": "A1", "text": address})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": format!("Batch label\t{address}")})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Batch label"));
+    assert!(link(&s, at).is_none());
+    assert_eq!(v(&s, "B1"), Value::text(address));
+    assert!(link(&s, CellRef::parse("B1").unwrap()).is_none());
+
+    s.execute("insert.link", json!({"cell": "A1", "target": address})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": "Updated label"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Updated label"));
+    assert_eq!(link(&s, at).unwrap().target, address);
+}
+
+#[test]
+fn internal_paste_clears_stale_automatic_hyperlinks_and_keeps_other_links() {
+    let mut s = s();
+    let address = "https://example.com/report";
+    let at = |cell| CellRef::parse(cell).unwrap();
+    let link = |s: &Session, cell| crate::links::cell_link(&s.doc().unwrap().wb, 0, at(cell));
+    for cell in ["A1", "A2", "A3", "A5", "A6"] {
+        s.execute("edit.paste", json!({"at": cell, "text": address})).unwrap();
+        assert!(link(&s, cell).unwrap().auto_pasted);
+    }
+    s.execute("cell.set", json!({"cell": "B1", "input": "Label"})).unwrap();
+    s.execute("home.bold", json!({"range": "B1"})).unwrap();
+    s.execute("insert.link", json!({"cell": "B2", "target": "https://example.com/source", "text": "Source", "tooltip": "Source tooltip"})).unwrap();
+    s.execute("insert.link", json!({"cell": "A4", "target": address, "text": "Explicit", "tooltip": "Explicit tooltip"})).unwrap();
+    let source = link(&s, "B2").unwrap();
+    let explicit = link(&s, "A4").unwrap();
+    let skip = link(&s, "A3").unwrap();
+    let format_only = link(&s, "A5").unwrap();
+
+    let copied = s.execute("edit.copy", json!({"range": "B1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": copied["text"]})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Label"));
+    assert!(link(&s, "A1").is_none(), "the copied label still points at the old automatic link");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text(address));
+    assert!(link(&s, "A1").unwrap().auto_pasted);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(link(&s, "A1").is_none());
+
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "A4"})).unwrap();
+    assert_eq!(v(&s, "A4"), Value::text("Label"));
+    assert_eq!(link(&s, "A4"), Some(explicit.clone()));
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "A6"})).unwrap();
+    assert_eq!(v(&s, "A6"), Value::text("Label"));
+    assert!(link(&s, "A6").is_none());
+    let wb = &s.doc().unwrap().wb;
+    let font = &wb.styles.get(wb.active().unwrap().style_id(at("A6"))).font;
+    assert_eq!(font.color, gridcraft_model::Color::Auto);
+    assert_eq!(font.underline, gridcraft_model::Underline::None);
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "at": "A5"})).unwrap();
+    assert_eq!(v(&s, "A5"), Value::text(address));
+    assert_eq!(link(&s, "A5"), Some(format_only));
+    let wb = &s.doc().unwrap().wb;
+    assert!(wb.styles.get(wb.active().unwrap().style_id(at("A5"))).font.bold);
+
+    s.execute("edit.copy", json!({"range": "B1:B3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "A1", "skipBlanks": true})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::text("Source"));
+    assert_eq!(link(&s, "A2"), Some(source.clone()));
+    assert_eq!(v(&s, "A3"), Value::text(address));
+    assert_eq!(link(&s, "A3"), Some(skip));
+
+    let saved = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&saved).unwrap();
+    assert_eq!(reopened.sheet(0).unwrap().value(at("A1")), Value::text("Label"));
+    assert!(crate::links::cell_link(&reopened, 0, at("A1")).is_none());
+    assert_eq!(crate::links::cell_link(&reopened, 0, at("A2")), Some(source));
+    assert_eq!(crate::links::cell_link(&reopened, 0, at("A4")), Some(explicit));
+}
+
+#[test]
+fn sheet_protection_applies_to_link_updates_during_ordinary_paste() {
+    let mut s = s();
+    let address = "https://example.com/report";
+    let locked = CellRef::parse("A1").unwrap();
+    let editable = CellRef::parse("B1").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": address})).unwrap();
+    s.execute("home.formatCells", json!({"range": "B1", "style": {"protection": {"locked": false}}})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1", "text": address})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+
+    let result = s.execute("edit.paste", json!({"at": "A1", "text": address}));
+    assert!(result.unwrap_err().to_string().contains(crate::cmd::PROTECTED));
+    assert_eq!(s.doc().unwrap().wb, before);
+    s.execute("edit.paste", json!({"at": "B1", "text": address})).unwrap();
+    assert_eq!(crate::links::cell_link(&s.doc().unwrap().wb, 0, editable).unwrap().target, address);
+
+    let copied = s.execute("edit.copy", json!({"range": "C1"})).unwrap();
+    let result = s.execute("edit.paste", json!({"at": "A1", "text": copied["text"]}));
+    assert!(result.unwrap_err().to_string().contains(crate::cmd::PROTECTED));
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, locked).is_none());
+    assert_eq!(v(&s, "A1"), Value::text(address));
+}
+
+#[test]
+fn pasting_text_or_a_web_address_keeps_explicit_links() {
+    let mut s = s();
+    let original = "https://example.com/original";
+    let pasted = "https://example.com/pasted";
+    let tooltip = "Open the original report";
+    let link = |s: &Session, cell| crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse(cell).unwrap()).unwrap();
+
+    // A manual link in an empty cell gets its target as a label, just like an automatic link.
+    s.execute("insert.link", json!({"cell": "A1", "target": original})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text(original));
+    s.execute("edit.paste", json!({"at": "A1", "text": "New label"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("New label"));
+    assert_eq!(link(&s, "A1").target, original);
+    s.execute("edit.paste", json!({"at": "A1", "text": pasted})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text(pasted));
+    assert_eq!(link(&s, "A1").target, original);
+
+    s.execute("insert.link", json!({"cell": "B1", "target": original, "text": "Report", "tooltip": tooltip})).unwrap();
+    let explicit = link(&s, "B1");
+    assert_eq!(explicit.tooltip.as_deref(), Some(tooltip));
+    s.execute("edit.paste", json!({"at": "B1", "text": pasted})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text(pasted));
+    assert_eq!(link(&s, "B1"), explicit);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("Report"));
+    assert_eq!(link(&s, "B1"), explicit);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text(pasted));
+    assert_eq!(link(&s, "B1"), explicit);
+
+    // A pasted link still follows a replacement address in the same cell.
+    s.execute("edit.paste", json!({"at": "C1", "text": original})).unwrap();
+    assert_eq!(link(&s, "C1").target, original);
+    s.execute("edit.paste", json!({"at": "C1", "text": pasted})).unwrap();
+    assert_eq!(link(&s, "C1").target, pasted);
+}
+
+#[test]
 fn pasted_currency_text_keeps_the_number_from_the_clipboard_html() {
     // #257: "Rp10,000.00" copied from Excel for the web / LibreOffice Calc pasted as text. Their
     // clipboard HTML records the number (x:num, sdval); paste keeps it and shows the same text.
@@ -6758,8 +6959,10 @@ fn filtered_rows_with_links() -> Session {
     s.execute("range.setValues", json!({"range": "E1", "values": [["X"]]})).unwrap();
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     for r in 2..=11u32 {
-        sh.hyperlinks
-            .insert(CellRef::new(r - 1, 0), gridcraft_model::Hyperlink { target: format!("https://example.com/{r}"), tooltip: None, external: true });
+        sh.hyperlinks.insert(
+            CellRef::new(r - 1, 0),
+            gridcraft_model::Hyperlink { target: format!("https://example.com/{r}"), tooltip: None, external: true, auto_pasted: false },
+        );
     }
     s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
     s.execute("data.filter", json!({})).unwrap();
@@ -8242,7 +8445,7 @@ fn workbook_display_options_are_commands() {
 fn clear_hyperlinks_removes_links_on_cells_with_nothing_stored() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
-    let link = || gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true };
+    let link = || gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true, auto_pasted: false };
     let (a1, c5) = (CellRef::parse("A1").unwrap(), CellRef::parse("C5").unwrap());
     std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().hyperlinks.insert(c5, link());
     s.execute("edit.clearHyperlinks", json!({"range": "C5"})).unwrap();
@@ -8262,7 +8465,7 @@ fn clear_hyperlinks_removes_links_on_cells_with_nothing_stored() {
 fn clearing_links_and_notes_respects_sheet_protection() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
-    let link = || gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true };
+    let link = || gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true, auto_pasted: false };
     let (a1, c5) = (CellRef::parse("A1").unwrap(), CellRef::parse("C5").unwrap());
     {
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
@@ -8294,7 +8497,7 @@ fn clearing_links_and_notes_records_their_cells() {
         .sheet_mut(0)
         .unwrap()
         .hyperlinks
-        .insert(c5, gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true });
+        .insert(c5, gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true, auto_pasted: false });
     s.execute("review.newNote", json!({"cell": "D7", "text": "note", "author": "Example"})).unwrap();
     s.doc_mut().unwrap().touched = Some(Vec::new());
     s.execute("edit.clearHyperlinks", json!({"range": "C5"})).unwrap();
@@ -8309,7 +8512,7 @@ fn clearing_links_and_notes_records_their_cells() {
 fn clearing_links_and_notes_keeps_allow_edit_ranges() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
-    let link = || gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true };
+    let link = || gridcraft_model::Hyperlink { target: "https://example.com".into(), tooltip: None, external: true, auto_pasted: false };
     let (a1, c5) = (CellRef::parse("A1").unwrap(), CellRef::parse("C5").unwrap());
     {
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
