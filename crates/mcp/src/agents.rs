@@ -12,7 +12,7 @@
 //! window client ([`Window`], which authenticates the app before it proves it holds the token)
 //! and its headless session ([`Headless`] with the agent folders as automation roots).
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -142,32 +142,43 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(65);
 /// Longest reply line read from the app.
 const MAX_REPLY: u64 = 256 * 1024 * 1024;
 
-/// One authenticated connection to the open window. The app proves it holds the token first
+/// A client that opens a fresh authenticated connection for each request to the open window. The app proves it holds the token first
 /// (`auth.challenge`), then the client answers with its own proof: the token never crosses the
 /// wire, and a program that took a stale port learns nothing derived from it.
 pub struct Window {
     addr: SocketAddr,
     token: String,
-    conn: Option<(BufReader<TcpStream>, TcpStream)>,
     next_id: u64,
 }
 
 impl Window {
     /// A client for the window on `127.0.0.1:port` with `token`; connects on the first call.
     pub fn new(port: u16, token: String) -> Self {
-        Self { addr: SocketAddr::from(([127, 0, 0, 1], port)), token, conn: None, next_id: 1 }
+        Self { addr: SocketAddr::from(([127, 0, 0, 1], port)), token, next_id: 1 }
     }
 
-    /// Connects and runs the challenge handshake.
-    pub fn connect(&mut self) -> Result<(), String> {
-        self.conn = None;
-        let stream = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT).map_err(|e| e.to_string())?;
+    /// Checks reachability and the challenge handshake without keeping a socket idle.
+    pub fn connect(&self) -> Result<(), String> {
+        self.open_connection().map(drop).map_err(AttemptError::message)
+    }
+
+    fn open_connection(&self) -> Result<(BufReader<TcpStream>, TcpStream), AttemptError> {
+        let stream = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT)
+            .map_err(|e| AttemptError::Unsent(format!("could not connect to the GridCraft window ({e})")))?;
         stream.set_nodelay(true).ok();
-        stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
-        let mut conn = (BufReader::new(stream.try_clone().map_err(|e| e.to_string())?), stream);
+        let setup_error = |e: io::Error| AttemptError::Unsent(e.to_string());
+        stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(setup_error)?;
+        stream.set_write_timeout(Some(CALL_TIMEOUT)).map_err(setup_error)?;
+        let mut conn = (BufReader::new(stream.try_clone().map_err(setup_error)?), stream);
+        self.authenticate(&mut conn)
+            .map_err(|e| AttemptError::Handshake(format!("the GridCraft window handshake failed ({e}); the command was not sent")))?;
+        Ok(conn)
+    }
+
+    fn authenticate(&self, conn: &mut (BufReader<TcpStream>, TcpStream)) -> Result<(), String> {
         let client_nonce = security::generate_nonce().map_err(|e| e.to_string())?;
-        let challenge = round_trip(&mut conn, 0, security::CHALLENGE_METHOD, json!({"clientNonce": client_nonce}))?
+        let challenge = round_trip(conn, 0, &request_line(0, security::CHALLENGE_METHOD, json!({"clientNonce": client_nonce})))
+            .map_err(AttemptError::message)?
             .map_err(|e| format!("{} refused challenge authentication ({e}); the control token was not used", self.addr))?;
         let field = |key: &str| challenge.get(key).and_then(Value::as_str).filter(|v| security::is_hex256(v)).map(str::to_owned);
         let (Some(server_nonce), Some(server_proof)) = (field("serverNonce"), field("serverProof")) else {
@@ -177,26 +188,65 @@ impl Window {
             return Err(format!("{} could not prove it holds GridCraft's agent token; nothing was sent to it", self.addr));
         }
         let proof = security::handshake_proof(&self.token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| e.to_string())?;
-        round_trip(&mut conn, 0, security::AUTH_METHOD, json!({"proof": proof}))?.map_err(|e| format!("GridCraft refused the agent token: {e}"))?;
-        self.conn = Some(conn);
+        round_trip(conn, 0, &request_line(0, security::AUTH_METHOD, json!({"proof": proof})))
+            .map_err(AttemptError::message)?
+            .map_err(|e| format!("GridCraft refused the agent token: {e}"))?;
         Ok(())
     }
 }
 
-/// Sends one request and reads its reply: `Err` when the connection failed, `Ok(Err)` when the app
-/// answered with an error.
-fn round_trip(conn: &mut (BufReader<TcpStream>, TcpStream), id: u64, method: &str, params: Value) -> Result<Result<Value, String>, String> {
-    let (reader, writer) = conn;
-    let line = json!({"id": id, "method": method, "params": params}).to_string();
-    writer.write_all(line.as_bytes()).and_then(|()| writer.write_all(b"\n")).and_then(|()| writer.flush()).map_err(|e| e.to_string())?;
-    let mut reply = String::new();
-    let n = reader.by_ref().take(MAX_REPLY).read_line(&mut reply).map_err(|e| e.to_string())?;
-    if n == 0 || !reply.ends_with('\n') {
-        return Err("the window closed the connection".into());
+enum AttemptError {
+    Unsent(String),
+    Handshake(String),
+    OutcomeUnknown(String),
+}
+
+impl AttemptError {
+    fn message(self) -> String {
+        match self {
+            Self::Unsent(message) | Self::Handshake(message) | Self::OutcomeUnknown(message) => message,
+        }
     }
-    let v: Value = serde_json::from_str(reply.trim()).map_err(|e| format!("bad reply from the window: {e}"))?;
+
+    fn unknown_io(error: io::Error) -> Self {
+        Self::OutcomeUnknown(error.to_string())
+    }
+}
+
+fn retry_unsent<T>(mut attempt: impl FnMut() -> Result<T, AttemptError>) -> Result<T, AttemptError> {
+    match attempt() {
+        Err(AttemptError::Unsent(_)) => attempt(),
+        result => result,
+    }
+}
+
+fn request_line(id: u64, method: &str, params: Value) -> String {
+    json!({"id": id, "method": method, "params": params}).to_string()
+}
+
+/// Sends one request and distinguishes a transport failure from an error reply from the app.
+fn round_trip(conn: &mut (impl BufRead, impl Write), id: u64, line: &str) -> Result<Result<Value, String>, AttemptError> {
+    let (reader, writer) = conn;
+    let bytes = line.as_bytes();
+    // Only the initial write can prove that no request bytes were accepted.
+    let written = loop {
+        match writer.write(bytes) {
+            Ok(0) => return Err(AttemptError::Unsent(io::Error::from(io::ErrorKind::WriteZero).to_string())),
+            Ok(n) => break n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(AttemptError::Unsent(e.to_string())),
+        }
+    };
+    writer.write_all(&bytes[written..]).and_then(|()| writer.write_all(b"\n")).and_then(|()| writer.flush()).map_err(AttemptError::unknown_io)?;
+
+    let mut reply = String::new();
+    let n = reader.by_ref().take(MAX_REPLY).read_line(&mut reply).map_err(AttemptError::unknown_io)?;
+    if n == 0 || !reply.ends_with('\n') {
+        return Err(AttemptError::OutcomeUnknown("the window closed the connection".into()));
+    }
+    let v: Value = serde_json::from_str(reply.trim()).map_err(|e| AttemptError::OutcomeUnknown(format!("bad reply from the window: {e}")))?;
     if v.get("id").and_then(Value::as_u64) != Some(id) {
-        return Err("the window answered another request".into());
+        return Err(AttemptError::OutcomeUnknown("the window answered another request".into()));
     }
     Ok(if v.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(v.get("result").cloned().unwrap_or(Value::Null))
@@ -207,18 +257,18 @@ fn round_trip(conn: &mut (BufReader<TcpStream>, TcpStream), id: u64, method: &st
 
 impl Backend for Window {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        if self.conn.is_none() {
-            self.connect()?;
-        }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        let Some(conn) = self.conn.as_mut() else { return Err("not connected".into()) };
-        match round_trip(conn, id, method, params) {
+        let line = request_line(id, method, params);
+        match retry_unsent(|| {
+            let mut conn = self.open_connection()?;
+            round_trip(&mut conn, id, &line)
+        }) {
             Ok(answer) => answer,
-            // Never sent again: the request may have run (#5000). The next call reconnects.
-            Err(e) => {
-                self.conn = None;
-                Err(format!("lost the connection to the GridCraft window ({e}); the request may or may not have run"))
+            Err(AttemptError::Unsent(e)) => Err(format!("could not send the request to the GridCraft window ({e})")),
+            Err(AttemptError::Handshake(e)) => Err(e),
+            Err(AttemptError::OutcomeUnknown(e)) => {
+                Err(format!("lost the reply from the GridCraft window ({e}); the command may have run. Check the workbook before retrying."))
             }
         }
     }
@@ -254,7 +304,7 @@ pub fn control_window(addr: &str) -> Result<Window, String> {
         None => security::client_token(None, file.as_deref(), &craft_automation::args::FlagNames::default(), &names),
     }
     .map_err(|e| format!("no control token: {e} (start GridCraft with --control on this machine and user, or set {TOKEN_ENV})"))?;
-    let mut window = Window::new(port, token);
+    let window = Window::new(port, token);
     window.connect().map_err(|e| format!("cannot reach the GridCraft app on 127.0.0.1:{port}: {e} (start it with `gridcraft --control {port}`)"))?;
     Ok(window)
 }
@@ -316,7 +366,7 @@ impl LiveBackend {
         let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder, prepare } = cfg;
         let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
-            let mut window = Window::new(w.port, w.token.clone());
+            let window = Window::new(w.port, w.token.clone());
             window.connect()?;
             Ok(Arc::new(Mutex::new(window)))
         };
@@ -363,5 +413,79 @@ impl Backend for LiveBackend {
 
     fn describe(&self) -> String {
         "the open GridCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window".into()
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::{AttemptError, request_line, retry_unsent, round_trip};
+    use serde_json::{Value, json};
+    use std::io::{self, BufReader, Cursor, Read, Write};
+
+    struct LimitedWriter(usize);
+
+    impl Write for LimitedWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let written = self.0.min(bytes.len());
+            self.0 -= written;
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct TimedOut;
+
+    impl Read for TimedOut {
+        fn read(&mut self, _bytes: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    #[test]
+    fn retries_once_after_an_unsent_request() {
+        let line = request_line(7, "engine.execute", Value::Null);
+        let mut attempts = 0;
+        let mut request = Vec::new();
+        let result = retry_unsent(|| {
+            attempts += 1;
+            if attempts == 1 {
+                round_trip(&mut (Cursor::new(b""), LimitedWriter(0)), 7, &line)
+            } else {
+                round_trip(&mut (Cursor::new(b"{\"id\":7,\"ok\":true,\"result\":42}\n"), &mut request), 7, &line)
+            }
+        });
+        assert!(matches!(result, Ok(Ok(reply)) if reply == json!(42)));
+        assert_eq!(request.as_slice(), format!("{line}\n").as_bytes());
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn does_not_retry_after_a_partial_write_or_incomplete_reply() {
+        let line = request_line(7, "engine.execute", Value::Null);
+        for capacity in [2, line.len(), line.len() + 1] {
+            let mut attempts = 0;
+            let mut conn = (Cursor::new(b"{\"id\":7,\"ok\":true}"), LimitedWriter(capacity));
+            let result = retry_unsent(|| {
+                attempts += 1;
+                round_trip(&mut conn, 7, &line)
+            });
+            assert!(matches!(result, Err(AttemptError::OutcomeUnknown(_))));
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn never_writes_the_request_again_after_a_reply_timeout() {
+        let line = request_line(7, "engine.execute", Value::Null);
+        let mut conn = (BufReader::new(TimedOut), Vec::new());
+        let result = retry_unsent(|| round_trip(&mut conn, 7, &line));
+        assert!(matches!(result, Err(AttemptError::OutcomeUnknown(_))));
+        assert_eq!(conn.1.as_slice(), format!("{line}\n").as_bytes());
     }
 }
