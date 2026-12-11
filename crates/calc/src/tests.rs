@@ -3754,6 +3754,62 @@ fn formulas_read_a_dirty_python_cell_after_it_is_laid_out() {
 }
 
 #[test]
+fn large_blocks_read_again_give_the_same_values() {
+    let mut t = T::new();
+    for r in 1..=1100 {
+        t.set(&format!("A{r}"), &format!("{}", r % 7));
+        t.set(&format!("B{r}"), &format!("=A{r}*2"));
+    }
+    for r in 1..=8 {
+        t.set(&format!("D{r}"), &format!("=COUNTIF(B1:B1100,{})", r * 2));
+    }
+    // 1100 / 7 per value, the first ones one more.
+    assert_eq!(t.num("D1"), 158.0);
+    assert_eq!(t.num("D6"), 157.0);
+    assert_eq!(t.num("D7"), 0.0);
+    // An edit starts a new pass: nothing read before it stays.
+    t.set("A1", "6");
+    assert_eq!(t.num("D1"), 157.0);
+    assert_eq!(t.num("D6"), 158.0);
+}
+
+#[test]
+fn a_large_block_with_a_later_spill_shows_the_spill_to_every_reader() {
+    let mut t = T::new();
+    t.set("A1", "=SEQUENCE(1100)");
+    for r in 1..=6 {
+        t.set(&format!("C{r}"), "=SUM(A1:A1100)");
+        t.set(&format!("D{r}"), "=COUNT(A1:A1100)");
+    }
+    for r in 1..=6 {
+        assert_eq!(t.num(&format!("C{r}")), 605_550.0);
+        assert_eq!(t.num(&format!("D{r}")), 1100.0);
+    }
+}
+
+/// A large block read while a cell in it is being calculated: that cell reads as #CIRC! and ends
+/// as #CIRC!, so readers during the cycle and after it count the same. (A cell read while it is
+/// being calculated always ends as #CIRC!, so a block remembered then would hold its final values
+/// too; the pass still doesn't remember it, in case that ever changes.)
+#[test]
+fn a_large_block_read_inside_a_cycle_gives_every_reader_the_cycles_values() {
+    let mut t = T::new();
+    for r in 1..=1099 {
+        t.set(&format!("A{r}"), "1");
+    }
+    t.set("A1100", "=SUM(C1:C5)");
+    for r in 1..=5 {
+        t.set(&format!("C{r}"), "=COUNT(A1:A1100)");
+        t.set(&format!("D{r}"), "=COUNT(A1:A1100)");
+    }
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("A1100"), Value::Error(CellError::Circ));
+    for r in 1..=5 {
+        assert_eq!((t.num(&format!("C{r}")), t.num(&format!("D{r}"))), (1099.0, 1099.0), "row {r}");
+    }
+}
+
+#[test]
 fn disjoint_spills_do_not_scan_every_spill_owner() {
     // Many independent two-cell arrays: write-back must not walk all earlier owners for each one.
     let mut t = T::new();
