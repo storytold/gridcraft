@@ -13,7 +13,7 @@ pub use pivot::{
     PIVOT_INDEXER, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotIndexer, PivotItemRef, PivotLayout,
     PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,
 };
-pub use print::{EditRange, HfPage, LineInfo, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
+pub use print::{EditRange, HfPage, LineInfo, NotePrintMode, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
 
 // ---------------------------------------------------------------- tables
 
@@ -60,6 +60,10 @@ pub struct TableColumn {
     /// `uniqueName`: the name XML maps know the column by.
     #[serde(default)]
     pub unique_name: Option<String>,
+    /// `queryTableFieldId`: the field of the table's query table this column shows. It moves with
+    /// the column; inserted columns have none.
+    #[serde(default)]
+    pub query_field_id: Option<u32>,
     /// Binding to an element of an XML map. It moves with the column and goes when the column is
     /// deleted; inserted columns are unmapped.
     #[serde(default)]
@@ -102,6 +106,10 @@ pub struct Table {
     /// The connection (`xl/connections.xml`) an XML table is bound through.
     #[serde(default)]
     pub connection_id: Option<u32>,
+    /// The XML of the table's query table part (`xl/queryTables/…`), kept as read so the table
+    /// stays attached to its data connection. Never refreshed.
+    #[serde(default)]
+    pub query_table: Option<String>,
 }
 
 impl Table {
@@ -513,6 +521,7 @@ pub enum ChartKind {
     Bubble,
     Radar,
     Histogram,
+    Pareto,
     Waterfall,
     Funnel,
     Treemap,
@@ -782,6 +791,9 @@ fn regroup(k: ChartKind, first: ChartKind) -> ChartKind {
 }
 
 impl Chart {
+    /// The theme-based style for new charts and imports without a valid explicit style.
+    pub const DEFAULT_STYLE: u32 = 2;
+
     /// The kind series `i` is drawn as, and saved as (the one rule the renderer and every file
     /// format share).
     ///
