@@ -28,6 +28,7 @@ mod percent_entry;
 mod pivot_header_spaces;
 mod pivot_unknown_func;
 mod pivotchart_link;
+mod print_scaling;
 mod range_fill_formats;
 mod recently_used;
 mod row_autofit;
