@@ -218,3 +218,75 @@ fn hiding_the_controls_clears_their_cached_rectangles() {
     h.run_steps(5);
     assert!(h.state().grid.hscroll.is_none() && h.state().grid.tab_split.is_none(), "no bar at all");
 }
+
+fn control(h: &mut Harness, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let ctx = egui::Context::default();
+    let gridcraft_ui_egui::control::Outcome::Done(reply) = gridcraft_ui_egui::control::handle(h.state_mut(), &ctx, method, &params) else {
+        panic!("{method} must reply without waiting")
+    };
+    reply
+}
+
+#[test]
+fn control_tab_strip_ratio_preserves_selection_and_editor_and_matches_the_drag_clamp() {
+    let mut h = harness(1200.0, 30);
+    h.state_mut().session.execute("selection.set", json!({"range": "B2:C3", "active": "B2"})).unwrap();
+    h.state_mut().begin_edit(None, false);
+    h.state_mut().editor.as_mut().expect("edit opened").text = "unfinished draft".into();
+
+    let doc = h.state().session.doc().unwrap();
+    let state = (doc.selection.clone(), doc.is_dirty(), doc.undo.len(), doc.redo.len());
+    let before = control(&mut h, "ui.inspect", json!({}));
+    let draft = before["result"]["editor"].clone();
+    assert_eq!(draft["text"], "unfinished draft");
+    let initial = split(&h).left();
+
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": "0.4"}))["ok"], false);
+    assert!(h.state().grid.tab_shares.is_empty());
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.4}))["ok"], true);
+    h.run_steps(5);
+
+    let valid = control(&mut h, "ui.inspect", json!({}));
+    assert!((valid["result"]["tabStripRatio"].as_f64().unwrap() - 0.4).abs() < 0.002, "{valid}");
+    assert!(split(&h).left() + 30.0 < initial);
+    assert_eq!(track(&h).left(), split(&h).right());
+
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 2.0}))["ok"], true);
+    h.run_steps(5);
+    let high = split(&h);
+    let reported = control(&mut h, "ui.inspect", json!({}));
+    let ratio = reported["result"]["tabStripRatio"].as_f64().unwrap();
+    assert!(ratio > 0.4 && ratio < 1.0, "{reported}");
+    assert!(track(&h).width() >= 99.5);
+    drag(&mut h, high.center(), pos2(1195.0, high.center().y));
+    assert!((split(&h).left() - high.left()).abs() <= 1.0);
+
+    let bar_left = strip(&h).left();
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": -1.0}))["ok"], true);
+    h.run_steps(5);
+    assert!((split(&h).left() - bar_left - 32.0).abs() <= 1.0);
+    let after = control(&mut h, "ui.inspect", json!({}));
+    assert_eq!(after["result"]["editor"], draft);
+    let doc = h.state().session.doc().unwrap();
+    assert_eq!((doc.selection.clone(), doc.is_dirty(), doc.undo.len(), doc.redo.len()), state);
+}
+
+#[test]
+fn control_tab_strip_ratio_does_not_reuse_another_workbooks_layout() {
+    let mut h = harness(1200.0, 30);
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.8}))["ok"], true);
+    h.run_steps(5);
+    let first = split(&h).left();
+    h.state_mut().session.new_workbook();
+
+    // Before a new layout, the old splitter must not be exposed or written through.
+    assert!(control(&mut h, "ui.inspect", json!({}))["result"]["tabStripRatio"].is_null());
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.2}))["ok"], false);
+    h.run_steps(5);
+    assert!(split(&h).left() < first);
+    assert_eq!(h.state().grid.tab_shares.len(), 1);
+
+    h.state_mut().session.execute("view.showSheetTabs", json!({"on": false})).unwrap();
+    assert!(control(&mut h, "ui.inspect", json!({}))["result"]["tabStripRatio"].is_null());
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.2}))["ok"], false);
+}

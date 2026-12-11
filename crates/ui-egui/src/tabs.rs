@@ -96,10 +96,40 @@ fn dragged_share(x: f32, bar: (f32, f32), right: f32) -> f32 {
     ((x - left) / width).clamp(min, max)
 }
 
+/// The last rendered splitter's inputs, associated with the workbook it was drawn for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TabStripLayout {
+    document: u64,
+    bar: (f32, f32),
+    right: f32,
+}
+
+fn active_tab_strip_layout(app: &SheetApp) -> Option<TabStripLayout> {
+    let layout = app.grid.tab_strip_layout?;
+    let doc = app.session.active()?;
+    (layout.document == doc.uid && doc.wb.view.show_sheet_tabs && doc.wb.view.show_horizontal_scroll && app.backstage.is_none()).then_some(layout)
+}
+
+pub(crate) fn tab_strip_ratio(app: &SheetApp) -> Option<f32> {
+    let layout = active_tab_strip_layout(app)?;
+    let split = app.grid.tab_split?;
+    let (left, width) = layout.bar;
+    Some(((split.left() - left) / width).clamp(0.0, 1.0))
+}
+
+pub(crate) fn set_tab_strip_ratio(app: &mut SheetApp, ratio: f64) -> Result<(), &'static str> {
+    let layout = active_tab_strip_layout(app).ok_or("the active workbook has no rendered tab strip splitter")?;
+    let (left, width) = layout.bar;
+    let x = left + width * ratio.clamp(0.0, 1.0) as f32;
+    app.grid.tab_shares.insert(layout.document, dragged_share(x, layout.bar, layout.right));
+    Ok(())
+}
+
 /// The handle at the left edge of the horizontal scrollbar: dragging it gives the sheet tabs more
 /// or less of the bar, as in Excel, for the workbook `uid`.
 fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32), right: f32, uid: u64, t: &Tokens) {
     app.grid.tab_split = Some(split);
+    app.grid.tab_strip_layout = (bar.1.is_finite() && bar.1 > 0.0).then_some(TabStripLayout { document: uid, bar, right });
     let resp = ui.interact(split, ui.scope_id().with("tab_split"), Sense::drag());
     let name = app.ui.language.tr("Split tabs");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
@@ -124,6 +154,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
     // Only the controls drawn this frame have a rectangle: a hidden one keeps no stale geometry.
     app.grid.hscroll = None;
     app.grid.tab_split = None;
+    app.grid.tab_strip_layout = None;
     // File › Options › Advanced › Display options for this workbook (#3101): with neither the
     // sheet tabs nor the horizontal scroll bar, the bar isn't there at all.
     let view = app.session.active().map(|d| d.wb.view).unwrap_or_default();
