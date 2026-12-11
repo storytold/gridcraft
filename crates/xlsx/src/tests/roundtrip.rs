@@ -17,7 +17,7 @@ fn rr(a: &str) -> RangeRef {
     RangeRef::parse(a).unwrap()
 }
 
-fn sample() -> Workbook {
+pub(super) fn sample() -> Workbook {
     let mut wb = Workbook::new();
     wb.date_system = DateSystem::D1904;
     wb.calc = CalcSettings {
