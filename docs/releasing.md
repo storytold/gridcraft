@@ -122,7 +122,9 @@ the MSI, and zips a portable build.
 
 - `gridcraft.wxs`: a dual-scope package (per-user by default into
   `%LOCALAPPDATA%\Programs\ArtCraft\GridCraft`, per-machine into `Program Files\ArtCraft\GridCraft` (`Program Files (x86)` for the 32-bit build),
-  see `packaging/windows/INSTALLATION.md`), advertised Start Menu shortcut, App
+  see `packaging/windows/INSTALLATION.md`), a plain (not advertised) Start Menu shortcut to
+  `gridcraft.exe` that shows the exe's own icon, so desktop copies and taskbar pins keep working
+  after an update (a major upgrade with a new ProductCode), App
   Paths (Win+R `gridcraft`). File types: ProgIds `GridCraft.Workbook` (`.xlsx`, `.xlsm`) and
   `GridCraft.TextData` (`.csv`, `.tsv`), listed under each extension's `OpenWithProgids` and
   in `Capabilities` + `RegisteredApplications`, so GridCraft appears in *Open with* and
