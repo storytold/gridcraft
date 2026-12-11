@@ -105,13 +105,14 @@ fn go_to_lists_visible_sheets_and_keyboard_activation_restores_the_selection() {
     assert_eq!(doc.selection.a1(), "D5:E6");
     assert!(h.state().editor.is_none());
     let a1 = CellRef::new(0, 0);
+    let destination = doc.wb.sheet_index("Sheet2").unwrap();
     assert_eq!(doc.wb.sheet(0).unwrap().value(a1), Value::Number(7.0), "the source draft commits on its own sheet");
-    assert_eq!(doc.wb.sheet(1).unwrap().value(a1), Value::Number(23.0), "the destination cell is unchanged");
+    assert_eq!(doc.wb.sheet(destination).unwrap().value(a1), Value::Number(23.0), "the destination cell is unchanged");
 
     h.state_mut().run("edit.undo", json!({})).unwrap();
     let doc = h.state().session.active().unwrap();
     assert_eq!(doc.wb.sheet(0).unwrap().value(a1), Value::Number(5.0), "Undo restores the source value");
-    assert_eq!(doc.wb.sheet(1).unwrap().value(a1), Value::Number(23.0));
+    assert_eq!(doc.wb.sheet(destination).unwrap().value(a1), Value::Number(23.0));
 }
 
 #[test]
