@@ -483,7 +483,7 @@ fn conditional_formats_over_whole_columns_and_sheets_are_kept() {
     assert!(!rep.warnings.iter().any(|w| w.contains("kept ranges")), "{:?}", rep.warnings);
 }
 
-/// #2173: earlier blocks are charged their own cells, not the later block's size times the rule
+/// #2173: earlier blocks are charged their own ranges, not the later block's size times the rule
 /// count, so a large block after a few small rules still fits under the cap.
 #[test]
 fn conditional_format_cap_admits_a_large_block_after_small_ones() {
@@ -492,7 +492,7 @@ fn conditional_format_cap_admits_a_large_block_after_small_ones() {
     };
     let body = format!("<sheetData/>{}{}", block("E1", 3), block("A1:C1000000", 1));
     let (wb, rep) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
-    assert_eq!(wb.sheets[0].cond_formats.len(), 4, "3 + 3,000,000 kept cells are under the cap");
+    assert_eq!(wb.sheets[0].cond_formats.len(), 4, "3 + 1 kept ranges are under the cap");
     assert!(!rep.warnings.iter().any(|w| w.contains("kept ranges")), "{:?}", rep.warnings);
 }
 
