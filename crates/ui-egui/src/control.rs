@@ -5,6 +5,7 @@
 //! - `engine.commands {search?}` — every command with enablement and params docs
 //! - `document.inspect`, `sheet.read {range?}`, `cell.get {cell?}` — read state
 //! - `ui.inspect` — UI state (ribbon tab, editor, dialog, selected object, grid geometry, perf)
+//! - `view.scrollTo {x?, y?}` — set active sheet view offsets without moving the selection
 //! - `ui.object.select {id?, kind?}` — select a floating object; replies with its rect
 //! - `ui.click {x, y, button?, count?, shift?, cmd?, alt?}`, `ui.drag {x, y, toX, toY}`,
 //!   `ui.move {x, y}` — real pointer input in window points
@@ -180,6 +181,29 @@ fn editor_json(app: &SheetApp, e: &crate::editor::EditState) -> Json {
     json!({"cell": e.cell.a1(), "text": text, "hidden": hidden, "formulaBar": e.from_formula_bar, "point": e.can_point(), "python": e.python})
 }
 
+/// Positions the active sheet view without running a document command or moving the selection.
+fn scroll_to(app: &mut SheetApp, p: &Json) -> Outcome {
+    let Some(offsets) = p.as_object().filter(|o| !o.is_empty() && o.keys().all(|k| matches!(k.as_str(), "x" | "y"))) else {
+        return err("expected x and/or y scroll offsets for the active sheet");
+    };
+    let mut scroll = app.view().scroll;
+    for (axis, component) in [("x", &mut scroll.x), ("y", &mut scroll.y)] {
+        if let Some(offset) = offsets.get(axis) {
+            let Some(offset) = offset.as_f64().map(|n| n as f32).filter(|n| n.is_finite()) else {
+                return err(format!("`{axis}` must be a finite scroll offset"));
+            };
+            *component = offset.max(0.0);
+        }
+    }
+    let Some(view) = app.view_mut() else { return err("no active sheet") };
+    view.scroll = scroll;
+    // A selection command earlier in the same control batch may still have a reveal queued.
+    app.grid.ensure_visible = false;
+    app.grid.reveal_moving_end = false;
+    app.grid.reveal_from = None;
+    ok(Json::Null)
+}
+
 /// `ui.dialog.cancel`: closes the open dialog as its Cancel button does, going back to the sheet
 /// and selection from before a reference box picked.
 fn dialog_cancel(app: &mut SheetApp) -> Outcome {
@@ -317,6 +341,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
         "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(direct(app, method, p, false)),
         "ui.inspect" => ok(inspect(app, ctx)),
+        "view.scrollTo" => scroll_to(app, p),
         "ui.ribbon" => {
             app.ui.ribbon_tab = s("tab").unwrap_or("Home").to_string();
             app.ui.ribbon_collapsed = false;

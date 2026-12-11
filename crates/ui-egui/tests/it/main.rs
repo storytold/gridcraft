@@ -28,6 +28,7 @@ mod commit_after_pointing;
 mod committed_text_fields;
 mod context_menu_stays_open;
 mod contextual_ribbon_tab;
+mod control_scroll;
 mod control_timeout;
 mod dialog_button_row;
 mod dialog_confirm;
