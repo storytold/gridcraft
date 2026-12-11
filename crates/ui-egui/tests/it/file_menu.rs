@@ -396,7 +396,7 @@ fn options_show_page_breaks_switches_the_active_sheet() {
 
 #[test]
 fn translated_options_headings_show_no_context_prefix() {
-    for language in [Language::Fr, Language::Sr, Language::Nl, Language::Ro] {
+    for language in [Language::Fr, Language::Sr, Language::Nl, Language::Ro, Language::Ka] {
         let mut h = harness(Services::default());
         h.state_mut().run("app.language.set", serde_json::json!({"language": language.code()})).unwrap();
         h.state_mut().run("file.options", serde_json::json!({})).unwrap();
