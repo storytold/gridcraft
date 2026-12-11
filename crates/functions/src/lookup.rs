@@ -23,6 +23,19 @@ fn needle(args: &[Arg], i: usize) -> R<Value> {
     }
 }
 
+/// The lookup value of XLOOKUP and XMATCH. Unlike the older lookups, a reference to a blank cell is
+/// blank rather than numeric zero: it matches a blank entry and nothing else (#4044). A written
+/// blank argument (`XMATCH(, array)`) still becomes zero, as MATCH does.
+fn xneedle(args: &[Arg], i: usize) -> R<Value> {
+    let a = arg(args, i)?;
+    match a.value.scalar() {
+        Value::Error(e) => Err(e),
+        Value::Empty if a.from_ref || a.blank_value => Ok(Value::Empty),
+        Value::Empty => Ok(Value::Number(0.0)),
+        v => Ok(v),
+    }
+}
+
 /// Order of two values for the approximate and binary searches: [`compare`], except that numbers
 /// compare exactly. Excel's `=` treats numbers equal to 15 significant digits as equal, but its
 /// lookups don't. Observed in Excel 365 with A1 holding
@@ -132,11 +145,6 @@ fn row(a: &Array, r: usize) -> Vec<Value> {
     (0..a.cols).map(|c| a.get(r, c).cloned().unwrap_or(Value::Empty)).collect()
 }
 
-/// A looked-up cell value: blanks read as 0 like a reference to an empty cell.
-fn cell_result(v: Value) -> Value {
-    if matches!(v, Value::Empty) { Value::Number(0.0) } else { v }
-}
-
 // ---------------------------------------------------------------------------------------------
 // VLOOKUP / HLOOKUP / LOOKUP / MATCH
 
@@ -160,7 +168,9 @@ fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     let pos = if approx { bsearch_last(&x, &keys, false) } else { find_exact(&x, &keys, true, false) };
     let pos = pos.ok_or(CellError::NA)?;
     let v = if vertical { table.get(pos, idx) } else { table.get(idx, pos) };
-    Ok(cell_result(v.cloned().unwrap_or(Value::Empty)))
+    // An empty target stays blank, as in Excel: ISBLANK sees it as blank and `&` /
+    // CONCATENATE treat it as ""; only a formula's final result displays 0 (#374).
+    Ok(v.cloned().unwrap_or(Value::Empty))
 }
 
 fn vlookup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
@@ -193,18 +203,18 @@ fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
         } else {
             None
         };
-        return v.map(cell_result).ok_or(CellError::NA);
+        return v.ok_or(CellError::NA);
     }
     // Array form: search the first row of a wide array, else the first column; return the
     // matching entry from the last row / column.
     if la.cols > la.rows {
         let keys = row(&la, 0);
         let pos = bsearch_last(&x, &keys, false).ok_or(CellError::NA)?;
-        Ok(cell_result(la.get(la.rows - 1, pos).cloned().unwrap_or(Value::Empty)))
+        Ok(la.get(la.rows - 1, pos).cloned().unwrap_or(Value::Empty))
     } else {
         let keys = column(&la, 0);
         let pos = bsearch_last(&x, &keys, false).ok_or(CellError::NA)?;
-        Ok(cell_result(la.get(pos, la.cols - 1).cloned().unwrap_or(Value::Empty)))
+        Ok(la.get(pos, la.cols - 1).cloned().unwrap_or(Value::Empty))
     }
 }
 
@@ -236,6 +246,12 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
     }
     if search_mode.abs() == 2 {
         let desc = search_mode == -2;
+        // A blank needle only matches a blank entry. The coercing comparison would read it as
+        // numeric zero, so the exact result stands even when it finds nothing: the approximate
+        // probes must not fall through to a zero (#4044).
+        if matches!(x, Value::Empty) {
+            return Ok(bsearch_exact(x, hay, desc));
+        }
         if match_mode == 2 {
             // Wildcards are not supported with binary search: Excel falls back to exact.
             return Ok(bsearch_exact(x, hay, desc));
@@ -295,13 +311,20 @@ fn xsearch(x: &Value, hay: &[Value], match_mode: i64, search_mode: i64) -> R<Opt
 }
 
 fn bsearch_exact(x: &Value, hay: &[Value], desc: bool) -> Option<usize> {
+    if matches!(x, Value::Empty) {
+        // A blank needle only matches a blank entry. The coercing comparison below would read it
+        // as numeric zero, so handle it here: blanks sort last in both directions, so the first
+        // blank entry is the only possible exact match.
+        let p = hay.partition_point(|v| !matches!(v, Value::Empty));
+        return matches!(hay.get(p)?, Value::Empty).then_some(p);
+    }
     let p = bsearch_first(x, hay, desc)?;
     let v = hay.get(p)?;
     if binary_order(v, x, desc) == Ordering::Equal { Some(p) } else { None }
 }
 
 fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let x = needle(args, 0)?;
+    let x = xneedle(args, 0)?;
     let lv = &arg(args, 1)?.value;
     if let Value::Error(e) = lv {
         return Err(*e);
@@ -325,13 +348,13 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             if vertical {
                 let r = row(&ra, p);
                 if r.len() == 1 {
-                    return Ok(cell_result(r.into_iter().next().unwrap_or(Value::Empty)));
+                    return Ok(r.into_iter().next().unwrap_or(Value::Empty));
                 }
                 array_val(1, r.len(), r)
             } else {
                 let c = column(&ra, p);
                 if c.len() == 1 {
-                    return Ok(cell_result(c.into_iter().next().unwrap_or(Value::Empty)));
+                    return Ok(c.into_iter().next().unwrap_or(Value::Empty));
                 }
                 array_val(c.len(), 1, c)
             }
@@ -347,7 +370,7 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 }
 
 fn xmatch(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let x = needle(args, 0)?;
+    let x = xneedle(args, 0)?;
     let lv = &arg(args, 1)?.value;
     if let Value::Error(e) = lv {
         return Err(*e);
@@ -570,6 +593,7 @@ pub(crate) fn specs() -> Vec<FnSpec> {
 mod tests {
     use gridcraft_core::{CellError, Value};
 
+    use crate::Arg;
     use crate::util::testutil::*;
 
     fn table() -> Value {
@@ -595,7 +619,8 @@ mod tests {
         is_err(ev("VLOOKUP", vec![n(4.0), rf(table()), n(2.0), b(false)]), CellError::NA);
         is_err(ev("VLOOKUP", vec![n(4.0), rf(table()), n(2.0), empty()]), CellError::NA);
         close(ev("VLOOKUP", vec![n(3.0), rf(table()), n(3.0), b(false)]), 30.0);
-        close(ev("VLOOKUP", vec![n(5.0), rf(table()), n(3.0), b(false)]), 0.0);
+        // An empty target stays blank (the cell displays 0 only as a final result) (#374).
+        assert_eq!(ev("VLOOKUP", vec![n(5.0), rf(table()), n(3.0), b(false)]), Value::Empty);
         is_err(ev("VLOOKUP", vec![n(3.0), rf(table()), n(4.0)]), CellError::Ref);
         is_err(ev("VLOOKUP", vec![n(3.0), rf(table()), n(0.0)]), CellError::Value);
         close(ev("VLOOKUP", vec![t("b*"), rf(names()), n(2.0), b(false)]), 2.0);
@@ -759,6 +784,49 @@ mod tests {
         close(ev("XMATCH", vec![t("a?c"), av(arr(vec![vec![tv("xyz"), tv("abc")]])), n(2.0)]), 2.0);
         let r = ev("XMATCH", vec![av(row(&[30.0, 10.0])), rf(v)]);
         assert_eq!(rows_of(&r), vec![vec![nv(3.0), nv(1.0)]]);
+    }
+
+    /// A reference to a blank cell is a blank lookup value, not numeric zero, for XMATCH and
+    /// XLOOKUP: it finds a blank entry and misses numbers. MATCH keeps Excel's zero coercion (#4044).
+    #[test]
+    fn xmatch_and_xlookup_treat_a_blank_reference_as_blank() {
+        let numbers = || av(row(&[0.0, 1.0, 3.0]));
+        let blank = || Arg::reference(Value::Empty);
+        is_err(ev("XMATCH", vec![blank(), numbers()]), CellError::NA);
+        close(ev("XMATCH", vec![blank(), rf(arr(vec![vec![Value::Empty], vec![nv(2.0)]]))]), 1.0);
+        let keys = || rf(col(&[0.0, 1.0, 3.0]));
+        let values = || av(col(&[10.0, 20.0, 30.0]));
+        close(ev("XLOOKUP", vec![blank(), keys(), values(), n(999.0), n(0.0)]), 999.0);
+        // Binary exact search (search mode 2 ascending, -2 descending) does not coerce the blank
+        // needle to zero either: {0} has no blank entry, {0;blank} has one last.
+        let zero = || rf(col(&[0.0]));
+        let zero_then_blank = || rf(arr(vec![vec![nv(0.0)], vec![Value::Empty]]));
+        let just_blank = || rf(arr(vec![vec![Value::Empty]]));
+        for mode in [2.0, -2.0] {
+            is_err(ev("XMATCH", vec![blank(), zero(), n(0.0), n(mode)]), CellError::NA);
+            close(ev("XMATCH", vec![blank(), zero_then_blank(), n(0.0), n(mode)]), 2.0);
+            close(ev("XMATCH", vec![blank(), just_blank(), n(0.0), n(mode)]), 1.0);
+            close(ev("XLOOKUP", vec![blank(), zero(), av(col(&[10.0])), n(999.0), n(0.0), n(mode)]), 999.0);
+            close(ev("XLOOKUP", vec![blank(), just_blank(), av(col(&[10.0])), n(999.0), n(0.0), n(mode)]), 10.0);
+            // The approximate binary modes (-1 next smaller, 1 next larger) still take a present
+            // exact blank before their fallback, in both search directions.
+            for mm in [-1.0, 1.0] {
+                close(ev("XMATCH", vec![blank(), just_blank(), n(mm), n(mode)]), 1.0);
+                close(ev("XMATCH", vec![blank(), zero_then_blank(), n(mm), n(mode)]), 2.0);
+                close(ev("XLOOKUP", vec![blank(), just_blank(), av(col(&[10.0])), n(999.0), n(mm), n(mode)]), 10.0);
+                close(ev("XLOOKUP", vec![blank(), zero_then_blank(), av(col(&[10.0, 20.0])), n(999.0), n(mm), n(mode)]), 20.0);
+                // Without a blank entry the approximate probes must not read the blank as zero.
+                is_err(ev("XMATCH", vec![blank(), zero(), n(mm), n(mode)]), CellError::NA);
+                close(ev("XLOOKUP", vec![blank(), zero(), av(col(&[10.0])), n(999.0), n(mm), n(mode)]), 999.0);
+            }
+        }
+        // Controls: numeric zero is still a key, and a written blank stays zero.
+        close(ev("XMATCH", vec![n(0.0), numbers()]), 1.0);
+        close(ev("XLOOKUP", vec![n(0.0), keys(), values(), n(999.0), n(0.0)]), 10.0);
+        is_err(ev("XMATCH", vec![n(0.0), just_blank(), n(0.0), n(2.0)]), CellError::NA);
+        close(ev("XMATCH", vec![empty(), zero(), n(0.0), n(2.0)]), 1.0);
+        close(ev("MATCH", vec![blank(), numbers(), n(0.0)]), 1.0);
+        close(ev("XMATCH", vec![empty(), numbers()]), 1.0);
     }
 
     /// Lookups compare numbers exactly, unlike `=` (15 significant digits). Observed in Excel 365.

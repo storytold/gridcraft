@@ -21,23 +21,26 @@ mod cond_format_rules;
 mod data;
 mod find;
 mod format_cells;
+mod function_arguments;
 mod insert_function;
 mod names;
 mod paste;
 mod ref_edit;
 mod show;
+mod sort_dialog;
 mod spelling;
 mod zoom;
 
 use analysis::toolpak_defaults;
 use charts::select_chart;
-use data::{abs, data_validation_fields, remove_duplicates_range, validation_defaults};
+use data::{abs, data_validation_fields, from_clipboard_form, remove_duplicates_range, validation_defaults};
 use find::go_to_entries;
 pub(crate) use names::insert_name;
 use names::pasteable_names;
 pub(crate) use ref_edit::SHEET_DELETED;
 pub(crate) use show::build_params;
 pub use show::show;
+pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
 use zoom::zoom_preset;
 
 /// A form field. `Ref` is a range reference that can also be picked by selecting on the grid
@@ -64,6 +67,8 @@ pub struct Dialog {
     pub tab: String,
     pub search: String,
     pub list_index: usize,
+    /// Custom Sort's own state: the selection to restore and the column choices.
+    sort: sort_dialog::State,
     pub result: Option<Json>,
     /// "Show password" is ticked: password fields show their text.
     pub show_password: bool,
@@ -71,12 +76,17 @@ pub struct Dialog {
     /// used once): like Excel, Column Width opens ready to type, its value selected.
     focus_first_field: bool,
     picture_inbox: Option<crate::Inbox>,
-    picture_target: Option<(u64, usize)>,
+    /// The workbook and sheet that a dialog with a fixed target was opened on.
+    view_target: Option<(u64, usize)>,
+    /// Create from Selection's original workbook and worksheet identity.
+    name_selection_target: Option<(u64, u64)>,
     /// The dialog this one was opened from (Name Manager › New…): it comes back when this closes.
     back: Option<Box<Dialog>>,
     /// Open Hyperlink: the address the prompt shows, which OK opens. Private, unlike `values`, so
     /// `ui.dialog.set` can't swap it behind the text the user reads (#2181).
     link: Option<String>,
+    /// Save Workbook: the save the question holds back. Not in `values`, as for `link`.
+    save: Option<crate::state::PendingSave>,
     pub(crate) focus_initialized: bool,
     /// The formula box that takes references clicked or dragged on the grid (New Formatting Rule).
     pick: Option<RefPick>,
@@ -106,9 +116,58 @@ struct RefPick {
     applies_to: String,
 }
 
+/// Whether the Open Hyperlink prompt is about a file, and its warning. Both follow what OK will do
+/// ([`gridcraft_engine::Session::open_confirmed_link`]), not a caller's flag: a full path or a
+/// target the engine classifies as local is a file.
+fn open_link_warning(url: &str) -> (bool, &'static str) {
+    use gridcraft_engine::links::{LinkKind, classify, is_full_path};
+    if is_full_path(url) || matches!(classify(url), LinkKind::Local(_)) {
+        (
+            true,
+            "This workbook asks to open the file or folder below with the program your computer uses for it. Files can contain harmful content: open it only if you trust the workbook.",
+        )
+    } else {
+        (
+            false,
+            "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook.",
+        )
+    }
+}
+
 impl Dialog {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    fn name_selection_edge_counts(&self) -> Option<(u32, u32)> {
+        let checked = |key: &str| self.values.get(key).and_then(Json::as_bool).map(u32::from);
+        Some((checked("top")? + checked("bottom")?, checked("left")? + checked("right")?))
+    }
+
+    fn has_name_selection_edge(&self) -> bool {
+        self.name_selection_edge_counts().is_some_and(|counts| counts != (0, 0))
+    }
+
+    pub(crate) fn validate_name_selection(&self, app: &SheetApp) -> Result<(), String> {
+        if self.name != "createFromSelection" {
+            return Ok(());
+        }
+        if self.name_selection_target.is_none() || self.name_selection_target != app.sheet_key() {
+            return Err("Return to the original worksheet to create names, or cancel and choose another range.".into());
+        }
+        let Some((rows, cols)) = self.name_selection_edge_counts() else {
+            return Err("Label edge options must be true or false.".into());
+        };
+        if (rows, cols) == (0, 0) {
+            return Err("Select an edge to create names.".into());
+        }
+        let Some(range) = self.values.get("range").and_then(Json::as_str).and_then(RangeRef::parse) else {
+            return Err("Select a valid range to create names.".into());
+        };
+        if range.height() <= rows || range.width() <= cols {
+            return Err("Choose label edges that leave at least one data cell.".into());
+        }
+        Ok(())
     }
 
     /// Sets a form value. In Zoom, a Magnification choice is also the percentage `view.zoom`
@@ -133,6 +192,10 @@ impl Dialog {
                 }
                 _ => {}
             }
+        }
+        // Typing a separator in From Clipboard's Other box chooses Other.
+        if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
+            self.values.insert("separator".into(), json!("other"));
         }
         self.values.insert(key.into(), value);
     }
@@ -233,13 +296,16 @@ impl Dialog {
             tab: String::new(),
             search: String::new(),
             list_index: 0,
+            sort: Default::default(),
             result: None,
             show_password: false,
             focus_first_field: true,
             picture_inbox: None,
-            picture_target: None,
+            view_target: None,
+            name_selection_target: None,
             back: None,
             link: None,
+            save: None,
             focus_initialized: false,
             pick: None,
             original_link_text: None,
@@ -258,13 +324,16 @@ impl Dialog {
             tab: String::new(),
             search: String::new(),
             list_index: 0,
+            sort: Default::default(),
             result: None,
             show_password: false,
             focus_first_field: false,
             picture_inbox: None,
-            picture_target: None,
+            view_target: None,
+            name_selection_target: None,
             back: None,
             link: None,
+            save: None,
             focus_initialized: false,
             pick: None,
             original_link_text: None,
@@ -273,11 +342,27 @@ impl Dialog {
     }
 
     /// Opens the named dialog with defaults from the active workbook, including a cell's stored hyperlink.
+    /// The save the Save Workbook question holds back.
+    pub(crate) fn pending_save(&self) -> Option<crate::state::PendingSave> {
+        self.save.clone()
+    }
+
+    /// The question a save asks first about what it would lose.
+    pub(crate) fn save_loss(pending: crate::state::PendingSave) -> Dialog {
+        Dialog { save: Some(pending), ..Dialog::custom("saveLoss", "Save Workbook", json!({})) }
+    }
+
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
         let p = |k: &str| params.get(k).cloned().unwrap_or(Json::Null);
         use Field::*;
+        if name == "insertFunction"
+            && p("category").is_null()
+            && let Some(d) = function_arguments::open(app, &json!({}))
+        {
+            return Some(d);
+        }
         let mut d = match name {
             "insertCells" => Dialog::form(
                 "insertCells",
@@ -359,7 +444,7 @@ impl Dialog {
                     vec![
                         Number { key: "to", label: "Before sheet (position, 0 = first):" },
                         Check { key: "copy", label: "Create a copy" },
-                        Note(format!("Sheets: {}", sheets.join(", "))),
+                        Note(app.ui.language.tr_fill("Sheets: {sheets}", &[("sheets", &sheets.join(", "))])),
                     ],
                     json!({"to": 0, "copy": false}),
                 );
@@ -452,6 +537,22 @@ impl Dialog {
                 // An empty password from the start, so OK on the untouched field says "incorrect"
                 // rather than asking for the password again.
                 let mut values = params.clone();
+                // A workbook with a password to modify asks for that, or a read-only open.
+                if p("modify").as_bool().unwrap_or(false) {
+                    values["modifyPassword"] = json!("");
+                    values["readOnly"] = json!(false);
+                    return Some(Dialog::form(
+                        "openPassword",
+                        "Password",
+                        "file.open",
+                        vec![
+                            Note(format!("'{file}' is reserved by its author. Enter the password to modify it, or open it read-only.")),
+                            Password { key: "modifyPassword", label: "Password:" },
+                            Check { key: "readOnly", label: "Read Only" },
+                        ],
+                        values,
+                    ));
+                }
                 values["password"] = json!("");
                 Dialog::form(
                     "openPassword",
@@ -476,7 +577,10 @@ impl Dialog {
                     "unhideSheet",
                     "Unhide",
                     "sheet.unhide",
-                    vec![Text { key: "sheet", label: "Unhide sheet:" }, Note(format!("Hidden: {}", opts.join(", ")))],
+                    vec![
+                        Text { key: "sheet", label: "Unhide sheet:" },
+                        Note(app.ui.language.tr_fill("Hidden: {sheets}", &[("sheets", &opts.join(", "))])),
+                    ],
                     json!({"sheet": first}),
                 );
                 d.values.insert("sheet".into(), json!(first));
@@ -506,7 +610,13 @@ impl Dialog {
                     Choice {
                         key: "operation",
                         label: "Operation",
-                        options: vec![("none", "None"), ("add", "Add"), ("subtract", "Subtract"), ("multiply", "Multiply"), ("divide", "Divide")],
+                        options: vec![
+                            ("none", "None"),
+                            ("add", "Paste Special|Add"),
+                            ("subtract", "Subtract"),
+                            ("multiply", "Multiply"),
+                            ("divide", "Divide"),
+                        ],
                     },
                     Check { key: "skipBlanks", label: "Skip blanks" },
                     Check { key: "transpose", label: "Transpose (E)" },
@@ -554,15 +664,7 @@ impl Dialog {
             // resolved full path.
             "openLink" => {
                 let url = params.get("url").and_then(Json::as_str).unwrap_or_default().to_string();
-                // The warning follows what OK will do ([`Session::open_confirmed_link`]), not a
-                // caller's flag: a full path or a target the engine classifies as local is a file.
-                let local = gridcraft_engine::links::is_full_path(&url)
-                    || matches!(gridcraft_engine::links::classify(&url), gridcraft_engine::links::LinkKind::Local(_));
-                let ask = if local {
-                    "This workbook asks to open the file or folder below with the program your computer uses for it. Files can contain harmful content: open it only if you trust the workbook."
-                } else {
-                    "This workbook asks to open the address below. Links can lead to harmful sites or start other programs: open it only if you trust the workbook."
-                };
+                let (local, ask) = open_link_warning(&url);
                 let mut d = Dialog::custom("openLink", "Open Hyperlink", json!({"url": url, "local": local}));
                 d.fields = vec![Note(format!("{ask}\n\n{url}"))];
                 d.link = Some(url);
@@ -657,7 +759,7 @@ impl Dialog {
                 vec![
                     Check { key: "tab", label: "Tab" },
                     Check { key: "semicolon", label: "Semicolon" },
-                    Check { key: "comma", label: "Comma" },
+                    Check { key: "comma", label: "Text to Columns|Comma" },
                     Check { key: "space", label: "Space" },
                     Text { key: "other", label: "Other:" },
                     Check { key: "treatConsecutive", label: "Treat consecutive delimiters as one" },
@@ -665,6 +767,7 @@ impl Dialog {
                 ],
                 json!({"tab": true, "comma": true, "destination": active}),
             ),
+            "fromClipboard" => from_clipboard_form(app, p("at").as_str())?,
             "removeDuplicates" => Dialog::form(
                 "removeDuplicates",
                 "Remove Duplicates",
@@ -946,6 +1049,7 @@ impl Dialog {
                 }
                 d
             }
+            "functionArguments" => function_arguments::open(app, &params)?,
             "insertFunction" => {
                 // A Function Library menu opens it on its own category.
                 let category = p("category").as_str().unwrap_or(crate::function_library::MOST_RECENTLY_USED).to_string();
@@ -995,12 +1099,9 @@ impl Dialog {
                 }],
                 json!({"kind": "blanks"}),
             ),
-            "sort" => {
-                // Seed "Sort by" from the column the user is actually in (#1906).
-                let col = app.session.active().map(|d| gridcraft_engine::core::col_to_letters(d.selection.active.col)).unwrap_or_else(|| "A".into());
-                Dialog::custom("sort", "Sort", json!({"header": true, "levels": [{"column": col, "order": "asc"}]}))
-            }
+            "sort" => sort_dialog::open(app, &params)?,
             "nameManager" => Dialog::custom("nameManager", "Name Manager", json!({})),
+            "createFromSelection" => names::open_create_from_selection(app)?,
             "pasteName" => {
                 // F3 opens it only when the workbook has names to paste, as in Excel.
                 let names = pasteable_names(app);
@@ -1015,6 +1116,7 @@ impl Dialog {
                 dialog
             }
             "manageRules" => Dialog::custom("manageRules", "Conditional Formatting Rules Manager", json!({})),
+            "newFormattingRule" => cond_format_rules::new_rule_dialog(app, &params),
             "commandSearch" => Dialog::custom("commandSearch", "Search Commands", json!({})),
             "agents" => Dialog::custom("agents", "Agent Control", json!({})),
             "about" => {
@@ -1112,7 +1214,7 @@ impl Dialog {
                     vec![],
                     json!({"path": "", "placement": placement, "at": active}),
                 );
-                dialog.picture_target = app.view_key();
+                dialog.view_target = app.view_key();
                 dialog
             }
             "pickList" => Dialog::custom("pickList", "Pick From List", json!({})),
@@ -1149,6 +1251,51 @@ impl Dialog {
 mod tests {
     use super::*;
 
+    /// The text of the dialog's note.
+    fn note(d: &Dialog) -> String {
+        d.fields.iter().find_map(|f| if let Field::Note(text) = f { Some(text.clone()) } else { None }).unwrap_or_default()
+    }
+
+    #[test]
+    fn sheet_notes_follow_the_interface_language() {
+        use crate::i18n::Language;
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("home.insertSheet", json!({})).unwrap();
+        let unhide = json!({"sheets": ["Sheet2"]});
+        assert_eq!(note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap()), "Sheets: Sheet1, Sheet2");
+        assert_eq!(note(&Dialog::open(&mut app, "unhideSheet", unhide.clone()).unwrap()), "Hidden: Sheet2");
+        let it = Language::It;
+        app.ui.language = it;
+        let moved = note(&Dialog::open(&mut app, "moveSheet", json!({})).unwrap());
+        assert_eq!(moved, it.tr("Sheets: {sheets}").replace("{sheets}", "Sheet1, Sheet2"));
+        assert!(!moved.starts_with("Sheets"));
+        let hidden = note(&Dialog::open(&mut app, "unhideSheet", unhide).unwrap());
+        assert_eq!(hidden, it.tr("Hidden: {sheets}").replace("{sheets}", "Sheet2"));
+        assert!(!hidden.starts_with("Hidden"));
+    }
+
+    #[test]
+    fn goal_seek_success_toast_follows_the_interface_language() {
+        use crate::i18n::Language;
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("cell.set", json!({"cell": "B1", "input": "=A1*2"})).unwrap();
+        let it = Language::It;
+        app.ui.language = it;
+        let mut d = Dialog::custom("goalSeek", "Goal Seek", json!({"set": "B1", "to": "10", "changing": "A1"}));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| analysis::goal_seek(&mut app, ui, &mut d, &mut true, &mut true));
+        out.textures_delta.clear();
+        assert_eq!(app.message, None);
+        // The value is shown as before (the JSON number the command returns).
+        let want = it.tr("Goal Seeking found a solution: {value}").replace("{value}", "5.0");
+        assert_eq!(app.toast.map(|t| t.0), Some(want.clone()));
+        assert!(!want.starts_with("Goal Seeking"));
+    }
+
     #[test]
     fn remove_duplicates_prefills_the_selection_and_submits_the_edited_range() {
         let mut session = gridcraft_engine::Session::default();
@@ -1175,6 +1322,83 @@ mod tests {
     }
 
     #[test]
+    fn create_names_dialog_prefills_the_label_edge_and_commits_one_undoable_batch() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range": "A1:B2", "values": [["Revenue", 42], ["Expense", 17]]})).unwrap();
+        session.execute("range.setValues", json!({"range": "D1:E2", "values": [["Apples", "Pears"], [5, 6]]})).unwrap();
+        session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        let mut dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+        assert_eq!(dialog.values["range"], "A1:B2");
+        assert_eq!(dialog.values["left"], true);
+        assert_eq!(dialog.values["top"], false);
+        assert!(app.session.active().unwrap().wb.names.is_empty());
+        dialog.set_value("left", json!(false));
+        assert!(dialog.validate_name_selection(&app).is_err());
+        dialog.set_value("left", json!(true));
+        dialog.validate_name_selection(&app).unwrap();
+        app.run(dialog.command.unwrap(), build_params(&dialog)).unwrap();
+        let expected = [("Revenue", "Sheet1!$B$1:$B$1"), ("Expense", "Sheet1!$B$2:$B$2")];
+        let check_names = |session: &gridcraft_engine::Session| {
+            let names = &session.active().unwrap().wb.names;
+            assert_eq!(names.len(), expected.len());
+            for (name, target) in expected {
+                assert!(names.iter().any(|n| n.name == name && n.formula == target));
+            }
+        };
+        check_names(&app.session);
+        let saved = app.run("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let mut reopened = gridcraft_engine::Session::new();
+        reopened.execute("file.open", json!({"name": "names.xlsx", "base64": saved["base64"]})).unwrap();
+        check_names(&reopened);
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(app.session.active().unwrap().wb.names.is_empty());
+
+        app.run("selection.set", json!({"range": "D1:E2"})).unwrap();
+        let dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+        assert_eq!(dialog.values["top"], true);
+        assert_eq!(dialog.values["left"], false);
+    }
+
+    #[test]
+    fn create_names_dialog_rejects_edges_that_consume_the_range() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        for (range, edge, valid_edge) in [("A1:B1", "bottom", "left"), ("A1:A2", "right", "top")] {
+            app.run("selection.set", json!({"range": range})).unwrap();
+            let mut dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+            dialog.set_value("top", json!(false));
+            dialog.set_value(edge, json!(true));
+            assert_eq!(dialog.validate_name_selection(&app).unwrap_err(), "Choose label edges that leave at least one data cell.");
+            dialog.set_value(edge, json!(false));
+            dialog.set_value(valid_edge, json!(true));
+            dialog.validate_name_selection(&app).unwrap();
+        }
+    }
+
+    #[test]
+    fn create_names_dialog_cannot_target_a_replacement_worksheet_at_the_same_index() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        session.execute("home.insertSheet", json!({"name": "Replacement"})).unwrap();
+        session.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        let dialog = Dialog::open(&mut app, "createFromSelection", json!({})).unwrap();
+        let opening_view = app.view_key();
+        dialog.validate_name_selection(&app).unwrap();
+        app.session.execute("home.deleteSheet", json!({"sheet": 0})).unwrap();
+        assert_eq!(app.view_key(), opening_view, "the replacement worksheet occupies the same tab");
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().name, "Replacement");
+        assert_eq!(
+            dialog.validate_name_selection(&app).unwrap_err(),
+            "Return to the original worksheet to create names, or cancel and choose another range."
+        );
+    }
+
+    #[test]
     fn data_validation_opens_on_the_rule_of_the_active_cell() {
         let mut session = gridcraft_engine::Session::default();
         session.new_workbook();
@@ -1190,6 +1414,22 @@ mod tests {
         let at = gridcraft_engine::core::CellRef::new(0, 0);
         assert!(gridcraft_engine::cmd::data::check_validation(&doc.wb, 0, at, "6").is_none());
         assert!(gridcraft_engine::cmd::data::check_validation(&doc.wb, 0, at, "4").is_some());
+    }
+
+    #[test]
+    fn data_validation_reopens_a_spill_source_with_its_formula_marker() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("data.validation", json!({"range": "A1", "type": "list", "formula1": "=F6#"})).unwrap();
+        let d = Dialog::open(&mut app, "dataValidation", json!({})).unwrap();
+        assert_eq!(d.values["formula1"], "=F6#");
+
+        // Older native workbooks can have the same formula without its leading '='.
+        let doc = app.session.doc_mut().unwrap();
+        std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().validations[0].f1 = "F6#".into();
+        let d = Dialog::open(&mut app, "dataValidation", json!({})).unwrap();
+        assert_eq!(d.values["formula1"], "=F6#");
     }
 
     /// #2181: a programmatic `link.open` opens nothing; the Open Hyperlink prompt has no command

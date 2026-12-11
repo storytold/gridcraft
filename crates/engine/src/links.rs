@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_formula::Expr;
-use gridcraft_model::Workbook;
+use gridcraft_model::{Hyperlink, Workbook};
 use serde_json::{Value as Json, json};
 
 use crate::{EngineError, Session, UiRequest};
@@ -446,28 +446,49 @@ fn leads_to_network(path: &Path, depth: u8) -> bool {
     })
 }
 
-/// The target of the link in a cell: its stored hyperlink, or the first argument of a cell whose
-/// formula is `=HYPERLINK(link, …)`, evaluated. `external` is the stored link's mark ([`classify_link`]); a
-/// formula's link leaves the workbook unless it names a defined name or a table.
-pub fn link_at(wb: &Workbook, sheet: usize, at: CellRef) -> Option<(String, bool)> {
+/// The link of a cell: the one stored with it, or, for a cell whose formula is `HYPERLINK(target, …)`,
+/// the target that formula currently evaluates to. A scheme-less web address (`google.com`) is
+/// opened over `https`, as Excel does.
+pub fn cell_link(wb: &Workbook, sheet: usize, at: CellRef) -> Option<Hyperlink> {
     let sh = wb.sheet(sheet)?;
     if let Some(h) = sh.hyperlinks.get(&at) {
-        return Some((h.target.clone(), h.external));
+        return Some(h.clone());
     }
     let expr = sh.cell(at)?.formula.as_ref()?.expr()?;
     let Expr::Call(name, args) = &expr else { return None };
     if name != "HYPERLINK" {
         return None;
     }
-    match gridcraft_calc::recalc::evaluate_expr(wb, sheet, at, args.first()?) {
-        gridcraft_core::Value::Text(t) if !t.trim().is_empty() => {
-            // As in the Insert Hyperlink dialog, a defined name or a table is a place in this workbook.
-            let target = t.trim();
-            let external = wb.name(target, sheet).is_none() && wb.table(target).is_none();
-            Some((t.to_string(), external))
-        }
-        _ => None,
+    let value = gridcraft_calc::evaluate_expr(wb, sheet, at, args.first()?);
+    let target = value.display().trim().to_string();
+    if target.is_empty() || matches!(value, gridcraft_core::Value::Error(_)) {
+        return None;
     }
+    // a defined name or a table of that spelling (`sales.data`) stays an internal target
+    let internal_name = wb.name(&target, sheet).is_some() || wb.table(&target).is_some();
+    let target = if looks_like_web_address(&target) && !internal_name { format!("https://{target}") } else { target };
+    // a formula's bare file name (`notes.txt`) leaves the workbook; a name, table or reference stays
+    let external = !internal_name && !matches!(classify_link(&target, true), LinkKind::Internal(_));
+    Some(Hyperlink { target, tooltip: None, external })
+}
+
+fn looks_like_web_address(t: &str) -> bool {
+    if t.contains(|c: char| c.is_whitespace() || matches!(c, '\\' | '!')) {
+        return false;
+    }
+    // the host ends at the path, query or fragment (`google.com/x`, `google.com?q=1`, `google.com#top`)
+    let host = t.split(['/', '?', '#']).next().unwrap_or(t);
+    // with an optional port (`example.com:8443`); any other colon is a scheme or a sheet reference
+    let host = match host.split_once(':') {
+        Some((h, port)) if !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        Some(_) => return false,
+        None => host,
+    };
+    let Some((_, tld)) = host.rsplit_once('.') else { return false };
+    tld.len() >= 2
+        && tld.chars().all(|c| c.is_ascii_alphabetic())
+        && !["xlsx", "xlsm", "xlsb", "xls", "csv", "txt", "pdf", "doc", "docx"].contains(&tld.to_ascii_lowercase().as_str())
+        && RangeRef::parse(t).is_none()
 }
 
 #[cfg(test)]
