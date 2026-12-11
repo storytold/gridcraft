@@ -580,6 +580,9 @@ pub struct Series {
     /// cache of every level; a PivotChart reads that back with this flag set again.
     #[serde(default)]
     pub innermost_categories: bool,
+    /// Width in points of the series line (line, scatter and radar series); `None` = default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<f32>,
 }
 
 /// Regression a trendline fits (`c:trendlineType`).
