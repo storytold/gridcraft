@@ -123,17 +123,18 @@ fn canceling_go_to_leaves_the_current_selection_and_recents_unchanged() {
     let mut h = harness();
     let original = place(&h);
     let role = egui::accesskit::Role::Button;
+    let cancel_label = " Cancel ";
 
     for key in [Some(Key::Enter), Some(Key::Escape), None] {
         control(&mut h, "ui.dialog", json!({"name": "goTo"}));
         control(&mut h, "ui.dialog.set", json!({"field": "reference", "value": "B5"}));
         if let Some(key) = key {
-            h.get_by_role_and_label(role, "Cancel").focus();
+            h.get_by_role_and_label(role, cancel_label).focus();
             h.run_steps(2);
-            assert!(h.get_by_role_and_label(role, "Cancel").is_focused());
+            assert!(h.get_by_role_and_label(role, cancel_label).is_focused());
             h.key_press(key);
         } else {
-            let pos = h.get_by_role_and_label(role, "Cancel").rect().center();
+            let pos = h.get_by_role_and_label(role, cancel_label).rect().center();
             button(&mut h, pos, true);
             button(&mut h, pos, false);
         }
