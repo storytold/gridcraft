@@ -567,6 +567,121 @@ fn quitting_with_one_of_two_workbooks_unsaved_asks_once() {
     assert!(h.state().dialog.is_none());
 }
 
+#[test]
+/// With AutoSave on, closing the window saves a workbook that has an .xlsx file instead of
+/// asking about it; a workbook without a file is still asked about.
+fn closing_with_autosave_saves_instead_of_asking() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-autosave-close-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Book.xlsx");
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.save", serde_json::json!({"path": path.to_string_lossy()})).unwrap();
+    h.state_mut().ui.autosave = true;
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "123"})).unwrap();
+    h.run_steps(2);
+
+    let sent = request_window_close(&mut h);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "the workbook is saved and the window closes: {sent:?}");
+    assert!(h.state().dialog.is_none(), "nothing is asked");
+    let (wb, _) = gridcraft_engine::io::open_bytes("Book.xlsx", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(123.0), "the change is in the file");
+
+    // A new workbook has no file for AutoSave to write to: it is asked about as before.
+    let mut h = harness(Services::default());
+    h.state_mut().ui.autosave = true;
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+    h.run_steps(2);
+    let sent = request_window_close(&mut h);
+    assert!(sent.contains(&egui::ViewportCommand::CancelClose), "{sent:?}");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+/// With AutoSave on, closing a workbook's window (its close button runs `window.close`) saves
+/// the workbook and closes it instead of asking about its changes.
+fn closing_a_workbook_window_with_autosave_saves_instead_of_asking() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-autosave-window-close-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Book.xlsx");
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.save", serde_json::json!({"path": path.to_string_lossy()})).unwrap();
+    h.state_mut().ui.autosave = true;
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "7"})).unwrap();
+    // A second workbook keeps the session open once the first one closes.
+    h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    let window = h.state().session.doc_window(h.state().session.documents()[0].uid).unwrap();
+
+    h.state_mut().run_or_alert("window.close", serde_json::json!({"window": window}));
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "nothing is asked");
+    assert_eq!(h.state().session.documents().len(), 1, "the workbook closed");
+    let (wb, _) = gridcraft_engine::io::open_bytes("Book.xlsx", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(7.0), "the change is in the file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+/// A burst of changes made before AutoSave's next check is saved as a full batch, not counted as
+/// one change left waiting for the delay.
+fn autosave_saves_a_burst_made_between_checks() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-autosave-burst-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.save", serde_json::json!({"path": dir.join("Book.xlsx").to_string_lossy()})).unwrap();
+    h.state_mut().ui.autosave = true;
+    h.run_steps(2);
+    // As many changes as AutoSave saves without waiting (`AUTOSAVE_EDITS`).
+    for row in 1..=10 {
+        h.state_mut().run("cell.set", serde_json::json!({"cell": format!("A{row}"), "input": "1"})).unwrap();
+    }
+    h.run_steps(2);
+    assert!(!h.state().session.active().unwrap().is_dirty(), "the burst is saved without waiting");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+/// A workbook whose extension is in capitals (`Book.XLSX`) is an .xlsx file AutoSave can write to.
+fn autosave_turns_on_for_an_xlsx_extension_in_capitals() {
+    let mut h = harness(Services::default());
+    h.state_mut().session.active_mut().unwrap().path = Some(std::env::temp_dir().join("Book.XLSX").to_string_lossy().into_owned());
+    h.state_mut().toggle_autosave();
+    assert!(h.state().autosave_active());
+    assert!(h.state().dialog.is_none(), "it doesn't ask where to save");
+}
+
+#[test]
+/// With AutoSave on, a save that fails while closing turns AutoSave off, says why, and still asks
+/// about the changes instead of closing.
+fn closing_with_autosave_reports_a_failed_save() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-autosave-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.save", serde_json::json!({"path": dir.join("Book.xlsx").to_string_lossy()})).unwrap();
+    h.state_mut().ui.autosave = true;
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+    // Its folder is gone: the save can't write the file.
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let sent = request_window_close(&mut h);
+    assert!(sent.contains(&egui::ViewportCommand::CancelClose), "{sent:?}");
+    assert!(!h.state().ui.autosave, "AutoSave is turned off");
+    assert!(h.state().message.as_ref().is_some_and(|(title, _)| title == "AutoSave"), "the failure is shown");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+}
+
+/// AutoSave's batch waits for more changes or its delay: let the delay pass, so the next frame
+/// saves (or holds) the changes waiting.
+fn make_autosave_due(h: &mut egui_kittest::Harness<'_, SheetApp>) {
+    let Some(doc) = h.state().session.active().filter(|d| d.is_dirty()).map(|d| d.uid) else { return };
+    h.state_mut().autosave_batches.insert(doc, gridcraft_ui_egui::grid::AutosaveBatch { base_revision: 0, since: f64::MIN });
+}
+
 /// Book1 has a cell being typed when File › New runs (the macOS menu runs the command directly).
 fn typing_in_book1_then_new(h: &mut egui_kittest::Harness<'static, SheetApp>) -> u64 {
     h.input_mut().events.push(egui::Event::Text("hello".into()));
@@ -1002,6 +1117,7 @@ fn autosave_waits_instead_of_dropping_a_print_exclusion() {
     let before = std::fs::read(&path).unwrap();
     h.state_mut().ui.autosave = true;
     for _ in 0..40 {
+        make_autosave_due(&mut h);
         h.run_steps(1);
         if h.state().notice.is_some() {
             break;
@@ -1020,6 +1136,7 @@ fn autosave_waits_instead_of_dropping_a_print_exclusion() {
 fn an_autosave_hold_ends_with_its_notice() {
     fn until(h: &mut egui_kittest::Harness<'_, SheetApp>, done: impl Fn(&SheetApp) -> bool) -> bool {
         for _ in 0..60 {
+            make_autosave_due(h);
             h.run_steps(1);
             if done(h.state()) {
                 return true;

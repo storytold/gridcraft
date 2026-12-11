@@ -361,6 +361,10 @@ pub struct SheetApp {
     accepted_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
     /// The losses AutoSave last held back for, per document uid, so it says so once.
     held_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
+    /// The unsaved changes AutoSave is collecting, per document uid. Kept with the workbook rather
+    /// than with a window, so a second window on it, or another workbook in front, leaves the
+    /// batch as it was (`autosave`).
+    pub autosave_batches: std::collections::HashMap<u64, grid::AutosaveBatch>,
     /// What follows the save being run, until a question holds that save back and takes it along.
     after_save: Option<state::AfterSave>,
     /// A run of Tabs: (doc uid, sheet, column it started in, cell the last Tab landed on).

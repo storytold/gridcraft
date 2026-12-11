@@ -6,7 +6,9 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        let before = self.session.active().map(|d| (d.uid, d.revision, d.is_dirty()));
         let r = self.run_command(id, params);
+        self.note_autosave_change(before);
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
@@ -441,6 +443,13 @@ impl SheetApp {
     pub fn open_dialog(&mut self, name: &str, params: Json) {
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
+            return;
+        }
+        // Closing a workbook with AutoSave on (its window's close button, File › Close): AutoSave
+        // saves it and it closes, as answering Save would, instead of asking. Quitting saves in
+        // `continue_quit`, before it asks. A workbook AutoSave can't save is asked about.
+        if name == "saveChanges" && params.get("quit") != Some(&Json::Bool(true)) && self.autosave_before_close() {
+            self.run_or_alert("file.close", json!({"force": true, "document": true}));
             return;
         }
         // A protection action taken while a reference box picks on another sheet is for the

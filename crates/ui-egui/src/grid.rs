@@ -306,6 +306,15 @@ pub struct ListPickerItems {
     pub source: gridcraft_engine::cmd::data::ListSource,
 }
 
+/// The unsaved changes AutoSave is collecting for one workbook (`SheetApp::autosave_batches`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutosaveBatch {
+    /// `DocState::revision` before the batch's first change.
+    pub base_revision: u64,
+    /// When the batch's first change was seen (`monotonic_ms`).
+    pub since: f64,
+}
+
 #[derive(Default)]
 pub struct GridState {
     /// The active sheet's line positions and outlines, kept with a weak reference to the sheet
@@ -358,7 +367,6 @@ pub struct GridState {
     pub glide: crate::selection_glide::SelectionGlide,
     pub last_click: Option<(CellRef, f64)>,
     pub hover_cell: Option<CellRef>,
-    pub last_autosave: f64,
     pub last_border: String,
     pub last_fill: String,
     pub last_font_color: String,
