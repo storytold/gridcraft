@@ -169,14 +169,17 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     // A workbook can hold thousands of names: only the rows in view are laid out.
     let row_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
     if let Some((doc_id, sheet_id)) = go_to_sheets(app, ui, row_height) {
+        // A sheet button owns Enter, even if committing the edit opens a validation alert.
+        ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
+        if app.editor.as_ref().is_some_and(|edit| !edit.can_point()) && !app.commit_edit(0, 0, false, false) {
+            return;
+        }
         let sheet = app
             .session
             .active()
             .filter(|doc| doc.uid == doc_id)
             .and_then(|doc| doc.wb.sheets.iter().position(|sheet| sheet.uid.get() == sheet_id && sheet.visibility == Visibility::Visible));
         if let Some(sheet) = sheet {
-            // The same Enter must not also confirm the reference field or reach the worksheet.
-            ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
             if let Err(error) = app.run("sheet.activate", json!({"sheet": sheet})) {
                 app.message = Some((lang.tr("Go To").into(), crate::clean_error(&error)));
             } else {

@@ -3,6 +3,7 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
+use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::control::{Outcome, handle};
 use serde_json::{Value as Json, json};
@@ -81,8 +82,13 @@ fn go_to_lists_visible_sheets_and_keyboard_activation_restores_the_selection() {
     let session = &mut h.state_mut().session;
     session.execute("home.insertSheet", json!({"name": "Hidden data"})).unwrap();
     session.execute("sheet.hide", json!({"sheet": "Hidden data"})).unwrap();
-    session.execute("selection.set", json!({"sheet": "Sheet2", "range": "D5:E6"})).unwrap();
+    session.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "23"})).unwrap();
+    session.execute("selection.set", json!({"range": "D5:E6"})).unwrap();
     session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    session.execute("selection.set", json!({"range": "A1"})).unwrap();
+    h.state_mut().begin_edit(Some("7".into()), false);
     control(&mut h, "ui.dialog", json!({"name": "goTo"}));
     assert!(h.query_by_label("Hidden data").is_none());
     assert!(h.query_by_label("Sheet2!Local").is_some());
@@ -97,6 +103,65 @@ fn go_to_lists_visible_sheets_and_keyboard_activation_restores_the_selection() {
     let doc = h.state().session.active().unwrap();
     assert_eq!(doc.wb.active().unwrap().name, "Sheet2");
     assert_eq!(doc.selection.a1(), "D5:E6");
+    assert!(h.state().editor.is_none());
+    let a1 = CellRef::new(0, 0);
+    assert_eq!(doc.wb.sheet(0).unwrap().value(a1), Value::Number(7.0), "the source draft commits on its own sheet");
+    assert_eq!(doc.wb.sheet(1).unwrap().value(a1), Value::Number(23.0), "the destination cell is unchanged");
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.wb.sheet(0).unwrap().value(a1), Value::Number(5.0), "Undo restores the source value");
+    assert_eq!(doc.wb.sheet(1).unwrap().value(a1), Value::Number(23.0));
+}
+
+#[test]
+fn go_to_sheet_keeps_the_dialog_and_draft_when_validation_stops_the_edit() {
+    let mut h = harness();
+    let session = &mut h.state_mut().session;
+    session.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    session.execute("data.validation", json!({"range": "A1", "type": "whole", "operator": "between", "formula1": "1", "formula2": "10"})).unwrap();
+    session.execute("selection.set", json!({"range": "A1"})).unwrap();
+    h.state_mut().begin_edit(Some("99".into()), false);
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "reference", "value": "B5"}));
+
+    let role = egui::accesskit::Role::Button;
+    h.get_by_role_and_label(role, "Sheet2").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(role, "Sheet2").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+
+    assert_eq!(place(&h), (0, "A1".to_string()), "neither the sheet row nor the reference field navigates");
+    assert!(h.state().message.is_some(), "the same Enter must not dismiss the new validation alert");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("goTo"));
+    assert_eq!(h.state().editor.as_ref().map(|edit| edit.text.as_str()), Some("99"));
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.wb.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::Number(5.0));
+    assert!(doc.go_to_recent.is_empty());
+}
+
+#[test]
+fn go_to_sheet_keeps_a_point_formula_on_its_source_sheet() {
+    let mut h = harness();
+    let a1 = CellRef::new(0, 0);
+    h.state_mut().begin_edit(Some("=".into()), false);
+    let edit = h.state().editor.as_ref().unwrap();
+    assert!(edit.can_point());
+    let owner = (edit.doc, edit.sheet_uid, edit.cell);
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    let pos = h.get_by_role_and_label(egui::accesskit::Role::Button, "Sheet2").rect().center();
+    button(&mut h, pos, true);
+    button(&mut h, pos, false);
+    h.run_steps(2);
+
+    assert!(h.state().dialog.is_none());
+    assert_eq!(place(&h).0, 1);
+    let edit = h.state().editor.as_ref().unwrap();
+    assert_eq!((edit.doc, edit.sheet_uid, edit.cell), owner);
+    assert_eq!(edit.text, "=");
+    assert!(edit.can_point());
+    assert!(h.state().session.active().unwrap().wb.sheet(0).unwrap().value(a1).is_empty());
 }
 
 #[test]
