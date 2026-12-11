@@ -63,7 +63,7 @@ fn hidden_twins(bytes: &[u8]) -> Result<BTreeMap<(String, u32), usize>, Error> {
             continue;
         };
         let mut controls = BTreeSet::new();
-        visit(&sheet, &mut |element| {
+        visit(&sheet, "x14", &mut |element| {
             if element.name == "control"
                 && let Some(id) = element.attr_u32("shapeId")
                 && target(element, "ctrlProp").is_some_and(|part| pkg.opc().has(part))
@@ -85,7 +85,7 @@ fn hidden_twins(bytes: &[u8]) -> Result<BTreeMap<(String, u32), usize>, Error> {
             continue;
         }
         let Some(drawing) = pkg.read_xml(drawing)? else { continue };
-        visit(&drawing, &mut |element| {
+        visit(&drawing, "a14", &mut |element| {
             if element.name != "xdr:cNvPr" || !element.flag("hidden", false) {
                 return;
             }
@@ -108,21 +108,25 @@ fn legacy_id(value: &str) -> Option<u32> {
     value.strip_prefix("_x0000_s")?.parse().ok()
 }
 
-/// Include selected compatibility content whether the wrapper encloses the anchor or the shape.
-fn visit(root: &El, each: &mut impl FnMut(&El)) {
+/// Visit the first supported choice, or its fallback. The pinned XLSX parser resolves each
+/// Requires token against the choice's namespace scope and rewrites it to a canonical prefix.
+fn visit(root: &El, supported_prefix: &str, each: &mut impl FnMut(&El)) {
     if root.name == "mc:AlternateContent" {
         if let Some(branch) = root
             .children("mc:Choice")
-            .find(|e| e.attr("Requires").is_some_and(|r| r.split_whitespace().eq(["a14"])))
+            .find(|e| {
+                e.attr("Requires")
+                    .is_some_and(|requires| !requires.trim().is_empty() && requires.split_whitespace().all(|prefix| prefix == supported_prefix))
+            })
             .or_else(|| root.child("mc:Fallback"))
         {
-            visit(branch, each);
+            visit(branch, supported_prefix, each);
         }
         return;
     }
     each(root);
     for element in root.elements() {
-        visit(element, each);
+        visit(element, supported_prefix, each);
     }
 }
 
@@ -147,7 +151,7 @@ mod tests {
 
     // A synthetic one-sheet package with one checked VML control, a hidden linked text shape
     // under an outer AlternateContent, an ordinary hidden shape and a visible one.
-    fn source() -> Vec<u8> {
+    fn source(control_prefix: Option<&str>) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let mut add = |name, xml: &str| {
             zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -159,10 +163,18 @@ mod tests {
             "xl/workbook.xml",
             &format!(r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rSheet"/></sheets></workbook>"#),
         );
+        let control = r#"<control shapeId="1025" r:id="rProps"/>"#;
+        let controls = if let Some(prefix) = control_prefix {
+            format!(
+                r#"<mc:AlternateContent><mc:Choice xmlns:{prefix}="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" Requires="{prefix}"><controls><mc:AlternateContent><mc:Choice Requires="{prefix}">{control}</mc:Choice><mc:Fallback>{control}</mc:Fallback></mc:AlternateContent></controls></mc:Choice></mc:AlternateContent>"#,
+            )
+        } else {
+            format!("<controls>{control}</controls>")
+        };
         add(
             "xl/worksheets/sheet1.xml",
             &format!(
-                r#"<worksheet xmlns="{MAIN}" xmlns:r="{REL}"><sheetData/><drawing r:id="rDrawing"/><legacyDrawing r:id="rVml"/><controls><control shapeId="1025" r:id="rProps"/></controls></worksheet>"#,
+                r#"<worksheet xmlns="{MAIN}" xmlns:r="{REL}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><sheetData/><drawing r:id="rDrawing"/><legacyDrawing r:id="rVml"/>{controls}</worksheet>"#,
             ),
         );
         add(
@@ -235,31 +247,45 @@ mod tests {
 
     #[test]
     fn package_fidelity_detects_a_missing_hidden_control_link() {
-        let source = source();
-        let compare_with = |candidate| {
+        let plain = source(None);
+        let wrapped = source(Some("x14"));
+        let aliased = edit_drawing(&source(Some("sheetExt")), |xml| {
+            xml.replace("xmlns:a14=", "xmlns:drawingExt=")
+                .replace("Requires=\"a14\"", "Requires=\"drawingExt\"")
+                .replace("<a14:compatExt", "<drawingExt:compatExt")
+        });
+        let compare_pair = |before: &[u8], after: &[u8]| {
             let mut report = Diffs::new("package", 4);
-            compare(&source, candidate, &mut report);
+            compare(before, after, &mut report);
             report.done()
         };
-        let equivalent = edit_drawing(&source, |xml| {
-            xml.replace("a14", "alias")
-                .replace("<mc:AlternateContent><mc:Choice Requires=\"alias\">", "")
-                .replace("</mc:Choice></mc:AlternateContent>", "")
+        assert_eq!(compare_pair(&plain, &wrapped).diffs, 0);
+        assert_eq!(compare_pair(&wrapped, &aliased).diffs, 0);
+
+        // Both branches contain the same twin. Only the selected choice may count it.
+        let with_fallback = edit_drawing(&wrapped, |xml| {
+            let choice = "<mc:Choice Requires=\"a14\">";
+            let (before, rest) = xml.split_once(choice).unwrap();
+            let (twin, after) = rest.split_once("</mc:Choice>").unwrap();
+            format!("{before}{choice}{twin}</mc:Choice><mc:Fallback>{twin}</mc:Fallback>{after}")
         });
-        assert_eq!(compare_with(&equivalent).diffs, 0);
-        let unrelated = edit_drawing(&source, |xml| xml.replace("name=\"Private note\" hidden=\"1\"", "name=\"Private note\""));
-        assert_eq!(compare_with(&unrelated).diffs, 0);
+        assert_eq!(compare_pair(&with_fallback, &wrapped).diffs, 0);
+
+        let unrelated = edit_drawing(&wrapped, |xml| xml.replace("name=\"Private note\" hidden=\"1\"", "name=\"Private note\""));
+        assert_eq!(compare_pair(&wrapped, &unrelated).diffs, 0);
 
         for output in [
-            edit_drawing(&source, |xml| xml.replacen(" hidden=\"1\"", "", 1)),
-            edit_drawing(&source, |xml| xml.replace("<a14:compatExt spid=\"_x0000_s1025\"/>", "")),
-            edit_drawing(&source, |xml| xml.replace("spid=\"_x0000_s1025\"", "spid=\"_x0000_s1026\"")),
-            edit_drawing(&source, |xml| xml.replace("http://schemas.microsoft.com/office/drawing/2010/main", "urn:unrelated")),
+            edit_drawing(&wrapped, |xml| xml.replacen(" hidden=\"1\"", "", 1)),
+            edit_drawing(&wrapped, |xml| xml.replace("<a14:compatExt spid=\"_x0000_s1025\"/>", "")),
+            edit_drawing(&wrapped, |xml| xml.replace("spid=\"_x0000_s1025\"", "spid=\"_x0000_s1026\"")),
+            // All required namespaces must be supported, even though the shape's own
+            // DrawingML extension is in the correct namespace.
+            edit_drawing(&wrapped, |xml| xml.replace("Requires=\"a14\"", "xmlns:future=\"urn:unrelated\" Requires=\"a14 future\"")),
         ] {
-            let report = compare_with(&output);
+            let report = compare_pair(&wrapped, &output);
             assert_eq!(report.diffs, 1, "{report:?}");
             assert!(report.examples[0].contains("lost hidden DrawingML link for form control 1025"), "{report:?}");
-            assert_eq!(super::super::package::relationship_kinds(&source).unwrap(), super::super::package::relationship_kinds(&output).unwrap());
+            assert_eq!(super::super::package::relationship_kinds(&wrapped).unwrap(), super::super::package::relationship_kinds(&output).unwrap());
         }
     }
 }
