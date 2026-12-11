@@ -580,7 +580,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             } else if let Some(p) = ring.first().copied() {
                 ring.push(p);
             }
-            ctx.line(ring, GRID, 0.75);
+            ctx.line(ring, ctx.grid.0, ctx.grid.1);
         }
         if ti % every == 0 {
             ctx.text(cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), LABEL_SIZE * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
@@ -589,6 +589,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let step = ncat.div_ceil(72).max(1);
     for j in (0..ncat).step_by(step) {
         let a = ang(j);
+        // The spokes are the category axis's lines, not gridlines: they keep their thin grey.
         ctx.line(vec![[cx, cy], pt(a, r)], GRID, 0.75);
         let p = pt(a, r + 6.0);
         let (sa, ca) = (a.sin(), a.cos());
