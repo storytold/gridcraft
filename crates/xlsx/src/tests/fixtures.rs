@@ -683,6 +683,7 @@ fn chartex_parts_as_excel_expects_them() {
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
+        border: Default::default(),
         x_title: None,
         y_title: None,
         source: None,
@@ -742,6 +743,7 @@ fn doughnut_writes_every_series_as_a_ring_with_hole_and_angle() {
         style: 2,
         hole_size: 25,
         first_slice_angle: 180,
+        border: Default::default(),
         x_title: None,
         y_title: None,
         source: None,
@@ -768,6 +770,7 @@ fn pareto_chartex_parts() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        border: Default::default(),
         id: 1,
         kind: ChartKind::Pareto,
         anchor: Default::default(),
@@ -814,6 +817,7 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        border: Default::default(),
         id: 1,
         kind: ChartKind::Pareto,
         anchor: Default::default(),
