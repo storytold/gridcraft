@@ -327,7 +327,7 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
                 o => o,
             })
         };
-        cx.wb.rewrite_references(&|host, e| rename(host.sheet, e));
+        cx.rewrite_formulas_in_place(|wb| wb.rewrite_references(&|host, e| rename(host.sheet, e)));
         // A bare PivotTable source binds to a table before a defined name (`pivot::resolve_source`),
         // so a defined name with the old name doesn't shadow it: it follows the rename regardless.
         for i in 0..cx.wb.sheets.len() {
