@@ -1097,6 +1097,26 @@ fn exit_anyway_for_a_window_that_is_gone_keeps_the_draft() {
     assert_eq!(h.state().editor.as_ref().map(|e| e.text.as_str()), Some("=1*/2"));
 }
 
+/// A draft not tied to a window yet is only dropped for a window showing its own workbook.
+#[test]
+fn exit_anyway_for_another_workbooks_window_keeps_an_untied_draft() {
+    let mut h = harness(Services::default());
+    let first = h.state().session.active_window().unwrap();
+    h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+    let other = h.state().session.active_window().unwrap();
+    assert_ne!(first, other);
+    h.state_mut().run("window.activate", serde_json::json!({"window": first})).unwrap();
+    h.run_steps(2);
+    h.state_mut().begin_edit(Some("=1*/2".into()), false);
+    h.run_steps(2);
+    h.state_mut().editor.as_mut().unwrap().window = None;
+    let refused = h.state_mut().run("ui.exitAnyway", serde_json::json!({"window": other}));
+    assert!(refused.is_err(), "{refused:?}");
+    h.run_steps(2);
+    assert!(h.state().session.window(other).is_some());
+    assert_eq!(h.state().editor.as_ref().map(|e| e.text.as_str()), Some("=1*/2"));
+}
+
 #[test]
 fn a_new_edit_after_exit_anyway_in_the_same_frame_is_kept() {
     let mut h = harness(Services::default());

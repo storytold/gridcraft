@@ -94,10 +94,13 @@ impl SheetApp {
         Ok(Json::Null)
     }
 
-    /// Whether Exit Anyway may drop the draft: its target window is still open and holds that draft.
+    /// Whether Exit Anyway may drop the draft: its target window is still open and holds that
+    /// draft (a draft not tied to a window yet belongs to the windows showing its workbook).
     fn can_exit_anyway(&self, window: Option<u64>) -> bool {
         window.is_none_or(|window| {
-            self.session.window(window).is_some() && self.editor.as_ref().is_none_or(|ed| ed.window.is_none_or(|owner| owner == window))
+            self.session
+                .window(window)
+                .is_some_and(|w| self.editor.as_ref().is_none_or(|ed| ed.window.map_or(w.doc_uid == ed.doc, |owner| owner == window)))
         })
     }
 
