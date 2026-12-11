@@ -1,7 +1,11 @@
 //! The formula bar (Name Box, ✕ ✓ fx, the PY badge, formula field) and the shared cell editor
 //! widget. In Python mode the field is the code editor.
 
+use egui::text_selection::TextCursorState;
 use egui::{FontId, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, pos2, vec2};
+use gridcraft_engine::DocState;
+use gridcraft_engine::core::CellRef;
+use gridcraft_engine::model::Sheet;
 use serde_json::json;
 
 use crate::SheetApp;
@@ -139,16 +143,19 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 let inner = field.shrink2(vec2(6.0, 3.0));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                 let id = egui::Id::unique("gridcraft.formula_bar");
+                let selection_id = id.with(("locked_selection", ui.ctx().viewport_id()));
                 // A spill child shows its anchor's formula muted and read-only.
                 let read_only = active_spill_anchor(app).is_some();
                 let info = if app.editor.is_some() {
+                    child.data_mut(|d| d.remove::<(egui::Id, TextCursorState)>(selection_id));
                     editor_widget(app, &mut child, id, font.clone(), true, inner.width(), inner.height())
                 } else {
                     // Show the active cell's content (a Python cell's code in the code editor's
                     // colours); clicking starts editing in the bar.
                     let text = active_input(app);
                     let color = if read_only { t.text_disabled } else { t.text };
-                    let galley = if active_python(app).is_some() && !read_only {
+                    let python = active_python(app).is_some();
+                    let galley = if python && !read_only {
                         let job = code_editor::layout_job(&text, Lang::Python, &code_editor::font(), color, &t.syntax, inner.width());
                         child.fonts_mut(|f| f.layout_job(job))
                     } else {
@@ -160,16 +167,27 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                         })
                     };
                     let lines = galley.rows.len();
-                    // Each cell's view starts at its top: the offset is kept per cell, not per bar.
-                    let shown = app.session.active().map(|d| (d.uid, d.wb.active_sheet(), d.selection.active.row, d.selection.active.col));
-                    egui::ScrollArea::vertical().id_salt(id.with(("view", shown))).max_height(inner.height()).auto_shrink([false, true]).show(
-                        &mut child,
-                        |ui| {
-                            if ui.add(egui::Label::new(galley).sense(Sense::click())).clicked() && !read_only {
-                                app.begin_edit(None, true);
-                            }
-                        },
-                    );
+                    // Scrolling and locked selections follow the cell even when sheets are reordered.
+                    let shown = app.session.active().and_then(|d| d.wb.active().map(|sheet| formula_cell_identity(d, sheet)));
+                    let view = id.with(("view", shown));
+                    egui::ScrollArea::vertical().id_salt(view).max_height(inner.height()).auto_shrink([false, true]).show(&mut child, |ui| {
+                        // A finger gesture belongs to the surrounding scroll area.
+                        let touch = ui.input(|i| i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })));
+                        let draggable = !read_only && !touch;
+                        let locked = draggable && !galley.text().is_empty() && active_locked(app);
+                        let response = if locked {
+                            show_locked_formula(ui, selection_id, view, galley.clone(), app.message.is_none() && app.dialog.is_none())
+                        } else {
+                            ui.data_mut(|d| d.remove::<(egui::Id, TextCursorState)>(selection_id));
+                            let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
+                            ui.add(egui::Label::new(galley.clone()).sense(sense).selectable(false))
+                        };
+                        if !read_only && response.clicked() {
+                            app.begin_edit(None, true);
+                        } else if draggable && !locked {
+                            edit_dragged_formula_text(app, ui.layout(), &response, &galley);
+                        }
+                    });
                     if !read_only && ui.interact(field, id.with("click"), Sense::click()).clicked() {
                         app.begin_edit(None, true);
                     }
@@ -318,6 +336,145 @@ fn active_input(app: &SheetApp) -> String {
         };
     }
     String::new()
+}
+
+fn formula_display_origin(layout: &egui::Layout, response_rect: Rect, galley: &egui::Galley) -> egui::Pos2 {
+    // A pre-laid egui Label paints within the exact allocated rect, not its hit rect.
+    // Galley cursor coordinates are relative to the left, center or right alignment anchor.
+    let rect = layout.align_size_within_rect(galley.size(), response_rect);
+    pos2(galley.job.halign.align_size_within_range(0.0, rect.x_range()).min, rect.top())
+}
+
+fn displayed_selection(shown: &str, legacy_array: bool, anchor: usize, caret: usize) -> Option<(&str, usize, usize)> {
+    let (text, prefix) = if legacy_array { (shown.strip_prefix('{')?.strip_suffix('}')?, 1) } else { (shown, 0) };
+    let len = text.chars().count();
+    let to_editor = |index: usize| index.saturating_sub(prefix).min(len);
+    let (anchor, caret) = (to_editor(anchor), to_editor(caret));
+    (anchor != caret).then_some((text, anchor, caret))
+}
+
+fn active_locked(app: &SheetApp) -> bool {
+    let Some(doc) = app.session.active() else { return false };
+    let Some(sheet) = doc.wb.active() else { return false };
+    let at = sheet.merge_at(doc.selection.active).map_or(doc.selection.active, |m| m.start);
+    app.session.locked_cell_message(doc.wb.active_sheet(), at).is_some()
+}
+
+/// Select and copy protected text while the sheet keeps keyboard focus.
+fn show_locked_formula(
+    ui: &mut egui::Ui,
+    selection_id: egui::Id,
+    view: egui::Id,
+    galley: std::sync::Arc<egui::Galley>,
+    interactive: bool,
+) -> egui::Response {
+    let button = egui::PointerButton::Primary;
+    let (pos, mut galley, response) = egui::Label::new(galley).selectable(false).sense(Sense::CLICK | Sense::DRAG).layout_in_ui(ui);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text()));
+    let mut cursor = ui
+        .data(|d| d.get_temp::<(egui::Id, TextCursorState)>(selection_id))
+        .filter(|(selected_view, _)| *selected_view == view)
+        .map_or_else(TextCursorState::default, |(_, cursor)| cursor);
+    let clear = ui.input(|i| {
+        let press_elsewhere = i.pointer.any_pressed() && !(response.hovered() && i.pointer.button_pressed(button));
+        press_elsewhere
+            || i.events.iter().any(|event| match event {
+                egui::Event::Key {
+                    key:
+                        Key::AltLeft
+                        | Key::AltRight
+                        | Key::ControlLeft
+                        | Key::ControlRight
+                        | Key::ShiftLeft
+                        | Key::ShiftRight
+                        | Key::SuperLeft
+                        | Key::SuperRight,
+                    ..
+                } => false,
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    *key != Key::C || modifiers.alt || !(modifiers.ctrl || modifiers.command || modifiers.mac_cmd)
+                }
+                egui::Event::Cut | egui::Event::Paste(_) => true,
+                _ => false,
+            })
+    });
+    if clear || !interactive {
+        cursor = TextCursorState::default();
+    }
+    let dragging = response.dragged_by(button) || response.drag_stopped_by(button);
+    if interactive
+        && let Some(pointer) = response.interact_pointer_pos()
+        && (response.is_pointer_button_down_on() || response.clicked_by(button) || dragging)
+    {
+        cursor.pointer_interaction(ui, &response, galley.cursor_from_pos(pointer - pos), &galley, dragging);
+    }
+    if response.hovered() || dragging {
+        ui.set_cursor_icon(egui::CursorIcon::Text);
+    }
+    ui.data_mut(|data| data.insert_temp(selection_id, (view, cursor)));
+    let range = cursor.range(&galley).filter(|r| !r.is_empty());
+    if let Some(range) = range {
+        // The formula bar is drawn before the grid. Only a nonempty selection takes Copy.
+        let copied = ui.input_mut(|i| {
+            let count = i.events.len();
+            i.events.retain(|e| !matches!(e, egui::Event::Copy));
+            i.events.len() != count
+        });
+        if copied {
+            ui.ctx().copy_text(range.slice_str(galley.text()).to_owned());
+        }
+        egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), &range, None);
+    }
+    let from_galley = egui::emath::TSTransform::from_translation(pos.to_vec2());
+    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    egui::text_selection::accesskit_text::update_accesskit_for_text_widget(ui.ctx(), response.id, range, to_global * from_galley, &galley);
+    ui.painter().galley(pos, galley, ui.style().interact(&response).text_color());
+    response
+}
+
+fn formula_cell_identity(doc: &DocState, sheet: &Sheet) -> (u64, u64, CellRef) {
+    (doc.uid, sheet.uid.get(), doc.selection.active)
+}
+
+#[derive(Clone, Copy, Default)]
+struct FormulaDragAnchor {
+    cell: (u64, u64, CellRef),
+    index: usize,
+}
+
+/// Hand a selection made on the formula display to the editor before keyboard editing.
+fn edit_dragged_formula_text(app: &mut SheetApp, layout: &egui::Layout, response: &egui::Response, galley: &egui::Galley) {
+    let button = egui::PointerButton::Primary;
+    let started = response.drag_started_by(button);
+    let stopped = response.drag_stopped_by(button);
+    if !started && !stopped {
+        return;
+    }
+    let Some(d) = app.session.active() else { return };
+    let Some(sheet) = d.wb.active() else { return };
+    let active = d.selection.active;
+    let cell = formula_cell_identity(d, sheet);
+    let key = response.id.with("formula_drag_anchor");
+    let origin = formula_display_origin(layout, response.rect, galley);
+    let cursor = |pos: egui::Pos2| usize::from(galley.cursor_from_pos(pos - origin).index);
+    if started && let Some(press) = response.ctx.input(|i| i.pointer.press_origin()) {
+        let press = response.ctx.layer_transform_from_global(response.layer_id).map_or(press, |transform| transform * press);
+        response.ctx.data_mut(|data| data.insert_temp(key, FormulaDragAnchor { cell, index: cursor(press) }));
+    }
+    if stopped
+        && let Some(anchor) = response.ctx.data_mut(|data| data.remove_temp::<FormulaDragAnchor>(key))
+        && anchor.cell == cell
+        && let Some(end) = response.interact_pointer_pos()
+    {
+        let at = sheet.merge_at(active).map_or(active, |m| m.start);
+        let legacy_array = sheet.cell(at).and_then(|c| c.formula.as_ref()).is_some_and(|f| f.array.is_some());
+        let Some((text, anchor, caret)) = displayed_selection(galley.text(), legacy_array, anchor.index, cursor(end)) else { return };
+        app.begin_edit(None, true);
+        if let Some(editor) = app.editor.as_mut().filter(|ed| ed.text == text) {
+            editor.caret = caret;
+            editor.select_from = Some(anchor);
+        }
+    }
 }
 
 /// Ctrl+Alt+Shift+P, and Cmd+Option+Shift+P on macOS: Python mode on or off.
@@ -866,6 +1023,7 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
     // editor takes it back when it closes.
     let blocked = app.message.is_some() || app.dialog.is_some();
     let mut caret = None;
+    let mut anchor = None;
     if blocked {
         ed.request_focus = true;
     } else {
@@ -876,6 +1034,10 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         }
         if std::mem::take(&mut ed.sync_caret) {
             caret = Some(ed.caret);
+            if let Some(from) = ed.select_from.take() {
+                ed.anchor = from;
+                anchor = Some(from);
+            }
         }
     }
     let name = app.ui.language.tr("Formula Bar").to_string();
@@ -887,6 +1049,7 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         stop: &stop,
         keep_escape: true,
         caret,
+        anchor,
         name: &name,
         ..FieldOptions::new(Lang::Python)
     };
@@ -1163,6 +1326,50 @@ mod tests {
         let mut out = ctx.run_ui(press(Key::A), |ui| ui.input_mut(|i| dismiss_completion(i, &mut completion)));
         out.textures_delta.clear();
         assert!(completion.is_some());
+    }
+
+    #[test]
+    fn formula_display_cursor_uses_the_painted_alignment_origin() {
+        use egui::{Align, Color32, FontId, Shape, text::CCursor};
+
+        let text = "Wide formula text";
+        for align in [Align::LEFT, Align::Center, Align::RIGHT] {
+            let ctx = egui::Context::default();
+            let mut laid_out = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.with_layout(egui::Layout::top_down(Align::Center).with_cross_justify(true), |ui| {
+                    let mut job = egui::text::LayoutJob::simple(text.into(), FontId::default(), Color32::WHITE, f32::INFINITY);
+                    job.halign = align;
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let response = ui.add(egui::Label::new(galley.clone()));
+                    laid_out = Some((formula_display_origin(ui.layout(), response.rect, &galley), galley));
+                });
+            });
+            output.textures_delta.clear(); // This headless test only inspects shapes.
+            let (origin, galley) = laid_out.unwrap();
+            let painted = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(shape) if shape.galley.text() == text => Some(shape.pos),
+                    _ => None,
+                })
+                .expect("the label paints the pre-laid galley");
+            assert!((origin - painted).length() < 0.01, "{align:?}");
+            for index in [0, 5, text.chars().count()] {
+                let point = painted + galley.pos_from_cursor(CCursor::new(index)).center().to_vec2();
+                assert_eq!(usize::from(galley.cursor_from_pos(point - origin).index), index, "{align:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn formula_display_selection_ignores_empty_and_brace_only_ranges() {
+        assert_eq!(displayed_selection("Aé", false, 1, 1), None);
+        assert_eq!(displayed_selection("{=é}", true, 0, 1), None);
+        assert_eq!(displayed_selection("{=é}", true, 3, 4), None);
+        assert_eq!(displayed_selection("{=é}", true, 4, 0), Some(("=é", 2, 0)));
+        assert_eq!(displayed_selection("{=é}", false, 0, 1), Some(("{=é}", 0, 1)));
     }
 
     #[test]
