@@ -21,5 +21,5 @@ log = { workspace = true }
 [dev-dependencies]
 # The framework's control server, which the desktop app's agent link runs, for the window tests.
 craft-automation = { workspace = true, features = ["agents", "ui"] }
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "9bd2df74c0428671891e2b8ae782119fbd364ec8" }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "283439aed1caf917c07f932d4f3b4aeb83999588" }
 egui = { workspace = true }
