@@ -678,6 +678,108 @@ fn save_changes_dialog_enter_on_focused_cancel() {
     assert_eq!(h.state().session.documents().len(), 1, "workbook stays open");
 }
 
+#[test]
+fn save_changes_dialog_focused_button_ignores_modifiers_and_repeats() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "first"})).unwrap();
+    h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "second"})).unwrap();
+    h.run_steps(2);
+
+    request_window_close(&mut h);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    assert_eq!(h.state().session.documents().len(), 2);
+
+    h.get_by_label("Don't Save").focus();
+    h.run_steps(1);
+
+    // Modified Enter and Space on a focused button must not activate it.
+    let sent = press_dialog_key(&mut h, egui::Key::Enter, egui::Modifiers::CTRL);
+    assert!(!sent.contains(&egui::ViewportCommand::Close));
+    assert_eq!(h.state().session.documents().len(), 2, "Ctrl+Enter must not dismiss the prompt");
+
+    let sent = press_dialog_key(&mut h, egui::Key::Space, egui::Modifiers::CTRL);
+    assert!(!sent.contains(&egui::ViewportCommand::Close));
+    assert_eq!(h.state().session.documents().len(), 2, "Ctrl+Space must not dismiss the prompt");
+
+    // Unmodified Space answers the first workbook; a held Space repeat must not dismiss the second.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let sent = step_commands(&mut h);
+    assert!(!sent.contains(&egui::ViewportCommand::Close));
+    assert_eq!(h.state().session.documents().len(), 1);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed: true,
+        repeat: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let sent = step_commands(&mut h);
+    assert!(!sent.contains(&egui::ViewportCommand::Close));
+    assert_eq!(h.state().session.documents().len(), 1, "Space repeat must not dismiss the second workbook");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+}
+
+#[test]
+fn save_changes_dialog_batch_modifiers_and_same_frame_space() {
+    // 1. A later modifier change in the same frame must not reject an unmodified shortcut event.
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    h.run_steps(2);
+    request_window_close(&mut h);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+
+    h.input_mut().events.extend([
+        egui::Event::Key { key: egui::Key::N, physical_key: Some(egui::Key::N), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+        egui::Event::Key { key: egui::Key::N, physical_key: Some(egui::Key::N), pressed: false, repeat: false, modifiers: egui::Modifiers::NONE },
+        egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+    ]);
+    let sent = step_commands(&mut h);
+    assert!(sent.contains(&egui::ViewportCommand::Close), "unmodified N followed by Shift in one batch still answers Don't Save");
+    assert!(h.state().dialog.is_none());
+
+    // 2. Same-frame multi-pass discard after Space activation must not reuse Space on the next prompt.
+    let discard_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let discard_flag = discard_once.clone();
+    let app = crate::common::app(crate::support::blank_session());
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        move |ui, app: &mut SheetApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.close_path(&ctx);
+            app.ui(ui);
+            if discard_flag.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                ctx.request_discard("same-frame second pass");
+            }
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "first"})).unwrap();
+    h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "second"})).unwrap();
+    h.run_steps(2);
+
+    request_window_close(&mut h);
+    assert_eq!(h.state().session.documents().len(), 2);
+    h.get_by_label("Don't Save").focus();
+    h.run_steps(1);
+
+    discard_once.store(true, std::sync::atomic::Ordering::Relaxed);
+    let sent = press_dialog_key(&mut h, egui::Key::Space, egui::Modifiers::NONE);
+    assert!(!sent.contains(&egui::ViewportCommand::Close), "second workbook must stay open after same-frame discard");
+    assert_eq!(h.state().session.documents().len(), 1);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+}
+
 /// Book1 has a cell being typed when File › New runs (the macOS menu runs the command directly).
 fn typing_in_book1_then_new(h: &mut egui_kittest::Harness<'static, SheetApp>) -> u64 {
     h.input_mut().events.push(egui::Event::Text("hello".into()));
