@@ -422,6 +422,7 @@ pub const RESERVED_SHORTCUTS: &[(char, &str)] = &[
     ('R', "Sort"),
     ('S', "Save As"),
     ('T', "AutoSum"),
+    ('V', "Paste Values"),
     ('Z', "Redo"),
 ];
 

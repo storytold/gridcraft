@@ -169,6 +169,7 @@ A character egui has no key for (`č`, `ö`, `<`) falls back to the key's positi
 | Ctrl+P | Cmd+P | print | **added** |
 | Ctrl+Shift+> / < | Cmd+Shift+> / < | font size | **added** |
 | Ctrl+Alt+V | Cmd+Control+V, Cmd+Option+V | Paste Special | **added** |
+| Ctrl+Shift+V | Cmd+Shift+V | Paste Values | **added** |
 | Ctrl+Alt+= / Ctrl+Alt+- | — | zoom in / out (10% steps) | **added** |
 | Alt+=, Alt+Down, Alt+Page Down / Up | Option+Down, Option+Page Down / Up | AutoSum, drop-down list, one screen right / left | **added** |
 | Alt+Down on a filter header | Option+Down | Open the existing AutoFilter popup; validation dropdowns keep priority | **added** (AutoFilter portion of #441; Ribbon dropdowns and column value picker are separate work) |
