@@ -233,7 +233,7 @@ pub fn check_write(path: &str) -> Result<(), String> {
 
 /// Open a document relative to the retained read root, or use ordinary I/O when unconfined.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
+pub fn open_read(path: &str) -> Result<std::fs::File, String> {
     let result = match current() {
         Some(roots) => {
             let (root, relative) = roots.checked(path, Access::Read)?;

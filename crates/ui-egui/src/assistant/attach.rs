@@ -58,17 +58,14 @@ fn read_regular(path: &Path, name: &str) -> Result<Vec<u8>, String> {
     let couldnt = |e: std::io::Error| format!("Couldn't read {name}: {e}");
     let too_large = |size: u64| format!("{name} is too large to attach ({} MB; the limit is {} MB).", size / (1024 * 1024), MAX_FILE / (1024 * 1024));
     let not_a_file = || format!("{name} can't be attached: it isn't a file.");
-    let meta = std::fs::metadata(path).map_err(couldnt)?;
+    let file = open(path, name)?;
+    // What was opened, not only what the path named a moment before.
+    let meta = file.metadata().map_err(couldnt)?;
     if !meta.is_file() {
         return Err(not_a_file());
     }
     if meta.len() > MAX_FILE as u64 {
         return Err(too_large(meta.len()));
-    }
-    let file = std::fs::File::open(path).map_err(couldnt)?;
-    // What was opened, not only what the path named a moment before.
-    if !file.metadata().map_err(couldnt)?.is_file() {
-        return Err(not_a_file());
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE as u64 + 1).read_to_end(&mut bytes).map_err(couldnt)?;
@@ -76,6 +73,20 @@ fn read_regular(path: &Path, name: &str) -> Result<Vec<u8>, String> {
         return Err(too_large(bytes.len() as u64));
     }
     Ok(bytes)
+}
+
+/// Opens `path` to read. Under an agent's request it is opened through the agent folder it is in,
+/// so the file checked is the file read even if the path is swapped for a link meanwhile; the
+/// person's own files open as usual. Anything but a regular file is refused before it is opened.
+#[cfg(not(target_arch = "wasm32"))]
+fn open(path: &Path, name: &str) -> Result<std::fs::File, String> {
+    let path = path.to_str().ok_or_else(|| format!("Couldn't read {name}: its path isn't valid text."))?;
+    gridcraft_engine::file_access::open_read(path).map_err(|e| format!("Couldn't read {name} ({e})."))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn open(path: &Path, name: &str) -> Result<std::fs::File, String> {
+    std::fs::File::open(path).map_err(|e| format!("Couldn't read {name}: {e}"))
 }
 
 /// [`load`], from the file's name and bytes.
@@ -223,5 +234,26 @@ mod tests {
     #[test]
     fn only_regular_files_are_read() {
         assert!(load(&std::env::temp_dir()).is_err());
+    }
+
+    /// Under an agent's request, a link in the agent folder to a file outside it isn't attached.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_agent_folder_is_not_attached() {
+        use gridcraft_engine::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("gridcraft-attach-link-{}", std::process::id()));
+        let folder = base.join("agents");
+        std::fs::create_dir_all(&folder).expect("a temporary folder");
+        let outside = base.join("secret.txt");
+        std::fs::write(&outside, "secret").expect("written");
+        std::fs::write(folder.join("notes.txt"), "notes").expect("written");
+        let link = folder.join("link.txt");
+        std::os::unix::fs::symlink(&outside, &link).expect("a link");
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).ok().flatten().expect("roots");
+        let inside = confine(Some(&roots), || load(&folder.join("notes.txt")));
+        let through_link = confine(Some(&roots), || load(&link));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(inside.is_ok(), "{:?}", inside.err());
+        assert!(through_link.is_err());
     }
 }
