@@ -198,7 +198,13 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
         if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
         } else if in_merge(c).is_some() {
-            p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
+            // Hide the internal gridlines without covering the ones around the merge: a boundary
+            // line is painted at `edge.round() - 0.5` and occupies `[edge.round() - 1,
+            // edge.round]`, so the blanking starts where the top/left line ends and stops where
+            // the bottom/right one begins. Clamp so a sub-point cell cannot invert the rect.
+            let min = pos2(rect.min.x.round(), rect.min.y.round());
+            let max = pos2((rect.max.x.round() - 1.0).max(min.x), (rect.max.y.round() - 1.0).max(min.y));
+            p.rect_filled(Rect::from_min_max(min, max), 0.0, Color32::WHITE);
         }
         looks.push((anchor, rect, lk, cfl));
     }
