@@ -22,6 +22,7 @@ mod data;
 mod find;
 mod format_cells;
 mod function_arguments;
+mod grammar;
 mod insert_function;
 mod names;
 mod paste;
