@@ -53,7 +53,10 @@ impl SheetApp {
 
     /// Takes in a finished opening, and starts the next one asked for.
     pub(super) fn poll_opening(&mut self, ctx: &egui::Context) {
-        let Some(opening) = &self.opening else { return };
+        let Some(opening) = &self.opening else {
+            self.open_next_queued();
+            return;
+        };
         let outcome = match opening.result.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => {
@@ -82,11 +85,16 @@ impl SheetApp {
         }
         self.after_engine();
         ctx.request_repaint();
-        while let Some(next) = self.open_queue.pop_front() {
+        self.open_next_queued();
+    }
+
+    /// Starts the next queued file. It waits while a dialog or message is up (the password asked
+    /// for the file before it, or why that one didn't open), so files open, and ask, in the order
+    /// they were chosen.
+    fn open_next_queued(&mut self) {
+        while self.opening.is_none() && self.dialog.is_none() && self.message.is_none() {
+            let Some(next) = self.open_queue.pop_front() else { break };
             self.open_path(&next);
-            if self.opening.is_some() {
-                break;
-            }
         }
     }
 

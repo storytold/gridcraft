@@ -106,9 +106,28 @@ fn cancel_also_drops_the_files_queued_behind() {
     h.state_mut().open_path(&two);
     h.state_mut().cancel_opening();
     h.run_steps(3);
-    assert!(!h.state().is_opening());
+    // A queued file left behind would start now that nothing is opening.
+    wait(&mut h);
     assert_eq!(h.state().session.documents().len(), 1);
     assert!(h.state().session.active().unwrap().path.is_none());
+}
+
+/// A file queued behind one that can't be read waits until its error is closed, so it doesn't
+/// open, or ask anything, behind the message.
+#[test]
+fn a_queued_file_waits_for_the_message_about_the_one_before() {
+    let mut h = harness();
+    let two = file("after-error.xlsx", "=2");
+    h.state_mut().open_path("no such folder/missing.xlsx");
+    h.state_mut().open_path(&two);
+    wait(&mut h);
+    assert!(h.state().message.is_some());
+    assert_eq!(h.state().session.documents().len(), 1, "the next file waits for the message");
+    h.state_mut().message = None;
+    h.run_steps(2);
+    wait(&mut h);
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some(two.as_str()));
+    assert_eq!(a1(&h), Value::Number(2.0));
 }
 
 #[test]
