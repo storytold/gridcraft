@@ -1,7 +1,7 @@
 use egui::Modifiers;
 use gridcraft_engine::model::Visibility;
 
-use super::show::ok_cancel;
+use super::show::ok_cancel_with_button_priority;
 use super::{Dialog, Json, Key, SheetApp, json};
 
 /// Draws the Find/Replace form with case, whole-cell and workbook options, requests field focus once, and runs find/replace with the current parameters.
@@ -219,7 +219,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         return;
     }
     let mut open = true;
-    ok_cancel(ui, confirm, &mut open);
+    ok_cancel_with_button_priority(ui, confirm, &mut open);
     if *confirm {
         app.run_or_alert("edit.goTo", json!({"reference": r, "record": true}));
         app.grid.ensure_visible = true;

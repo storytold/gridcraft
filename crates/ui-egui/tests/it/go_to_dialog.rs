@@ -117,6 +117,32 @@ fn a_focused_go_to_sheet_row_keeps_its_target_after_reorder() {
 }
 
 #[test]
+fn canceling_go_to_leaves_the_current_selection_and_recents_unchanged() {
+    let mut h = harness();
+    let original = place(&h);
+    let role = egui::accesskit::Role::Button;
+
+    for key in [Some(Key::Enter), Some(Key::Escape), None] {
+        control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+        control(&mut h, "ui.dialog.set", json!({"field": "reference", "value": "B5"}));
+        if let Some(key) = key {
+            h.get_by_role_and_label(role, "Cancel").focus();
+            h.run_steps(2);
+            assert!(h.get_by_role_and_label(role, "Cancel").is_focused());
+            h.key_press(key);
+        } else {
+            let pos = h.get_by_role_and_label(role, "Cancel").rect().center();
+            button(&mut h, pos, true);
+            button(&mut h, pos, false);
+        }
+        h.run_steps(2);
+        assert!(h.state().dialog.is_none(), "{key:?} left Go To open");
+        assert_eq!(place(&h), original, "{key:?} moved the selection");
+        assert!(h.state().session.active().unwrap().go_to_recent.is_empty(), "{key:?} recorded the canceled reference");
+    }
+}
+
+#[test]
 fn a_reference_entered_is_listed_and_a_double_click_returns_to_it() {
     let mut h = harness();
     control(&mut h, "ui.dialog", json!({"name": "goTo"}));
