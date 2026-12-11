@@ -1,6 +1,8 @@
 //! Sheet features beyond cells: tables, conditional formatting, data validation, comments,
 //! hyperlinks, charts, images, autofilter, print settings.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use gridcraft_core::{CellRef, RangeRef};
 use serde::{Deserialize, Serialize};
 
@@ -412,13 +414,44 @@ impl Default for Validation {
 
 // ---------------------------------------------------------------- comments, links
 
+/// A comment root's identity during this workbook session. Clones and promotion keep it,
+/// and reading a file gives the root a fresh one.
+#[derive(Clone, Copy, Debug)]
+pub struct CommentThreadUid(u64);
+
+impl CommentThreadUid {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for CommentThreadUid {
+    fn default() -> Self {
+        static NEXT_UID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_UID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for CommentThreadUid {
+    fn eq(&self, _other: &Self) -> bool {
+        // A session identity does not participate in workbook content equality.
+        true
+    }
+}
+
 /// A note (classic comment) or a threaded comment.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Comment {
+    #[serde(skip)]
+    pub uid: CommentThreadUid,
     pub author: String,
     pub text: String,
     /// Replies of a threaded comment (author, text).
     pub replies: Vec<(String, String)>,
+    /// Earlier top-level threads imported for this cell. Cell editing continues to target
+    /// the primary thread above, and XLSX export preserves each earlier thread separately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_threads: Vec<CommentThread>,
     pub threaded: bool,
     pub resolved: bool,
     pub visible: bool,
@@ -430,6 +463,20 @@ pub struct Comment {
     /// here, or a file without the shape) writes the default box next to the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_box: Option<NoteBox>,
+}
+
+/// One other independent thread attached to a cell with a threaded comment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommentThread {
+    #[serde(skip)]
+    pub uid: CommentThreadUid,
+    pub author: String,
+    pub text: String,
+    pub replies: Vec<(String, String)>,
+    pub resolved: bool,
+    /// The root date followed by reply dates, with empty entries for unknown dates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<String>,
 }
 
 /// A note box's place and size, from the note's VML shape: Excel's `<x:Anchor>` with its corners

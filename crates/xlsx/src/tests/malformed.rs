@@ -145,9 +145,11 @@ fn hostile_threaded_comments_persons_and_note_vml() {
     let mut wb = Workbook::new();
     let s = std::sync::Arc::make_mut(&mut wb.sheets[0]);
     let c = |threaded| Comment {
+        uid: Default::default(),
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
+        other_threads: vec![],
         threaded,
         resolved: false,
         visible: false,

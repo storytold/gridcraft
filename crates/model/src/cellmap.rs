@@ -23,7 +23,7 @@ pub fn deserialize<'de, D: Deserializer<'de>, V: Deserialize<'de>>(d: D) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use crate::{Comment, Hyperlink, Sheet};
+    use crate::{Comment, CommentThread, Hyperlink, Sheet};
     use gridcraft_core::CellRef;
 
     #[test]
@@ -34,9 +34,11 @@ mod tests {
         s.comments.insert(
             a1,
             Comment {
+                uid: Default::default(),
                 author: "Example".into(),
                 text: "note".into(),
                 replies: vec![("B".into(), "r".into())],
+                other_threads: vec![],
                 threaded: true,
                 resolved: false,
                 visible: false,
@@ -46,9 +48,22 @@ mod tests {
         );
         s.hyperlinks.insert(c3, Hyperlink { target: "Sheet1!A1".into(), tooltip: Some("jump".into()), external: false });
         let json = serde_json::to_string(&s)?;
+        assert!(!json.contains("\"other_threads\""));
         let back: Sheet = serde_json::from_str(&json)?;
         assert_eq!(back.comments, s.comments);
+        assert_ne!(back.comments[&a1].uid.get(), s.comments[&a1].uid.get());
         assert_eq!(back.hyperlinks, s.hyperlinks);
+
+        s.comments.get_mut(&a1).unwrap().other_threads.push(CommentThread {
+            uid: Default::default(),
+            author: "Dara".into(),
+            text: "Earlier thread".into(),
+            replies: vec![("Mo".into(), "Earlier reply".into())],
+            resolved: true,
+            dates: vec!["2026-01-10T10:00:00".into()],
+        });
+        let back: Sheet = serde_json::from_str(&serde_json::to_string(&s)?)?;
+        assert_eq!(back.comments, s.comments);
         Ok(())
     }
 }
