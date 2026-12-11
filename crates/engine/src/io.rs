@@ -1096,21 +1096,76 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }
 
+/// Writes a complete file through an owned temporary sibling before replacing the destination.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     script_sandbox_check(path)?;
     let roots = crate::file_access::current();
     let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
-    let metadata = dir.metadata(&name).or_else(|err| {
-        // A desktop save may replace a symlink to a file outside its immediate parent.
-        // Only follow that link with ambient authority when no automation roots are active.
-        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
-            std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
-        } else {
-            Err(err)
+    let read_metadata = || {
+        dir.metadata(&name).or_else(|err| {
+            // A desktop save may replace a symlink to a file outside its immediate parent.
+            // Only follow that link with ambient authority when no automation roots are active.
+            if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+                std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
+            } else {
+                Err(err)
+            }
+        })
+    };
+    #[cfg(not(windows))]
+    let metadata = read_metadata();
+    #[cfg(windows)]
+    let metadata = {
+        let mut delays = [10, 25, 50, 100].into_iter();
+        loop {
+            let result = read_metadata();
+            match &result {
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    let Some(delay) = delays.next() else { break result };
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                _ => break result,
+            }
         }
-    });
-    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    };
+    #[cfg(windows)]
+    let original_permissions = if metadata.is_ok() {
+        use cap_std::fs::OpenOptionsExt;
+        // Read attributes without requiring permission to read the workbook's contents.
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.access_mode(FILE_READ_ATTRIBUTES);
+        let mut delays = [10, 25, 50, 100].into_iter();
+        loop {
+            let result = dir.open_with(&name, &options).and_then(|file| file.into_std().metadata()).or_else(|err| {
+                if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+                    std::fs::metadata(path)
+                } else {
+                    Err(err)
+                }
+            });
+            match result {
+                Ok(metadata) => break Some(metadata.permissions()),
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                    let Some(delay) = delays.next() else { return Err(EngineError::Other(format!("{path}: {e}"))) };
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                Err(e) => return Err(EngineError::Other(format!("{path}: {e}"))),
+            }
+        }
+    } else {
+        None
+    };
+    atomic_write(
+        &dir,
+        &name,
+        bytes,
+        metadata,
+        #[cfg(windows)]
+        original_permissions,
+    )
+    .map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
@@ -1121,6 +1176,7 @@ fn atomic_write(
     name: &std::ffi::OsStr,
     bytes: &[u8],
     metadata: std::io::Result<cap_std::fs::Metadata>,
+    #[cfg(windows)] original_permissions: Option<std::fs::Permissions>,
 ) -> std::io::Result<()> {
     use std::io::Write;
     let prior_meta = match metadata {
@@ -1191,9 +1247,32 @@ fn atomic_write(
         .write_all(bytes)
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
+    // cap-std permissions retain only the readonly bit on Windows. Restore all
+    // original attributes through a handle to our own file before replacement.
+    #[cfg(windows)]
+    let result = result.and_then(|()| match original_permissions {
+        Some(permissions) => file.try_clone().and_then(|copy| copy.into_std().set_permissions(permissions)),
+        None => Ok(()),
+    });
     // Close before rename, including on Windows; no other attempt ever owns this name.
     drop(file);
-    let result = result.and_then(|()| dir.rename(&tmp, dir, name));
+    let result = result.and_then(|()| {
+        #[cfg(windows)]
+        {
+            let mut delays = [10, 25, 50, 100].into_iter();
+            loop {
+                match dir.rename(&tmp, dir, name) {
+                    Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                        let Some(delay) = delays.next() else { return Err(e) };
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    result => return result,
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        dir.rename(&tmp, dir, name)
+    });
     if result.is_err() {
         let _ = dir.remove_file(&tmp);
     }
