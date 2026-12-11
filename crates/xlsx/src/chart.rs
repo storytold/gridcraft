@@ -381,7 +381,8 @@ const DASHES: [(LineDash, &str); 11] = [
 const EMU_PER_PT: f64 = 12_700.0;
 
 /// A chart part's text style. Each property is taken from the nearest place that sets it: a title's
-/// first run of rich text, then its rich paragraph's defaults, then the part's `txPr`.
+/// first run of rich text, then its rich paragraph's defaults, then the part's `txPr`. A size or
+/// colour GridCraft can't use there doesn't count as set: the next place gives it.
 fn text_style(e: Option<&El>, root: &El) -> ChartTextStyle {
     let part = |path: &[&str]| e.and_then(|e| e.path(path));
     let layers = [
@@ -393,15 +394,20 @@ fn text_style(e: Option<&El>, root: &El) -> ChartTextStyle {
     ];
     let attr = |k: &str| layers.iter().flatten().find_map(|l| l.attr(k));
     ChartTextStyle {
-        size: attr("sz").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 100.0).filter(|v| (1.0..=400.0).contains(v)),
+        size: layers
+            .iter()
+            .flatten()
+            .find_map(|l| l.attr("sz").and_then(|v| v.trim().parse::<f32>().ok()).map(|v| v / 100.0).filter(|v| (1.0..=400.0).contains(v))),
         bold: attr("b").map(|v| matches!(v.trim(), "1" | "true")),
         caps: attr("cap") == Some("all"),
-        color: layers.iter().flatten().find_map(|l| l.child("solidFill")).and_then(text_color),
+        color: layers.iter().flatten().find_map(|l| l.child("solidFill").and_then(text_color)),
     }
 }
 
-/// A text fill's colour: an RGB value, or a theme colour lightened (`lumOff`) or darkened
-/// (`lumMod` alone) as a tint, the way Excel's own chart text is grey (`tx1` at 65% plus 35%).
+/// A text fill's colour: an RGB value, or a theme colour lightened (`lumOff`, or `tint`) or darkened
+/// (`lumMod` alone, or `shade`) as a tint, the way Excel's own chart text is grey (`tx1` at 65%
+/// plus 35%). Excel writes a lighter colour's `lumMod` and `lumOff` adding up to 100%, which a tint
+/// gives exactly.
 fn text_color(fill: &El) -> Option<Color> {
     if let Some(c) = fill.child("schemeClr") {
         let Some(Color::Theme(i, _)) = dml_color(fill) else { return dml_color(fill) };
@@ -409,7 +415,11 @@ fn text_color(fill: &El) -> Option<Color> {
         let tint = match (pct("lumMod"), pct("lumOff")) {
             (_, Some(off)) => off.clamp(0.0, 1.0),
             (Some(m), None) => -(1.0 - m).clamp(0.0, 1.0),
-            (None, None) => 0.0,
+            (None, None) => match (pct("tint"), pct("shade")) {
+                (Some(t), _) => (1.0 - t).clamp(0.0, 1.0),
+                (None, Some(s)) => -(1.0 - s).clamp(0.0, 1.0),
+                (None, None) => 0.0,
+            },
         };
         return Some(Color::Theme(i, (tint * 1000.0).round() as i16));
     }
@@ -451,11 +461,13 @@ fn excel_title_defaults(title: Option<&El>, mut t: ChartTextStyle, style: u32) -
     t
 }
 
-/// GridCraft's own chart title, written out so Excel shows the same: 14 pt, regular, dark grey.
-const TITLE_SIZE: f32 = 14.0;
+/// GridCraft's own chart title, written out so Excel shows the same: the 14 px it draws (10.5 pt),
+/// regular, dark grey. Sizes in the file are points, which GridCraft draws at 96/72 px each.
+const TITLE_SIZE: f32 = 10.5;
 
-/// GridCraft's own chart text, written out so Excel shows the same: 9 pt in dark grey (#595959).
-const TEXT_SIZE: f32 = 9.0;
+/// GridCraft's own chart text, written out so Excel shows the same: the 9 px it draws (6.75 pt) in
+/// dark grey (#595959).
+const TEXT_SIZE: f32 = 6.75;
 const TEXT_COLOR: u32 = 0x595959;
 
 /// A part's `c:txPr`: its size, weight, capitals and colour, GridCraft's where it has none.
