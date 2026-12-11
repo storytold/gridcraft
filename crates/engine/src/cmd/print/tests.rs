@@ -177,6 +177,41 @@ fn pdf_export_rotates_a_shape_outline_and_its_text() {
     assert!(turned.contains("0 -1 1 0") && turned.contains("(TURNED) Tj"), "shape text uses the rotation matrix: {turned}");
 }
 #[test]
+fn pdf_export_omits_no_outline_line_and_arrow_paths() {
+    for kind in ["line", "arrow"] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": "Page contents"})).unwrap();
+        s.execute("pageLayout.pageSetup", json!({"printArea": "A1:D4"})).unwrap();
+        let blank = pdf_pages(&mut s).remove(0);
+        let paths = |page: &str| (page.matches(" l S").count(), page.matches(" h f").count());
+        let (strokes, fills) = paths(&blank);
+
+        s.execute("insert.shape", json!({"kind": kind, "at": "B2", "width": 72, "height": 24, "line": "#0000FF", "fill": "#0000FF"})).unwrap();
+        let mut page_for = |no_line, width| {
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            let format = &mut wb.sheet_mut(0).unwrap().shapes[0].format;
+            format.no_line = no_line;
+            format.line_width_pt = width;
+            pdf_pages(&mut s).remove(0)
+        };
+        let legacy = page_for(false, None);
+        let authored = page_for(false, Some(4.0));
+        for visible in [&legacy, &authored] {
+            assert_eq!(paths(visible), (strokes + 1, fills + usize::from(kind == "arrow")), "{kind} segment and arrowhead");
+        }
+        let stroke_width = |page: &str| {
+            let (_, path) = page.split_once("0 0 1 RG\n").expect("blue segment stroke");
+            path.lines().find_map(|line| line.strip_suffix(" w")).unwrap().parse::<f32>().unwrap()
+        };
+        assert!(stroke_width(&authored) > stroke_width(&legacy), "{kind} uses its authored width");
+        for width in [None, Some(4.0)] {
+            let hidden = page_for(true, width);
+            assert_eq!(paths(&hidden), (strokes, fills), "{kind} no-outline suppresses both segment and arrowhead");
+        }
+    }
+}
+
+#[test]
 fn arabic_with_characters_its_font_lacks_still_exports() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "مرحبا 😀"})).unwrap();
