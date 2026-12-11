@@ -2,6 +2,7 @@ use gridcraft_engine::model::ObjKind;
 
 use super::geo::Geo;
 use super::interact::{col_edge, freeze_handles, hidden_col_edge, hidden_row_edge, on_border, row_edge};
+use super::tables::is_filter_button;
 use super::{CellRef, Color32, CursorIcon, Drag, Pos2, RangeRef, Rect, Sheet, SheetApp, Stroke, pos2, vec2};
 
 /// Decide after interaction so drag start and release use the new state in the same frame.
@@ -109,6 +110,9 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         if app.grid.drag == Drag::None && !pointer.any_down() {
             resp.clone().on_hover_text_at_pointer("Drag to fill cells. Drag from inside a cell to select a range.");
         }
+    } else if in_cells && app.editor.is_none() && is_filter_button(sh, geo, p) {
+        // A filter dropdown is a button: the pointing hand says so (#5140).
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
     } else if in_cells && app.editor.is_none() && on_cur_border {
         ctx.set_cursor_icon(CursorIcon::Move);
     } else if in_cells {
