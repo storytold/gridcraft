@@ -280,6 +280,11 @@ fn with_fill_space(mut text: String, fill: Option<(char, usize)>) -> String {
     text
 }
 
+/// Use the row span when a wrapped number is laid out on one upright line.
+fn upright_number_extent(alignment: &crate::model::Alignment, numeric: bool, show_formulas: bool, row_extent: f32) -> Option<f32> {
+    (alignment.wrap && alignment.rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
+}
+
 pub(super) struct TextPlacement<'a> {
     pub cell: CellRef,
     pub look: &'a Look,
@@ -306,6 +311,7 @@ pub(super) fn draw_text(pg: &mut Page, catalog: &FontCatalog, b: &Block, placeme
     let pad = PAD_PX * b.k;
     let indent = st.align.indent as f32 * 9.0 * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
+    let upright_avail = (h - 2.0 * pad).max(0.0);
     let code = st.num_fmt.as_str();
     let formatted = format_for_print(&v, code, wb);
     let mut color = formatted.color.and_then(gridcraft_numfmt::FormatColor::rgb).or_else(|| rgb_of(st.font.color, wb)).unwrap_or([0, 0, 0]);
@@ -313,14 +319,17 @@ pub(super) fn draw_text(pg: &mut Page, catalog: &FontCatalog, b: &Block, placeme
         color = rgb_of(st.font.color, wb).unwrap_or(color);
     }
     let is_num = matches!(v, Value::Number(_));
-    let wrap = st.align.wrap;
+    let wrap = st.align.wrap && crate::display::cell_can_wrap(wb, sh, c, &v);
+    let rot = st.align.rotation;
+    let upright_number = upright_number_extent(&st.align, is_num, sh.show_formulas, upright_avail);
+    let fit_width = upright_number.unwrap_or(avail);
     let mut text = if sh.show_formulas {
         crate::display::cell_text(wb, sh, c)
     } else if code == "General"
         && let Value::Number(n) = v
     {
         let digit = shaped_width(catalog, &st.font.name, st.font.bold, st.font.italic, "0", size)?.max(0.1);
-        let max_chars = (avail / digit).floor().max(1.0) as usize;
+        let max_chars = (fit_width / digit).floor().max(1.0) as usize;
         gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
     } else {
         // The look's code, which a conditional format can override (#1163), formatted once above.
@@ -334,14 +343,13 @@ pub(super) fn draw_text(pg: &mut Page, catalog: &FontCatalog, b: &Block, placeme
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
     let shape = |text: &str, size, direction| shaped_runs_with_direction(catalog, &st.font.name, st.font.bold, st.font.italic, text, size, direction);
-    let rot = st.align.rotation;
     let rotated = rot != 0 && rot != 255;
     let (lines, tw) = if wrap {
         // Keep the whole-cell bidi input limit even though wrapping measures smaller pieces.
         gridcraft_pdf::visual_text_runs(&text, direction).map_err(|error| error.to_string())?;
         // Rotated text wraps along its own direction: upright (±90°) text to the row height.
         let lines = if !rotated || rot.abs() == 90 {
-            let width = if rotated { h - 2.0 * pad } else { avail };
+            let width = if rotated { upright_avail } else { avail };
             wrap_shaped_with_direction(&text, catalog, &st.font.name, st.font.bold, st.font.italic, size, width.max(size), direction)?
         } else {
             vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction }]
@@ -357,14 +365,14 @@ pub(super) fn draw_text(pg: &mut Page, catalog: &FontCatalog, b: &Block, placeme
     } else {
         let mut runs = shape(&text, size, direction)?;
         let mut tw = runs_width(&runs);
-        if st.align.shrink && tw > avail && tw > 0.0 {
-            size = (size * avail / tw).max(1.0);
+        if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
+            size = (size * fit_width / tw).max(1.0);
             runs = shape(&text, size, direction)?;
             tw = runs_width(&runs);
         }
-        if is_num && tw > avail + 0.01 && !sh.show_formulas {
+        if is_num && tw > fit_width + 0.01 && !sh.show_formulas {
             let hash = shaped_width_with_direction(catalog, &st.font.name, st.font.bold, st.font.italic, "#", size, direction)?.max(0.1);
-            text = "#".repeat(((avail / hash).floor().max(1.0) as usize).min(255));
+            text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
             runs = shape(&text, size, direction)?;
             tw = runs_width(&runs);
         }
@@ -407,12 +415,15 @@ pub(super) fn draw_text(pg: &mut Page, catalog: &FontCatalog, b: &Block, placeme
         let deg = (rot as f32).clamp(-90.0, 90.0);
         let angle = -deg.to_radians();
         let last = lines.len().saturating_sub(1) as f32;
+        let glyph_ascent = extents.map_or(size * 0.8, |e| e.0);
+        // A downward upright number starts at the top pad. Glyph ascent extends sideways.
+        let downward_inset = upright_number.map_or(glyph_ascent, |_| 0.0);
         for (i, (line, runs)) in lines.iter().enumerate() {
             let i = i as f32;
             let (ox, oy) = if deg > 0.0 {
-                (x + pad + extents.map_or(size * 0.8, |e| e.0) * deg.to_radians().sin() + i * line_h, y + h - pad)
+                (x + pad + glyph_ascent * deg.to_radians().sin() + i * line_h, y + h - pad)
             } else {
-                (x + pad + (last - i) * line_h, y + pad + extents.map_or(size * 0.8, |e| e.0))
+                (x + pad + (last - i) * line_h, y + pad + downward_inset)
             };
             let tw = runs_width(runs);
             let (sn, cs) = angle.sin_cos();

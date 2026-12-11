@@ -492,6 +492,30 @@ fn a_list_typed_without_quotes_is_saved_as_a_quoted_list() {
 }
 
 #[test]
+fn spill_validation_lists_update_and_survive_xlsx_reopen() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "F6", "input": "=SEQUENCE(A1)"})).unwrap();
+    s.execute("data.validation", json!({"range": "H6", "type": "list", "formula1": "=F6#"})).unwrap();
+    let items = |s: &mut Session| s.execute("data.validationList", json!({"cell": "H6"})).unwrap()["items"].clone();
+    assert_eq!(items(&mut s), json!(["1", "2", "3"]));
+    s.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    assert_eq!(items(&mut s), json!(["1", "2"]));
+    let at = CellRef::parse("H6").unwrap();
+    assert!(check_validation(&s.doc().unwrap().wb, 0, at, "2").is_none());
+    assert!(check_validation(&s.doc().unwrap().wb, 0, at, "3").is_some());
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "spill-list.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_eq!(reopened.doc().unwrap().wb.active().unwrap().validations[0].f1, "=F6#");
+    assert_eq!(items(&mut reopened), json!(["1", "2"]));
+    reopened.execute("cell.set", json!({"cell": "A1", "input": "4"})).unwrap();
+    assert_eq!(items(&mut reopened), json!(["1", "2", "3", "4"]));
+}
+
+#[test]
 fn a_relative_list_source_is_read_from_the_cell_being_checked() {
     // As in Excel, `=$B1:$B2` on A3:A4,A1:A2 is written for A1 (the top-left cell of all the
     // areas) and lists B4:B5 at A4. It used to list B1:B2 in every cell.

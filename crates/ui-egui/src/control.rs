@@ -363,6 +363,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         "ui.dialog.confirm" => match app.dialog.take() {
             Some(mut d) => match d.command {
                 Some(cmd) => {
+                    if let Err(e) = d.validate_name_selection(app) {
+                        app.dialog = Some(d);
+                        return err(e);
+                    }
                     // References without a sheet name mean the sheet the dialog was opened on,
                     // as OK in the window has it: refused once that sheet is deleted, else shown
                     // again before the command runs.
