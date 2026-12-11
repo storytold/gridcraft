@@ -134,7 +134,7 @@ fn insert_snippet(ctx: &egui::Context, id: egui::Id, text: &mut String, snippet:
 /// shapes (from `ratex-parser` 0.1.14) and the catalog's template is filled with the same pieces;
 /// RaTeX's fixed messages are plain catalog keys. A shape comes before a shorter one that also
 /// matches its messages, and a message of any other shape stays as RaTeX wrote it.
-const RATEX_TEMPLATES: &[&str] = &[
+pub(crate) const RATEX_TEMPLATES: &[&str] = &[
     "Undefined control sequence: {name}",
     "Expected '{expected}', got '{got}'",
     "Expected group after '{symbol}'",
@@ -173,13 +173,34 @@ const RATEX_TEMPLATES: &[&str] = &[
 /// A parse error message in the interface language: GridCraft's own checks and RaTeX's fixed
 /// messages by their catalog key, RaTeX's messages with a piece of the source by their template.
 fn parse_error_message(lang: crate::i18n::Language, message: &str) -> String {
-    let translated = lang.tr_error(message);
+    parse_error_message_with(lang, message, lang.tr_error_external(message))
+}
+
+fn parse_error_message_with(lang: crate::i18n::Language, message: &str, external: Option<String>) -> String {
+    parse_error_message_with_template(lang, message, external, |template, values| lang.tr_fill(template, values))
+}
+
+#[cfg(test)]
+fn parse_error_message_with_legacy(lang: crate::i18n::Language, message: &str, external: Option<String>) -> String {
+    parse_error_message_with_template(lang, message, external, |template, values| crate::i18n::fill(lang.tr(template), values))
+}
+
+fn parse_error_message_with_template(
+    lang: crate::i18n::Language,
+    message: &str,
+    external: Option<String>,
+    fill_template: impl Fn(&str, &[(&str, &str)]) -> String,
+) -> String {
+    if let Some(external) = external {
+        return external;
+    }
+    let translated = lang.tr_error_legacy(message);
     if translated != message {
         return translated;
     }
     RATEX_TEMPLATES
         .iter()
-        .find_map(|template| crate::i18n::unfill(template, message).map(|values| lang.tr_fill(template, &values)))
+        .find_map(|template| crate::i18n::unfill(template, message).map(|values| fill_template(template, &values)))
         .unwrap_or(translated)
 }
 
@@ -189,6 +210,15 @@ fn parse_error_text(lang: crate::i18n::Language, position: Option<usize>, messag
     let message = parse_error_message(lang, message);
     match position {
         Some(p) => lang.tr_fill("Error at character {position}: {message}", &[("position", &p.to_string()), ("message", &message)]),
+        None => message,
+    }
+}
+
+#[cfg(test)]
+fn parse_error_text_with(lang: crate::i18n::Language, position: Option<usize>, message: &str, external: Option<String>) -> String {
+    let message = parse_error_message_with(lang, message, external);
+    match position {
+        Some(p) => crate::i18n::fill(lang.tr("Error at character {position}: {message}"), &[("position", &p.to_string()), ("message", &message)]),
         None => message,
     }
 }
@@ -564,12 +594,15 @@ mod tests {
     #[test]
     fn parse_errors_follow_the_interface_language() {
         use crate::i18n::Language;
-        assert_eq!(parse_error_text(Language::En, Some(3), "Missing }"), "Error at character 3: Missing }");
-        assert_eq!(parse_error_text(Language::En, None, "Empty {group}"), "Empty {group}");
+        assert_eq!(
+            parse_error_text_with(Language::En, Some(3), "Missing }", None),
+            Language::En.tr_fill_legacy("Error at character {position}: {message}", &[("position", "3"), ("message", "Missing }")])
+        );
+        assert_eq!(parse_error_text_with(Language::En, None, "Empty {group}", None), "Empty {group}");
         let it = Language::It;
         // The message is filled in once: its own `{message}` stays as it is.
         let want = it.tr("Error at character {position}: {message}").replace("{position}", "3").replace("{message}", "Bad {message}");
-        assert_eq!(parse_error_text(it, Some(3), "Bad {message}"), want);
+        assert_eq!(parse_error_text_with(it, Some(3), "Bad {message}", None), want);
         assert!(!want.starts_with("Error at character"));
     }
 
@@ -659,13 +692,13 @@ mod tests {
         for (src, english, template, values) in cases {
             let message = layout(src).err().unwrap_or_else(|| panic!("{src:?} lays out")).message;
             assert_eq!(&message, english, "{src:?}");
-            assert_eq!(parse_error_message(Language::En, &message), message, "English stays as RaTeX wrote it");
+            assert_eq!(parse_error_message_with_legacy(Language::En, &message, None), message, "English stays as RaTeX wrote it");
             let want = values.iter().fold(it.tr(template).to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), value));
-            assert_eq!(parse_error_message(it, &message), want, "{src:?}");
+            assert_eq!(parse_error_message_with_legacy(it, &message, None), want, "{src:?}");
             assert_ne!(want, message, "{src:?} stays English in Italian");
         }
         let want = it.tr("Error at character {position}: {message}").replace("{position}", "2").replace("{message}", it.tr("Double superscript"));
-        assert_eq!(parse_error_text(it, Some(2), "Double superscript"), want);
+        assert_eq!(parse_error_text_with(it, Some(2), "Double superscript", None), want);
     }
 
     /// Every RaTeX shape is read by its own template (not by a shorter one listed earlier), and
@@ -687,18 +720,18 @@ mod tests {
             let message = fill(template, &values);
             let first = RATEX_TEMPLATES.iter().find(|t| unfill(t, &message).is_some());
             assert_eq!(first, Some(template), "{message:?}");
-            assert_eq!(parse_error_message(Language::En, &message), message);
+            assert_eq!(parse_error_message_with_legacy(Language::En, &message, None), message);
             for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
-                assert_eq!(parse_error_message(language, &message), fill(text, &values), "{}", language.code());
-                assert_ne!(parse_error_message(language, &message), message, "{} leaves {template:?} in English", language.code());
+                assert_eq!(parse_error_message_with_legacy(language, &message, None), fill(text, &values), "{}", language.code());
+                assert_ne!(parse_error_message_with_legacy(language, &message, None), message, "{} leaves {template:?} in English", language.code());
             }
         }
         for message in RATEX_MESSAGES {
             for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
-                let shown = parse_error_message(language, message);
+                let shown = parse_error_message_with(language, message, None);
                 assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
                 assert_eq!(placeholders(&shown), placeholders(message), "{}: {message:?} => {shown:?}", language.code());
             }
@@ -712,9 +745,21 @@ mod tests {
         use crate::i18n::Language;
         for message in ["Null argument, please report this as a bug", "\\ce: unexpected token", "Expected group as atom", ""] {
             for language in Language::ALL {
-                assert_eq!(parse_error_message(language, message), message, "{}", language.code());
+                assert_eq!(parse_error_message_with(language, message, None), message, "{}", language.code());
             }
         }
+    }
+
+    #[test]
+    fn external_identity_translation_is_not_replaced_by_ratex_template() {
+        use crate::i18n::Language;
+        let message = "Invalid color: 'zz!'";
+        static CATALOG: &craft_i18n::Embedded = &[("it", "", "@msg\tInvalid color: 'zz!'\tInvalid color: 'zz!'\n")];
+        let (_i18n, problems) = craft_i18n::I18n::new(CATALOG, &["it"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let external = crate::i18n::external_message_in(CATALOG, Language::It, message);
+        assert_eq!(external.as_deref(), Some(message));
+        assert_eq!(parse_error_message_with(Language::It, message, external), message);
     }
 
     /// The equation checks' own messages are translated in every catalog. Each comes from the real check, and the expected English is
@@ -745,7 +790,7 @@ mod tests {
         messages.push("This equation could not be laid out.".to_string());
         for message in &messages {
             for language in Language::ALL {
-                let shown = parse_error_text(language, None, message);
+                let shown = parse_error_text_with(language, None, message, None);
                 assert!(!shown.contains('\n'), "{}: {message:?} => {shown:?}", language.code());
                 if language != Language::En {
                     assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
@@ -754,7 +799,7 @@ mod tests {
         }
         let it = Language::It;
         let want = it.tr("Error at character {position}: {message}").replace("{position}", "1").replace("{message}", it.tr(&messages[0]));
-        assert_eq!(parse_error_text(it, Some(1), &messages[0]), want);
+        assert_eq!(parse_error_text_with(it, Some(1), &messages[0], None), want);
     }
 
     #[test]

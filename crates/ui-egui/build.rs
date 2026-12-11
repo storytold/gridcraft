@@ -13,6 +13,8 @@ use serde_json::Value;
 
 #[path = "src/craft_fonts_policy.rs"]
 mod craft_fonts_policy;
+#[path = "src/craft_i18n_policy.rs"]
+mod craft_i18n_policy;
 
 /// Build script: reads the contributor JSON/TOML and writes generated `credits.rs`, then emits `craft_fonts.rs`; missing or malformed optional inputs warn, while required mode reports build errors.
 fn main() {
@@ -31,6 +33,92 @@ fn main() {
         println!("cargo::warning=writing {}: {e}", out.display());
     }
     emit_craft_fonts();
+    emit_craft_i18n();
+}
+
+// Required mode guarantees that at least one non-empty app catalog is embedded. With CRAFT_I18N_DIR set, `cargo xtask i18n-report` validates external catalog syntax and placeholders using craft-i18n's parser.
+fn emit_craft_i18n() {
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
+    let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|value| value == "1");
+    let mut source = String::from("pub static CRAFT_I18N: &craft_i18n::Embedded = &[\n");
+    match std::env::var_os("CRAFT_I18N_DIR").map(std::path::PathBuf::from) {
+        Some(dir) => match craft_i18n_catalogs(&dir) {
+            Ok(rows) if required && rows.is_empty() => {
+                println!("cargo::error=CRAFT_I18N_REQUIRED=1 found no locale/gridcraft.tsv catalogs in {}", dir.display());
+            }
+            Ok(rows) => source.push_str(&rows),
+            Err(error) if required => println!("cargo::error=CRAFT_I18N_DIR={}: {error}", dir.display()),
+            Err(error) => println!("cargo::warning=building without craft-i18n: CRAFT_I18N_DIR={}: {error}", dir.display()),
+        },
+        None if required => println!("cargo::error=CRAFT_I18N_REQUIRED=1 requires CRAFT_I18N_DIR (an absolute craft-i18n checkout)"),
+        None => {}
+    }
+    source.push_str("];\n");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_i18n.rs");
+    if let Err(error) = std::fs::write(&out, source) {
+        println!("cargo::error=writing {}: {error}", out.display());
+    }
+}
+
+fn craft_i18n_catalogs(dir: &std::path::Path) -> Result<String, String> {
+    if !dir.is_absolute() {
+        return Err("the checkout path must be absolute".into());
+    }
+    // Also watch a checkout that does not exist yet, so creating it invalidates an empty build.
+    println!("cargo::rerun-if-changed={}", dir.display());
+    let root = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
+    println!("cargo::rerun-if-changed={}", root.display());
+    let locales = craft_i18n_policy::inside(&root, &root.join("locales"))?;
+    println!("cargo::rerun-if-changed={}", locales.display());
+    let mut dirs: Vec<_> = std::fs::read_dir(&locales)
+        .map_err(|error| format!("{}: {error}", locales.display()))?
+        .map(|entry| entry.map(|entry| entry.path()).map_err(|error| error.to_string()))
+        .collect::<Result<_, _>>()?;
+    dirs.sort();
+    let mut rows = String::new();
+    for locale in dirs {
+        let metadata = match std::fs::metadata(&locale) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", locale.display())),
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let Some(code) = locale.file_name().and_then(std::ffi::OsStr::to_str) else {
+            return Err(format!("invalid locale directory name: {}", locale.display()));
+        };
+        let locale = craft_i18n_policy::inside(&root, &locale)?;
+        let app = locale.join("gridcraft.tsv");
+        let app_metadata = match std::fs::metadata(&app) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", app.display())),
+        };
+        if !app_metadata.is_file() || app_metadata.len() == 0 {
+            continue;
+        }
+        let app = craft_i18n_policy::inside(&root, &app)?;
+        let app = craft_i18n_policy::utf8_path(&app)?.to_owned();
+        let common = locale.join("common.tsv");
+        println!("cargo::rerun-if-changed={app}");
+        let common_metadata = match std::fs::metadata(&common) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("{}: {error}", common.display())),
+        };
+        let common = if common_metadata.is_some_and(|metadata| metadata.is_file()) {
+            let common = craft_i18n_policy::inside(&root, &common)?;
+            let common = craft_i18n_policy::utf8_path(&common)?;
+            println!("cargo::rerun-if-changed={common}");
+            format!("include_str!({common:?})")
+        } else {
+            "\"\"".into()
+        };
+        let _ = writeln!(rows, "    ({code:?}, {common}, include_str!({app:?})),");
+    }
+    Ok(rows)
 }
 
 /// The optional craft-fonts build input (<https://github.com/storytold/craft-fonts>, recipe from

@@ -691,18 +691,27 @@ mod tests {
             note_result(app, "macro.run", &json!({}), &v);
             app.toast.take().map(|t| t.0).unwrap_or_default()
         };
-        assert_eq!(ran(&mut app, json!({"macro": "M", "ran": 1})), "Ran macro “M” (1 step)");
-        assert_eq!(ran(&mut app, json!({"macro": "M", "ran": 2})), "Ran macro “M” (2 steps)");
-        assert_eq!(ran(&mut app, json!({"macro": "M", "stopped": "Oops"})), "Macro “M” stopped: Oops");
+        assert_eq!(
+            ran(&mut app, json!({"macro": "M", "ran": 1})),
+            Language::En.tr_fill("Ran macro “{name}” ({steps} step)", &[("name", "M"), ("steps", "1")])
+        );
+        assert_eq!(
+            ran(&mut app, json!({"macro": "M", "ran": 2})),
+            Language::En.tr_fill("Ran macro “{name}” ({steps} steps)", &[("name", "M"), ("steps", "2")])
+        );
+        assert_eq!(
+            ran(&mut app, json!({"macro": "M", "stopped": "Oops"})),
+            Language::En.tr_fill("Macro “{name}” stopped: {message}", &[("name", "M"), ("message", "Oops")])
+        );
         let it = Language::It;
         app.ui.language = it;
         // A name holding a placeholder is shown as it is.
-        let want = it.tr("Ran macro “{name}” ({steps} steps)").replace("{steps}", "2").replace("{name}", "{steps}");
+        let want = it.tr_fill("Ran macro “{name}” ({steps} steps)", &[("name", "{steps}"), ("steps", "2")]);
         assert_eq!(ran(&mut app, json!({"macro": "{steps}", "ran": 2})), want);
         assert_ne!(want, "Ran macro “{steps}” (2 steps)");
-        let want = it.tr("Ran macro “{name}” ({steps} step)").replace("{name}", "M").replace("{steps}", "1");
+        let want = it.tr_fill("Ran macro “{name}” ({steps} step)", &[("name", "M"), ("steps", "1")]);
         assert_eq!(ran(&mut app, json!({"macro": "M", "ran": 1})), want);
-        let want = it.tr("Macro “{name}” stopped: {message}").replace("{name}", "M").replace("{message}", "Oops");
+        let want = it.tr_fill("Macro “{name}” stopped: {message}", &[("name", "M"), ("message", "Oops")]);
         assert_eq!(ran(&mut app, json!({"macro": "M", "stopped": "Oops"})), want);
     }
 
@@ -717,15 +726,17 @@ mod tests {
         app.run("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
         app.run("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
         stop_recording(&mut app);
-        assert_eq!(app.toast.take().map(|t| t.0).as_deref(), Some("Saved macro “Two” (2 steps)"));
+        let want = Language::En.tr_fill("Saved macro “{name}” ({steps} steps)", &[("name", "Two"), ("steps", "2")]);
+        assert_eq!(app.toast.take().map(|t| t.0), Some(want));
         let it = Language::It;
         app.ui.language = it;
         app.run("macro.record", json!({"name": "Rec"})).unwrap();
         app.run("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
         stop_recording(&mut app);
-        let want = it.tr("Saved macro “{name}” ({steps} step)").replace("{name}", "Rec").replace("{steps}", "1");
+        let want = it.tr_fill("Saved macro “{name}” ({steps} step)", &[("name", "Rec"), ("steps", "1")]);
         assert_eq!(app.toast.take().map(|t| t.0).as_deref(), Some(want.as_str()));
-        assert!(!want.starts_with("Saved macro"));
+        let legacy = it.tr_fill_legacy("Saved macro “{name}” ({steps} step)", &[("name", "Rec"), ("steps", "1")]);
+        assert!(!legacy.starts_with("Saved macro"));
     }
 
     #[test]

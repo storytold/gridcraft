@@ -12,12 +12,17 @@ use serde::{Deserialize, Serialize};
 mod cs;
 mod de;
 mod el;
+mod error_templates;
 mod es;
 mod es_functions;
+mod external;
 mod fr;
 mod it;
 mod ja;
+#[cfg(test)]
+mod keys;
 mod ko;
+mod messages;
 mod nl;
 mod pl;
 mod pt;
@@ -54,6 +59,10 @@ pub enum Language {
     Vi,
     Nl,
     Ro,
+}
+
+fn normalized_error(message: &str) -> String {
+    if message.starts_with("command `") || message.starts_with("invalid parameters for `") { crate::clean_error(message) } else { message.to_owned() }
 }
 
 impl Language {
@@ -194,23 +203,37 @@ impl Language {
         }
     }
 
-    /// Translates an interface label; untranslated labels fall back to English.
+    /// Borrowed lookup in the existing Rust catalogs; use [`Language::tr_owned`] for craft-i18n rows.
     ///
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
     pub fn tr(self, text: &str) -> &str {
-        self.translated(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
+        self.translation(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
     }
 
-    /// A ribbon tab's name. Where a language names the tab differently from a command with the
+    /// Looks up a registered craft-i18n catalog, then the existing Rust catalog.
+    pub fn tr_owned(self, text: &str) -> String {
+        external::owned(self, text, || self.tr(text).to_owned())
+    }
+
+    /// A borrowed ribbon tab name from the existing Rust catalogs. Where a language names the tab differently from a command with the
     /// same English label (Russian: the Insert tab is «Вставка», the Insert button «Вставить»), its
     /// catalog keys the tab `Tab|name`; every other language falls back to the plain label.
     pub fn tr_tab(self, tab: &str) -> &str {
-        self.translated(&format!("Tab|{tab}")).unwrap_or_else(|| self.tr(tab))
+        self.translation(&format!("Tab|{tab}")).unwrap_or_else(|| self.tr(tab))
     }
 
-    /// The catalog entry for `text`, if this language has one.
-    fn translated(self, text: &str) -> Option<&'static str> {
+    /// Looks up a contextual ribbon tab in craft-i18n, then the existing Rust catalogs.
+    pub fn tr_tab_owned(self, tab: &str) -> String {
+        self.tr_tab_owned_with(tab, || external::translation(self, &format!("Tab|{tab}")))
+    }
+
+    fn tr_tab_owned_with(self, tab: &str, external: impl FnOnce() -> Option<String>) -> String {
+        external().unwrap_or_else(|| self.tr_tab(tab).to_owned())
+    }
+
+    /// The entry in this language's existing Rust catalog, if present.
+    pub fn translation(self, text: &str) -> Option<&'static str> {
         #[cfg(test)]
         if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
             return Some(t);
@@ -238,18 +261,134 @@ impl Language {
         }
     }
 
+    /// Translates an import warning for display in the interface. File-format and engine layers
+    /// retain canonical English for the CLI, control channel and MCP.
+    pub(crate) fn open_warning(self, warning: &str) -> String {
+        self.open_warning_with(warning, |key| external::translation(self, key), |key| external::exact_translation(self, key))
+    }
+
+    fn open_warning_with(
+        self,
+        warning: &str,
+        mut external: impl FnMut(&str) -> Option<String>,
+        mut exact_external: impl FnMut(&str) -> Option<String>,
+    ) -> String {
+        if let Some(translation) = exact_external(warning) {
+            return translation;
+        }
+        if let Some(target) = warning.strip_prefix("missing picture ") {
+            return external("missing picture {target}")
+                .unwrap_or_else(|| self.tr("missing picture {target}").to_owned())
+                .replace("{target}", target);
+        }
+        if let Some(target) = warning.strip_prefix("chart ").and_then(|s| s.strip_suffix(" has no supported plot and was skipped")) {
+            return external("chart {target} has no supported plot and was skipped")
+                .unwrap_or_else(|| self.tr("chart {target} has no supported plot and was skipped").to_owned())
+                .replace("{target}", target);
+        }
+        const DRAWING_WARNINGS: [(&str, &str); 2] = [
+            (
+                "a histogram, waterfall, treemap… chart without its chart part was skipped",
+                "a histogram, waterfall, treemap… chart without its chart part was skipped",
+            ),
+            ("grouped shapes are not supported and were skipped", "grouped shapes are not supported and were skipped"),
+        ];
+        for (base, key) in DRAWING_WARNINGS {
+            if let Some(suffix) = warning.strip_prefix(base)
+                && suffix.starts_with(" (")
+                && suffix.ends_with(')')
+            {
+                let translated = exact_external(key).or_else(|| self.translation(key).map(str::to_owned));
+                return format!("{}{suffix}", translated.as_deref().unwrap_or(base));
+            }
+        }
+        if let Some(suffix) =
+            warning.strip_prefix("an embedded object (").and_then(|warning| warning.split_once(") was skipped").map(|(_, suffix)| suffix))
+            && suffix.starts_with(" (")
+            && suffix.ends_with(')')
+        {
+            let key = "an embedded object (diagram, OLE…) was skipped";
+            let original = warning.strip_suffix(suffix).unwrap_or(key);
+            let translated = exact_external(key).or_else(|| self.translation(key).map(str::to_owned));
+            return format!("{}{suffix}", translated.as_deref().unwrap_or(original));
+        }
+        exact_external(warning).or_else(|| self.translation(warning).map(str::to_owned)).unwrap_or_else(|| warning.to_owned())
+    }
+
     /// Translates `template`, then fills in its `{name}` placeholders (see [`fill`]).
     pub fn tr_fill(self, template: &str, values: &[(&str, &str)]) -> String {
+        fill(&self.tr_owned(template), values)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tr_fill_legacy(self, template: &str, values: &[(&str, &str)]) -> String {
         fill(self.tr(template), values)
     }
 
     pub(crate) fn tr_error(self, message: &str) -> String {
-        let message = if message.starts_with("command `") { crate::clean_error(message) } else { message.to_owned() };
+        self.tr_error_with(message, |message| external::message_translation(self, message), |key| external::exact_translation(self, key))
+    }
 
-        let translated = self.tr(&message);
-        let fallback = message.rsplit_once('|').map_or(message.as_str(), |(_, label)| label);
+    pub(crate) fn tr_error_external(self, message: &str) -> Option<String> {
+        self.tr_error_external_with(message, |message| external::message_translation(self, message), |key| external::exact_translation(self, key))
+    }
 
-        if translated == fallback { message } else { translated.to_owned() }
+    fn tr_error_with(
+        self,
+        message: &str,
+        external_message: impl Fn(&str) -> Option<String>,
+        exact_external_translation: impl Fn(&str) -> Option<String>,
+    ) -> String {
+        if let Some(external) = self.tr_error_external_with(message, &external_message, &exact_external_translation) {
+            return external;
+        }
+        let normalized = normalized_error(message);
+        if let Some(detail) = normalized.strip_prefix("There's a problem with this formula: ")
+            && let Some(translated) = self.translation(detail).map(str::to_owned).or_else(|| {
+                error_templates::format_message_with(detail, self, |value| {
+                    exact_external_translation(value).or_else(|| self.translation(value).map(str::to_owned))
+                })
+            })
+        {
+            let prefix = exact_external_translation("There's a problem with this formula:")
+                .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
+                .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
+            return format!("{prefix} {translated}");
+        }
+        self.tr_error_legacy_with(message, exact_external_translation)
+    }
+
+    fn tr_error_external_with(
+        self,
+        message: &str,
+        external_message: impl Fn(&str) -> Option<String>,
+        exact_external_translation: impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        let message = normalized_error(message);
+        external_message(&message).or_else(|| exact_external_translation(&message)).or_else(|| {
+            let detail = message.strip_prefix("There's a problem with this formula: ")?;
+            let translated = external_message(detail)?;
+            let prefix = exact_external_translation("There's a problem with this formula:")
+                .or_else(|| self.translation("There's a problem with this formula:").map(str::to_owned))
+                .unwrap_or_else(|| "There's a problem with this formula:".to_owned());
+            Some(format!("{prefix} {translated}"))
+        })
+    }
+
+    pub(crate) fn tr_error_legacy(self, message: &str) -> String {
+        self.tr_error_legacy_with(message, |value| external::exact_translation(self, value))
+    }
+
+    fn tr_error_legacy_with(self, message: &str, exact_external_translation: impl Fn(&str) -> Option<String>) -> String {
+        let original_parameters = message.starts_with("invalid parameters for `").then_some(message);
+        let message = normalized_error(message);
+        if let Some(translated) = self.translation(&message) {
+            return translated.to_owned();
+        }
+        error_templates::format_message_with(&message, self, |value| {
+            exact_external_translation(value).or_else(|| self.translation(value).map(str::to_owned))
+        })
+        .unwrap_or_else(|| original_parameters.map_or(message, str::to_owned))
     }
 
     /// A worksheet function's description in this language, looked up by the English text of the
@@ -272,6 +411,11 @@ impl Language {
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn external_message_in(rows: &craft_i18n::Embedded, language: Language, message: &str) -> Option<String> {
+    external::message_translation_in(rows, language, message)
 }
 
 /// Fills in the `{name}` placeholders of a translated template in one pass, so a value that itself
@@ -427,17 +571,41 @@ fn name_sort_key(name: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn interface_inventory_includes_quick_analysis_and_dialog_labels() {
+        for key in [
+            "% Total",
+            "Blue-White-Red Scale",
+            "By Column",
+            "By Row",
+            "Color Scale",
+            "Context",
+            "Formula result =",
+            "Green Data Bars",
+            "Icon Set",
+            "Quick Analysis (Ctrl+Q)",
+            "Left to right",
+            "Reading direction",
+            "Right to left",
+            "Running Total",
+            "This function takes no arguments.",
+            "White-Green Scale",
+        ] {
+            assert!(keys::INTERFACE.contains(&key), "missing interface key: {key}");
+        }
+    }
+
     /// Every shipped catalog names GridCraft's own Diagram and Decorative Text features, and
     /// Diagram never repeats that catalog's chart word (both sit on the Insert tab).
     #[test]
     fn every_catalog_has_distinct_diagram_and_decorative_text() {
         for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
             let code = language.code();
-            let diagram = language.translated("Diagram");
+            let diagram = language.translation("Diagram");
             assert!(diagram.is_some(), "{code}: Diagram");
-            assert!(language.translated("Decorative Text").is_some(), "{code}: Decorative Text");
+            assert!(language.translation("Decorative Text").is_some(), "{code}: Decorative Text");
             for chart in ["Chart", "Charts"] {
-                if let Some(chart_text) = language.translated(chart) {
+                if let Some(chart_text) = language.translation(chart) {
                     assert_ne!(diagram, Some(chart_text), "{code}: Diagram equals {chart}");
                 }
             }
@@ -447,9 +615,15 @@ mod tests {
     /// Ukrainian Chart uses the shared craft-i18n term, which is not the Diagram word.
     #[test]
     fn ukrainian_chart_uses_the_shared_term() {
-        assert_eq!(Language::Uk.translated("Chart"), Some("Діаграма"));
-        assert_eq!(Language::Uk.translated("Insert Chart"), Some("Вставити діаграму"));
-        assert_eq!(Language::Uk.translated("Diagram"), Some("Схема"));
+        assert_eq!(Language::Uk.translation("Chart"), Some("Діаграма"));
+        assert_eq!(Language::Uk.translation("Insert Chart"), Some("Вставити діаграму"));
+        assert_eq!(Language::Uk.translation("Diagram"), Some("Схема"));
+    }
+
+    #[test]
+    fn invalid_parameter_fallback_keeps_the_command_name() {
+        let error = "invalid parameters for `cell.set`: unsupported input";
+        assert_eq!(Language::Fr.tr_error_with(error, |_| None, |_| None), error);
     }
 
     /// Help tables are sorted and unique: lookups binary-search them.
@@ -467,6 +641,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_formula_diagnostic_tokens_use_external_translation_first() {
+        set_test_catalog(&[("unexpected {token}", "Imprévu : {token}"), ("end of formula", "Fin legacy")]);
+        assert_eq!(
+            Language::Fr.tr_error_with(
+                "unexpected end of formula",
+                |_| None,
+                |value| { (value == "end of formula").then(|| "Fin externe".to_owned()) }
+            ),
+            "Imprévu : Fin externe"
+        );
+        assert_eq!(Language::Fr.tr_error_with("unexpected end of formula", |_| None, |_| None), "Imprévu : Fin legacy");
+        set_test_catalog(&[]);
+    }
+
+    #[test]
     fn untranslated_text_falls_back_to_english() {
         let label = |key: &'static str| key.rsplit_once('|').map_or(key, |(_, label)| label);
         for (english, _) in ja::CORE {
@@ -479,6 +668,11 @@ mod tests {
         // The Insert tab and the Insert command have different Russian names; elsewhere the tab
         // name is the plain label.
         assert_eq!(Language::Ru.tr_tab("Insert"), "Вставка");
+        assert_eq!(Language::Ru.tr_tab_owned_with("Data", || None), Language::Ru.tr_tab("Data"));
+        static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "Tab\tInsert\tВставка из каталога\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(Language::Ru.tr_tab_owned_with("Insert", || external::translation_in(&i18n, Language::Ru, "Tab|Insert")), "Вставка из каталога");
         assert_eq!(Language::Ru.tr("Insert"), "Вставить");
         assert_eq!(Language::Ru.tr_tab("Data"), "Данные");
         assert_eq!(Language::Es.tr_tab("Insert"), Language::Es.tr("Insert"));
@@ -486,10 +680,158 @@ mod tests {
         // A `context|label` key shows only its label in English.
         assert_eq!(Language::En.tr("Page Layout|Orientation"), "Orientation");
         // Errors drop the `command `id`:` prefix before translating; an untranslated one stays whole.
-        assert_eq!(Language::PtBr.tr_error("command `chart`: Select a chart first."), Language::PtBr.tr("Select a chart first."));
-        assert_eq!(Language::PtBr.tr_error("Sheet|Unknown failure"), "Sheet|Unknown failure");
-        assert_eq!(Language::PtBr.tr_error("Printer Office: permission denied"), "Printer Office: permission denied");
+        assert_eq!(
+            Language::PtBr.tr_error_with("command `chart`: Select a chart first.", |_| None, |_| None),
+            Language::PtBr.tr("Select a chart first.")
+        );
+        static ERROR_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "\tSelect a chart first.\tSelect a chart first.\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(ERROR_CATALOG, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "Select a chart first.",
+                |message| external::message_translation_in(ERROR_CATALOG, Language::PtBr, message),
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
+            ),
+            "Select a chart first."
+        );
+        static IDENTITY_MESSAGE_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tSelect a chart first.\tSelect a chart first.\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(IDENTITY_MESSAGE_CATALOG, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        set_test_catalog(&[("Select a chart first.", "Selecione um gráfico.")]);
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "Select a chart first.",
+                |message| external::message_translation_in(IDENTITY_MESSAGE_CATALOG, Language::PtBr, message),
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
+            ),
+            "Select a chart first."
+        );
+        static IDENTITY_TEMPLATE: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tunexpected {token}\tunexpected {token}\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(IDENTITY_TEMPLATE, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        set_test_catalog(&[("unexpected {token}", "LEGACY {token}")]);
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "unexpected A",
+                |message| external::message_translation_in(IDENTITY_TEMPLATE, Language::PtBr, message),
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
+            ),
+            "unexpected A"
+        );
+        static UNREGISTERED_IDENTITY_TEMPLATE: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tSelect {kind} first.\tSelect {kind} first.\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(UNREGISTERED_IDENTITY_TEMPLATE, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        set_test_catalog(&[("Select a chart first.", "Selecione um gráfico.")]);
+        assert_eq!(
+            Language::PtBr.tr_error_with(
+                "Select a chart first.",
+                |message| external::message_translation_in(UNREGISTERED_IDENTITY_TEMPLATE, Language::PtBr, message),
+                |key| external::exact_translation_in(&i18n, Language::PtBr, key)
+            ),
+            "Select a chart first."
+        );
+        set_test_catalog(&[]);
+        assert_eq!(Language::PtBr.tr_error_with("Sheet|Unknown failure", |_| None, |_| None), "Sheet|Unknown failure");
+        assert_eq!(Language::PtBr.tr_error_with("Printer Office: permission denied", |_| None, |_| None), "Printer Office: permission denied");
         assert_eq!(Language::parse("xx"), None);
+    }
+
+    #[test]
+    fn import_warning_templates_preserve_workbook_names_and_unknown_messages() {
+        set_test_catalog(&[
+            ("Open", "Ouvrir"),
+            ("missing picture {target}", "Image manquante : {target}"),
+            ("grouped shapes are not supported and were skipped", "Les formes groupées ne sont pas prises en charge."),
+        ]);
+        assert_eq!(Language::Fr.open_warning_with("missing picture logo{target}.png", |_| None, |_| None), "Image manquante : logo{target}.png");
+        let suffix = " (xl/drawings/drawing1.xml, object 7)";
+        assert_eq!(
+            Language::Fr.open_warning_with(&format!("grouped shapes are not supported and were skipped{suffix}"), |_| None, |_| None),
+            format!("Les formes groupées ne sont pas prises en charge.{suffix}")
+        );
+        assert_eq!(Language::Fr.open_warning_with("Archive|Open", |_| None, |_| None), "Archive|Open");
+        assert_eq!(Language::Fr.open_warning_with("missing part xl/foo|Open", |_| None, |_| None), "missing part xl/foo|Open");
+        assert_eq!(Language::Fr.open_warning_with("Archive|Impossible failure xyz", |_| None, |_| None), "Archive|Impossible failure xyz");
+        assert_eq!(
+            Language::En.open_warning_with(
+                "an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)",
+                |_| None,
+                |_| None
+            ),
+            "an embedded object (SmartArt, OLE…) was skipped (xl/drawings/drawing1.xml, object 7)"
+        );
+        assert_eq!(Language::Fr.open_warning_with("Open", |_| None, |_| None), "Ouvrir");
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tmissing picture {target}\tExterne : {target}\n")];
+        let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            Language::Fr.open_warning_with(
+                "missing picture logo.png",
+                |key| external::translation_in(&i18n, Language::Fr, key),
+                |key| external::exact_translation_in(&i18n, Language::Fr, key)
+            ),
+            "Externe : logo.png"
+        );
+        static EXACT_WARNINGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tmissing picture logo.png\tImage de logo précise\n@msg\tchart Quarterly has no supported plot and was skipped\tGraphique trimestriel ignoré\n",
+        )];
+        let (exact_warnings, problems) = craft_i18n::I18n::new(EXACT_WARNINGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        for (warning, expected) in [
+            ("missing picture logo.png", "Image de logo précise"),
+            ("chart Quarterly has no supported plot and was skipped", "Graphique trimestriel ignoré"),
+        ] {
+            assert_eq!(
+                Language::Fr.open_warning_with(
+                    warning,
+                    |key| external::translation_in(&exact_warnings, Language::Fr, key),
+                    |key| external::exact_translation_in(&exact_warnings, Language::Fr, key)
+                ),
+                expected
+            );
+        }
+        static DRAWING_WARNINGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\ta histogram, waterfall, treemap… chart without its chart part was skipped\tGraphique ignoré\n@msg\tgrouped shapes are not supported and were skipped\tFormes groupées ignorées\n",
+        )];
+        let (drawing_warnings, problems) = craft_i18n::I18n::new(DRAWING_WARNINGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        for (warning, expected) in [
+            (
+                "a histogram, waterfall, treemap… chart without its chart part was skipped (xl/drawings/drawing1.xml, object 7)",
+                "Graphique ignoré (xl/drawings/drawing1.xml, object 7)",
+            ),
+            (
+                "grouped shapes are not supported and were skipped (xl/drawings/drawing1.xml, object 7)",
+                "Formes groupées ignorées (xl/drawings/drawing1.xml, object 7)",
+            ),
+        ] {
+            assert_eq!(
+                Language::Fr.open_warning_with(
+                    warning,
+                    |key| external::translation_in(&drawing_warnings, Language::Fr, key),
+                    |key| external::exact_translation_in(&drawing_warnings, Language::Fr, key)
+                ),
+                expected
+            );
+        }
+        static CONTEXTUAL: &craft_i18n::Embedded = &[("fr", "", "\tOpen\tOuvrir\n@msg\tOpen\tOuvrir\n")];
+        let (contextual, problems) = craft_i18n::I18n::new(CONTEXTUAL, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let warning = "missing part xl/foo|Open";
+        assert_eq!(
+            Language::Fr.open_warning_with(
+                warning,
+                |key| external::translation_in(&contextual, Language::Fr, key),
+                |key| external::exact_translation_in(&contextual, Language::Fr, key)
+            ),
+            warning
+        );
+        set_test_catalog(&[]);
     }
 
     /// A catalog whose translations slip onto their neighbours' keys still covers every key, so
@@ -535,7 +877,7 @@ mod tests {
             assert_eq!(Language::En.tr(key), key);
             for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
                 let code = language.code();
-                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                let shown = language.translation(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
             }
@@ -588,7 +930,7 @@ mod tests {
             assert_eq!(Language::En.tr(key), english);
             for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
                 let code = language.code();
-                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                let shown = language.translation(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('|'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_eq!(shown.contains("{letters}"), key.contains("{letters}"), "{code}: placeholder of {key:?}: {shown:?}");
             }
@@ -617,7 +959,7 @@ mod tests {
             assert_eq!(Language::En.tr(key), key);
             for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
                 let code = language.code();
-                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                let shown = language.translation(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
             }
