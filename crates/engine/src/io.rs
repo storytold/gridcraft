@@ -1071,6 +1071,39 @@ fn script_sandbox_check(path: &str) -> Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// `O_NONBLOCK` as the platform defines it (std offers no constant and the crate takes no libc
+/// dependency); `None` on a Unix not listed, where the pathname check alone applies.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const O_NONBLOCK: Option<i32> =
+    if cfg!(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))
+    {
+        Some(0x4)
+    } else if cfg!(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "mips", target_arch = "mips64", target_arch = "mips32r6", target_arch = "mips64r6")
+    )) {
+        Some(0x80)
+    } else if cfg!(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64"))) {
+        Some(0x4000)
+    } else if cfg!(any(target_os = "linux", target_os = "android")) {
+        Some(0o4000)
+    } else {
+        None
+    };
+
+/// Opens `path` for reading without blocking on a FIFO or device that has no writer.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_nonblocking(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    if let Some(flag) = O_NONBLOCK {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(flag);
+    }
+    opts.open(path)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
