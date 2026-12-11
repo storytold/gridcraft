@@ -75,6 +75,9 @@ pub struct Dialog {
     /// The first text or number field still has to take keyboard focus (set when a form opens,
     /// used once): like Excel, Column Width opens ready to type, its value selected.
     focus_first_field: bool,
+    /// Which of a custom dialog's buttons held keyboard focus last frame, so Tab can cycle
+    /// them from there even though egui's own focus navigation already moved on this frame.
+    button_focus: Option<usize>,
     picture_inbox: Option<crate::Inbox>,
     /// The workbook and sheet that a dialog with a fixed target was opened on.
     view_target: Option<(u64, usize)>,
@@ -282,6 +285,7 @@ impl Dialog {
             result: None,
             show_password: false,
             focus_first_field: true,
+            button_focus: None,
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
@@ -310,6 +314,7 @@ impl Dialog {
             result: None,
             show_password: false,
             focus_first_field: false,
+            button_focus: None,
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
