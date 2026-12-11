@@ -1,5 +1,5 @@
 use super::selection::{select_region, selection_set};
-use super::{CellRef, EngineError, Json, RangeRef, Result, Session, bad, bool_param, coalesce, json, split_sheet, str_param};
+use super::{CellRef, EngineError, Json, RangeRef, Result, Session, Value, bad, bool_param, coalesce, json, split_sheet, str_param};
 
 /// How many references the Go To dialog keeps for going back to.
 pub(super) const GO_TO_RECENT: usize = 10;
@@ -221,8 +221,45 @@ pub fn go_to_names(wb: &gridcraft_model::Workbook, sheet: usize) -> Vec<String> 
     out
 }
 
+const SPECIAL_NUMBERS: u8 = 1;
+const SPECIAL_TEXT: u8 = 2;
+const SPECIAL_LOGICALS: u8 = 4;
+const SPECIAL_ERRORS: u8 = 8;
+const SPECIAL_ALL: u8 = SPECIAL_NUMBERS | SPECIAL_TEXT | SPECIAL_LOGICALS | SPECIAL_ERRORS;
+
+fn special_value_types(kind: &str, value_types: Option<&Json>) -> Result<Option<u8>> {
+    let Some(value_types) = value_types else { return Ok(None) };
+    if !matches!(kind, "constants" | "formulas") {
+        return Err(bad("edit.goToSpecial", "valueTypes applies only to constants or formulas"));
+    }
+    let types = value_types.as_array().ok_or_else(|| bad("edit.goToSpecial", "valueTypes must be an array"))?;
+    let mut filter = 0;
+    for value_type in types {
+        filter |= match value_type.as_str() {
+            Some("numbers") => SPECIAL_NUMBERS,
+            Some("text") => SPECIAL_TEXT,
+            Some("logicals") => SPECIAL_LOGICALS,
+            Some("errors") => SPECIAL_ERRORS,
+            _ => return Err(bad("edit.goToSpecial", "valueTypes entries must be numbers, text, logicals or errors")),
+        };
+    }
+    // An all-types selection includes formula results that have no value-type bit.
+    Ok((filter != SPECIAL_ALL).then_some(filter))
+}
+
+fn special_value_type(value: &Value) -> u8 {
+    match value {
+        Value::Number(_) => SPECIAL_NUMBERS,
+        Value::Text(_) => SPECIAL_TEXT,
+        Value::Bool(_) => SPECIAL_LOGICALS,
+        Value::Error(_) => SPECIAL_ERRORS,
+        Value::Empty | Value::Array(_) => 0,
+    }
+}
+
 pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     let kind = str_param(p, "kind").unwrap_or("blanks");
+    let value_filter = special_value_types(kind, p.get("valueTypes"))?;
     let d = s.doc()?;
     let Some(sheet) = d.wb.active() else { return Err(EngineError::NoDocument) };
     let scope = if d.selection.is_single_cell() { sheet.used_range().unwrap_or(RangeRef::cell(d.selection.active)) } else { d.selection.bounds() };
@@ -253,7 +290,7 @@ pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
             "dataValidation" => sheet.validations.iter().any(|dv| dv.ranges.iter().any(|r| r.contains(c))),
             _ => return Err(bad("edit.goToSpecial", format!("unknown kind `{kind}`"))),
         };
-        if ok {
+        if ok && value_filter.is_none_or(|filter| filter & special_value_type(&v) != 0) {
             hits.push(c);
         }
     }

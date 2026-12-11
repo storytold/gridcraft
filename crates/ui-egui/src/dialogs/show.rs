@@ -16,6 +16,25 @@ use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
 use gridcraft_engine::model::PageOrder;
 
+const GO_TO_SPECIAL_VALUE_TYPES: [(&str, &str); 4] = [("numbers", "Numbers"), ("text", "Text"), ("logicals", "Logical"), ("errors", "Errors")];
+
+fn go_to_special_includes(d: &Dialog, value_type: &str) -> bool {
+    d.values.get(value_type).and_then(Json::as_bool).unwrap_or(true)
+}
+
+fn go_to_special_params(d: &Dialog) -> Json {
+    let kind = d.values.get("kind").and_then(Json::as_str).unwrap_or("blanks");
+    let mut params = json!({"kind": kind});
+    if matches!(kind, "constants" | "formulas") {
+        let types: Vec<_> =
+            GO_TO_SPECIAL_VALUE_TYPES.iter().filter_map(|&(value_type, _)| go_to_special_includes(d, value_type).then_some(value_type)).collect();
+        if types.len() != GO_TO_SPECIAL_VALUE_TYPES.len() {
+            params["valueTypes"] = json!(types);
+        }
+    }
+    params
+}
+
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
@@ -58,6 +77,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
+        "goToSpecial" => v = go_to_special_params(d),
         "fromClipboard" => {
             let delimiter = match d.values.get("separator").and_then(Json::as_str) {
                 Some("semicolon") => ";",
@@ -603,6 +623,18 @@ pub(super) fn ok_cancel_enabled(ui: &mut egui::Ui, confirm: &mut bool, open: &mu
 
 fn form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     form_fields(app, ui, d);
+    if d.name == "goToSpecial" && matches!(d.values.get("kind").and_then(Json::as_str), Some("constants" | "formulas")) {
+        ui.separator();
+        let lang = crate::i18n::current(ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            for (value_type, label) in GO_TO_SPECIAL_VALUE_TYPES {
+                let mut checked = go_to_special_includes(d, value_type);
+                if ui.checkbox(&mut checked, lang.tr(label)).changed() {
+                    d.set_value(value_type, json!(checked));
+                }
+            }
+        });
+    }
     ok_cancel(ui, confirm, open);
 }
 
