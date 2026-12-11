@@ -1,0 +1,211 @@
+//! Ink to Math: the recognizer seam, the installed-model policy and the equation it inserts.
+
+use std::sync::Arc;
+
+use gridcraft_engine::Session;
+use gridcraft_engine::ink_math::{InkRaster, MathModelStatus, MathRecognizeError, MathRecognizer};
+use gridcraft_engine::model::{ObjKind, ShapeKind};
+use serde_json::{Value as Json, json};
+
+fn workbook() -> Session {
+    let mut session = Session::new();
+    session.new_workbook();
+    session
+}
+
+struct FakeRecognizer {
+    latex: String,
+    status: MathModelStatus,
+}
+
+impl FakeRecognizer {
+    fn ready(latex: &str) -> Self {
+        Self { latex: latex.to_string(), status: MathModelStatus::ready("Fake math model", None) }
+    }
+}
+
+impl MathRecognizer for FakeRecognizer {
+    fn model_name(&self) -> String {
+        self.status.name.clone()
+    }
+
+    fn status(&self) -> MathModelStatus {
+        self.status.clone()
+    }
+
+    fn recognize(&self, ink: &InkRaster) -> Result<String, MathRecognizeError> {
+        assert!(ink.width >= 8 && ink.height >= 8);
+        assert_eq!(ink.luma.len(), (ink.width * ink.height) as usize);
+        assert!(ink.luma.iter().any(|&p| p < 128), "the raster has ink on it");
+        Ok(self.latex.clone())
+    }
+}
+
+fn install_fake(session: &mut Session, latex: &str) {
+    session.set_math_recognizer(Some(Arc::new(FakeRecognizer::ready(latex))));
+}
+
+fn shapes(session: &Session) -> &[gridcraft_engine::model::Shape] {
+    &session.doc().unwrap().wb.active().unwrap().shapes
+}
+
+fn workbook_json(session: &Session) -> Json {
+    serde_json::to_value(&*session.doc().unwrap().wb).unwrap()
+}
+
+fn draw_ink(session: &mut Session) -> u32 {
+    session.execute("draw.stroke", json!({"points": [[120.0, 80.0], [170.0, 92.0], [210.0, 110.0]], "color": "#A12BCD", "width": 4})).unwrap()["shape"]
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+        .unwrap()
+}
+
+#[test]
+fn a_fake_recognizer_turns_selected_ink_into_an_equation_in_one_undo_step() {
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    let ink = shapes(&session)[0].clone();
+    install_fake(&mut session, "$$\\frac{x^2}{2}$$");
+    let undo_len = session.doc().unwrap().undo.len();
+
+    let result = session.execute("draw.inkToMath", json!({"id": id})).unwrap();
+    assert_eq!(result["latex"], "\\frac{x^2}{2}");
+    assert_eq!(result["model"], "Fake math model");
+
+    let converted = shapes(&session);
+    assert_eq!(converted.len(), 1, "the ink is gone and one equation remains");
+    assert_eq!(converted[0].kind, ShapeKind::Equation);
+    assert_eq!(converted[0].text, "\\frac{x^2}{2}");
+    assert_eq!(converted[0].line, ink.line);
+    assert_eq!(converted[0].anchor.cell, ink.anchor.cell);
+    assert_eq!(converted[0].anchor.dx, ink.anchor.dx);
+    assert_eq!(converted[0].anchor.dy, ink.anchor.dy);
+    assert_eq!(converted[0].id, result["equation"].as_u64().unwrap() as u32);
+    assert_eq!(session.doc().unwrap().undo.len(), undo_len + 1, "one undo step for the conversion");
+
+    session.execute("edit.undo", json!({})).unwrap();
+    let after = shapes(&session);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].kind, ShapeKind::Ink);
+    assert_eq!(after[0].id, id);
+}
+
+#[test]
+fn points_without_an_existing_stroke_insert_at_their_own_anchor() {
+    let mut session = workbook();
+    install_fake(&mut session, "x + y = 7");
+
+    let result = session.execute("draw.inkToMath", json!({"points": [[300.0, 220.0], [380.0, 240.0], [420.0, 280.0]], "color": "#008060"})).unwrap();
+    assert_eq!(result["latex"], "x + y = 7");
+    assert_eq!(shapes(&session).len(), 1);
+    let equation = &shapes(&session)[0];
+    assert_eq!(equation.kind, ShapeKind::Equation);
+    assert_eq!(equation.text, "x + y = 7");
+    assert_eq!(equation.line, gridcraft_engine::model::Color::from_hex("#008060").unwrap());
+    // The stroke's top-left decides the cell, exactly as `draw.stroke` anchors ink.
+    let sheet = session.doc().unwrap().wb.active().unwrap();
+    assert_eq!(equation.anchor.cell, gridcraft_engine::core::CellRef::new(sheet.row_at(220.0), sheet.col_at(300.0)));
+}
+
+#[test]
+fn negative_points_anchor_at_the_sheet_origin_like_draw_stroke() {
+    let mut session = workbook();
+    install_fake(&mut session, "x = y");
+
+    let result = session.execute("draw.inkToMath", json!({"points": [[-10.0, 20.0], [30.0, 30.0]]})).unwrap();
+    assert_eq!(result["latex"], "x = y");
+    let equation = &shapes(&session)[0];
+    assert_eq!(equation.kind, ShapeKind::Equation);
+    assert!(equation.anchor.dx >= 0.0, "the anchor offset must not be negative");
+    assert!(equation.anchor.dy >= 0.0, "the anchor offset must not be negative");
+    let sheet = session.doc().unwrap().wb.active().unwrap();
+    assert_eq!(equation.anchor.cell, gridcraft_engine::core::CellRef::new(sheet.row_at(20.0), sheet.col_at(0.0)));
+}
+
+#[test]
+fn no_model_and_hostile_results_leave_the_workbook_unchanged() {
+    // Without a recognizer at all, the command names the folder the build would use.
+    let missing = std::env::temp_dir().join(format!("gridcraft-ink-math-missing-{}", std::process::id()));
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    session.set_math_model_dir(Some(missing.clone()));
+    let before = workbook_json(&session);
+    let undo_len = session.doc().unwrap().undo.len();
+    let error = session.execute("draw.inkToMath", json!({"id": id})).unwrap_err();
+    assert!(matches!(error, gridcraft_engine::EngineError::MathRecognizerUnavailable { .. }), "{error}");
+    assert_eq!(workbook_json(&session), before);
+    assert_eq!(session.doc().unwrap().undo.len(), undo_len);
+
+    // A recognizer whose verified model status is not ready refuses before any image is built.
+    let folder = std::env::temp_dir().join(format!("gridcraft-ink-math-absent-{}", std::process::id()));
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    session.set_math_recognizer(Some(Arc::new(FakeRecognizer {
+        latex: "x".into(),
+        status: MathModelStatus::not_ready("Fake math model", Some(folder.clone()), "the model folder is empty"),
+    })));
+    let before = workbook_json(&session);
+    let undo_len = session.doc().unwrap().undo.len();
+    let error = session.execute("draw.inkToMath", json!({"id": id})).unwrap_err();
+    assert!(matches!(error, gridcraft_engine::EngineError::MathModelMissing { .. }), "{error}");
+    assert!(error.to_string().contains(&folder.display().to_string()), "{error} names the model folder");
+    assert_eq!(workbook_json(&session), before);
+    assert_eq!(session.doc().unwrap().undo.len(), undo_len);
+
+    // A model that returns something no equation can hold, nothing at all, or far too much is
+    // refused before the ink is touched.
+    for (tag, latex) in
+        [("invalid", "\\frac{1}{".to_string()), ("empty", "   ".to_string()), ("huge", "x".repeat(gridcraft_engine::math::MAX_SOURCE_BYTES + 1))]
+    {
+        let mut session = workbook();
+        let id = draw_ink(&mut session);
+        install_fake(&mut session, &latex);
+        let before = workbook_json(&session);
+        let undo_len = session.doc().unwrap().undo.len();
+        assert!(session.execute("draw.inkToMath", json!({"id": id})).is_err(), "{tag} was accepted");
+        assert_eq!(workbook_json(&session), before, "{tag} changed the workbook");
+        assert_eq!(session.doc().unwrap().undo.len(), undo_len, "{tag} left an undo step");
+    }
+
+    // A stroke with no extent is not sent to a model at all.
+    let mut session = workbook();
+    install_fake(&mut session, "x");
+    let before = workbook_json(&session);
+    assert!(session.execute("draw.inkToMath", json!({"points": [[5.0, 5.0], [5.0, 5.0]]})).is_err());
+    assert_eq!(workbook_json(&session), before);
+}
+
+#[test]
+fn a_model_that_is_not_ready_is_reported_with_its_folder() {
+    let folder = std::env::temp_dir().join(format!("gridcraft-ink-math-broken-{}", std::process::id()));
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    session.set_math_recognizer(Some(Arc::new(FakeRecognizer {
+        latex: "x".into(),
+        status: MathModelStatus::not_ready("Fake math model", Some(folder.clone()), "one of two model files is missing"),
+    })));
+    let before = workbook_json(&session);
+    let error = session.execute("draw.inkToMath", json!({"id": id})).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains(&folder.display().to_string()), "{text} names the model folder");
+    assert!(text.contains("one of two model files is missing"), "{text} says what is wrong");
+    assert_eq!(workbook_json(&session), before);
+}
+
+#[test]
+fn an_equation_made_from_ink_survives_an_xlsx_save_and_open() {
+    let mut session = workbook();
+    let id = draw_ink(&mut session);
+    install_fake(&mut session, "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}");
+    session.execute("draw.inkToMath", json!({"id": id})).unwrap();
+    assert_eq!(shapes(&session)[0].kind, ShapeKind::Equation);
+
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "ink-math.xlsx", "base64": saved["base64"]})).unwrap();
+    let sheet = reopened.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sheet.shapes.len(), 1);
+    assert_eq!(sheet.shapes[0].kind, ShapeKind::Equation);
+    assert_eq!(sheet.shapes[0].text, "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}");
+    assert_eq!(sheet.object_ref(sheet.shapes[0].id).map(|o| o.kind), Some(ObjKind::Equation));
+}

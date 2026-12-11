@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 gridcraft-engine = { workspace = true }
 gridcraft-ui-egui = { workspace = true }
+# The local handwriting-math vision adapter (craft-libs#6449). The app owns the model folder and
+# the llama.cpp endpoint; the engine stays network-free.
+craft-ai-vlm = { workspace = true, features = ["local"] }
 gridcraft-sandbox = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "clipboard"] }
 egui = { workspace = true }

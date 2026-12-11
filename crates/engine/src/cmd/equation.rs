@@ -31,7 +31,7 @@ pub const DEFAULT_SIZE_PT: f64 = 11.0;
 /// Space between an equation's frame and its content, in sheet pixels.
 pub const PADDING: f32 = 4.0;
 /// Sheet pixels per point.
-const PX_PER_PT: f64 = 96.0 / 72.0;
+pub(crate) const PX_PER_PT: f64 = 96.0 / 72.0;
 
 /// The scale (sheet pixels per em) at which `list` fits a frame of `w` by `h` pixels.
 pub fn fit_scale(list: &MathList, w: f32, h: f32) -> f32 {
@@ -41,14 +41,14 @@ pub fn fit_scale(list: &MathList, w: f32, h: f32) -> f32 {
 }
 
 /// The frame size for `list` at `scale` pixels per em.
-fn frame_for(list: &MathList, scale: f32) -> (f32, f32) {
+pub(crate) fn frame_for(list: &MathList, scale: f32) -> (f32, f32) {
     let w = list.width.max(0.5) * scale + 2.0 * PADDING;
     let h = list.total_height().max(1.0) * scale + 2.0 * PADDING;
     (w.clamp(8.0, 20_000.0), h.clamp(8.0, 20_000.0))
 }
 
 /// `latex` laid out, or a readable error with the position of the problem.
-fn lay_out(cmd: &str, latex: &str) -> Result<MathList> {
+pub(crate) fn lay_out(cmd: &str, latex: &str) -> Result<MathList> {
     gridcraft_math::layout(latex).map_err(|e| bad(cmd, describe(latex, &e)))
 }
 

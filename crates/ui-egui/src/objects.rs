@@ -159,6 +159,15 @@ impl SheetApp {
         self.selected_object.filter(|o| o.kind == ObjKind::Chart).map(|o| o.id)
     }
 
+    /// The selected object's id when it is an ink stroke. Ink to Math uses it so the conversion
+    /// knows exactly which stroke the person picked, and the ribbon keeps its button disabled
+    /// for every other selection.
+    pub fn selected_ink(&self) -> Option<u32> {
+        let object = self.selected_object.filter(|o| o.kind == ObjKind::Shape)?;
+        let sheet = self.session.active()?.wb.active()?;
+        sheet.shapes.iter().find(|s| s.id == object.id && s.kind == ShapeKind::Ink).map(|s| s.id)
+    }
+
     /// Selects the object with id `id` on the active sheet, whatever its kind; `None` (or an id
     /// that is not there) clears the selection.
     pub fn select_object_id(&mut self, id: Option<u32>) {
@@ -191,6 +200,62 @@ impl SheetApp {
 mod tests {
     use super::*;
     use egui::{pos2, vec2};
+
+    #[test]
+    fn ink_to_math_is_offered_only_for_a_selected_ink_stroke() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let rectangle = session.execute("insert.shape", json!({"kind": "rectangle"})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let mut app = SheetApp::new(session, Default::default());
+
+        app.select_object_id(Some(ink));
+        assert_eq!(app.selected_ink(), Some(ink));
+        app.select_object_id(Some(rectangle));
+        assert_eq!(app.selected_ink(), None);
+        app.selected_object = None;
+        assert_eq!(app.selected_ink(), None);
+    }
+
+    #[test]
+    fn ink_to_math_without_a_model_opens_the_model_panel_and_keeps_the_ink() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let missing = std::env::temp_dir().join(format!("gridcraft-ui-ink-math-missing-{}-{ink}", std::process::id()));
+        let services = crate::Services { math_model_dir: Some(missing), ..Default::default() };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+
+        assert!(app.run("draw.inkToMath", json!({"id": ink})).is_err());
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
+        let sheet = app.session.active().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.shapes.len(), 1);
+        assert_eq!(sheet.shapes[0].kind, ShapeKind::Ink);
+    }
+
+    #[test]
+    fn ink_to_math_shows_other_errors_while_the_model_panel_is_open() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let ink =
+            session.execute("draw.stroke", json!({"points": [[20.0, 20.0], [80.0, 30.0], [120.0, 50.0]]})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let missing = std::env::temp_dir().join(format!("gridcraft-ui-ink-math-protected-{}-{ink}", std::process::id()));
+        let services = crate::Services { math_model_dir: Some(missing), ..Default::default() };
+        let mut app = SheetApp::new(session, services);
+        app.select_object_id(Some(ink));
+
+        assert!(app.run("draw.inkToMath", json!({"id": ink})).is_err());
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("inkMathModel"));
+        assert!(app.message.is_none(), "the model panel explains the first error");
+
+        app.session.execute("review.protectSheet", json!({})).unwrap();
+        app.run_or_alert("draw.inkToMath", json!({"id": ink}));
+        let message = app.message.as_ref().expect("the protected-sheet error is shown").1.clone();
+        assert!(message.contains("protected sheet"), "{message} explains the protection");
+    }
 
     #[test]
     fn handles_sit_on_the_frame_and_corners_win() {

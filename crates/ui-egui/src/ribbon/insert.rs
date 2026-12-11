@@ -298,4 +298,16 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
     if __k.clicked() {
         act(app, "draw.inkToShape", json!({}));
     }
+    let ink = app.selected_ink();
+    let math = ui
+        .add_enabled_ui(ink.is_some(), |ui| {
+            big_button(ui, Icon::Equation, "Ink to\nMath", "Convert the selected ink stroke into an equation with the local handwriting model", false)
+        })
+        .inner;
+    control_keytip(app, ui, &math, "draw.inkToMath");
+    if math.clicked()
+        && let Some(id) = ink
+    {
+        act(app, "draw.inkToMath", json!({"id": id}));
+    }
 }

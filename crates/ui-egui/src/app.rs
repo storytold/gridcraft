@@ -27,7 +27,13 @@ mod view;
 
 impl SheetApp {
     /// Constructs a `SheetApp` with default UI, grid, printing, control and screenshot state and the caller's session and services.
-    pub fn new(session: Session, services: Services) -> SheetApp {
+    pub fn new(mut session: Session, services: Services) -> SheetApp {
+        if let Some(dir) = services.math_model_dir.clone() {
+            session.set_math_model_dir(Some(dir));
+        }
+        if let Some(recognizer) = services.math_recognizer.clone() {
+            session.set_math_recognizer(Some(recognizer));
+        }
         SheetApp {
             session,
             ui: UiState::default(),

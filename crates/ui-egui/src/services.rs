@@ -44,6 +44,12 @@ pub struct Services {
     /// Web: hand PDF bytes to the browser's print flow directly (no download,
     /// no intermediate file) — opens the system print dialog on that PDF.
     pub print: Option<PrintPdf>,
+    /// Where Ink to Math looks for its local model (`manifest.json` and weights). The desktop
+    /// sets it from its data folder; a host without a filesystem leaves it `None`.
+    pub math_model_dir: Option<std::path::PathBuf>,
+    /// The local VLM adapter that turns an ink raster into LaTeX. `None` until a host links the
+    /// craft-libs adapter: Ink to Math then reports that this build has no recognizer.
+    pub math_recognizer: Option<std::sync::Arc<dyn gridcraft_engine::ink_math::MathRecognizer>>,
 }
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).

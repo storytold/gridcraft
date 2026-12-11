@@ -1147,6 +1147,11 @@ impl Dialog {
                 )
             }
             "journal" => Dialog::custom("journal", "Action Journal", json!({})),
+            "inkMathModel" => {
+                let folder = p("folder").as_str().unwrap_or_default().to_string();
+                let reason = p("reason").as_str().unwrap_or_default().to_string();
+                Dialog::custom("inkMathModel", "Ink to Math Model", json!({"folder": folder, "reason": reason}))
+            }
             "macros" => crate::macro_ui::open_dialog(app, &params),
             "recordMacro" => return crate::macro_ui::open_record(app, &params),
             "macroEditor" => return crate::macro_editor::open(app, &params),
