@@ -312,6 +312,15 @@ fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: 
     filter_space == 0.0 && (overflows || across_end > col) && !in_merge
 }
 
+fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment, show_formulas: bool, horizontal: f32, height: f32) -> f32 {
+    if alignment.wrap && matches!(alignment.rotation, -90 | 90) && matches!(value, Value::Number(_)) && !show_formulas && alignment.h != HAlign::Fill
+    {
+        height
+    } else {
+        horizontal
+    }
+}
+
 /// Paint one worksheet cell using its computed appearance and visible geometry.
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
@@ -362,7 +371,8 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     // Digits fit by the cell's own font and size, not the default 11pt (9pt marks in narrow columns).
     let char_w = p.layout_no_wrap("0".to_string(), font.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
     let avail_w = rect.right() - text_left;
-    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, avail_w / z.max(0.1) * z, char_w);
+    let fit_span = number_fit_span(&v, &st.align, sh.show_formulas, avail_w, rect.height());
+    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, fit_span / z.max(0.1) * z, char_w);
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
     }
@@ -384,8 +394,9 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let indent = st.align.indent as f32 * 9.0 * z;
     let pad = 2.5 * z;
     let rotated = st.align.rotation != 0 && st.align.rotation != 255;
+    let can_wrap = gridcraft_engine::display::cell_can_wrap(wb, sh, c, &v);
     // Rotated text wraps along its own direction (below), not across the column width.
-    if !rotated && (st.align.wrap || st.align.h == HAlign::Justify) {
+    if !rotated && can_wrap && (st.align.wrap || st.align.h == HAlign::Justify) {
         let wrap_w = (rect.width() - 2.0 * pad - indent).max(4.0);
         let mut job = cell_job(text.clone(), font.clone(), color, wrap_w, slant);
         job.direction = direction;
@@ -413,7 +424,8 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let fill_char = fill_char.map(|(ch, pos)| (ch, pos.saturating_sub(text.get(..pos).map_or(0, |s| s.matches(['\n', '\r']).count()))));
     // Shrink to fit: too-wide content is drawn in a smaller font so it fits the cell (or the
     // merged area): it neither spills, nor is clipped, nor turns into ####.
-    let small = (st.align.shrink && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
+    // Wrap Text takes precedence even for values that stay on one line.
+    let small = (st.align.shrink && !st.align.wrap && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
         .then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent))
         .flatten();
     let shrunk = small.is_some();
@@ -426,12 +438,13 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     };
     let mut galley = layout(first_line.clone());
     let mut w = galley.size().x;
-    // Numbers and dates never overflow: they show #### when too narrow.
-    let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > avail_w - 2.0 * pad && st.align.h != HAlign::Fill;
+    // Wrapped upright numbers fit along the cell's height. Repeat fills keep their column span.
+    let number_avail = fill_char.map_or(fit_span, |_| avail_w) - 2.0 * pad;
+    let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > number_avail && st.align.h != HAlign::Fill;
     if hashed {
         // Measured on `#` itself: it is wider than `0` in some fonts, and #### must fit its cell.
         let hash_w = p.layout_no_wrap("#".to_string(), font.clone(), color).size().x.max(1.0);
-        let n = ((avail_w - 2.0 * pad) / hash_w).floor().max(1.0) as usize;
+        let n = (number_avail / hash_w).floor().max(1.0) as usize;
         galley = layout("#".repeat(n));
         w = galley.size().x;
     }
@@ -513,7 +526,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     if rotated {
         let angle = -(st.align.rotation as f32).to_radians();
         // Upright (±90°) wrapped text wraps to the row height: lines then stack across the column.
-        let galley = if st.align.wrap && st.align.rotation.abs() == 90 {
+        let galley = if can_wrap && st.align.wrap && st.align.rotation.abs() == 90 {
             let mut job = cell_job(text.clone(), font.clone(), color, (rect.height() - 2.0 * pad).max(4.0), slant);
             job.direction = direction;
             p.layout_job(job)

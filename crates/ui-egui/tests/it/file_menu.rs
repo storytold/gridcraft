@@ -29,6 +29,30 @@ fn page(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<&'static str> {
     h.state().backstage.as_ref().map(|b| b.page.id())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn file_exit_asks_before_quitting_and_cancel_keeps_the_workbook_open() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "File").click();
+    h.run_steps(2);
+
+    let sent = click_commands(&mut h, "Exit");
+    assert!(!sent.contains(&egui::ViewportCommand::Close), "the unsaved workbook holds the app open");
+    assert!(h.state().backstage.is_none());
+    let prompt = h.state().dialog.as_ref().unwrap();
+    assert_eq!(prompt.name(), "saveChanges");
+    assert_eq!(prompt.values.get("quit").and_then(serde_json::Value::as_bool), Some(true));
+
+    let sent = click_commands(&mut h, "Cancel");
+    assert!(!sent.contains(&egui::ViewportCommand::Close), "Cancel keeps the app open");
+    assert!(h.state().dialog.is_none());
+    assert_eq!(h.state().session.documents().len(), 1);
+    let workbook = h.state().session.active().unwrap();
+    assert!(workbook.is_dirty());
+    assert_eq!(workbook.wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(42.0));
+}
+
 #[test]
 fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
     use egui::{Color32, Rect, Shape, pos2};
