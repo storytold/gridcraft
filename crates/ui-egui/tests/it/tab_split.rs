@@ -325,11 +325,38 @@ fn control_tab_strip_ratio_waits_for_layout_after_backstage() {
     assert!(control(&mut h, "ui.inspect", json!({}))["result"]["backstage"].is_null());
     assert_eq!(h.state().session.active_window(), window);
     let applied = ratio(&mut h).as_f64().unwrap();
-    assert!((0.65..0.79).contains(&applied), "ratio applied using the restored narrow layout: {applied}");
-    assert!(track(&h).width() >= 99.5);
+    let stored = h.state().grid.tab_shares[&doc];
+
+    // Match a fresh request on an already restored sheet and a drag to the right-hand clamp.
+    let mut fresh = control_harness(400.0);
+    let fresh_doc = fresh.state().session.doc().unwrap().uid;
+    fresh.state_mut().run("ui.backstage", json!({"page": "info"})).unwrap();
+    fresh.run_steps(5);
+    fresh.state_mut().run("ui.backstage", json!({"page": "close"})).unwrap();
+    fresh.run_steps(5);
+    assert_eq!(control(&mut fresh, "view.setTabStripRatio", json!({"ratio": 0.8}))["ok"], true);
+    fresh.run_steps(5);
+
+    let mut manual = control_harness(400.0);
+    let manual_doc = manual.state().session.doc().unwrap().uid;
+    let handle = split(&manual).center();
+    let grid_right = manual.state().grid.rect.unwrap().right();
+    drag(&mut manual, handle, pos2(grid_right - 1.0, handle.y));
+
+    for (reference, uid) in [(&mut fresh, fresh_doc), (&mut manual, manual_doc)] {
+        let expected = ratio(reference).as_f64().unwrap();
+        assert!((applied - expected).abs() < 0.002, "restored ratio {applied}, reference {expected}");
+        assert!((stored - reference.state().grid.tab_shares[&uid]).abs() < 0.002);
+        assert!((split(&h).left() - split(reference).left()).abs() <= 0.5);
+        assert!((track(&h).right() - track(reference).right()).abs() <= 0.5);
+        assert!((track(&h).width() - track(reference).width()).abs() <= 0.5);
+    }
+    assert!(applied < 0.8 && track(&h).width() >= 99.5);
+    assert!((f64::from(stored) - applied).abs() < 0.002);
 
     h.set_size(vec2(1200.0, 700.0));
     h.run_steps(5);
+    assert_eq!(h.state().grid.tab_shares[&doc], stored, "the queued request was consumed");
     assert!((ratio(&mut h).as_f64().unwrap() - applied).abs() < 0.002, "a later resize must not replay the request");
 }
 
