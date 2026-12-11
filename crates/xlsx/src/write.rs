@@ -559,6 +559,13 @@ fn write_workbook_xml(
         // Write the ordinary reference style explicitly beside the separate string setting.
         w.push_str(" refMode=\"A1\"");
     }
+    if !calc.multi_threaded {
+        w.push_str(" concurrentCalc=\"0\"");
+    }
+    if calc.threads > 0 {
+        // The reader clamps to 1024. Write that same value so a reopen does not change it.
+        let _ = write!(w, " concurrentManualCount=\"{}\"", calc.threads.min(1024));
+    }
     if needs_calc {
         w.push_str(" fullCalcOnLoad=\"1\"");
     }

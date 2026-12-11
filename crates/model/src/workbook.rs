@@ -110,9 +110,28 @@ pub struct CalcSettings {
     /// GridCraft itself shows and takes A1 references.
     #[serde(default)]
     pub r1c1: bool,
+    /// Multi-threaded calculation (`<calcPr concurrentCalc>`). When false, recalc stays on one thread.
+    /// The default is omitted so a workbook saved before the field existed stays byte-identical.
+    #[serde(default = "multi_threaded_default", skip_serializing_if = "is_default_multi_threaded")]
+    pub multi_threaded: bool,
+    /// Manual thread count (`<calcPr concurrentManualCount>`). `0` means every processor (native recalc clamps to 64).
+    #[serde(default, skip_serializing_if = "is_default_threads")]
+    pub threads: u32,
     /// The separate LibreOffice reference-string setting. Absent in ordinary Excel workbooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indirect_reference_syntax: Option<IndirectReferenceSyntax>,
+}
+
+fn multi_threaded_default() -> bool {
+    true
+}
+
+fn is_default_multi_threaded(v: &bool) -> bool {
+    *v
+}
+
+fn is_default_threads(v: &u32) -> bool {
+    *v == 0
 }
 
 impl Default for CalcSettings {
@@ -124,6 +143,8 @@ impl Default for CalcSettings {
             max_change: Self::DEFAULT_CHANGE,
             precision_as_displayed: false,
             r1c1: false,
+            multi_threaded: true,
+            threads: 0,
             indirect_reference_syntax: None,
         }
     }
@@ -969,6 +990,24 @@ fn spell_calls(e: Expr, lambdas: &[String]) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calc_thread_defaults_stay_out_of_json() -> Result<(), Box<dyn std::error::Error>> {
+        let wb = Workbook::new();
+        let value: serde_json::Value = serde_json::from_str(&serde_json::to_string(&wb)?)?;
+        let calc = value.get("calc").and_then(|c| c.as_object()).ok_or("calc")?;
+        assert!(calc.get("multi_threaded").is_none());
+        assert!(calc.get("threads").is_none());
+        assert!(serde_json::from_value::<Workbook>(value)?.calc.multi_threaded);
+
+        let mut off = Workbook::new();
+        off.calc.multi_threaded = false;
+        off.calc.threads = 4;
+        let back: Workbook = serde_json::from_str(&serde_json::to_string(&off)?)?;
+        assert!(!back.calc.multi_threaded);
+        assert_eq!(back.calc.threads, 4);
+        Ok(())
+    }
 
     #[test]
     fn phonetics_are_additive_in_json() -> Result<(), Box<dyn std::error::Error>> {

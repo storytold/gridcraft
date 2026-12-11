@@ -47,7 +47,42 @@ const LAMBDA_FUEL: u64 = MAX_CELLS;
 /// whose database function reruns it, an aggregate over a large array inside every LAMBDA call).
 /// Past this the formula is `#CALC!`. It is far above what a formula that reads every cell of a
 /// full-size array a few times needs.
-const EVAL_WORK: u64 = 16 * MAX_CELLS;
+pub(crate) const EVAL_WORK: u64 = 16 * MAX_CELLS;
+
+/// Cells a multi-cell `SUM`, `COUNT` or `AVERAGE` charges for `range`: the block
+/// [`Evaluator::read_range`] walks (the whole range when it is small, otherwise the part inside
+/// the used range). A single cell charges nothing. Charges from one formula share [`EVAL_WORK`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn aggregate_ref_charge(wb: &Workbook, sheet: usize, range: RangeRef) -> u64 {
+    if range.is_single() {
+        return 0;
+    }
+    let cells = u64::from(range.height()).saturating_mul(u64::from(range.width()));
+    let to_edge = range.end.row == MAX_ROWS - 1 || range.end.col == MAX_COLS - 1;
+    let full = cells <= FULL_SIZE_CELLS || (!to_edge && cells <= FULL_SIZE_BOUNDED_CELLS);
+    let effective = if full { range } else { trim_to_used(wb, sheet, range) };
+    u64::from(effective.height()).saturating_mul(u64::from(effective.width()))
+}
+
+/// Bottom-right of `range` pulled in to the sheet's used range. Same corners as [`Evaluator::trim`].
+#[cfg(not(target_arch = "wasm32"))]
+fn trim_to_used(wb: &Workbook, sheet: usize, range: RangeRef) -> RangeRef {
+    if wb.sheet(sheet).is_none() {
+        return range;
+    }
+    let (mut r1, mut c1) = (range.end.row, range.end.col);
+    match wb.sheet(sheet).and_then(|s| s.used_range()) {
+        Some(u) => {
+            r1 = r1.min(u.end.row.max(range.start.row));
+            c1 = c1.min(u.end.col.max(range.start.col));
+        }
+        None => {
+            r1 = range.start.row;
+            c1 = range.start.col;
+        }
+    }
+    RangeRef::new(range.start, CellRef::new(r1, c1))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Area {
@@ -333,6 +368,16 @@ impl<'h> Evaluator<'h> {
 
     /// Evaluates to a value (references are dereferenced; multi-cell → array).
     pub fn value(&mut self, e: &Expr) -> Value {
+        // A single cell on this sheet is its value. Kept off the reference vector so `A1+1` does
+        // not allocate. Ranges stay references until something dereferences them (`SUM(A1:A3)`).
+        if let Expr::Ref(r) = e
+            && matches!(r.sheet, SheetSel::Current)
+        {
+            let range = r.range();
+            if range.is_single() {
+                return self.host.cell_value(self.sheet, range.start);
+            }
+        }
         let ev = self.eval(e);
         self.deref(ev)
     }
@@ -372,7 +417,10 @@ impl<'h> Evaluator<'h> {
 
     pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
         let range = r.range();
-        Ok(self.resolve_sheet(&r.sheet)?.into_iter().map(|sheet| Area { sheet, range }).collect())
+        match &r.sheet {
+            SheetSel::Current => Ok(vec![Area { sheet: self.sheet, range }]),
+            other => Ok(self.resolve_sheet(other)?.into_iter().map(|sheet| Area { sheet, range }).collect()),
+        }
     }
 
     /// Dereferences: one cell → its value; a block → an array; several areas → `#VALUE!`.
@@ -780,6 +828,12 @@ impl<'h> Evaluator<'h> {
             _ => {
                 // A long chain such as A1+A2+…+A500 nests to the left: fold it in a loop instead
                 // of one level of recursion per operator (past the depth limit it was an error).
+                // One operator, the common case, does not allocate that buffer.
+                if !matches!(a, Expr::Binary(o, _, _) if !matches!(o, BinOp::Range | BinOp::Union | BinOp::Intersect)) {
+                    let x = self.value(a);
+                    let y = self.value(b);
+                    return Ev::V(binary_values(op, &x, &y, self.host.workbook().date_system));
+                }
                 let mut rest = vec![(op, b)];
                 let mut left = a;
                 while let Expr::Binary(o, l, r) = left

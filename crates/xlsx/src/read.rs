@@ -183,117 +183,123 @@ pub fn find_rel<'r>(rels: &'r [Rel], kind: &str) -> Option<&'r Rel> {
 /// text `t`, rich-text runs `r` and phonetic runs `rPh`. The schema allows one `t`, but a second one
 /// is text the reader has always kept (joined to the first, as in an inline string), and dropping
 /// text would lose the user's data at the next save, so a string past Excel's length is kept whole
-/// and warned about instead (its size stays bounded by the part's size limit,
-/// [`MAX_PART`](crate::package::MAX_PART) bytes). Of other names, the parser hands over up to
+/// and warned about instead (its size stays bounded by the streamed part limit,
+/// [`MAX_STREAM_PART`](crate::package::MAX_STREAM_PART) bytes). Of other names, the parser hands over up to
 /// [`MAX_UNLISTED_CHILD_NAMES`](xml::MAX_UNLISTED_CHILD_NAMES) once each, which the reader leaves
 /// out and counts in a warning, and drops the rest.
 const STRING_CHILDREN: &[(&str, usize)] = &[("t", usize::MAX), ("phoneticPr", 1), ("r", usize::MAX), ("rPh", usize::MAX)];
 
+/// One `Arc` per distinct shared string. Lookup borrows the map key as `str`.
+fn intern_shared(index: &mut HashMap<Arc<str>, ()>, text: &str) -> Arc<str> {
+    if let Some((existing, _)) = index.get_key_value(text) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(text);
+    index.insert(Arc::clone(&arc), ());
+    arc
+}
+
 fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError> {
-    // Shared strings, streamed item by item. Phonetic (furigana) runs are kept next to the text
-    // they annotate, so an open + save does not delete them.
+    // Shared strings, streamed item by item from the inflate and not retained. Phonetic (furigana)
+    // runs are kept next to the text they annotate, so an open + save does not delete them.
+    // Worksheet parts stay on the kept-part cap.
     if let Some(r) = find_rel(wb_rels, "sharedStrings").cloned() {
-        match cx.pkg.read(&r.target)? {
-            Some(b) => {
-                let mut sst = Vec::new();
-                let mut phonetics = Vec::new();
-                let mut dropped = 0usize;
-                let mut long_strings = std::collections::HashSet::new();
-                let mut cut = 0usize;
-                let mut lost = 0usize;
-                let mut unplaced = 0usize;
-                let mut props_lost = 0usize;
-                let res = xml::parse_streaming(&b, xml::Streaming { split: &["si"], children: STRING_CHILDREN }, &mut |si| {
-                    if sst.len() >= MAX_STRINGS {
-                        return Err(IoError::TooLarge(format!("the workbook has more than {MAX_STRINGS} shared strings")));
-                    }
-                    let text = xml::rich_text(&si);
-                    // A string that lost a `t` or a run at the element cap lost text.
-                    let text_lost = si.cut != 0 && (si.lost(STRING_CHILDREN, "t") || si.lost(STRING_CHILDREN, "r"));
-                    let raw = si.kids("rPh").count();
-                    if text_lost {
-                        // Phonetic runs point into the text as the file held it; a part lost at the
-                        // cap moves what came after it, so a run could land on other characters.
-                        // All of them, damaged or not, are dropped and counted with the cut, and the
-                        // string's phonetic properties go with them, so nothing is filed under the
-                        // shortened text, where it would stand in for an intact string's reading.
-                        unplaced += raw;
-                        props_lost += usize::from(si.child("phoneticPr").is_some());
-                    }
-                    if si.cut != 0 {
-                        cut += 1;
-                        // One that lost text and kept none (an empty run kept before it holds
-                        // none) counts as missing, as in a table cut short before it, and keeps
-                        // its place so the strings after it keep their indexes. One that lost
-                        // only phonetic parts keeps its text, empty or not.
-                        if text_lost && text.is_empty() {
-                            lost += 1;
-                            sst.push(None);
-                            return Ok(());
-                        }
-                    }
-                    // Cut or not, text longer than Excel allows is counted by each sheet for the
-                    // cells that use it.
-                    if xml::exceeds_cell_text(&text) {
-                        long_strings.insert(sst.len());
-                    }
-                    if !text_lost {
-                        let (runs, props) = xml::phonetic_data(&si, &text);
-                        dropped += raw.saturating_sub(runs.len());
-                        if !runs.is_empty() || props.is_some() {
-                            phonetics.push(PhoneticString { text: text.clone(), runs, props });
-                        }
-                    }
-                    sst.push(Some(Arc::from(text)));
-                    Ok(())
-                });
-                let (dropped_elements, ignored) = match res {
-                    Ok(s) => (s.dropped, s.unlisted),
-                    Err(xml::StreamFailure { error: IoError::TooLarge(m), .. }) => return Err(IoError::TooLarge(m)),
-                    Err(f) => {
-                        cx.warn(format!("shared strings are damaged ({}); kept {} strings", f.error, sst.len()));
-                        (f.dropped, f.unlisted)
-                    }
-                };
-                if dropped_elements > 0 {
-                    cx.warn(format!(
-                        "shared strings: dropped {dropped_elements} element(s), counting what they held, that a string may not hold (a second phoneticPr, unknown elements, or more elements than a part may hold)"
-                    ));
-                }
-                if dropped > 0 {
-                    cx.warn(format!("shared strings: {dropped} phonetic runs were dropped (bad sb/eb or no reading)"));
-                }
-                if ignored > 0 {
-                    cx.warn(format!(
-                        "shared strings: {ignored} element(s) GridCraft does not read (unknown elements) were left out and will not be saved"
-                    ));
-                }
-                if cut > 0 {
-                    // A string that kept nothing of its text is said to be missing, so its cells are
-                    // not taken for cells that kept part of a string.
-                    let missing = if lost > 0 { format!("; {lost} of them kept no text and count as missing strings") } else { String::new() };
-                    let phonetic = if unplaced > 0 {
-                        format!(
-                            "; {unplaced} phonetic run(s) in strings that lost text were dropped, since their offsets point into the text as it was"
-                        )
-                    } else {
-                        String::new()
-                    };
-                    let props = if props_lost > 0 {
-                        format!("; {props_lost} of them dropped their phonetic properties with the text they lost")
-                    } else {
-                        String::new()
-                    };
-                    cx.warn(format!(
-                        "shared strings: {cut} string(s) were being read when the part reached its element limit; each lost, whole, the parts that did not fit within that limit{missing}{phonetic}{props}"
-                    ));
-                }
-                cx.sst = sst;
-                cx.long_strings = long_strings;
-                cx.keep_phonetics(phonetics);
+        let mut sst = Vec::new();
+        let mut phonetics = Vec::new();
+        let mut dropped = 0usize;
+        let mut long_strings = std::collections::HashSet::new();
+        let mut cut = 0usize;
+        let mut lost = 0usize;
+        let mut unplaced = 0usize;
+        let mut props_lost = 0usize;
+        let mut intern: HashMap<Arc<str>, ()> = HashMap::new();
+        let parsed = cx.pkg.parse_xml_streaming(&r.target, xml::Streaming { split: &["si"], children: STRING_CHILDREN }, &mut |si| {
+            if sst.len() >= MAX_STRINGS {
+                return Err(IoError::TooLarge(format!("the workbook has more than {MAX_STRINGS} shared strings")));
             }
-            None => cx.warn(format!("missing part {}", r.target)),
+            let text = xml::rich_text(&si);
+            // A string that lost a `t` or a run at the element cap lost text.
+            let text_lost = si.cut != 0 && (si.lost(STRING_CHILDREN, "t") || si.lost(STRING_CHILDREN, "r"));
+            let raw = si.kids("rPh").count();
+            if text_lost {
+                // Phonetic runs point into the text as the file held it; a part lost at the
+                // cap moves what came after it, so a run could land on other characters.
+                // All of them, damaged or not, are dropped and counted with the cut, and the
+                // string's phonetic properties go with them, so nothing is filed under the
+                // shortened text, where it would stand in for an intact string's reading.
+                unplaced += raw;
+                props_lost += usize::from(si.child("phoneticPr").is_some());
+            }
+            if si.cut != 0 {
+                cut += 1;
+                // One that lost text and kept none (an empty run kept before it holds
+                // none) counts as missing, as in a table cut short before it, and keeps
+                // its place so the strings after it keep their indexes. One that lost
+                // only phonetic parts keeps its text, empty or not.
+                if text_lost && text.is_empty() {
+                    lost += 1;
+                    sst.push(None);
+                    return Ok(());
+                }
+            }
+            // Cut or not, text longer than Excel allows is counted by each sheet for the
+            // cells that use it.
+            if xml::exceeds_cell_text(&text) {
+                long_strings.insert(sst.len());
+            }
+            if !text_lost {
+                let (runs, props) = xml::phonetic_data(&si, &text);
+                dropped += raw.saturating_sub(runs.len());
+                if !runs.is_empty() || props.is_some() {
+                    phonetics.push(PhoneticString { text: text.clone(), runs, props });
+                }
+            }
+            sst.push(Some(intern_shared(&mut intern, &text)));
+            Ok(())
+        })?;
+        let Some(parsed) = parsed else {
+            cx.warn(format!("missing part {}", r.target));
+            return Ok(());
+        };
+        let (dropped_elements, ignored) = match parsed {
+            Ok(s) => (s.dropped, s.unlisted),
+            Err(f) => {
+                cx.warn(format!("shared strings are damaged ({}); kept {} strings", f.error, sst.len()));
+                (f.dropped, f.unlisted)
+            }
+        };
+        if dropped_elements > 0 {
+            cx.warn(format!(
+                "shared strings: dropped {dropped_elements} element(s), counting what they held, that a string may not hold (a second phoneticPr, unknown elements, or more elements than a part may hold)"
+            ));
         }
+        if dropped > 0 {
+            cx.warn(format!("shared strings: {dropped} phonetic runs were dropped (bad sb/eb or no reading)"));
+        }
+        if ignored > 0 {
+            cx.warn(format!("shared strings: {ignored} element(s) GridCraft does not read (unknown elements) were left out and will not be saved"));
+        }
+        if cut > 0 {
+            // A string that kept nothing of its text is said to be missing, so its cells are
+            // not taken for cells that kept part of a string.
+            let missing = if lost > 0 { format!("; {lost} of them kept no text and count as missing strings") } else { String::new() };
+            let phonetic = if unplaced > 0 {
+                format!("; {unplaced} phonetic run(s) in strings that lost text were dropped, since their offsets point into the text as it was")
+            } else {
+                String::new()
+            };
+            let props = if props_lost > 0 {
+                format!("; {props_lost} of them dropped their phonetic properties with the text they lost")
+            } else {
+                String::new()
+            };
+            cx.warn(format!(
+                "shared strings: {cut} string(s) were being read when the part reached its element limit; each lost, whole, the parts that did not fit within that limit{missing}{phonetic}{props}"
+            ));
+        }
+        cx.sst = sst;
+        cx.long_strings = long_strings;
+        cx.keep_phonetics(phonetics);
     }
 
     Ok(())
@@ -380,6 +386,8 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
         crate::import_iteration_limits(&mut wb.calc, c.attr_u32("iterateCount"), c.attr_f64("iterateDelta"), &mut cx.report);
         wb.calc.precision_as_displayed = !c.flag("fullPrecision", true);
         wb.calc.r1c1 = c.attr("refMode") == Some("R1C1");
+        wb.calc.multi_threaded = c.flag("concurrentCalc", true);
+        wb.calc.threads = c.attr_u32("concurrentManualCount").unwrap_or(0).min(1024);
     }
     if let Some(p) = xml.child("workbookProtection") {
         wb.protected_structure = p.flag("lockStructure", false);

@@ -1,4 +1,4 @@
-use super::graph::{HashMap, HashSet, Key};
+use super::graph::{Graph, HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
@@ -19,9 +19,10 @@ type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
 pub(super) struct PassHost<'a> {
     wb: &'a Workbook,
-    exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
+    graph: &'a Graph,
+    in_pass: &'a HashSet<Key>,
     pub(super) results: HashMap<Key, Value>,
-    pending: HashSet<Key>,
+    pub(super) pending: HashSet<Key>,
     in_progress: HashSet<Key>,
     /// New spills found during the pass: anchor → array.
     pub(super) spills: HashMap<Key, std::sync::Arc<Array>>,
@@ -90,15 +91,20 @@ pub(super) struct PassHost<'a> {
     /// result is laid out (an array spills from the cell, as a formula's does). Each one is in
     /// `pending` until it is laid out, so a formula that reads it first gets its new value.
     python: HashMap<Key, Value>,
+    /// Thread that evaluated each formula finished in this pass (merged into [`Calc::last_formula_thread`]).
+    pub(super) thread_log: Vec<(Key, std::thread::ThreadId)>,
+    /// Parallel results not yet folded into `results`, in level order.
+    pub(super) direct: Vec<(Key, Value)>,
 }
 
 impl<'a> PassHost<'a> {
-    pub(super) fn new(wb: &'a Workbook, exprs: &'a HashMap<Key, std::sync::Arc<Expr>>, rng: &'a mut u64, now: f64) -> Self {
+    pub(super) fn new(wb: &'a Workbook, graph: &'a Graph, in_pass: &'a HashSet<Key>, rng: &'a mut u64, now: f64) -> Self {
         PassHost {
             wb,
-            exprs,
-            results: HashMap::with_capacity_and_hasher(exprs.len(), Default::default()),
-            pending: exprs.keys().copied().collect(),
+            graph,
+            in_pass,
+            results: HashMap::with_capacity_and_hasher(in_pass.len(), Default::default()),
+            pending: in_pass.iter().copied().collect(),
             in_progress: HashSet::default(),
             spills: HashMap::default(),
             spill_index: SpillIndex::default(),
@@ -131,6 +137,8 @@ impl<'a> PassHost<'a> {
             out_of_stack: false,
             sums: HashMap::default(),
             python: HashMap::default(),
+            thread_log: Vec::new(),
+            direct: Vec::new(),
         }
     }
 
@@ -140,6 +148,51 @@ impl<'a> PassHost<'a> {
         self.pending.extend(python.keys().copied());
         self.python = python;
         self
+    }
+
+    pub(super) fn wb(&self) -> &Workbook {
+        self.wb
+    }
+
+    pub(super) fn now_value(&self) -> f64 {
+        self.now
+    }
+
+    pub(super) fn in_pass(&self) -> &HashSet<Key> {
+        self.in_pass
+    }
+
+    /// Dirty formulas this pass has not calculated yet. A worker that reads one must defer:
+    /// the caller calculates it on demand, including a formula in a later level.
+    pub(super) fn unresolved(&self) -> HashSet<Key> {
+        let mut out = HashSet::default();
+        for k in self.in_pass.iter().chain(self.pending.iter()) {
+            if !self.results.contains_key(k) {
+                out.insert(*k);
+            }
+        }
+        out
+    }
+
+    /// Records spills a worker already accepted, so a later formula on this thread can read the
+    /// spilled cells. Range reads consult `spill_index`; the map alone is not enough.
+    pub(super) fn index_spills(&mut self, spills: &HashMap<Key, std::sync::Arc<Array>>) {
+        for (k, a) in spills {
+            self.spill_index.insert(*k, a.rows, a.cols);
+        }
+    }
+
+    pub(super) fn spill_index(&self) -> &SpillIndex {
+        &self.spill_index
+    }
+
+    /// The rectangle a spill computed in this pass covers, if it has any cells.
+    pub(super) fn spill_rect(&self, k: Key) -> Option<RangeRef> {
+        self.spill_index.area(k.0, k.1).and_then(|(rect, empty)| (!empty).then_some(rect))
+    }
+
+    pub(super) fn spill_meeting(&self, sheet: usize, range: RangeRef, out: &mut Vec<CellRef>) {
+        self.spill_index.meeting(sheet, range, out);
     }
 }
 
@@ -186,7 +239,7 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
                 // A formula or Python cell recalculated in this pass lays its array out again.
                 *o != anchor
                     && r.contains(c)
-                    && !host.exprs.contains_key(&(sheet, *o))
+                    && !host.in_pass.contains(&(sheet, *o))
                     && !host.python.contains_key(&(sheet, *o))
                     && standing.outranks_at(((sheet, *o), Some(*r)), ((sheet, anchor), own.copied()), c)
             })
@@ -197,6 +250,157 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
         || (a.data.len() > 1 && sh.tables.iter().any(|t| t.range.contains(anchor)))
         || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (!cell.value.is_empty() || cell.formula.is_some()))
         || sh.spill.range(range.start..=range.end).any(|(c, _)| range.contains(*c) && spilled_over(*c))
+}
+
+/// Calls `f` for each non-anchor cell of `arr` that lies inside `range`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn each_spill_cell_in(anchor: CellRef, arr: &std::sync::Arc<Array>, range: RangeRef, mut f: impl FnMut(CellRef, usize, usize)) {
+    if arr.rows == 0 || arr.cols == 0 {
+        return;
+    }
+    let end =
+        CellRef::new(anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)), anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)));
+    let Some(hit) = RangeRef::new(anchor, end).intersection(&range) else { return };
+    for row in hit.start.row..=hit.end.row {
+        for col in hit.start.col..=hit.end.col {
+            let c = CellRef::new(row, col);
+            if c == anchor {
+                continue;
+            }
+            f(c, (row - anchor.row) as usize, (col - anchor.col) as usize);
+        }
+    }
+}
+
+/// Anchors on `sheet`, earlier in reading order first, so a later anchor overwrites an overlap.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn spills_in_reading_order(spills: &HashMap<Key, std::sync::Arc<Array>>, sheet: usize) -> Vec<(&Key, &std::sync::Arc<Array>)> {
+    let mut ordered: Vec<_> = spills.iter().filter(|(k, _)| k.0 == sheet).collect();
+    ordered.sort_by_key(|(k, _)| (k.1.row, k.1.col));
+    ordered
+}
+
+/// Spill cells inside `range`, excluding each array's anchor (that cell is stored and visited
+/// with the formula). Sheet spills are filled first; a spill computed in this pass overwrites
+/// them. `None` when an array is too large to enumerate: the caller then takes the dense path.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn spill_cells_in_range(
+    sheet: usize,
+    range: RangeRef,
+    stored: &std::collections::BTreeMap<CellRef, Value>,
+    spills: &HashMap<Key, std::sync::Arc<Array>>,
+) -> Option<Vec<(CellRef, Value)>> {
+    if stored.is_empty() && spills.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out: std::collections::BTreeMap<CellRef, Value> = std::collections::BTreeMap::new();
+    for (c, v) in stored.range(range.start..=range.end) {
+        if range.contains(*c) {
+            out.insert(*c, v.clone());
+        }
+    }
+    for (anchor, arr) in spills_in_reading_order(spills, sheet) {
+        let n = (arr.rows as u64).checked_mul(arr.cols as u64)?;
+        if n > crate::eval::MAX_CELLS {
+            return None;
+        }
+        each_spill_cell_in(anchor.1, arr, range, |c, dr, dc| {
+            out.insert(c, arr.get(dr, dc).cloned().unwrap_or_default());
+        });
+        if out.len() as u64 > crate::eval::MAX_CELLS {
+            return None;
+        }
+    }
+    if out.len() as u64 > crate::eval::MAX_CELLS {
+        return None;
+    }
+    Some(out.into_iter().collect())
+}
+
+/// Rounds `v` to the displayed precision of the cells it lands on, when that option is on.
+/// An array element takes the format of its own cell; a scalar takes the anchor's. Empty and
+/// non-numbers are unchanged, so turning blanks into zero is valid on either side of this call.
+pub(super) fn apply_displayed_precision(precision: Option<&mut crate::DisplayedPrecision>, wb: &Workbook, k: Key, v: Value) -> Value {
+    let Some(p) = precision else { return v };
+    match v {
+        Value::Array(a) if a.data.iter().any(|x| matches!(x, Value::Number(_))) => {
+            let cols = a.cols.max(1);
+            let data = a
+                .data
+                .iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    let at = CellRef::new(k.1.row.saturating_add((i / cols) as u32), k.1.col.saturating_add((i % cols) as u32));
+                    p.round_value(wb, k.0, at, x.clone())
+                })
+                .collect();
+            Value::Array(Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a))
+        }
+        v @ Value::Number(_) => p.round_value(wb, k.0, k.1, v),
+        v => v,
+    }
+}
+
+/// [`spill_blocked`] for a worker that has no [`PassHost`]: no `Standing`, and a Python spill is
+/// not in `in_pass` unless that cell is dirty. The calling thread finishes formulas that need those.
+#[cfg(not(target_arch = "wasm32"))]
+fn spill_blocked_wave(wb: &Workbook, in_pass: &HashSet<Key>, (sheet, anchor): Key, a: &Array) -> bool {
+    let Some(sh) = wb.sheet(sheet) else { return false };
+    let end =
+        CellRef::new(anchor.row.saturating_add((a.rows as u32).saturating_sub(1)), anchor.col.saturating_add((a.cols as u32).saturating_sub(1)));
+    let range = RangeRef::new(anchor, end);
+    let own = sh.spill_ranges.get(&anchor);
+    let spilled_over = |c: CellRef| {
+        !own.is_some_and(|o| o.contains(c)) && sh.spill_ranges.iter().any(|(o, r)| *o != anchor && r.contains(c) && !in_pass.contains(&(sheet, *o)))
+    };
+    end.row >= gridcraft_core::MAX_ROWS
+        || end.col >= gridcraft_core::MAX_COLS
+        || sh.merges.iter().any(|m| m.intersects(&range))
+        || (a.data.len() > 1 && sh.tables.iter().any(|t| t.range.contains(anchor)))
+        || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (!cell.value.is_empty() || cell.formula.is_some()))
+        || sh.spill.range(range.start..=range.end).any(|(c, _)| range.contains(*c) && spilled_over(*c))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn finish_formula(
+    wb: &Workbook,
+    in_pass: &HashSet<Key>,
+    k: Key,
+    expr: &Expr,
+    v: Value,
+    legacy: Option<RangeRef>,
+    block_spills: bool,
+) -> (Value, Option<std::sync::Arc<Array>>) {
+    let v = match legacy {
+        Some(range) => fit_to_range(v, range),
+        None => v,
+    };
+    let keep_blanks = matches!(expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
+    let (v, spill) = match v {
+        Value::Array(a) => {
+            let a = if keep_blanks || !a.data.iter().any(|x| matches!(x, Value::Empty)) {
+                a
+            } else {
+                let data = a.data.iter().map(|x| if matches!(x, Value::Empty) { Value::Number(0.0) } else { x.clone() }).collect();
+                Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a)
+            };
+            // A dynamic-array formula anchors a spill range even while its result is one
+            // value -- a FILTER matching one row, a SORT or UNIQUE over one item -- so `C1#`
+            // is the 1 x 1 range and `ROWS(C1#)` is 1, as in Excel (#1491). A formula that
+            // returns a scalar never reaches this arm, so it does not become an anchor.
+            let spill = Some(a.clone());
+            (a.data.first().cloned().unwrap_or_default(), spill)
+        }
+        Value::Empty => (Value::Number(0.0), None),
+        v => (v, None),
+    };
+    if !block_spills {
+        return (v, spill);
+    }
+    match spill {
+        Some(a) if spill_blocked_wave(wb, in_pass, k, &a) => (Value::Error(CellError::Spill), None),
+        other => (v, other),
+    }
 }
 
 /// Whether `arr`, anchored at `anchor`, would spill exactly what the sheet already holds over
@@ -317,7 +521,7 @@ impl PassHost<'_> {
         if let Some(result) = self.python.get(&k).cloned() {
             return self.python_result(k, result);
         }
-        let Some(expr) = self.exprs.get(&k) else {
+        let Some(expr) = self.graph.nodes.get(&k).and_then(|n| n.expr.as_ref()) else {
             return self.wb.sheet(k.0).map(|s| s.value(k.1)).unwrap_or_default();
         };
         if self.suspend.is_some() {
@@ -404,6 +608,7 @@ impl PassHost<'_> {
         // FILTER or SORT of a range with blanks). GROUPBY and PIVOTBY lay out blank cells
         // of their own, which stay blank.
         let keep_blanks = matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
+        let mut kept_spill = false;
         let v = match v {
             Value::Array(a) => {
                 let a = if keep_blanks || !a.data.iter().any(|x| matches!(x, Value::Empty)) {
@@ -412,36 +617,23 @@ impl PassHost<'_> {
                     let data = a.data.iter().map(|x| if matches!(x, Value::Empty) { Value::Number(0.0) } else { x.clone() }).collect();
                     Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a)
                 };
-                // Precision as displayed: each element takes the format of the cell it lands in.
-                let a = match self.precision.as_mut() {
-                    Some(p) if a.data.iter().any(|x| matches!(x, Value::Number(_))) => {
-                        let cols = a.cols.max(1);
-                        let data = a
-                            .data
-                            .iter()
-                            .enumerate()
-                            .map(|(i, x)| {
-                                let at = CellRef::new(k.1.row.saturating_add((i / cols) as u32), k.1.col.saturating_add((i % cols) as u32));
-                                p.round_value(self.wb, k.0, at, x.clone())
-                            })
-                            .collect();
-                        Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a)
-                    }
-                    _ => a,
-                };
                 // A dynamic-array formula anchors a spill range even while its result is one
                 // value -- a FILTER matching one row, a SORT or UNIQUE over one item -- so `C1#`
                 // is the 1 x 1 range and `ROWS(C1#)` is 1, as in Excel (#1491). A formula that
                 // returns a scalar never reaches this arm, so it does not become an anchor.
-                self.spill_index.insert(k, a.rows, a.cols);
-                self.spills.insert(k, a.clone());
-                a.data.first().cloned().unwrap_or_default()
+                // Rounding does not change an array into a scalar.
+                match apply_displayed_precision(self.precision.as_mut(), self.wb, k, Value::Array(a)) {
+                    Value::Array(a) => {
+                        self.spill_index.insert(k, a.rows, a.cols);
+                        self.spills.insert(k, a.clone());
+                        kept_spill = true;
+                        a.data.first().cloned().unwrap_or_default()
+                    }
+                    v => v,
+                }
             }
             Value::Empty => Value::Number(0.0),
-            v @ Value::Number(_) => match self.precision.as_mut() {
-                Some(p) => p.round_value(self.wb, k.0, k.1, v),
-                None => v,
-            },
+            v @ Value::Number(_) => apply_displayed_precision(self.precision.as_mut(), self.wb, k, v),
             v => v,
         };
         // An array that can't spill is #SPILL! for the formulas evaluated after it in this pass too.
@@ -449,11 +641,19 @@ impl PassHost<'_> {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
+                kept_spill = false;
                 Value::Error(CellError::Spill)
             }
             _ => v,
         };
+        // A scalar replaces a spill this anchor laid out earlier in the pass. Both the map and
+        // the index still name the old rectangle until both are dropped. An empty map means this
+        // pass has not spilled, so the lookup is skipped.
+        if !kept_spill && !self.spills.is_empty() && self.spills.remove(&k).is_some() {
+            self.spill_index.remove(k);
+        }
         self.results.insert(k, v.clone());
+        self.thread_log.push((k, std::thread::current().id()));
         v
     }
 
@@ -462,6 +662,7 @@ impl PassHost<'_> {
     /// crafted file holds one), which shows `#SPILL!`.
     fn python_result(&mut self, k: Key, result: Value) -> Value {
         self.pending.remove(&k);
+        let mut kept_spill = false;
         let v = match result {
             Value::Array(a) => {
                 let sane = a.rows >= 1
@@ -470,6 +671,7 @@ impl PassHost<'_> {
                 if sane {
                     self.spill_index.insert(k, a.rows, a.cols);
                     self.spills.insert(k, a.clone());
+                    kept_spill = true;
                     a.data.first().cloned().unwrap_or_default()
                 } else {
                     Value::Error(CellError::Spill)
@@ -481,11 +683,16 @@ impl PassHost<'_> {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
+                kept_spill = false;
                 Value::Error(CellError::Spill)
             }
             _ => v,
         };
+        if !kept_spill && self.spills.remove(&k).is_some() {
+            self.spill_index.remove(k);
+        }
         self.results.insert(k, v.clone());
+        self.thread_log.push((k, std::thread::current().id()));
         v
     }
 
@@ -559,7 +766,7 @@ impl PassHost<'_> {
 /// A legacy (Ctrl+Shift+Enter) array formula's result fitted to the range it was entered in, as
 /// Excel does: a single row or column repeats across the range, a single value fills it, cells
 /// past the result show `#N/A`, and a result larger than the range is cut off.
-fn fit_to_range(v: Value, range: RangeRef) -> Value {
+pub(super) fn fit_to_range(v: Value, range: RangeRef) -> Value {
     if range.count() > crate::eval::MAX_CELLS {
         return Value::Error(CellError::Num);
     }
@@ -615,12 +822,24 @@ impl Host for PassHost<'_> {
         if self.pending.contains(&k) || self.results.contains_key(&k) {
             return self.compute(k);
         }
-        // A cell covered by a spill computed in this pass. Where several overlap, the first in
-        // `spills`' iteration order counts, as it always has.
+        // A cell covered by a spill computed in this pass. Where several overlap, the anchor
+        // later in reading order wins, same as a worker's point read.
         let covering = match self.spill_index.covering(sheet, c) {
             Cover::None => None,
             Cover::One(a) => self.spills.get_key_value(&(sheet, a)),
-            Cover::Many => self.spills.iter().find(|(a, arr)| a.0 == sheet && spill_covers(a.1, arr, c)),
+            Cover::Many => {
+                let mut best: Option<CellRef> = None;
+                for (a, arr) in &self.spills {
+                    if a.0 == sheet && a.1 != c && spill_covers(a.1, arr, c) {
+                        best = match best {
+                            None => Some(a.1),
+                            Some(b) if (a.1.row, a.1.col) > (b.row, b.col) => Some(a.1),
+                            other => other,
+                        };
+                    }
+                }
+                best.and_then(|anchor| self.spills.get_key_value(&(sheet, anchor)))
+            }
         };
         if let Some((anchor, arr)) = covering {
             let (dr, dc) = ((c.row - anchor.1.row) as usize, (c.col - anchor.1.col) as usize);
@@ -676,8 +895,8 @@ impl Host for PassHost<'_> {
             if self.iterate && hits.iter().any(|a| self.tainted.contains(&(sheet, *a))) {
                 self.taint = true;
             }
-            // Where areas overlap inside the range, the last in `spills`' iteration order wins,
-            // as it always has; otherwise the order doesn't matter.
+            // Where areas overlap inside the range, the later anchor in reading order wins.
+            // Otherwise the order doesn't matter.
             let ordered = hits.len() > MAX_UNORDERED_HITS || spill_hits_overlap(&self.spill_index, sheet, &hits, range);
             let mut put = |anchor: CellRef, arr: &Array| {
                 if arr.rows == 0 || arr.cols == 0 {
@@ -697,10 +916,11 @@ impl Host for PassHost<'_> {
                 }
             };
             if ordered {
-                let wanted: HashSet<Key> = hits.iter().map(|a| (sheet, *a)).collect();
-                for (a, arr) in &self.spills {
-                    if wanted.contains(a) {
-                        put(a.1, arr);
+                let mut anchors = hits.clone();
+                anchors.sort_by_key(|a| (a.row, a.col));
+                for a in anchors {
+                    if let Some(arr) = self.spills.get(&(sheet, a)) {
+                        put(a, arr);
                     }
                 }
             } else {

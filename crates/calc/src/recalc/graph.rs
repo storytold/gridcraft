@@ -1,6 +1,7 @@
 use super::RangeRef;
 use crate::eval::Area;
 use gridcraft_core::CellRef;
+use gridcraft_formula::Expr;
 use std::collections::BTreeSet;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -38,6 +39,12 @@ pub type Key = (usize, CellRef);
 pub(super) struct Node {
     pub(super) areas: Vec<Area>,
     pub(super) dynamic: bool,
+    /// Parsed formula, so a recalc does not parse it again.
+    pub(super) expr: Option<std::sync::Arc<Expr>>,
+    /// Legacy array range (`Formula::array`). `None` for an ordinary formula.
+    /// The parallel wave reads it on native; wasm does not build that wave.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) legacy: Option<RangeRef>,
 }
 
 /// Ranges wider than this many columns go to the per-sheet wide index instead of per-column ones.
@@ -233,6 +240,9 @@ pub struct Graph {
     /// sheet → row intervals of wider ranges, with their columns: (first, last, dependent)
     wide_deps: HashMap<usize, Intervals<(u32, u32, Key)>>,
     pub(super) dynamic: HashSet<Key>,
+    /// Nodes with no expression. Those are Python cells, so a recalc with none skips the scan
+    /// that would otherwise look up every dirty cell.
+    pub(super) python_nodes: usize,
     /// Range indexes changed since the last [`Graph::settle`].
     unsettled_cols: HashSet<(usize, u32)>,
     unsettled_wide: HashSet<usize>,
@@ -274,6 +284,7 @@ impl Graph {
     }
 
     pub(super) fn insert(&mut self, k: Key, node: Node) {
+        let python = node.expr.is_none();
         self.remove(k);
         let (cells, cols, wide) = Self::entries(&node.areas);
         for c in cells {
@@ -290,11 +301,17 @@ impl Graph {
         if node.dynamic {
             self.dynamic.insert(k);
         }
+        if python {
+            self.python_nodes = self.python_nodes.saturating_add(1);
+        }
         self.nodes.insert(k, node);
     }
 
     pub(super) fn remove(&mut self, k: Key) {
         let Some(old) = self.nodes.remove(&k) else { return };
+        if old.expr.is_none() {
+            self.python_nodes = self.python_nodes.saturating_sub(1);
+        }
         let (cells, cols, wide) = Self::entries(&old.areas);
         for c in cells {
             if let Some(v) = self.cell_deps.get_mut(&c) {
@@ -424,5 +441,112 @@ impl Graph {
     /// Precedent areas of a formula cell (for Trace Precedents).
     pub fn precedents_of(&self, k: Key) -> Vec<Area> {
         self.nodes.get(&k).map(|n| n.areas.clone()).unwrap_or_default()
+    }
+
+    /// Topological levels for `dirty`: formulas in one level do not statically read each other.
+    ///
+    /// The edge list is capped (`n * 8 + (1 << 20)` edges). A whole-column formula is listed once per
+    /// dirty precedent, so a dense sheet can blow that cap. Past it, the whole set is left for
+    /// on-demand calculation ([`Plan::rest`]) instead of scanning dependents a second time.
+    pub fn levels(&self, dirty: &[Key]) -> Plan {
+        self.plan_levels(dirty, None)
+    }
+
+    /// [`Self::levels`] with an explicit edge budget. A budget of `0` still levels a graph that
+    /// has no edges; the first stored edge gives the set up. Test-only: the library target has
+    /// no other caller, and clippy denies the unused method.
+    #[cfg(test)]
+    pub(super) fn levels_with_budget(&self, dirty: &[Key], budget: usize) -> Plan {
+        self.plan_levels(dirty, Some(budget))
+    }
+
+    fn plan_levels(&self, dirty: &[Key], budget: Option<usize>) -> Plan {
+        let mut index: HashMap<Key, usize> = HashMap::with_capacity_and_hasher(dirty.len(), Default::default());
+        let mut keys: Vec<Key> = Vec::with_capacity(dirty.len());
+        for &k in dirty {
+            if let std::collections::hash_map::Entry::Vacant(e) = index.entry(k) {
+                e.insert(keys.len());
+                keys.push(k);
+            }
+        }
+        let budget = budget.unwrap_or_else(|| keys.len().saturating_mul(8).saturating_add(1 << 20));
+        let mut waiting = vec![0usize; keys.len()];
+        let mut edges: Vec<usize> = Vec::new();
+        let mut starts: Vec<usize> = Vec::with_capacity(keys.len() + 1);
+        let mut deps = Vec::new();
+        for &k in &keys {
+            starts.push(edges.len());
+            deps.clear();
+            // Full dependents, not `dependents_untaken`: a wide formula must wait on every dirty
+            // precedent. Listing it once would schedule it before those cells are ready.
+            self.dependents(k.0, k.1, &mut deps);
+            for d in &deps {
+                if let Some(&j) = index.get(d)
+                    && let Some(w) = waiting.get_mut(j)
+                {
+                    *w += 1;
+                    edges.push(j);
+                }
+            }
+            if edges.len() > budget {
+                return Plan { order: keys, bounds: Vec::new(), leveled: 0 };
+            }
+        }
+        starts.push(edges.len());
+        let mut order: Vec<Key> = Vec::with_capacity(keys.len());
+        let mut bounds: Vec<usize> = Vec::new();
+        let mut wave: Vec<usize> = (0..keys.len()).filter(|&i| waiting.get(i) == Some(&0)).collect();
+        let mut next: Vec<usize> = Vec::new();
+        let mut released: Vec<usize> = Vec::new();
+        while !wave.is_empty() {
+            for &i in &wave {
+                let Some(&k) = keys.get(i) else { continue };
+                order.push(k);
+                released.clear();
+                let a = starts.get(i).copied().unwrap_or(0);
+                let b = starts.get(i + 1).copied().unwrap_or(0);
+                released.extend(edges.get(a..b).unwrap_or(&[]));
+                for &j in &released {
+                    if let Some(w) = waiting.get_mut(j)
+                        && *w > 0
+                    {
+                        *w -= 1;
+                        if *w == 0 {
+                            next.push(j);
+                        }
+                    }
+                }
+            }
+            bounds.push(order.len());
+            std::mem::swap(&mut wave, &mut next);
+            next.clear();
+        }
+        let leveled = order.len();
+        if leveled < keys.len() {
+            order.extend(keys.iter().zip(&waiting).filter(|(_, w)| **w > 0).map(|(k, _)| *k));
+        }
+        Plan { order, bounds, leveled }
+    }
+}
+
+/// An evaluation plan from [`Graph::levels`].
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    order: Vec<Key>,
+    /// End of each level in `order`.
+    bounds: Vec<usize>,
+    /// Where the formulas on or behind cycles start in `order`.
+    leveled: usize,
+}
+
+impl Plan {
+    /// The levels, in order: no formula of a level reads another of the same level (statically).
+    pub fn levels(&self) -> impl Iterator<Item = &[Key]> {
+        let starts = std::iter::once(0).chain(self.bounds.iter().copied());
+        starts.zip(self.bounds.iter().copied()).filter_map(|(a, b)| self.order.get(a..b))
+    }
+    /// Formulas on or behind a cycle.
+    pub fn rest(&self) -> &[Key] {
+        self.order.get(self.leveled..).unwrap_or(&[])
     }
 }
