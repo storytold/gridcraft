@@ -118,6 +118,29 @@ impl SheetApp {
         Self::setup_context_for_language(ctx, dark, i18n::Language::En);
     }
 
+    /// Keys typed faster than the frames come (a quick typist on a slow machine) arrive several
+    /// in one frame, but widgets read a frame's keys as a set: the cell editor, opened by the
+    /// first character, takes Enter or Escape from anywhere in the frame and never sees the
+    /// characters before it opened. So a frame takes the keyboard events up to the first key
+    /// that is not typing, and the rest wait for the next frame, in order. The Python code
+    /// editor reads a frame's keys in order itself, so a frame keeps all its events while it is open.
+    fn pace_keys(&mut self, ctx: &egui::Context) {
+        let in_code_editor = self.editor.as_ref().is_some_and(|e| e.python);
+        ctx.input_mut(|i| {
+            let mut events = std::mem::take(&mut self.grid.held_keys);
+            events.append(&mut i.events);
+            if let Some(end) = grid::frame_end(&events).filter(|_| !in_code_editor) {
+                let (now, later): (Vec<_>, Vec<_>) = events.drain(end..).partition(|e| !grid::is_keyboard_event(e));
+                events.extend(now);
+                self.grid.held_keys = later;
+            }
+            i.events = events;
+        });
+        if !self.grid.held_keys.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
     /// Sets up fonts and visuals for a specific persisted interface language.
     pub fn setup_context_for_language(ctx: &egui::Context, dark: bool, language: i18n::Language) {
         craft_ui::fonts::load(ctx, theme::font_definitions_for_language(language));
@@ -219,6 +242,10 @@ impl SheetApp {
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
+        // A discarded layout may run ui again with no new input in the same frame.
+        if ctx.current_pass_index() == 0 {
+            self.pace_keys(&ctx);
+        }
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();
