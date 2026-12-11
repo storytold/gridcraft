@@ -256,6 +256,9 @@ pub struct SheetApp {
     pub ui: UiState,
     /// The window chrome to draw (see [`Chrome`]).
     pub chrome: Chrome,
+    /// Keep ordinary selection from requesting a keyboard on a touch-first web host.
+    /// Explicit cell and formula-bar editing request IME through their own text widgets.
+    pub suppress_passive_grid_ime: bool,
     /// Scroll position per (window id, sheet uid): each sheet keeps its own when sheets are
     /// inserted, deleted or moved.
     pub views: HashMap<(u64, u64), SheetView>,

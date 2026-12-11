@@ -205,7 +205,7 @@ fn handle_ime_commit(app: &mut SheetApp, ev: &egui::Event, shortcut_pressed: boo
 /// `PlatformOutput` is rebuilt every frame, so returning early (an editor, a dialog or another
 /// widget taking focus) simply leaves `ime` as `None` and the input method turns off.
 fn request_grid_ime(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, geo: &Geo, sh: &Sheet) {
-    if !ctx.memory(|m| m.owns_ime_events(resp.id)) {
+    if app.suppress_passive_grid_ime || !ctx.memory(|m| m.owns_ime_events(resp.id)) {
         return;
     }
     let Some(d) = app.session.active() else { return };
