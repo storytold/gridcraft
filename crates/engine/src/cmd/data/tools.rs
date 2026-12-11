@@ -131,6 +131,7 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
         let mut out: Vec<(CellRef, String)> = Vec::new();
+        let mut width = 0u32;
         for (i, row) in (r.start.row..=r.end.row).enumerate() {
             let text = sh.value(CellRef::new(row, r.start.col)).display();
             let parts: Vec<String> = match &fixed {
@@ -148,9 +149,19 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
                 }
                 None => split_delimited(&text, &delims, consecutive, quote),
             };
+            width = width.max(parts.len() as u32);
             for (j, part) in parts.into_iter().enumerate() {
                 out.push((CellRef::new(dest.row + i as u32, dest.col + j as u32), part));
             }
+        }
+        // Writing under a merged cell would store values the merge hides and overwrite the cells
+        // beside it: refuse the whole command before any cell changes, as Excel does. A merge
+        // that lies wholly inside the output is the merged cell being split, which Excel writes
+        // under and keeps; any other merge the output touches would be changed only in part and
+        // is refused.
+        let out_range = RangeRef::new(dest, CellRef::new(dest.row + r.height() - 1, dest.col + width.saturating_sub(1)));
+        if sh.merges.iter().any(|m| m.intersects(&out_range) && !out_range.contains_range(m)) {
+            return Err(EngineError::Other("You cannot change part of a merged cell.".into()));
         }
         for (c, t) in out {
             let cell = match crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb) {
