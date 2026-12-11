@@ -217,19 +217,34 @@ fn read_records(bytes: &[u8], p: &Json) -> Result<Records> {
 }
 
 /// Header names as the table will have them: blanks become `Column{n}` and repeats get ` 2`, ` 3`…
+///
+/// Names are compared case-insensitively through a set, and each base remembers the next number
+/// to try, so a header thousands of columns wide stays linear instead of rescanning every name.
 fn unique_names(header: &[String]) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
     let mut out: Vec<String> = Vec::with_capacity(header.len());
+    let mut taken: HashSet<String> = HashSet::with_capacity(header.len());
+    let mut next: HashMap<String, usize> = HashMap::new();
     for (i, h) in header.iter().enumerate() {
         let base = match h.trim() {
             "" => format!("Column{}", i + 1),
             t => t.to_string(),
         };
         let mut name = base.clone();
-        let mut n = 2;
-        while out.iter().any(|o| o.to_lowercase() == name.to_lowercase()) {
-            name = format!("{base} {n}");
-            n += 1;
+        let mut key = name.to_lowercase();
+        if taken.contains(&key) {
+            // Names only get taken, never freed, so the first free number for a base never goes down.
+            let n = next.entry(base.to_lowercase()).or_insert(2);
+            loop {
+                name = format!("{base} {n}");
+                key = name.to_lowercase();
+                *n += 1;
+                if !taken.contains(&key) {
+                    break;
+                }
+            }
         }
+        taken.insert(key);
         out.push(name);
     }
     out
@@ -633,6 +648,11 @@ mod tests {
     #[test]
     fn duplicate_and_blank_headers_get_unique_names() {
         assert_eq!(unique_names(&["a".into(), "".into(), "A".into(), "a".into()]), ["a", "Column2", "A 2", "a 3"]);
+        assert_eq!(unique_names(&["a".into(), "a 2".into(), "a".into(), "a".into()]), ["a", "a 2", "a 3", "a 4"]);
+        assert_eq!(unique_names(&["x 2".into(), "x".into(), "x".into(), "x 2".into()]), ["x 2", "x", "x 3", "x 2 2"]);
+        // A very wide header of one repeated name stays fast (it used to rescan every name).
+        let wide = unique_names(&vec!["x".to_string(); 20_000]);
+        assert_eq!((wide[1].as_str(), wide[19_999].as_str()), ("x 2", "x 20000"));
     }
 
     #[test]
