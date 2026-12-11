@@ -519,12 +519,22 @@ impl<'a> Evaluator<'a> {
         if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
             return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
         }
-        if let Some(values) = ctx.filters.filters.get(&(table, column))
-            && values.len() == 1
-        {
-            return values.iter().next().map(scalar_from_key).ok_or_else(|| EvalError::new("empty filter"));
+        // Without a row frame the answer must be a genuine singleton of the *visible* column, with
+        // the `VALUES` collation: a filter of `{"missing"}` that matches no row, or one that matches
+        // both `"A"` and `"a"` (one value), must not answer as if the column held one value. The
+        // storage path answers from the column's dictionary/keys; the row scan is the fallback.
+        let visible = match self.storage_distinct_values(table, column, &ctx.filters) {
+            Some(values) => values,
+            None => self.table(table, &ctx.filters).column(column),
+        };
+        let mut distinct: BTreeMap<ScalarKey, Scalar> = BTreeMap::new();
+        for value in visible {
+            distinct.entry(distinct_key(&value)).or_insert(value);
         }
-        Err(EvalError::new("a column reference needs a row or a single-value filter context"))
+        match distinct.len() {
+            1 => distinct.into_values().next().ok_or_else(|| EvalError::new("empty filter")),
+            _ => Err(EvalError::new("a column reference needs a row or a single-value filter context")),
+        }
     }
 
     pub(crate) fn unqualified_column(&self, name: &str, ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1390,11 +1400,10 @@ impl<'a> Evaluator<'a> {
         let aggregate = name.to_ascii_uppercase();
         let scalar = match aggregate.as_str() {
             "MIN" | "MAX" => {
-                // The winning value keeps its own type, so a DateTime column answers a DateTime
-                // and an integer column an Integer. Only numbers compete: text and logicals are
-                // not observations, and a promoted column keeps the row path where that rule
-                // lives.
-                if !matches!(kind, ColumnKind::Integer | ColumnKind::Currency | ColumnKind::Decimal | ColumnKind::DateTime) {
+                // The winning value keeps its own type, so a DateTime column answers a DateTime, an
+                // integer column an Integer and a text column its alphabetical extremum (the same
+                // rule as the row path). Logical columns keep the row path.
+                if !matches!(kind, ColumnKind::Integer | ColumnKind::Currency | ColumnKind::Decimal | ColumnKind::DateTime | ColumnKind::String) {
                     return None;
                 }
                 if aggregate == "MIN" { table_storage.min(column, &rows).ok()? } else { table_storage.max(column, &rows).ok()? }
@@ -1903,10 +1912,6 @@ fn literal_value(literal: &Literal) -> Scalar {
         Literal::String(value) => Scalar::String(value.clone()),
         Literal::Boolean(value) => Scalar::Boolean(*value),
     }
-}
-
-fn scalar_from_key(key: &ScalarKey) -> Scalar {
-    key.to_scalar()
 }
 
 /// The rows of `rows` that also appear in `keep`. Both are ascending row-id lists.
