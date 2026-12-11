@@ -11,6 +11,10 @@ use gridcraft_ui_egui::{SheetApp, widgets};
 type Harness = egui_kittest::Harness<'static, SheetApp>;
 
 fn app_at(width: f32, tab: &str) -> Harness {
+    app_at_scale(width, tab, 100)
+}
+
+fn app_at_scale(width: f32, tab: &str, scale: u16) -> Harness {
     let mut session = Session::new();
     session.new_workbook();
     let mut app = crate::common::app(session);
@@ -22,19 +26,66 @@ fn app_at(width: f32, tab: &str) -> Harness {
         },
         app,
     );
-    h.run_steps(4);
+    crate::support::frames(&mut h, 4);
+    if scale != 100 {
+        h.state_mut().run("view.interfaceScale", serde_json::json!({"percent": scale})).unwrap();
+        crate::support::frames(&mut h, 4);
+    }
+    assert_eq!(h.ctx.zoom_factor(), f32::from(scale) / 100.0);
     h
 }
 
 #[test]
 fn every_tab_fits_the_card_height() {
-    // Columns of small buttons hold three rows; a fourth would be cut off at the card's bottom.
-    for tab in TABS {
-        let h = app_at(1440.0, tab);
-        let o = RibbonOverflow::get(&h.ctx);
-        assert!(o.visible_height > 0.0, "{tab}: the card was laid out");
-        assert!(o.content_height <= o.visible_height + 0.5, "{tab}: {} px of groups in {} px", o.content_height, o.visible_height);
+    // At large interface sizes a window gives the ribbon fewer logical points.
+    for (width, scale) in [(1440.0, 100), (740.0, 175), (420.0, 200)] {
+        for tab in TABS {
+            let h = app_at_scale(width, tab, scale);
+            let o = RibbonOverflow::get(&h.ctx);
+            assert!(o.visible_height > 0.0, "{tab}: the card was laid out");
+            assert!(
+                o.content_height <= o.visible_height + 0.5,
+                "{tab} at {scale}%: {} points of groups in {} points",
+                o.content_height,
+                o.visible_height
+            );
+        }
     }
+}
+
+#[test]
+fn interface_size_can_be_restored_from_the_view_ribbon_at_175_percent() {
+    let mut h = app_at_scale(740.0, "View", 175);
+    while let Some(arrow) = h.query_by_label("Scroll ribbon right") {
+        let offset = RibbonOverflow::get(&h.ctx).offset;
+        arrow.click();
+        crate::support::frames(&mut h, 3);
+        assert!(RibbonOverflow::get(&h.ctx).offset > offset, "the ribbon scrolls toward the settings");
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Interface size").click();
+    crate::support::frames(&mut h, 3);
+    h.get_by_label("Auto").click();
+    crate::support::frames(&mut h, 3);
+    assert_eq!(h.state().ui.interface_scale, 100);
+    assert_eq!(h.ctx.zoom_factor(), 1.0);
+}
+
+#[test]
+fn the_tab_strip_scrolls_to_view_in_a_narrow_window() {
+    let mut h = app_at_scale(420.0, "Home", 200);
+    let arrow = h.get_by_label("Scroll ribbon tabs right").rect();
+    assert!(h.ctx.content_rect().contains_rect(arrow));
+    for _ in TABS {
+        let Some(arrow) = h.query_by_label("Scroll ribbon tabs right") else { break };
+        arrow.click();
+        h.run_steps(3);
+    }
+    let view = h.get_by_label("View");
+    assert!(h.ctx.content_rect().contains_rect(view.rect()));
+    view.click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.ribbon_tab, "View");
+    assert!(h.query_by_label("Scroll ribbon tabs left").is_some());
 }
 
 #[test]
