@@ -9,51 +9,76 @@ use crate::io::FileKind;
 /// Sheet names a warning spells out before it only counts the rest.
 const MAX_NAMES: usize = 10;
 
-/// What a save would lose. Equal when the same sheets lose something, whatever they are called or
-/// wherever they are, so agreeing to a loss is agreeing to exactly these sheets; the messages name
-/// only some of them.
+/// What a save would lose. Worksheet UIDs and imported chart-sheet IDs with their names
+/// identify the exact sheets affected, regardless of tab order.
 #[derive(Clone, Debug, Default)]
 pub struct SaveLosses {
     /// The sheets left out of whole-workbook printing: their identity and name, in tab order.
     excluded: Vec<(u64, String)>,
+    /// Source sheet id and name of each chart sheet the native format cannot retain.
+    omitted_charts: Vec<(u64, String)>,
+    native_alternative: bool,
 }
 
 impl PartialEq for SaveLosses {
     fn eq(&self, other: &SaveLosses) -> bool {
-        let sheets = |l: &SaveLosses| l.excluded.iter().map(|(uid, _)| *uid).collect::<std::collections::BTreeSet<_>>();
-        sheets(self) == sheets(other)
+        let worksheets = |entries: &[(u64, String)]| entries.iter().map(|(uid, _)| *uid).collect::<std::collections::BTreeSet<_>>();
+        worksheets(&self.excluded) == worksheets(&other.excluded)
+            && self.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
+                == other.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
     }
 }
 
 impl SaveLosses {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_empty()
+        self.excluded.is_empty() && self.omitted_charts.is_empty()
+    }
+
+    /// Whether a native copy avoids this XLSX loss without omitting chart sheets.
+    pub fn offers_native_alternative(&self) -> bool {
+        self.native_alternative
     }
 
     /// What to tell the user, one message for each kind of loss.
     pub fn messages(&self) -> Vec<String> {
-        if self.is_empty() {
-            return vec![];
+        let mut messages = Vec::new();
+        if !self.excluded.is_empty() {
+            let list = sheet_list(&self.excluded);
+            messages.push(format!(
+                "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. A GridCraft workbook (.json) keeps it."
+            ));
         }
-        let mut list = self.excluded.iter().take(MAX_NAMES).map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
-        if let Some(more) = self.excluded.len().checked_sub(MAX_NAMES).filter(|n| *n > 0) {
-            list.push_str(&format!(" (and {more} more)"));
+        if !self.omitted_charts.is_empty() {
+            let list = sheet_list(&self.omitted_charts);
+            messages.push(format!("The native workbook format cannot keep these chart sheets: {list}. Keep the original .xlsx file to retain them."));
         }
-        vec![format!(
-            "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. A GridCraft workbook (.json) keeps it."
-        )]
+        messages
     }
+}
+
+fn sheet_list(entries: &[(u64, String)]) -> String {
+    let mut list = entries.iter().take(MAX_NAMES).map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
+    if let Some(more) = entries.len().checked_sub(MAX_NAMES).filter(|n| *n > 0) {
+        list.push_str(&format!(" (and {more} more)"));
+    }
+    list
 }
 
 /// What the save command `id` (`file.save`, `file.saveAs`) with these params would lose; nothing
 /// when the format keeps everything, and when the command would ask for a file first (Save As
 /// with no path always does, so nothing is known about what it writes). CSV and HTML are copies
-/// that never become the workbook's file, so only the .xlsx family is asked about.
+/// that never become the workbook's file, so only workbook formats are asked about.
 pub fn save_losses(s: &Session, id: &str, p: &Json) -> SaveLosses {
     let Some(d) = s.active() else { return SaveLosses::default() };
     let own = d.path.as_deref().filter(|_| id != "file.saveAs");
     let Some(path) = str_param(p, "path").or(own) else { return SaveLosses::default() };
-    if super::save_kind(d, path) == Some(FileKind::Xlsx) { xlsx_losses(&d.wb) } else { SaveLosses::default() }
+    let kind = super::save_kind(d, path);
+    if kind == Some(FileKind::Json)
+        && let Some(rebased) = crate::io::source_dir(path).and_then(|dir| gridcraft_xlsx::rebase_links(&d.wb, &dir))
+    {
+        return format_losses(&rebased, kind);
+    }
+    format_losses(&d.wb, kind)
 }
 
 /// What encoding the active workbook as .xlsx (a download) would lose.
@@ -62,7 +87,22 @@ pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
 }
 
 fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
-    SaveLosses { excluded: wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect() }
+    let excluded: Vec<_> = wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
+    let native_alternative = !excluded.is_empty() && wb.preserved.as_ref().is_none_or(|p| p.native_chart_sheet_omissions().is_empty());
+    SaveLosses { excluded, native_alternative, ..SaveLosses::default() }
+}
+
+fn format_losses(wb: &gridcraft_model::Workbook, kind: Option<FileKind>) -> SaveLosses {
+    match kind {
+        Some(FileKind::Xlsx) => xlsx_losses(wb),
+        Some(FileKind::Json) => SaveLosses {
+            omitted_charts: wb.preserved.as_ref().map_or_else(Vec::new, |p| {
+                p.native_chart_sheet_omissions().into_iter().map(|sheet| (u64::from(sheet.sheet_id), sheet.name.clone())).collect()
+            }),
+            ..SaveLosses::default()
+        },
+        _ => SaveLosses::default(),
+    }
 }
 
 /// Runs a save and adds what it lost to the result as `warnings`. A save with no loss, and one
@@ -75,7 +115,7 @@ pub(super) fn reported(s: &mut Session, id: &str, p: &Json, save: fn(&mut Sessio
 /// [`reported`] for `file.saveBytes`, whose format is named instead of a path.
 pub(super) fn reported_bytes(s: &mut Session, p: &Json, save: fn(&mut Session, &Json) -> Result<Json>) -> Result<Json> {
     let name = format!("Book.{}", str_param(p, "format").unwrap_or("xlsx"));
-    let losses = if FileKind::from_path(&name) == Some(FileKind::Xlsx) { xlsx_losses(&s.doc()?.wb) } else { SaveLosses::default() };
+    let losses = format_losses(&s.doc()?.wb, FileKind::from_path(&name));
     with_warnings(save(s, p)?, losses)
 }
 

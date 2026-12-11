@@ -46,6 +46,78 @@ fn copied(wb: &Workbook, range: &str) -> String {
     range_html(wb, 0, r, &crate::display::range_text(wb, 0, r)).unwrap()
 }
 
+#[test]
+fn native_save_warns_about_an_unsupported_imported_chart_and_keeps_the_rest() {
+    use gridcraft_core::Value;
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::io::{Cursor, Read, Write};
+    use std::sync::Arc;
+
+    let mut source = Workbook::new();
+    let cell = CellRef::new(0, 0);
+    source.sheet_mut(0).unwrap().set_value(cell, Value::Number(23.0));
+    let mut charts = Preserved::default();
+    for (i, name) in ["Omitted", "Kept"].into_iter().enumerate() {
+        let id = format!("chart{}", i + 1);
+        let target = format!("xl/chartsheets/sheet{}.xml", i + 1);
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: i as u32 + 2, ..Default::default() });
+        charts.rels.push(PreservedRel {
+            id,
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: target.clone(),
+            external: false,
+        });
+        charts.parts.push(PreservedPart {
+            name: target,
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from(&br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews></chartsheet>"#[..]),
+            ..Default::default()
+        });
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    // An XLSX reader can retain a chart sheet with this legacy tab name, but the
+    // stricter native model cannot write it again. The independent sibling is valid.
+    let unsupported_name = "A chart-sheet name longer than 31 characters";
+    let mut original = zip::ZipArchive::new(Cursor::new(xlsx)).unwrap();
+    let mut rebuilt = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..original.len() {
+        let mut part = original.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        rebuilt.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        if name == "xl/workbook.xml" {
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            assert!(xml.contains("name=\"Omitted\""));
+            rebuilt.write_all(xml.replace("name=\"Omitted\"", &format!("name=\"{unsupported_name}\"")).as_bytes()).unwrap();
+        } else {
+            std::io::copy(&mut part, &mut rebuilt).unwrap();
+        }
+    }
+    let imported = rebuilt.finish().unwrap().into_inner();
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "mixed.xlsx", "base64": super::base64_encode(&imported)})).unwrap();
+
+    let doc = session.doc().unwrap();
+    let chart_names = |wb: &Workbook| wb.preserved.as_ref().unwrap().sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(chart_names(&doc.wb), [unsupported_name, "Kept"]);
+    for format in ["json", "scjson"] {
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains(unsupported_name));
+        assert!(!warnings[0].as_str().unwrap().contains("Kept"));
+
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("mixed.{format}"), "base64": saved["base64"]})).unwrap();
+        let wb = &reopened.doc().unwrap().wb;
+        assert_eq!(wb.sheet(0).unwrap().value(cell), Value::Number(23.0));
+        assert_eq!(chart_names(wb), ["Kept"]);
+    }
+    assert_eq!(chart_names(&session.doc().unwrap().wb), [unsupported_name, "Kept"]);
+}
+
 /// Isolate each native save fixture and clean it on normal return or unwinding. Set
 /// `GRIDCRAFT_RETAIN_TEST_FIXTURES` to retain diagnostics on workstations that forbid cleanup.
 #[cfg(not(target_arch = "wasm32"))]
