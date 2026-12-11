@@ -35,6 +35,10 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
             let f = Formula::new(a1);
             if f.expr.is_some() {
                 cell.formula = Some(Arc::new(f));
+            } else if f.text.contains(';')
+                && let Ok(expr) = gridcraft_formula::parse_sylk_formula(&f.text)
+            {
+                cell.formula = Some(Arc::new(Formula::from_expr(expr)));
             } else {
                 skipped += 1;
             }

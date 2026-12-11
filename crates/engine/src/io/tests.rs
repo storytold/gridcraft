@@ -1095,6 +1095,77 @@ fn sylk_files_open_with_values_formulas_formats_and_widths() {
 }
 
 #[test]
+fn sylk_formula_separators_survive_edits_and_xlsx_reopen() {
+    use gridcraft_core::Value;
+    use serde_json::json;
+
+    // A generated SYLK workbook with Calc-style formula arguments and canonical controls.
+    let source = r#"ID;P
+C;X1;Y1;K12
+C;X1;Y2;K13
+C;X2;Y1;K"";EIF(A1<A2;;"";;"say ""x;;y""")
+C;X2;Y2;K25;ESUM(A1;;A2)
+C;X2;Y3;K25;ESUM(A1,A2)
+C;X2;Y4;K26;ESUM(A1;;A2,1)
+C;X2;Y5;K2;EIF(TRUE;;ROWS({1,2;;3,4});;0)
+C;X2;Y6;K9;E1;;2
+E
+"#;
+    let mut session = crate::Session::new();
+    let opened = session.execute("file.open", json!({"name":"separators.slk","base64":base64_encode(source.as_bytes())})).unwrap();
+    assert_eq!(opened["warnings"], json!(["separators.slk: 1 SYLK records GridCraft couldn't read were skipped"]));
+    assert!(gridcraft_formula::parse("SUM(1;2)").is_err(), "ordinary formula syntax still rejects semicolon arguments");
+    assert_eq!(gridcraft_formula::parse_sylk_formula("SUM(1;;2)").unwrap(), gridcraft_formula::parse("SUM(1,,2)").unwrap());
+
+    let versions = [
+        ("B1", r#"IF(A1<A2,"","say ""x;y""")"#),
+        ("B2", "SUM(A1,A2)"),
+        ("B3", "SUM(A1,A2)"),
+        ("B4", "SUM(A1,A2,1)"),
+        ("B5", "IF(TRUE,ROWS({1,2;3,4}),0)"),
+    ];
+    let at = |a: &str| CellRef::parse(a).unwrap();
+    let check_formulas = |wb: &Workbook| {
+        let sh = wb.sheet(0).unwrap();
+        for (address, expected) in versions {
+            let formula = sh.cell(at(address)).unwrap().formula.as_ref().unwrap();
+            assert_eq!(formula.text, expected, "{address}");
+        }
+        let invalid = sh.cell(at("B6")).unwrap();
+        assert!(invalid.formula.is_none());
+        assert_eq!(invalid.value, Value::Number(9.0));
+    };
+    let book = &session.doc().unwrap().wb;
+    check_formulas(book);
+    let sh = book.sheet(0).unwrap();
+    assert_eq!(sh.value(at("B1")), Value::text(""));
+    assert_eq!(sh.value(at("B2")), Value::Number(25.0));
+
+    session.execute("cell.set", json!({"cell":"A1","input":"20"})).unwrap();
+    let saved = session.execute("file.saveBytes", json!({"format":"xlsx"})).unwrap();
+    let mut reopened = crate::Session::new();
+    let reply = reopened.execute("file.open", json!({"name":"separators.xlsx","base64":saved["base64"]})).unwrap();
+    assert_eq!(reply["warnings"], json!([]));
+    let book = &reopened.doc().unwrap().wb;
+    check_formulas(book);
+    let sh = book.sheet(0).unwrap();
+    for (address, expected) in [
+        ("B1", Value::text("say \"x;y\"")),
+        ("B2", Value::Number(33.0)),
+        ("B3", Value::Number(33.0)),
+        ("B4", Value::Number(34.0)),
+        ("B5", Value::Number(2.0)),
+    ] {
+        assert_eq!(sh.value(at(address)), expected, "{address}");
+    }
+
+    reopened.execute("cell.set", json!({"cell":"A1","input":"10"})).unwrap();
+    let sh = reopened.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(at("B1")), Value::text(""));
+    assert_eq!(sh.value(at("B2")), Value::Number(23.0));
+}
+
+#[test]
 fn sylk_r1c1_formulas_become_a1() {
     let b2 = CellRef::parse("B2").unwrap();
     for (r1c1, a1) in [
