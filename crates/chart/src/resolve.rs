@@ -202,6 +202,13 @@ pub fn has_volatile_series(wb: &Workbook, sheet: usize, ch: &Chart) -> bool {
     })
 }
 
+/// Whether formula text `f`, read on `sheet`, calls a volatile function (`NOW`, `TODAY`, `RAND`,
+/// `RANDBETWEEN`, `RANDARRAY`), directly or through the defined names it uses, with the same
+/// rules as [`has_volatile_series`]: a result evaluated from it earlier may be stale.
+pub fn formula_is_volatile(wb: &Workbook, sheet: usize, f: &str) -> bool {
+    formula_volatile(wb, sheet, f, 0, &mut Seen::new())
+}
+
 /// Names followed inside names before a formula counts as volatile.
 const MAX_NAME_DEPTH: u32 = 8;
 /// Distinct defined names followed per chart before the chart counts as volatile.
@@ -214,7 +221,13 @@ fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, see
     if calls_volatile(f) {
         return true;
     }
-    name_tokens(f).into_iter().any(|t| {
+    // `INDIRECT("Clock")` evaluates the defined name written in its text, so the names in a
+    // literal text argument are followed like the ones written directly.
+    let Some(literals) = indirect_literals(f) else {
+        // A computed reference can resolve to a volatile name without mentioning it in the formula.
+        return true;
+    };
+    name_tokens(f).into_iter().chain(literals.iter().flat_map(|l| name_tokens(l))).any(|t| {
         let Some((n, at)) = defined_name(wb, sheet, t) else { return false };
         // Followed already, or being followed (a cycle): a volatile call in it is found there.
         if seen.iter().any(|&(m, s)| std::ptr::eq(m, n) && s == at) {
@@ -226,6 +239,40 @@ fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, see
         seen.push((n, at));
         formula_volatile(wb, at, &n.formula, depth + 1, seen)
     })
+}
+
+/// Literal first arguments of `INDIRECT` calls, or `None` if any target needs evaluation.
+fn indirect_literals(f: &str) -> Option<Vec<String>> {
+    const NAMES: [&str; 4] = ["INDIRECT", "_xlfn.INDIRECT", "_xlws.INDIRECT", "_xlfn._xlws.INDIRECT"];
+    let mut literals = Vec::new();
+    let mut i = 0;
+    while let Some(c) = f[i..].chars().next() {
+        if matches!(c, '"' | '\'') {
+            i = quoted_end(f, i, c)?;
+            continue;
+        }
+        if !is_ident_char(c) {
+            i += c.len_utf8();
+            continue;
+        }
+        let start = i;
+        i = ident_end(f, i);
+        if !NAMES.iter().any(|name| f[start..i].eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        let Some(args) = f[i..].trim_start().strip_prefix('(') else { continue };
+        let first = args.trim_start();
+        if !first.starts_with('"') {
+            return None;
+        }
+        let open = f.len() - first.len();
+        i = quoted_end(f, open, '"')?;
+        if !f[i..].trim_start().starts_with([',', ')']) {
+            return None;
+        }
+        literals.push(f[open + 1..i - 1].replace("\"\"", "\""));
+    }
+    Some(literals)
 }
 
 /// Whether formula text `f` calls one of the volatile functions by name.
