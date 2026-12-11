@@ -64,7 +64,7 @@ impl ChartData {
 /// The sheet and cells a series reference names. `home` is the chart's own sheet, for an
 /// unqualified reference. Literals, names, 3-D spans, other workbooks and whole rows or columns
 /// are not blocks.
-fn block(wb: &Workbook, home: usize, text: &str) -> Option<(usize, RangeRef)> {
+pub(crate) fn block(wb: &Workbook, home: usize, text: &str) -> Option<(usize, RangeRef)> {
     let Ok(Expr::Ref(r)) = parse(text.trim().trim_start_matches('=')) else { return None };
     let sheet = match &r.sheet {
         SheetSel::Current => home,
