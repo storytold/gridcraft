@@ -75,6 +75,45 @@ fn page_margins_are_written_as_their_decimals() {
 }
 
 #[test]
+fn black_and_white_print_setting_and_cell_colors_survive_xlsx_save() {
+    use gridcraft_core::{CellRef, Value};
+    use gridcraft_model::{BorderLine, BorderStyle, Cell, Color, Fill, Orientation, StyleId};
+
+    // Handwritten worksheet and styles for the SpreadsheetML blackAndWhite flag.
+    let marker = CellRef::new(0, 0);
+    for (input, expected) in
+        [(None, None), (Some("0"), Some(false)), (Some("1"), Some(true)), (Some("false"), Some(false)), (Some("true"), Some(true))]
+    {
+        let flag = input.map_or_else(String::new, |value| format!(r#" blackAndWhite="{value}""#));
+        let body = format!(r#"<sheetData/><pageSetup paperSize="9" orientation="landscape" scale="93"{flag}/>"#);
+        let (mut wb, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+        assert_eq!(wb.sheet(0).unwrap().print.black_and_white, expected, "{body}");
+        let style = wb.styles.derive(StyleId::DEFAULT, |style| {
+            style.font.color = Color::Rgb(0xFF0000);
+            style.fill = Fill::solid(Color::Rgb(0x0000FF));
+            style.borders.bottom = BorderLine { style: BorderStyle::Medium, color: Color::Rgb(0x00FF00) };
+        });
+        wb.sheet_mut(0).unwrap().cells.set(marker, Cell { value: Value::text("COLOR MARKER"), style, ..Cell::default() });
+
+        let saved = write_xlsx(&wb).unwrap();
+        let xml = sheet_xml(&saved);
+        let setup = page_setup(&xml);
+        if let Some(enabled) = expected {
+            assert!(setup.contains(&format!(r#"blackAndWhite="{}""#, u8::from(enabled))), "{setup}");
+        } else {
+            assert!(!setup.contains("blackAndWhite="), "{setup}");
+        }
+        let (reopened, _) = read_xlsx(&saved).unwrap();
+        let sheet = reopened.sheet(0).unwrap();
+        assert_eq!(sheet.print.black_and_white, expected);
+        assert_eq!((sheet.print.paper.as_str(), sheet.print.orientation, sheet.print.scale), ("A4", Orientation::Landscape, 93));
+        assert_eq!(sheet.value(marker), Value::text("COLOR MARKER"));
+        let style = reopened.styles.get(sheet.style_id(marker));
+        assert_eq!((style.font.color, style.fill.fg, style.borders.bottom.color), (Color::Rgb(0xFF0000), Color::Rgb(0x0000FF), Color::Rgb(0x00FF00)));
+    }
+}
+
+#[test]
 fn first_page_number_is_read_and_written_back() {
     // #4293: Excel writes Page Setup's First page number 7 as these two attributes; both were lost.
     let body = r#"<sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" firstPageNumber="7" orientation="portrait" useFirstPageNumber="1"/>"#;

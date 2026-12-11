@@ -33,6 +33,9 @@ pub struct PrintSettings {
     pub footer: String,
     pub row_breaks: Vec<u32>,
     pub col_breaks: Vec<u32>,
+    /// The sheet's XLSX `pageSetup blackAndWhite` flag. Preserve an explicit off value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub black_and_white: Option<bool>,
     /// Different First Page: the sheet's first printed page uses `first_header`/`first_footer`.
     #[serde(default)]
     pub different_first: bool,
@@ -221,6 +224,7 @@ impl Default for PrintSettings {
             footer: String::new(),
             row_breaks: vec![],
             col_breaks: vec![],
+            black_and_white: None,
             different_first: false,
             different_odd_even: false,
             first_header: String::new(),
