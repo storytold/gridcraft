@@ -34,6 +34,43 @@ pub fn parse_name(src: &str) -> Result<Expr, ParseError> {
     parse_top(src, crate::FormulaLocale::En, true)
 }
 
+/// How far down the native stack a parse may go: its nesting stops once the parser is more than
+/// `budget` bytes from `top`, as [`stack_position`] measures them. A parse reached from inside a
+/// formula's evaluation counts against the same budget as the evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackLimit {
+    /// The position the budget is counted from.
+    pub top: usize,
+    /// The most bytes below `top` the parser may reach.
+    pub budget: usize,
+}
+
+/// A parse that ran past its [`StackLimit`]: the text was not read to its end, so it says nothing
+/// about whether the text parses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutOfStack;
+
+/// The address of a local variable, which shows how far down the native stack this call is.
+#[inline(always)]
+pub fn stack_position() -> usize {
+    let marker = 0u8;
+    std::hint::black_box(&marker) as *const u8 as usize
+}
+
+/// Parses a defined name's formula as [`parse_name`] does, stopping with [`OutOfStack`] where the
+/// nesting would take the parser more than `limit.budget` bytes below `limit.top`. Within the
+/// limit, the tree or why the text doesn't parse.
+pub fn parse_name_within(src: &str, limit: StackLimit) -> Result<Result<Expr, ParseError>, OutOfStack> {
+    // Measured at entry, before the text is read: a definition rejected before `expr` (too long,
+    // or by the tokenizer) is stopped here past the budget.
+    if limit.top.abs_diff(stack_position()) > limit.budget {
+        return Err(OutOfStack);
+    }
+    let mut reach = Reach { limit, out: false };
+    let parsed = parse_top_with(src, crate::FormulaLocale::En, true, Some(&mut reach));
+    if reach.out { Err(OutOfStack) } else { Ok(parsed) }
+}
+
 /// Most closing parentheses [`parse_closing_parens`] adds.
 const MAX_CLOSED_PARENS: usize = 8;
 
@@ -115,7 +152,7 @@ pub fn parse_tokens(toks: Vec<Token>) -> Result<Expr, ParseError> {
         return Err(ParseError { msg: "name directly before `(`".into(), pos: w.first().map_or(0, |t| t.start) });
     }
     let toks = significant_spaces(toks);
-    let mut p = Parser { toks, i: 0, depth: 0, locale: crate::FormulaLocale::En };
+    let mut p = Parser { toks, i: 0, depth: 0, locale: crate::FormulaLocale::En, reach: None };
     let e = p.expr(0, false)?;
     let e = finish(&mut p, e)?;
     prints_back(e)
@@ -185,13 +222,18 @@ pub(crate) fn parse_syntax(src: &str, locale: crate::FormulaLocale) -> Result<Ex
 }
 
 fn parse_top(src: &str, locale: crate::FormulaLocale, allow_union: bool) -> Result<Expr, ParseError> {
+    parse_top_with(src, locale, allow_union, None)
+}
+
+/// `parse_top`, measuring the parser's stack against `reach`'s limit when there is one.
+fn parse_top_with(src: &str, locale: crate::FormulaLocale, allow_union: bool, reach: Option<&mut Reach>) -> Result<Expr, ParseError> {
     let body = src.strip_prefix('=').unwrap_or(src);
     if body.len() > MAX_FORMULA_LEN && body.chars().count() > MAX_FORMULA_LEN {
         return Err(ParseError { msg: format!("formula is longer than {MAX_FORMULA_LEN} characters"), pos: 0 });
     }
     let toks = tokenize_locale(body, locale).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
     let toks = significant_spaces(toks);
-    let mut p = Parser { toks, i: 0, depth: 0, locale };
+    let mut p = Parser { toks, i: 0, depth: 0, locale, reach };
     let e = p.expr(0, allow_union)?;
     finish(&mut p, e)
 }
@@ -258,11 +300,19 @@ fn significant_spaces(toks: Vec<Token>) -> Vec<Token> {
     out
 }
 
-struct Parser {
+struct Parser<'r> {
     toks: Vec<Token>,
     i: usize,
     depth: usize,
     locale: crate::FormulaLocale,
+    /// The stack this parse may use, for [`parse_name_within`].
+    reach: Option<&'r mut Reach>,
+}
+
+/// A parse's [`StackLimit`], and whether it went past the limit.
+struct Reach {
+    limit: StackLimit,
+    out: bool,
 }
 
 fn word_is_cols(w: &str) -> Option<(u32, bool)> {
@@ -299,7 +349,7 @@ pub fn normalize_function_name(name: &str) -> String {
     }
 }
 
-impl Parser {
+impl Parser<'_> {
     fn peek(&self) -> &Tok {
         self.toks.get(self.i).map(|t| &t.tok).unwrap_or(&Tok::Eof)
     }
@@ -353,6 +403,13 @@ impl Parser {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.err("formula is nested too deeply"));
+        }
+        // Every nesting of the grammar passes through here, so this bounds the parser's stack.
+        if let Some(reach) = self.reach.as_deref_mut()
+            && reach.limit.top.abs_diff(stack_position()) > reach.limit.budget
+        {
+            reach.out = true;
+            return Err(self.err("formula is nested too deeply for the stack left"));
         }
         let mut lhs = self.prefix(allow_union)?;
         // Postfix operators (`%`, invoking a result) wrap `lhs` without recursing: they count
