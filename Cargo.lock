@@ -3132,6 +3132,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gridcraft-numbers"
+version = "0.20.0"
+dependencies = [
+ "chrono",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "gridcraft-numfmt"
 version = "0.20.0"
 dependencies = [
