@@ -272,7 +272,7 @@ impl SheetApp {
         if had_message {
             widgets::message_box(self, &ctx);
         }
-        dialogs::show(self, &ctx);
+        dialogs::show(self, &ctx, had_message);
         macro_ui::forget_closed_editor(self);
         macro_ui::question_box(self, &ctx);
         if !had_message {

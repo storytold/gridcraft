@@ -834,7 +834,8 @@ mod cf_menu_tests {
         let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 800.0)).build_ui_state(
             |ui, app: &mut SheetApp| {
                 cf_menu(app, ui);
-                crate::dialogs::show(app, ui.ctx());
+                // No alert machinery in this harness: nothing ever owns the keyboard before a dialog.
+                crate::dialogs::show(app, ui.ctx(), false);
             },
             app,
         );
