@@ -630,12 +630,16 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, c: Color32, pal: &Palette) {
         }
         Icon::Sparkle => {
             // Our own mark: two four-pointed sparks, the large one in the accent blue, the small
-            // one in violet.
-            let spark = |cx: f32, cy: f32, r: f32, w: f32| {
-                [(cx, cy - r), (cx + w, cy - w), (cx + r, cy), (cx + w, cy + w), (cx, cy + r), (cx - w, cy + w), (cx - r, cy), (cx - w, cy - w)]
+            // one in the palette's purple. A spark is concave, and fills only convex shapes: it is
+            // drawn as the two thin rhombi it is the union of, whose sides pass through its waist
+            // points (cx ± w, cy ± w).
+            let spark = |cx: f32, cy: f32, r: f32, w: f32, fill: Color32| {
+                let h = w * r / (r - w);
+                g.poly(&[(cx, cy - r), (cx + h, cy), (cx, cy + r), (cx - h, cy)], fill);
+                g.poly(&[(cx - r, cy), (cx, cy - h), (cx + r, cy), (cx, cy + h)], fill);
             };
-            g.poly(&spark(6.5, 9.0, 6.0, 1.5), blue);
-            g.poly(&spark(12.5, 3.8, 2.8, 0.8), Color32::from_rgb(0x8E, 0x4F, 0xB5));
+            spark(6.5, 9.0, 6.0, 1.5, blue);
+            spark(12.5, 3.8, 2.8, 0.8, purple);
         }
         Icon::Comment | Icon::Note => {
             g.poly(&[(2.0, 3.0), (14.0, 3.0), (14.0, 11.0), (2.0, 11.0)], if icon == Icon::Note { pal.wash(Cat::Amber) } else { paper });

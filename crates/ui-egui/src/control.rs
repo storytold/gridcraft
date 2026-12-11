@@ -635,7 +635,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
 
 /// Each open workbook by document uid, to see later which ones changed.
 #[cfg(not(target_arch = "wasm32"))]
-fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
+pub(crate) fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
     app.session.documents().iter().map(|d| (d.uid, d.wb.clone())).collect()
 }
 
@@ -643,7 +643,7 @@ fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model
 /// `roots` until they are saved (`SheetApp::agent_changed`). While queued agent input remains, the
 /// current state is kept for the next look.
 #[cfg(not(target_arch = "wasm32"))]
-fn mark_agent_changes(
+pub(crate) fn mark_agent_changes(
     app: &mut SheetApp,
     before: &[(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)],
     roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
