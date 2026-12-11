@@ -378,19 +378,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         }
                     }
                 }
-                "saveChanges" => {
-                    ui.label(format!("Do you want to save the changes you made to {}?", d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook")));
-                    let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
-                    ui.horizontal(|ui| {
-                        for (label, answer) in
-                            [("Don't Save", crate::SaveAnswer::DontSave), ("Cancel", crate::SaveAnswer::Cancel), ("Save", crate::SaveAnswer::Save)]
-                        {
-                            if ui.button(label).clicked() && app.answer_save_changes(answer, quitting, ui.ctx()) {
-                                open = false;
-                            }
-                        }
-                    });
-                }
+                "saveChanges" => save_changes(app, ui, &d, &mut open),
                 "saveLoss" => {
                     let lang = app.ui.language;
                     let pending = d.pending_save();
@@ -599,6 +587,79 @@ pub(super) fn ok_cancel_enabled(ui: &mut egui::Ui, confirm: &mut bool, open: &mu
             }
         });
     });
+}
+
+fn save_changes(app: &mut SheetApp, ui: &mut egui::Ui, d: &Dialog, open: &mut bool) {
+    const SHORTCUTS: &[(egui::Key, crate::SaveAnswer)] = &[
+        (egui::Key::Y, crate::SaveAnswer::Save),
+        (egui::Key::S, crate::SaveAnswer::Save),
+        (egui::Key::N, crate::SaveAnswer::DontSave),
+        (egui::Key::D, crate::SaveAnswer::DontSave),
+        (egui::Key::Escape, crate::SaveAnswer::Cancel),
+        (egui::Key::C, crate::SaveAnswer::Cancel),
+    ];
+
+    let title = d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook");
+    ui.label(format!("Do you want to save the changes you made to {title}?"));
+    let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
+    let mut chosen = None;
+    let mut focused_answer = None;
+
+    ui.horizontal(|ui| {
+        for (label, answer) in [("Don't Save", crate::SaveAnswer::DontSave), ("Cancel", crate::SaveAnswer::Cancel), ("Save", crate::SaveAnswer::Save)]
+        {
+            let resp = ui.button(label);
+            if resp.has_focus() {
+                focused_answer = Some(answer);
+            }
+            // Check pointer and AccessKit clicks directly so keyboard Enter/Space still go through
+            // `consume_fresh_key` for per-event modifier and non-repeat filtering.
+            let direct_click = resp.clicked_by(egui::PointerButton::Primary)
+                || ui.input(|i| i.has_accesskit_action_request(resp.id, egui::accesskit::Action::Click));
+            if direct_click && chosen.is_none() {
+                chosen = Some(answer);
+            }
+        }
+    });
+
+    if chosen.is_none() {
+        chosen = ui.input_mut(|i| {
+            SHORTCUTS.iter().find_map(|&(key, answer)| consume_fresh_key(i, key).then_some(answer)).or_else(|| {
+                let enter = consume_fresh_key(i, egui::Key::Enter);
+                match focused_answer {
+                    Some(answer) if enter || consume_fresh_key(i, egui::Key::Space) => Some(answer),
+                    None if enter => Some(crate::SaveAnswer::Save),
+                    _ => None,
+                }
+            })
+        });
+    }
+
+    if chosen.is_some() {
+        // Discard remaining Enter/Space presses so they cannot activate another prompt in the same frame.
+        ui.input_mut(|i| {
+            i.events.retain(|event| !matches!(event, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, .. }));
+        });
+    }
+
+    if let Some(answer) = chosen
+        && app.answer_save_changes(answer, quitting, ui.ctx())
+    {
+        *open = false;
+    }
+}
+
+/// Consumes fresh, unmodified presses of `key` (matching logical key). Held-key repeats stay queued.
+fn consume_fresh_key(input: &mut egui::InputState, key: egui::Key) -> bool {
+    let before = input.events.len();
+    input.events.retain(|event| {
+        !matches!(
+            event,
+            egui::Event::Key { key: ev_key, modifiers, pressed: true, repeat: false, .. }
+                if *ev_key == key && modifiers.is_none()
+        )
+    });
+    input.events.len() != before
 }
 
 fn form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
