@@ -103,9 +103,11 @@ pub(crate) struct TabStripLayout {
     bar: (f32, f32),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct TabStripRatioRequest {
     window: u64,
     document: u64,
+    activation: u64,
     ratio: f32,
 }
 
@@ -125,17 +127,30 @@ pub(crate) fn tab_strip_ratio(app: &SheetApp) -> Option<f32> {
 pub(crate) fn set_tab_strip_ratio(app: &mut SheetApp, ratio: f64) -> Result<(), &'static str> {
     let layout = active_tab_strip_layout(app).ok_or("the active workbook has no rendered tab strip splitter")?;
     let window = app.session.active_window().ok_or("there is no active window")?;
-    app.tab_strip_ratio_request = Some(TabStripRatioRequest { window, document: layout.document, ratio: ratio.clamp(0.0, 1.0) as f32 });
+    app.tab_strip_ratio_request = Some(TabStripRatioRequest {
+        window,
+        document: layout.document,
+        activation: app.session.window_activation_stamp(),
+        ratio: ratio.clamp(0.0, 1.0) as f32,
+    });
     Ok(())
 }
 
 /// The tabs are drawn before the grid. Only after both have laid out do they describe the same frame.
 pub(crate) fn apply_tab_strip_ratio(app: &mut SheetApp, ctx: &egui::Context) {
-    let Some(request) = app.tab_strip_ratio_request.take() else { return };
-    let Some(layout) = active_tab_strip_layout(app).filter(|layout| layout.document == request.document) else { return };
+    let Some(request) = app.tab_strip_ratio_request else { return };
+    if request.activation != app.session.window_activation_stamp()
+        || !app.session.window(request.window).is_some_and(|w| w.doc_uid == request.document && !w.hidden)
+    {
+        app.tab_strip_ratio_request = None;
+        return;
+    }
+    // Native viewports temporarily enter each window as they draw. Wait for the target's pass.
     if app.session.active_window() != Some(request.window) {
         return;
     }
+    app.tab_strip_ratio_request = None;
+    let Some(layout) = active_tab_strip_layout(app).filter(|layout| layout.document == request.document) else { return };
     let Some(grid) = app.grid.rect else { return };
     let (left, width) = layout.bar;
     let right = grid.right().min(left + width);
