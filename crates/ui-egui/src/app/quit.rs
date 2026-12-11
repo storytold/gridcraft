@@ -85,11 +85,41 @@ impl SheetApp {
         true
     }
 
-    fn close_if_saved(&mut self, quitting: bool, ctx: &egui::Context) {
-        if self.session.active().is_some_and(|x| !x.is_dirty()) {
+    /// Closes the workbook Save Changes asked about once it is saved. `written` says the save
+    /// wrote its own file: a text file (CSV) holds only the active sheet's values, so the workbook
+    /// still reads as edited after saving one (#2607). Save asked for that file, so the workbook
+    /// closes once it's written, unless it has sheets the file left out.
+    fn close_if_saved(&mut self, written: bool, quitting: bool, ctx: &egui::Context) {
+        let Some((dirty, sheets)) = self.session.active().map(|d| (d.is_dirty(), d.wb.sheets.len())) else { return };
+        if !dirty || (written && sheets == 1) {
             self.run_or_alert("file.close", json!({"force": true, "document": true}));
             if quitting {
                 self.continue_quit(ctx);
+            }
+        } else if written {
+            let text = "This file type keeps only the active sheet, so the other sheets weren't saved. To keep them, save the workbook as an Excel Workbook (.xlsx) with Save As, or close it with Don't Save.";
+            self.message = Some(("GridCraft".into(), self.ui.language.tr(text).into()));
+        }
+    }
+
+    /// Runs a menu-style `file.save` or `file.saveAs`: one that would lose something asks first
+    /// ([`Self::hold_save`]). Returns whether it wrote the workbook's own file. One never saved has
+    /// none, so Save asks where to put it; a save to another file (a .pdf or .csv picked for the
+    /// .json answer) leaves the workbook's own file as it was.
+    pub(super) fn run_save(&mut self, id: &str, params: Json) -> bool {
+        if self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
+            return false;
+        }
+        let own = self.session.active().and_then(|d| d.path.clone());
+        let target = params.get("path").and_then(Json::as_str).map(str::to_string).or_else(|| own.clone());
+        let to_own_file = own.is_some() && target == own;
+        match self.run(id, params) {
+            Ok(answer) => to_own_file && answer.get("bytes").is_some(),
+            // A refused cell draft already shows its own message (with the rule's title).
+            Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => false,
+            Err(e) => {
+                self.alert(e);
+                false
             }
         }
     }
@@ -98,18 +128,19 @@ impl SheetApp {
     /// may lose, the question takes `after` along and the answer goes on with it.
     fn save_then(&mut self, request: SaveRequest, after: AfterSave, ctx: &egui::Context) {
         self.after_save = Some(after);
-        match request {
-            SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
+        let written = match request {
+            SaveRequest::Command { id, params } => self.run_save(&id, params),
             SaveRequest::Download => {
                 if !self.hold_save(SaveRequest::Download) {
                     self.download_workbook("xlsx");
                 }
+                false
             }
-        }
+        };
         if let Some(after) = self.after_save.take()
             && after.close
         {
-            self.close_if_saved(after.quit, ctx);
+            self.close_if_saved(written, after.quit, ctx);
         }
     }
 
@@ -183,7 +214,7 @@ impl SheetApp {
                 } else if self.services.download.is_some() {
                     self.download_workbook("json");
                     if pending.after.close {
-                        self.close_if_saved(pending.after.quit, ctx);
+                        self.close_if_saved(false, pending.after.quit, ctx);
                     }
                 } else {
                     self.message =

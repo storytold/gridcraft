@@ -167,7 +167,8 @@ impl SheetApp {
         }
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
-        if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
+        if matches!(id, "file.save" | "file.saveAs") {
+            self.run_save(id, params);
             return;
         }
         match self.run(id, params) {
