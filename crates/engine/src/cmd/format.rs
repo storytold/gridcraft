@@ -85,7 +85,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, protection?}} (partial Style JSON merged in; null clears reading_order)",
+            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt; setting numFmt clears the retained ID unless paired with General and an XLSX locale ID 27–36 or 50–58)",
             has_doc,
             format_cells
         ),
@@ -538,11 +538,34 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
-    let Some(patch) = p.get("style").map(snake_case_keys) else {
+    let Some(mut patch) = p.get("style").map(snake_case_keys) else {
         // Menu invocation without params: the UI opens the dialog.
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
         return ok();
     };
+    if let Some(fields) = patch.as_object_mut() {
+        if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
+            if !id
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .is_some_and(|id| NumFmt::default().with_xlsx_builtin_id(id).xlsx_builtin_id().is_some())
+            {
+                return Err(bad("home.formatCells", "xlsxBuiltinNumFmt must be a locale-dependent XLSX ID (27–36 or 50–58) or null"));
+            }
+            match fields.get("num_fmt").and_then(Json::as_str) {
+                Some("General") => {}
+                // A whole style returned by cell.get carries the old ID even when the
+                // caller changes its code. Keep that round trip independent of selection.
+                Some(_) if serde_json::from_value::<Style>(Json::Object(fields.clone())).is_ok() => {
+                    fields.insert("xlsx_builtin_num_fmt".into(), Json::Null);
+                }
+                _ => return Err(bad("home.formatCells", "A partial style can set xlsxBuiltinNumFmt only together with numFmt set to General")),
+            }
+        } else if fields.contains_key("num_fmt") {
+            // A code-only edit replaces the retained ID, including when choosing General.
+            fields.entry("xlsx_builtin_num_fmt").or_insert(Json::Null);
+        }
+    }
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_json(base, &patch);
