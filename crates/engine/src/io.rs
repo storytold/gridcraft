@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{LineIndex, Sheet, Workbook};
+use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
 
 use crate::{EngineError, Result};
 
@@ -42,7 +42,7 @@ impl FileKind {
             "ods" => FileKind::Ods,
             "csv" => FileKind::Csv,
             "tsv" | "tab" | "txt" => FileKind::Tsv,
-            "json" | "scjson" => FileKind::Json,
+            ext if craft_gridcraft_format::is_extension(ext) => FileKind::Json,
             "html" | "htm" => FileKind::Html,
             "slk" => FileKind::Sylk,
             _ => return None,
@@ -53,6 +53,10 @@ impl FileKind {
 /// The error for an encrypted workbook opened without a password contains this. The interface
 /// asks for the password when it sees it; programmatic callers pass `password` instead.
 pub const PASSWORD_REQUIRED: &str = "is password-protected. Enter its password to open it.";
+/// The error for a workbook with a password to modify, opened with neither that password
+/// (`modifyPassword`) nor `readOnly`, contains this. The interface asks for the password or a
+/// read-only open when it sees it.
+pub const MODIFY_PASSWORD_REQUIRED: &str = "is reserved by its author. Enter the password to modify it, or open it read-only.";
 /// The error for a wrong password contains this.
 pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
@@ -144,6 +148,7 @@ fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
     warnings.extend(enforce_python_limits(&mut wb));
+    crate::cmd::data::migrate_loaded_autofilters(&mut wb);
     Ok((wb, warnings))
 }
 
@@ -261,14 +266,48 @@ pub fn enforce_python_limits(wb: &mut Workbook) -> Vec<String> {
 /// A Python result a file may hold: a scalar, or an array whose size matches its data and has at
 /// most [`gridcraft_model::python::MAX_RESULT_CELLS`] cells.
 fn sane_python_output(v: &gridcraft_core::Value) -> bool {
-    match v {
-        gridcraft_core::Value::Array(a) => {
-            a.rows >= 1
-                && a.cols >= 1
-                && a.rows.checked_mul(a.cols).is_some_and(|n| n == a.data.len() && n <= gridcraft_model::python::MAX_RESULT_CELLS)
+    v.is_well_formed()
+        && match v {
+            gridcraft_core::Value::Array(a) => a.data.len() <= gridcraft_model::python::MAX_RESULT_CELLS,
+            _ => true,
         }
-        _ => true,
+}
+
+/// A JSON workbook keeps cell values as written, and an array in one may not hold the
+/// `rows × cols` values that indexing assumes (#2160). Like Excel repairing a damaged file, the
+/// open goes on: such a value is dropped, so the cell is empty until its formula, if it has one,
+/// calculates again (opening recalculates). Python results are checked by
+/// [`enforce_python_limits`]. Runs before anything reads the cells. Returns the warnings.
+fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
+    let mut damaged = Vec::new();
+    let mut with_formula = 0usize;
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheets.get(si) else { continue };
+        let cells: Vec<CellRef> = sh.cells.iter().filter(|(_, cell)| !cell.value.is_well_formed()).map(|(c, _)| c).collect();
+        if cells.is_empty() {
+            continue;
+        }
+        let name = sh.name.clone();
+        let Some(sh) = wb.sheet_mut(si) else { continue };
+        for c in cells {
+            if let Some(cell) = sh.cells.get_mut(c) {
+                cell.value = gridcraft_core::Value::Empty;
+                if cell.formula.is_some() {
+                    with_formula += 1;
+                }
+            }
+            damaged.push(format!("{name}!{}", c.a1()));
+        }
     }
+    let Some(first) = damaged.first() else { return vec![] };
+    let more = if damaged.len() > 1 { format!(" (and {} more)", damaged.len() - 1) } else { String::new() };
+    // Only a cell with a formula gets its value back; a constant's value is gone.
+    let tail = match with_formula {
+        0 => "",
+        n if n == damaged.len() => "; a formula there calculates it again",
+        _ => "; the cells with a formula calculate theirs again",
+    };
+    vec![format!("The value saved in {first}{more} was damaged, so it was dropped{tail}.")]
 }
 
 /// Parses bytes that aren't encrypted, as they are.
@@ -316,13 +355,16 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     }
     match kind {
         Some(FileKind::Json) => {
-            let mut wb: Workbook = serde_json::from_slice(bytes).map_err(|e| EngineError::Other(format!("not a GridCraft JSON workbook: {e}")))?;
+            let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
             if wb.sheets.is_empty() {
-                // The file's macros are read after this (`macros::load`), so they come along.
+                // The file's macros are read after this (`macros::load`), so they come along, and
+                // so do its text defaults: a save would otherwise lose them.
                 let macros = std::mem::take(&mut wb.macros_read);
+                let text_defaults = std::mem::take(&mut wb.text_defaults);
                 wb = Workbook::new();
                 wb.macros_read = macros;
+                wb.text_defaults = text_defaults;
             }
             // The file's band placement and cell count are derived state: rebuild them from the
             // cells themselves, dropping what is outside the sheet grid (#1008).
@@ -331,6 +373,8 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             if dropped > 0 {
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
+            warnings.extend(drop_damaged_values(&mut wb));
+            normalize_json_calculation_settings(name, &mut wb.calc, &mut warnings);
             Ok((wb, warnings))
         }
         Some(FileKind::Sylk) => {
@@ -349,9 +393,28 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         _ => {
             let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            if let Some(sh) = wb.sheet_mut(0)
+                && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
+            {
+                sh.csv_min_columns = report.fields;
+            }
             rename_first_sheet(&mut wb, name);
             Ok((wb, report.warnings))
         }
+    }
+}
+
+fn normalize_json_calculation_settings(name: &str, calc: &mut CalcSettings, warnings: &mut Vec<String>) {
+    let iterations = calc.max_iterations;
+    calc.set_max_iterations(iterations);
+    if calc.max_iterations != iterations {
+        warnings.push(format!("{name}: Maximum Iterations changed from {iterations} to {} on import.", calc.max_iterations));
+    }
+
+    let change = calc.max_change;
+    calc.set_max_change(change);
+    if calc.max_change != change {
+        warnings.push(format!("{name}: Maximum Change changed from {change} to {} on import.", calc.max_change));
     }
 }
 
@@ -528,8 +591,8 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
             Err(EngineError::Other("SYLK (.slk) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
-        FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, wb.csv_delimiter.unwrap_or(b','))).transpose().map(Option::unwrap_or_default),
-        FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, b'\t')).transpose().map(Option::unwrap_or_default),
+        FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
+        FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }
@@ -546,10 +609,11 @@ pub fn save_file_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
 
 /// The folder of the file at `path`, which relative paths to linked workbooks are relative to.
 ///
-/// A symlink is followed, since that is where Save writes (see [`write_file`]): links are
-/// rebased against the folder the bytes actually land in.
+/// Where Save follows a symlink (see [`write_file_expecting`]), links are rebased against the
+/// folder the bytes actually land in.
 pub fn source_dir(path: &str) -> Option<std::path::PathBuf> {
-    resolve_destination(path)?.parent().map(std::path::Path::to_path_buf)
+    let file = if crate::file_access::current().is_none() { resolve_destination(path) } else { std::path::absolute(path).ok() };
+    file?.parent().map(std::path::Path::to_path_buf)
 }
 
 /// The file `path` really names once symlinks are followed: where a save through it lands.
@@ -570,8 +634,9 @@ pub fn resolve_path(path: impl AsRef<std::path::Path>) -> Option<std::path::Path
 
 /// `path` without Windows' `\\?\` prefix when the plain form names the same file: a drive path
 /// (`\\?\C:\x` is `C:\x`) or a share (`\\?\UNC\server\share\x` is `\\server\share\x`). Paths of
-/// [`MAX_PLAIN_PATH`] characters or more keep the prefix, since the plain form may not open.
-/// Anything else is returned as it is, on every platform.
+/// [`MAX_PLAIN_PATH`] characters or more keep the prefix, since the plain form may not open, and
+/// so do names the plain form reads differently. Anything else is returned as it is, on every
+/// platform.
 #[cfg(not(target_arch = "wasm32"))]
 fn simplified(path: std::path::PathBuf) -> std::path::PathBuf {
     match path.to_str().and_then(strip_verbatim) {
@@ -600,9 +665,21 @@ fn strip_verbatim(path: &str) -> Option<String> {
             rest.to_string()
         }
     };
-    // `.` and `..` components and `/` are taken literally after the prefix, so keep it for them.
-    let literal = plain.contains('/') || plain.split('\\').any(|part| part == "." || part == "..");
+    // After the prefix `.`, `..` and `/` are taken literally, and so are trailing dots and spaces
+    // and device names, which the plain form would drop or redirect: keep the prefix for them.
+    let literal = plain.contains('/') || plain.split('\\').any(|part| part.ends_with(['.', ' ']) || is_dos_device(part));
     (plain.len() < MAX_PLAIN_PATH && !literal).then_some(plain)
+}
+
+/// `CON`, `NUL.txt`, `com1` and the other names Windows keeps for devices.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_dos_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
 }
 
 /// Where a save to `path` lands: the file itself with symlinks followed, or, for a file that
@@ -628,19 +705,18 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// Save As CSV/Text writes "the text and values as they are displayed in cells" with "all
 /// characters in each cell" (Microsoft Support, *Excel formatting and features that are not
 /// transferred to other file formats*): number formats applied, never column-width `#####`.
-fn csv(wb: &Workbook, sh: &Sheet, delimiter: u8) -> Result<Vec<u8>> {
-    gridcraft_xlsx::write_csv(sh, delimiter, |c| {
-        // General's grid-width formatting rounds large identifiers to scientific notation.
-        // Delimited files have no column width, so preserve the whole numeric value instead.
-        if wb.styles.get(sh.style_id(c)).num_fmt.as_str().eq_ignore_ascii_case("General")
-            && let gridcraft_core::Value::Number(number) = sh.value(c)
-            && number.is_finite()
-        {
-            number.to_string()
-        } else {
-            crate::display::value_text(wb, sh, c)
-        }
-    })
+/// One intentional difference: a number shown as General is not narrowed to the cell width and
+/// never gets an exponent (`gridcraft_numfmt::format_value_full`). Below 1E+15 it is written as
+/// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
+/// the same value (every integer below 1e16 exactly, so long identifiers survive); small numbers
+/// that `&` writes in scientific notation as their 15 digits in full.
+/// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
+fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
+    let text = |c| crate::display::value_text(wb, sh, c);
+    match delimiter {
+        Some(d) => gridcraft_xlsx::write_csv_with_min_columns(sh, d, sh.csv_min_columns, text),
+        None => gridcraft_xlsx::write_tsv(sh, text),
+    }
     .map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -1083,13 +1159,7 @@ const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     script_sandbox_check(path)?;
-    // Checked before opening: opening a FIFO nobody writes to blocks the calling (GUI) thread.
-    // shortcut: a FIFO swapped in between this check and the open still blocks; close that with
-    // O_NONBLOCK when the crate takes a libc dependency.
-    if !std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
-        return Err(EngineError::Other(format!("{path}: only regular files can be opened")));
-    }
-    let f = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
     // A symlink to an endless device reports length 0 but streams forever, so metadata
     // alone never bounds the read: require a real file and cap the bytes actually taken.
     if !f.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
@@ -1112,157 +1182,199 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    write_file_expecting(path, bytes, None).map(|_| ())
+    script_sandbox_check(path)?;
+    let roots = crate::file_access::current();
+    let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+    let metadata = dir.metadata(&name).or_else(|err| {
+        // A desktop save may replace a symlink to a file outside its immediate parent.
+        // Only follow that link with ambient authority when no automation roots are active.
+        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
+        } else {
+            Err(err)
+        }
+    });
+    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
-/// [`write_file`] for a document's own file: `expected` is what `path` resolved to when the
-/// document was opened or last saved. If a symlink in `path` has been retargeted (or left
-/// dangling) since, the save fails instead of overwriting a file the user never opened (Save
-/// As picks a new place). Returns the file that was written, which is what the next save
-/// should expect: resolving `path` again could already name something else.
+/// [`write_file`] for saving a workbook: a symlink is followed, so the file at the end of the
+/// link is updated and the link stays, however long the chain. The temporary file is created
+/// beside that file, so saving needs write permission in its folder. A link that dangles or loops
+/// resolves to nothing and the save is refused.
 ///
-/// A save through a symlink writes to the file at the end of the link, however long the chain of
-/// links and whether their targets are relative or absolute (the system resolves them, as
-/// [`resolve_path`] does), and the link stays. The temporary file is created beside that file, so
-/// saving needs write permission in its folder, not only in the link's. A link that is dangling
-/// or loops resolves to nothing: with `expected` the save is refused; without it (Save As onto
-/// such a path) the file is written at the link's own place, replacing the link.
+/// `expected` is what `path` resolved to when the document was opened or last saved. If a symlink
+/// in `path` has been retargeted (or left dangling) since, the save fails instead of overwriting a
+/// file the user never opened (Save As picks a new place). Returns the file that was written,
+/// which is what the next save should expect.
 ///
-/// The check and the write use the same resolved path, not `path` again: the temporary file is
-/// created and renamed onto `destination`, which has no symlink in it when it is resolved. A link
-/// retargeted after the check therefore cannot redirect this save to another file; it still
-/// writes the file the user opened, and the next save reports the change. What is left is a
-/// directory above `destination` swapped for a link between the check and the rename, which
-/// needs write access to that directory, and so the access to replace the workbook anyway.
+/// While automation roots are in force the link is not followed and the confined [`write_file`]
+/// decides, as for every other write.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file_expecting(path: &str, bytes: &[u8], expected: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
-    use std::io::Write;
+    let invalid = || EngineError::Other(format!("{path}: not a file path"));
+    if crate::file_access::current().is_some() {
+        write_file(path, bytes)?;
+        return resolve_destination(path).ok_or_else(invalid);
+    }
     script_sandbox_check(path)?;
-    // Write to a temporary file, then rename: a crash never leaves a half-written workbook.
-    // The temporary file is created exclusively, so an existing file or symlink at that
-    // path (planted by another local user) makes the save fail instead of truncating the
-    // link's target; and it inherits the destination's access restrictions, so saving a
-    // private workbook doesn't widen who can read it.
-    //
-    // A symlink is followed first: renaming over the link itself would replace it with a
-    // regular file and leave the real workbook untouched, so the temporary file is created
-    // beside the link's target and the rename lands on it. A new file is written in its
-    // folder with symlinks followed.
-    let destination = resolve_destination(path).ok_or_else(|| EngineError::Other(format!("{path}: not a valid path")))?;
+    // The same spellings `write_file` refuses, which `Path` would normalize away.
+    if matches!(path.rsplit(std::path::is_separator).next(), Some("" | "." | "..")) {
+        return Err(invalid());
+    }
+    let destination = resolve_destination(path).ok_or_else(invalid)?;
     if let Some(then) = expected {
         let dangling = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && resolve_path(path).is_none();
         if dangling || destination != then {
             return Err(EngineError::Other(format!("{path}: it no longer points to {}; use Save As to choose where to write", then.display())));
         }
     }
-    // Paths stay `PathBuf`s from here: a link may point at a file whose name isn't UTF-8.
-    let target = destination.as_path();
-    let mut tmp_name = target.as_os_str().to_owned();
-    tmp_name.push(".sctmp");
-    let tmp = std::path::PathBuf::from(tmp_name);
-    let prior_meta = std::fs::metadata(target).ok();
-    let prior = prior_meta.as_ref().map(std::fs::Metadata::permissions);
-    let mut opts = std::fs::OpenOptions::new();
+    // The check and the write use the same resolved path, so a link retargeted in between cannot
+    // redirect this save. Names stay `OsStr`: a link may point at a file whose name isn't UTF-8.
+    let (parent, name) = destination.parent().zip(destination.file_name()).ok_or_else(invalid)?;
+    cap_std::fs::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+        .and_then(|dir| atomic_write(&dir, name, bytes, dir.metadata(name)))
+        .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok(destination)
+}
+
+/// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
+/// file never blocks a later save; creation, cleanup and rename stay on the pinned directory.
+#[cfg(not(target_arch = "wasm32"))]
+fn atomic_write(
+    dir: &cap_std::fs::Dir,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+    metadata: std::io::Result<cap_std::fs::Metadata>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let prior_meta = match metadata {
+        Ok(meta) => Some(meta),
+        // Only an absent leaf is new. A dangling or unresolvable symlink is not permission
+        // to replace an existing destination with the ordinary creation mode. A regular file that
+        // appeared since the first look (another save published first) is an existing destination.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match dir.symlink_metadata(name) {
+            Err(leaf) if leaf.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(leaf) if leaf.is_file() => Some(leaf),
+            _ => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
+    #[cfg(not(unix))]
+    let prior = prior_meta.as_ref().map(|m| m.permissions());
+    let mut opts = cap_std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     // Over an existing file the replacement starts owner-only, whatever the umask: its group is
     // still the saving user's primary one until it is changed below, and a member of that group
     // must not be able to open it (and keep the descriptor) before then.
     #[cfg(unix)]
-    if prior.is_some() {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opts.mode(if prior_meta.is_some() { 0o600 } else { 0o644 });
     }
-    let mut f = opts.open(&tmp).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        EngineError::Other(format!("{path}: {e}"))
-    })?;
-    // The replacement belongs to the saving user's primary group: restore the old file's group and
-    // then its mode. When the group can't be restored its access is dropped rather than handed to a
-    // different group; failing to read that back is a failed save.
+    let mut created = None;
+    for _ in 0..32 {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+        let suffix = u128::from_le_bytes(random);
+        let tmp = format!(".gridcraft-{suffix:032x}.sctmp");
+        match dir.open_with(&tmp, &opts) {
+            Ok(file) => {
+                created = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (tmp, file) = created.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "cannot create a unique save file"))?;
+    #[cfg(unix)]
+    let mut file = file.into_std();
+    // Restore the old group before its mode; a failed group restore must not grant access to
+    // the saving user's different group. The temporary file starts owner-only until this point.
     #[cfg(unix)]
     if let Some(m) = &prior_meta {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let _ = std::os::unix::fs::fchown(&f, None, Some(m.gid()));
-        let group_kept = f.metadata().map(|now| now.gid() == m.gid()).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            EngineError::Other(format!("{path}: {e}"))
+        use cap_std::fs::MetadataExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let _ = std::os::unix::fs::fchown(&file, None, Some(m.gid()));
+        let group_kept = file.metadata().map(|now| now.gid() == m.gid()).inspect_err(|_| {
+            let _ = dir.remove_file(&tmp);
         })?;
-        // Best effort: a file system that can't change modes keeps the owner-only one. Without the
-        // group, the old owner and other bits are kept and the group, setuid and setgid bits dropped.
-        let _ = f.set_permissions(std::fs::Permissions::from_mode(restored_mode(m.mode(), group_kept)));
+        if let Some(mode) = restored_mode(m.mode(), group_kept) {
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode));
+        }
     }
+
     #[cfg(not(unix))]
-    if let Some(p) = &prior {
-        let _ = f.set_permissions(p.clone());
+    let mut file = file;
+    #[cfg(not(unix))]
+    if let Some(p) = prior {
+        let _ = file.set_permissions(p);
     }
-    f.write_all(bytes).and_then(|()| f.flush()).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        EngineError::Other(format!("{path}: {e}"))
-    })?;
-    std::fs::rename(&tmp, target).map_err(|e| {
-        // A write or rename that fails (full disk, the workbook locked by another app) leaves
-        // no temporary file beside the user's workbook.
-        let _ = std::fs::remove_file(&tmp);
-        EngineError::Other(format!("{path}: {e}"))
-    })?;
-    Ok(destination)
+    // Flush before rename, preserving the unsupported-filesystem fallback.
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
+    // Close before rename, including on Windows; no other attempt ever owns this name.
+    drop(file);
+    let result = result.and_then(|()| dir.rename(&tmp, dir, name));
+    if result.is_err() {
+        let _ = dir.remove_file(&tmp);
+    }
+    // The held directory remains the authority for the best-effort directory flush.
+    #[cfg(unix)]
+    if result.is_ok()
+        && let Ok(directory) = dir.open(".")
+    {
+        let _ = directory.sync_all();
+    }
+    result
 }
 
-/// The mode a saved file gets from the file it replaces (`old`): all of it when its group was
-/// restored; without the group, the owner and other bits only.
+/// True when a flush failed only because the file system cannot do it: on Unix ENOTTY (25, what
+/// `fcntl(F_FULLFSYNC)` returns on such volumes; on Windows 25 is ERROR_SEEK, a real failure), on
+/// Apple targets ENOTSUP (45, which std leaves uncategorized there), or an unsupported-operation
+/// error (EOPNOTSUPP/ENOSYS, and ENOTSUP where it equals EOPNOTSUPP). Any other error is a real
+/// failure.
+#[cfg(not(target_arch = "wasm32"))]
+fn full_sync_unsupported(e: &std::io::Error) -> bool {
+    flush_unsupported_on(e, cfg!(unix), cfg!(target_vendor = "apple"))
+}
+
+/// [`full_sync_unsupported`] for a given platform, so each platform's raw codes can be tested
+/// on any host.
+#[cfg(not(target_arch = "wasm32"))]
+fn flush_unsupported_on(e: &std::io::Error, unix: bool, apple: bool) -> bool {
+    let raw = e.raw_os_error();
+    (unix && raw == Some(25)) || (apple && raw == Some(45)) || e.kind() == std::io::ErrorKind::Unsupported
+}
+
+/// Restore the saved mode only when the old group is kept. Otherwise leave the temporary
+/// file's restrictive permissions unchanged: old group members could now match the other class.
 #[cfg(unix)]
-fn restored_mode(old: u32, group_kept: bool) -> u32 {
-    if group_kept { old & 0o7777 } else { old & 0o707 }
+fn restored_mode(old: u32, group_kept: bool) -> Option<u32> {
+    group_kept.then_some(old & 0o7777)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    write_file_expecting(path, bytes, None).map(|_| ())
+pub fn write_file_expecting(path: &str, bytes: &[u8], _expected: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
+    write_file(path, bytes).map(|()| std::path::PathBuf::from(path))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn write_file_expecting(path: &str, _bytes: &[u8], _expected: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
+pub fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
     script_sandbox_check(path)?;
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 pub fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk.first().copied().unwrap_or(0), chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    gridcraft_model::b64::encode(data)
 }
 
+/// Base64, or a `data:` URL's base64 payload.
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let s = s.split_once(',').filter(|(h, _)| h.starts_with("data:")).map(|(_, b)| b).unwrap_or(s);
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
-    let mut buf = 0u32;
-    let mut bits = 0;
-    for c in s.bytes() {
-        if c == b'=' || c.is_ascii_whitespace() {
-            continue;
-        }
-        let v = B64.iter().position(|&x| x == c)? as u32;
-        buf = (buf << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-            buf &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
+    gridcraft_model::b64::decode(s)
 }
 
 /// Pixel size of a PNG or JPEG from its header.
@@ -1294,3 +1406,9 @@ pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests;
+
+/// The separator delimited text uses: comma, semicolon or tab, picked as the CSV reader picks it
+/// when none is given (consistent field counts over its first records; comma when none fits).
+pub fn guess_separator(text: &str) -> char {
+    char::from(craft_csv::sniff_delimiter(text, '"'))
+}

@@ -130,7 +130,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     if unparsed {
         report.warn("Some formulas use syntax GridCraft can't parse yet; their saved results were kept as values.");
     }
-    wb.calc = calc_of(&book.calc);
+    wb.calc = calc_of(&book.calc, &mut report);
     wb.calc.precision_as_displayed = book.precision_as_displayed;
     for n in &book.names {
         wb.names.push(DefinedName { name: n.name.clone(), scope: n.scope, formula: n.formula.clone(), comment: String::new(), hidden: n.hidden });
@@ -174,7 +174,7 @@ fn value(v: &x::Value) -> Value {
     }
 }
 
-fn calc_of(c: &x::Calc) -> CalcSettings {
+fn calc_of(c: &x::Calc, report: &mut ReadReport) -> CalcSettings {
     let mut calc = CalcSettings::default();
     if let Some(mode) = c.mode {
         calc.mode = match mode {
@@ -183,15 +183,10 @@ fn calc_of(c: &x::Calc) -> CalcSettings {
             _ => CalcMode::Automatic,
         };
     }
-    if let Some(n) = c.max_iterations {
-        calc.set_max_iterations(u32::from(n));
-    }
     if let Some(on) = c.iterative {
         calc.iterative = on;
     }
-    if let Some(d) = c.max_change {
-        calc.set_max_change(d);
-    }
+    crate::import_iteration_limits(&mut calc, c.max_iterations.map(u32::from), c.max_change, report);
     calc
 }
 
@@ -227,11 +222,14 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         let px = col_width_to_px(f64::from(c.width) / 256.0);
         let info = LineInfo {
             size: (c.custom_width || px != sheet.default_col_width).then_some(px),
+            // fUserSet. craft-xls does not expose fBestFit, so a width AutoFit stored with both
+            // flags also counts as set by hand here (#1077).
+            custom: c.custom_width,
             hidden: c.hidden,
             outline: c.outline,
             collapsed: c.collapsed,
             style: c.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
-            ..LineInfo::default()
+            xlsx_width: None,
         };
         if info != LineInfo::default() {
             sheet.cols.insert(u32::from(col), info);
@@ -246,6 +244,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
             outline: row.outline,
             collapsed: row.collapsed,
             style: row.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
+            xlsx_width: None,
         };
         if info != LineInfo::default() {
             sheet.rows.insert(r, info);
@@ -443,6 +442,7 @@ fn style_of(f: &x::CellFormat) -> Style {
             indent: a.indent,
             rotation: a.rotation,
             reading_order: None,
+            padding: [None; 4],
         },
         borders: Borders {
             left: line(b.left),
