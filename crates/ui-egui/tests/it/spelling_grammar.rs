@@ -15,6 +15,7 @@ fn grammar_review_is_opt_in_and_preserves_the_spelling_session() {
     session.new_workbook();
     session.execute("cell.set", json!({"cell": "B2", "input": "Hello , world ."})).unwrap();
     session.execute("cell.set", json!({"cell": "B3", "input": "Fresh fresh start."})).unwrap();
+    session.execute("cell.set", json!({"cell": "B4", "input": "A  clean sentence."})).unwrap();
     session.execute("selection.set", json!({"cell": "C3"})).unwrap();
     let mut app = crate::common::app(session);
     app.ui.language = Language::De;
@@ -30,7 +31,7 @@ fn grammar_review_is_opt_in_and_preserves_the_spelling_session() {
     );
     h.run_steps(4);
     assert_eq!(h.state().dialog.as_ref().unwrap().name(), "spelling");
-    let first = "B2 (1/3): Remove the space before the punctuation";
+    let first = "B2 (1/4): Remove the space before the punctuation\nSuggestion: \",\"";
     assert!(h.query_by_label_contains("Remove the space before the punctuation").is_none());
 
     h.get_by_role_and_label(Role::Button, "Check English grammar").click();
@@ -39,21 +40,31 @@ fn grammar_review_is_opt_in_and_preserves_the_spelling_session() {
     let first = h.get_by_label(first).accesskit_node();
     assert_eq!(first.live(), Live::Polite);
     let status_id = first.id();
+    assert!(h.query_by_label(r#"Suggestion: ",""#).is_none(), "there is no separate suggestion node");
     assert!(h.query_by_label("Add to Dictionary").is_none());
     assert!(h.query_by_label("Change All").is_none());
     let doc = h.state().session.active().unwrap();
     assert_eq!(doc.selection.a1(), "C3");
     assert_eq!(doc.wb.active().unwrap().value(CellRef::parse("B2").unwrap()), Value::text("Hello , world ."));
 
-    for expected in ["B2 (2/3): Remove the space before the punctuation", r#"B3 (3/3): Repeated word: "fresh""#, "No more grammar findings."] {
+    // The English provider always returns a suggestion today. Clear only the last one to
+    // exercise the dialog's optional-suggestion state after the real provider findings.
+    let result = h.state_mut().dialog.as_mut().unwrap().result.as_mut().unwrap();
+    assert_eq!(result["findings"][3]["cell"], "B4");
+    assert_eq!(result["findings"][3]["suggestions"], json!([" "]));
+    result["findings"][3]["suggestions"] = json!([]);
+
+    for expected in [
+        "B2 (2/4): Remove the space before the punctuation\nSuggestion: \".\"",
+        "B3 (3/4): Repeated word: \"fresh\"\nSuggestion: \"Fresh\"",
+        "B4 (4/4): Extra space",
+        "No more grammar findings.",
+    ] {
         h.get_by_role_and_label(Role::Button, "Weiter").click();
         h.run_steps(3);
         let status = h.get_by_label(expected).accesskit_node();
         assert_eq!(status.id(), status_id);
         assert_eq!(status.live(), Live::Polite);
-        if expected.starts_with("B3") {
-            assert!(h.query_by_label(r#"Suggestion: "Fresh""#).is_some());
-        }
     }
     assert!(h.query_by_label("Weiter").is_none());
 

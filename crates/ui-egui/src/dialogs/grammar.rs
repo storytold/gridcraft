@@ -57,7 +57,7 @@ pub(super) fn show(lang: Language, ui: &mut egui::Ui, dialog: &mut Dialog, open:
         let findings = result["findings"].as_array().map(Vec::as_slice).unwrap_or_default();
         let issue = findings.get(dialog.list_index);
         let status = if let Some(issue) = issue {
-            lang.tr_fill(
+            let status = lang.tr_fill(
                 "{cell} ({current}/{total}): {message}",
                 &[
                     ("cell", issue["cell"].as_str().unwrap_or_default()),
@@ -65,7 +65,12 @@ pub(super) fn show(lang: Language, ui: &mut egui::Ui, dialog: &mut Dialog, open:
                     ("total", &findings.len().to_string()),
                     ("message", explanation(lang, issue["message"].as_str().unwrap_or_default())),
                 ],
-            )
+            );
+            if let Some(suggestion) = issue["suggestions"].get(0).and_then(Json::as_str) {
+                format!("{status}\n{} {suggestion:?}", lang.tr("Suggestion:"))
+            } else {
+                status
+            }
         } else if result["truncated"] == true {
             lang.tr("Reached the grammar review limit.").into()
         } else {
@@ -74,14 +79,9 @@ pub(super) fn show(lang: Language, ui: &mut egui::Ui, dialog: &mut Dialog, open:
         let label = ui.push_id("grammar-review-status", |ui| ui.label(status)).inner;
         ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
 
-        if let Some(issue) = issue {
-            if let Some(suggestion) = issue["suggestions"].get(0).and_then(Json::as_str) {
-                ui.label(format!("{} {suggestion:?}", lang.tr("Suggestion:")));
-            }
-            if ui.button(lang.tr("Next")).clicked() {
-                dialog.list_index += 1;
-                ui.ctx().request_repaint();
-            }
+        if issue.is_some() && ui.button(lang.tr("Next")).clicked() {
+            dialog.list_index += 1;
+            ui.ctx().request_repaint();
         }
     }
     if ui.button(lang.tr("Back to Spelling")).clicked() {
