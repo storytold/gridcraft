@@ -433,6 +433,9 @@ pub struct DxfStated {
     pub name: bool,
     /// `<scheme val>`: the theme font the face follows (`major`, `minor` or `none`).
     pub scheme: Option<String>,
+    /// `<color auto="1"/>`: the font colour stated as automatic (a rule that sets the text back to the automatic colour).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub color: bool,
     pub protection: bool,
 }
 

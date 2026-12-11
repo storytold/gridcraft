@@ -412,6 +412,7 @@ fn read_dxf<'a>(x: &'a El, palette: &[u32], fmts: &HashMap<u32, NumFmt>, inline_
         st.name = has_name && name == def.name;
         // Keep the model's raw scheme statement, including a spelling it does not interpret.
         st.scheme = e.child_val("scheme").map(str::to_string);
+        st.color = e.child("color").is_some() && f.color == Color::Auto;
         // A differential font's scheme is in `dxf_stated`.
         s.font = Font { name, size, minor: s.font.minor, ..f };
     }
@@ -469,7 +470,9 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
     let flag = |on: bool, off: bool| if on { Some(true) } else { off.then_some(false) };
     let def = Font::default();
     let color = match f.color {
-        Color::Auto if dxf.is_some() => None,
+        // A differential font states an automatic colour only when the source did.
+        Color::Auto if dxf.is_some() && !stated.color => None,
+        Color::Auto if dxf.is_some() => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Auto, tint: 0.0 }),
         Color::Auto => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Theme(1), tint: 0.0 }),
         Color::Rgb(v) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Rgb(0xFF00_0000 | v), tint: 0.0 }),
         Color::Theme(i, tint) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Theme(u32::from(i)), tint: f64::from(tint) / 1000.0 }),
@@ -815,6 +818,7 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
         || d.dxf_stated.size
         || d.dxf_stated.name
         || d.dxf_stated.scheme.is_some()
+        || d.dxf_stated.color
     {
         dx.push_str(&font_xml(&d.font, Some(&d.dxf_stated), false));
     }
