@@ -178,13 +178,13 @@ fn screenshot_admission_stops_on_the_count_budget_without_evicting() {
     let mut replies = Vec::new();
     for _ in 0..SCREENSHOT_MAX_REQUESTS {
         let (tx, rx) = std::sync::mpsc::channel();
-        admit(&mut app, &ctx, None, tx);
+        admit(&mut app, &ctx, None, tx, None);
         replies.push(rx);
     }
     assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS);
     assert!(replies.iter_mut().all(|r| r.try_recv().is_err()), "admitted requests do not reply early");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     let reply = rx.try_recv().expect("the over-count request is rejected");
     assert_eq!(reply["ok"], false);
     assert!(reply["error"].as_str().is_some_and(|e| e.contains("limit 4")), "{reply}");
@@ -202,7 +202,7 @@ fn screenshot_admission_stops_on_aggregate_bytes_before_the_count() {
     for _ in 0..3 {
         let (tx, rx) = std::sync::mpsc::channel();
         // A path capture (not base64) isolates the retained-image aggregate budget.
-        admit(&mut app, &ctx, Some(path.clone()), tx);
+        admit(&mut app, &ctx, Some(path.clone()), tx, None);
         if let Ok(reply) = rx.try_recv() {
             rejected = Some(reply);
         }
@@ -218,7 +218,7 @@ fn requests_without_a_size_stay_queued_and_time_out() {
     let ctx = sized_context(egui::Vec2::ZERO);
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert!(rx.try_recv().is_err(), "an unknown size is queued, not refused with an overflow error");
     assert_eq!(app.shots.requests[0].bytes, UNKNOWN_CAPTURE_BYTES, "the largest possible image is reserved meanwhile");
     // Settling passes without a size neither issue nor fail the request.
@@ -244,7 +244,7 @@ fn a_queued_capture_requests_hidden_paint_until_it_is_issued() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, _rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     let queued = ctx.run_logic(&raw_of(egui::vec2(64.0, 48.0)), |ctx| app.logic(ctx));
     assert_eq!(hidden_paints(&queued), 1, "a queued capture needs a real `ui` pass");
 
@@ -267,7 +267,7 @@ fn a_minimized_capture_does_not_force_hidden_frames_while_it_waits() {
     }
     app.raw_input_hook(&ctx, &mut raw);
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert!(rx.try_recv().is_err());
     let waited = ctx.run_logic(&raw, |ctx| app.logic(ctx));
     assert_eq!(hidden_paints(&waited), 0, "a minimized request cannot issue until it is restored");
@@ -304,7 +304,7 @@ fn one_admitted_capture_issues_one_callback_and_replies_once() {
 
     let ctx = h.ctx.clone();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(h.state_mut(), &ctx, None, tx);
+    admit(h.state_mut(), &ctx, None, tx, None);
     let token = h.state().shots.requests[0].token;
     h.state_mut().shots.requests[0].ready_at = 0.0;
     let mut callbacks = Vec::new();
@@ -334,10 +334,10 @@ fn out_of_order_completions_reply_on_their_own_request() {
     let p1 = temp_png("order-1");
     let p2 = temp_png("order-2");
     let (tx1, rx1) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1);
+    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1, None);
     let token1 = app.shots.requests[0].token;
     let (tx2, rx2) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2);
+    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2, None);
     let token2 = app.shots.requests[1].token;
     for request in &mut app.shots.requests {
         request.ready_at = 0.0;
@@ -370,7 +370,7 @@ fn a_timed_out_capture_replies_once_and_never_writes() {
     let mut app = test_app();
     let path = temp_png("timeout");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].deadline = 0.0;
     let _ = ui_pass(&ctx, egui::RawInput::default(), |ui| drain_screenshots(&mut app, ui.ctx()));
     let reply = rx.try_recv().expect("the timeout replies");
@@ -389,7 +389,7 @@ fn a_capture_completed_after_its_deadline_writes_nothing() {
     let mut app = test_app();
     let path = temp_png("late");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     let token = app.shots.requests[0].token;
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
@@ -414,7 +414,7 @@ fn a_callback_after_the_request_is_removed_is_inert() {
     let mut app = test_app();
     let path = temp_png("removed");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -433,7 +433,7 @@ fn a_resize_between_admission_and_issuance_does_not_cost_a_retry() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let admitted_epoch = app.shots.requests[0].epoch;
     let resized = raw_of(egui::vec2(32.0, 24.0));
@@ -458,7 +458,7 @@ fn the_retained_reservation_is_the_slot_bound() {
     let ctx = sized_context(egui::vec2(10.0, 8.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     // validate_image accepts one pixel of rounding per axis: an 11x9 image is the largest.
     assert_eq!(app.shots.requests[0].bytes, 11 * 9 * 4);
     app.shots.requests[0].ready_at = 0.0;
@@ -480,9 +480,9 @@ fn an_image_beyond_the_reservation_is_released_without_writing() {
     let p1 = temp_png("over-1");
     let p2 = temp_png("over-2");
     let (tx1, rx1) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1);
+    admit(&mut app, &ctx, Some(p1.to_string_lossy().into_owned()), tx1, None);
     let (tx2, rx2) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2);
+    admit(&mut app, &ctx, Some(p2.to_string_lossy().into_owned()), tx2, None);
     for request in &mut app.shots.requests {
         request.ready_at = 0.0;
     }
@@ -521,7 +521,7 @@ fn settling_counts_one_real_pass_and_skips_a_discarded_one() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, _rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     // Two `ui` calls in one pass are one settling frame.
     let _ = ui_pass(&ctx, egui::RawInput::default(), |ui| {
         issue_screenshots(&mut app, ui.ctx());
@@ -547,7 +547,7 @@ fn a_discard_requested_after_issuance_still_issues_and_writes_once() {
     let mut app = test_app();
     let path = temp_png("discard-after-issue");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let mut asked = false;
     let mut callbacks = Vec::new();
@@ -580,7 +580,7 @@ fn an_image_larger_than_the_reservation_retries_like_a_smaller_one() {
     let ctx = sized_context(egui::vec2(10.0, 8.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -618,7 +618,7 @@ fn a_minimize_retry_without_a_size_still_checks_the_aggregate_budget() {
         let path = temp_png(&format!("minimize-retry-{n}"));
         let (tx, rx) = std::sync::mpsc::channel();
         // A path capture isolates the retained-image aggregate budget.
-        admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+        admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
         paths.push(path);
         receivers.push(rx);
     }
@@ -695,7 +695,7 @@ fn a_hidden_resize_rejects_an_image_issued_before_it_and_reissues() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -737,7 +737,7 @@ fn a_drained_capture_frees_its_slot_for_the_next_admission() {
     let mut receivers = Vec::new();
     for _ in 0..SCREENSHOT_MAX_REQUESTS {
         let (tx, rx) = std::sync::mpsc::channel();
-        admit(&mut app, &ctx, None, tx);
+        admit(&mut app, &ctx, None, tx, None);
         receivers.push(rx);
     }
     for request in &mut app.shots.requests {
@@ -753,7 +753,7 @@ fn a_drained_capture_frees_its_slot_for_the_next_admission() {
     assert_eq!(app.shots.requests.len(), 0);
     assert!(receivers.iter_mut().all(|rx| rx.try_recv().is_ok()));
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert!(rx.try_recv().is_err(), "a new request is admitted once the drained slots are free");
     assert_eq!(app.shots.requests.len(), 1);
 }
@@ -809,7 +809,7 @@ fn minimized_geometry_has_no_size_and_restore_bumps_the_epoch() {
 
     // Admission while minimized reserves the unknown-size maximum and waits.
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     assert_eq!(app.shots.requests[0].bytes, UNKNOWN_CAPTURE_BYTES);
     assert!(rx.try_recv().is_err());
     let epoch = app.capture_epoch;
@@ -834,7 +834,7 @@ fn a_document_switch_before_issuance_cancels_without_writing() {
     let mut app = test_app();
     let path = temp_png("doc-queued");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let admitted = app.shots.requests[0].document;
     assert!(app.run("file.new", json!({})).is_ok());
@@ -855,7 +855,7 @@ fn a_document_switch_after_issuance_rejects_the_completed_image() {
     let mut app = test_app();
     let path = temp_png("doc-issued");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -875,7 +875,7 @@ fn a_completion_for_another_viewport_is_rejected() {
     let mut app = test_app();
     let path = temp_png("viewport");
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx, None);
     app.shots.requests[0].ready_at = 0.0;
     let callbacks = issue_with(&ctx, &mut app, egui::RawInput::default());
     assert_eq!(callbacks.len(), 1);
@@ -922,7 +922,7 @@ fn base64_capture_over_the_encoding_budget_is_rejected_before_admission() {
     let ctx = sized_context(egui::vec2(5000.0, 4000.0));
     let mut app = test_app();
     let (tx, rx) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, None, tx);
+    admit(&mut app, &ctx, None, tx, None);
     let reply = rx.try_recv().expect("an oversized base64 capture is refused at admission");
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(reply["error"].as_str().is_some_and(|e| e.contains("encoding") || e.contains("base64")), "the error names the encoding budget: {reply}");
@@ -931,7 +931,7 @@ fn base64_capture_over_the_encoding_budget_is_rejected_before_admission() {
     // The same capture as a file is admitted within the per-image and encoding budgets.
     let path = temp_png("encoding-path");
     let (tx2, rx2) = std::sync::mpsc::channel();
-    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx2);
+    admit(&mut app, &ctx, Some(path.to_string_lossy().into_owned()), tx2, None);
     assert!(rx2.try_recv().is_err(), "the path form is admitted");
     assert_eq!(app.shots.requests.len(), 1);
     app.shots.cancel_all();
@@ -1254,4 +1254,464 @@ fn python_mode_does_not_start_on_a_draft_typed_inside_a_spill() {
     call(&mut app, &ctx, "ui.edit.commit", json!({"move": "none"}));
     let a2 = app.session.active().and_then(|d| d.wb.sheet(0)).and_then(|sh| sh.cell(gridcraft_engine::core::CellRef::new(1, 0)).cloned());
     assert_eq!(a2.map(|c| (c.input_text(), c.py.is_some())), Some(("5".to_string(), false)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agents_support {
+    use super::*;
+    use craft_control::agents::{AgentSettings, AgentSwitch, read_connection};
+
+    pub(super) fn temp(label: &str) -> std::path::PathBuf {
+        #[allow(clippy::disallowed_methods)] // native-only fixture
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("gridcraft-ui-agents-{label}-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    pub(super) fn agents(dir: &std::path::Path, launcher: bool, folder: &std::path::Path) -> crate::agents::Agents {
+        let mut settings = AgentSettings::default();
+        settings.read_root = folder.display().to_string();
+        settings.write_root = folder.display().to_string();
+        crate::agents::Agents::new(
+            Some(dir.to_path_buf()),
+            "GridCraft test".into(),
+            AgentSwitch::fixed(true, launcher),
+            settings,
+            Box::new(|_| Ok(())),
+        )
+        .with_default_folder(None)
+    }
+
+    /// Runs `calls` from another thread over the window's agent connection while this thread runs
+    /// the app's frames, as the app's loop would.
+    pub(super) fn agent_calls(
+        app: &mut SheetApp,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        calls: Vec<(&'static str, Json)>,
+    ) -> Vec<Result<Json, String>> {
+        let connection = read_connection(dir).unwrap().expect("the window publishes its connection while agents may use it");
+        let token = std::fs::read_to_string(&connection.token_file).unwrap().trim().to_owned();
+        let addr: std::net::SocketAddr = connection.addr().parse().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut c = craft_automation::client::ControlClient::connect(addr, &token).unwrap();
+            calls.into_iter().map(|(m, p)| c.call(m, p)).collect::<Vec<_>>()
+        });
+        while !client.is_finished() {
+            poll_agents(app, ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        client.join().unwrap()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agents {
+    use super::agents_support::*;
+    use super::*;
+    use craft_control::agents::read_connection;
+
+    #[test]
+    fn agents_link_follows_the_switch() {
+        let dir = temp("switch");
+        let mut app = test_app();
+        app.agents = Some(agents(&dir, false, &dir));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        assert!(read_connection(&dir).unwrap().is_none(), "the switch is off: nothing may be published");
+        assert!(app.agents.as_ref().unwrap().status().port.is_none());
+
+        app.agents = Some(agents(&dir, true, &dir));
+        poll_agents(&mut app, &ctx);
+        let port = app.agents.as_ref().unwrap().status().port.expect("the switch is on: agents can connect");
+        assert_eq!(read_connection(&dir).unwrap().map(|c| c.port), Some(port));
+        app.agents = None;
+        assert!(read_connection(&dir).unwrap().is_none(), "closing the link removes its connection file");
+    }
+
+    #[test]
+    fn agent_requests_stay_in_the_agent_folders() {
+        let dir = temp("folders");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("in.csv"), "inside,7\n").unwrap();
+        std::fs::write(dir.join("private.csv"), "outside,91\n").unwrap();
+        let mut app = test_app();
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let outside = dir.join("private.csv").display().to_string();
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![
+                ("app.open", json!({"path": outside})),
+                ("app.open", json!({"path": folder.join("in.csv")})),
+                ("ui.screenshot", json!({"path": dir.join("shot.png")})),
+                ("engine.execute", json!({"command": "options.agents", "params": {"readRoot": dir}})),
+                ("agent.folders", json!({})),
+                ("ui.text", json!({"text": "x"})),
+            ],
+        );
+        let refused = replies[0].as_ref().unwrap_err();
+        assert!(refused.contains("outside the read root"), "{refused}");
+        assert!(replies[1].is_ok(), "{:?}", replies[1]);
+        assert!(replies[2].as_ref().unwrap_err().contains("outside the write root"), "{:?}", replies[2]);
+        assert!(replies[3].as_ref().unwrap_err().contains("can't change"), "{:?}", replies[3]);
+        assert_eq!(app.agents.as_ref().unwrap().settings().read_root, folder.display().to_string());
+        let answered = replies[4].as_ref().unwrap();
+        assert!(answered["write_folder"].as_str().is_some_and(|f| std::path::Path::new(f).ends_with("agents")), "{answered}");
+        // The text it typed is applied in later passes: those run with the agent folders too.
+        assert!(app.agent_input.is_some(), "queued agent input must keep the agent folders");
+        // Once that input is gone, the frames are the person's again and nothing is kept for it.
+        app.synthetic.clear();
+        app.synthetic_pending = false;
+        poll_agents(&mut app, &ctx);
+        assert!(app.agent_input.is_none() && app.agent_seen.is_empty());
+        // The person at the keyboard isn't confined: the same open runs from the window.
+        assert!(app.run("file.open", json!({"path": outside})).is_ok());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_autosave {
+    use super::agents_support::*;
+    use super::*;
+
+    #[test]
+    fn autosave_keeps_an_agents_change_inside_the_agent_folders() {
+        let dir = temp("autosave");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        // The person saved this workbook outside the agent folder and turned AutoSave on.
+        let outside = dir.join("person.xlsx");
+        app.run("cell.set", json!({"cell": "A1", "input": "mine"})).unwrap();
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let replies =
+            agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}}))]);
+        assert!(replies[0].is_ok(), "{:?}", replies[0]);
+        // AutoSave's two seconds have passed.
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&ctx);
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote an agent's change outside the agent folders");
+        assert!(app.session.active().unwrap().is_dirty());
+        // The person's own Save still writes it, and the workbook is theirs again.
+        app.run("file.save", json!({})).unwrap();
+        assert_ne!(std::fs::read(&outside).unwrap(), saved);
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&ctx);
+        assert!(app.agent_changed.is_empty());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_writes {
+    use super::agents_support::*;
+    use super::*;
+    use gridcraft_engine::file_access::AutomationRoots;
+
+    #[test]
+    fn an_agents_screenshot_is_written_through_its_folder_not_by_path() {
+        let dir = temp("shot-write");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let image = || std::sync::Arc::new(egui::ColorImage::filled([4, 3], egui::Color32::RED));
+        // Checked again as it is written: a path outside the folder writes nothing, even though
+        // nothing checked it before.
+        let outside = dir.join("outside.png");
+        let refused = save_image(image(), outside.to_str(), Some(&roots));
+        assert_eq!(refused["ok"], json!(false), "{refused}");
+        assert!(!outside.exists());
+        let inside = folder.join("shot.png");
+        let written = save_image(image(), inside.to_str(), Some(&roots));
+        assert_eq!(written["ok"], json!(true), "{written}");
+        assert!(std::fs::read(&inside).unwrap().starts_with(b"\x89PNG"));
+    }
+
+    /// An agent's typed input is applied by later passes; what it changes is the agent's for
+    /// AutoSave, while the input is still queued and after the queue has emptied.
+    #[test]
+    fn autosave_keeps_changes_made_by_an_agents_queued_input_inside_its_folders() {
+        for pending in [true, false] {
+            let dir = temp(if pending { "input-pending" } else { "input-done" });
+            let folder = dir.join("agents");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut app = test_app();
+            let outside = dir.join("person.xlsx");
+            app.run("file.saveAs", json!({"path": outside})).unwrap();
+            let saved = std::fs::read(&outside).unwrap();
+            app.ui.autosave = true;
+            app.agents = Some(agents(&dir, true, &folder));
+            let ctx = egui::Context::default();
+            poll_agents(&mut app, &ctx);
+            agent_calls(&mut app, &ctx, &dir, vec![("ui.text", json!({"text": "x"}))]);
+            assert!(app.agent_input.is_some());
+            // A later pass applies the agent's input: here, the edit it makes.
+            app.run("cell.set", json!({"cell": "B2", "input": "typed by the agent"})).unwrap();
+            if !pending {
+                app.synthetic.clear();
+                app.synthetic_pending = false;
+            }
+            app.grid.last_autosave = f64::MIN;
+            app.logic(&ctx);
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "pending={pending}: AutoSave wrote the agent's input outside its folders");
+            assert!(app.session.active().unwrap().is_dirty(), "pending={pending}");
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod launch_control {
+    use super::agents_support::*;
+    use super::*;
+    use craft_control::agents::{AgentFolders, AgentSwitch};
+
+    /// `--control` runs the framework's server for the whole run, and its requests stay in the
+    /// folders the launch named, as an agent's do.
+    #[test]
+    fn control_requests_are_confined_like_an_agents() {
+        let dir = temp("launch");
+        let folder = dir.join("roots");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("in.csv"), "inside,7\n").unwrap();
+        std::fs::write(dir.join("private.csv"), "outside,91\n").unwrap();
+        let token = "ab".repeat(32);
+        let host = craft_ui::runtime::windows::WindowHost::of(&egui::Context::default());
+        let (requests, server) = craft_automation::server::listen(0, token.clone(), host).unwrap();
+        let addr = server.addr;
+        let mut folders = AgentFolders::default();
+        folders.read = Some(folder.clone());
+        folders.write = Some(folder.clone());
+        let mut app = test_app();
+        // The switch is off: `--control` doesn't depend on it.
+        let agents =
+            crate::agents::Agents::new(None, "GridCraft test".into(), AgentSwitch::fixed(true, false), Default::default(), Box::new(|_| Ok(())))
+                .with_default_folder(None)
+                .launched_with_control(server, requests, Some(folders));
+        assert!(agents.status().launch_flags);
+        app.agents = Some(agents);
+        let ctx = egui::Context::default();
+        let outside = dir.join("private.csv");
+        let inside = folder.join("in.csv");
+        let client = std::thread::spawn(move || {
+            let mut c = craft_automation::client::ControlClient::connect(addr, &token).unwrap();
+            vec![c.call("app.open", json!({"path": outside})), c.call("app.open", json!({"path": inside}))]
+        });
+        while !client.is_finished() {
+            poll_agents(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let replies = client.join().unwrap();
+        assert!(replies[0].as_ref().unwrap_err().contains("outside the read root"), "{:?}", replies[0]);
+        assert!(replies[1].is_ok(), "{:?}", replies[1]);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_input_frames {
+    use super::agents_support::*;
+    use super::*;
+
+    /// One desktop frame: the agent's queued input goes into the raw input, then `logic` and `ui`
+    /// run as the desktop app runs them (`SheetApp::with_agent_input`).
+    fn frame(app: &mut SheetApp, ctx: &egui::Context) {
+        let mut raw = raw_of(egui::vec2(1200.0, 800.0));
+        app.raw_input_hook(ctx, &mut raw);
+        app.with_agent_input(|app| app.logic(ctx));
+        let _ = ui_pass(ctx, raw, |ui| app.with_agent_input(|app| app.ui(ui)));
+    }
+
+    /// Text an agent types into the grid is applied by later UI passes. AutoSave doesn't write
+    /// that change outside the agent folders: not while the input is still being applied, and not
+    /// after the queue has emptied.
+    #[test]
+    fn autosave_keeps_an_agents_typed_input_inside_its_folders() {
+        let dir = temp("typed");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![
+                ("engine.execute", json!({"command": "selection.set", "params": {"range": "C3"}})),
+                ("ui.text", json!({"text": "typed by the agent"})),
+                ("ui.key", json!({"key": "Enter"})),
+            ],
+        );
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        let mut applied = false;
+        for _ in 0..40 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's typed input outside its folders");
+            applied |= app.run("cell.get", json!({"cell": "C3"})).is_ok_and(|c| c["input"] == json!("typed by the agent"));
+            if applied && app.synthetic.is_empty() && !app.synthetic_pending && app.agent_input.is_none() {
+                break;
+            }
+        }
+        assert!(applied, "the typed input must reach the cell through the UI passes");
+        assert!(app.agent_input.is_none(), "the queue emptied and the frames are the person's again");
+        // After the queue emptied, AutoSave still keeps the agent's change inside its folders.
+        for _ in 0..3 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(std::fs::read(&outside).unwrap(), saved);
+        assert!(app.session.active().unwrap().is_dirty());
+    }
+
+    /// The agent types into a cell and stops before Enter; the person commits the draft later.
+    /// The committed change is still the agent's: AutoSave keeps it inside the agent folders.
+    #[test]
+    fn a_draft_the_agent_left_open_stays_the_agents_when_the_person_commits_it() {
+        let dir = temp("draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![("engine.execute", json!({"command": "selection.set", "params": {"range": "D4"}})), ("ui.text", json!({"text": "left open"}))],
+        );
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        for _ in 0..40 {
+            frame(&mut app, &ctx);
+            if app.synthetic.is_empty() && !app.synthetic_pending && app.agent_input.is_none() {
+                break;
+            }
+        }
+        assert!(app.editor.is_some(), "the agent's draft is still open");
+        assert!(app.agent_input.is_none(), "its input is all applied");
+        // The person commits the draft (Enter in their own frame).
+        assert!(app.commit_edit(1, 0, false, false));
+        for _ in 0..3 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert!(app.run("cell.get", json!({"cell": "D4"})).is_ok_and(|c| c["input"] == json!("left open")));
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's draft outside its folders");
+    }
+
+    /// A draft an agent opens directly (`ui.edit.begin` with text, no queued keys) and the person
+    /// commits later is still the agent's edit for AutoSave.
+    #[test]
+    fn a_draft_the_agent_opened_directly_stays_the_agents_when_the_person_commits_it() {
+        let dir = temp("direct-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(
+            &mut app,
+            &ctx,
+            &dir,
+            vec![
+                ("engine.execute", json!({"command": "selection.set", "params": {"range": "D5"}})),
+                ("ui.edit.begin", json!({"text": "opened directly"})),
+            ],
+        );
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        assert!(app.editor.is_some() && app.agent_input.is_none(), "a direct draft, no queued input");
+        assert!(app.commit_edit(1, 0, false, false));
+        for _ in 0..3 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert!(app.run("cell.get", json!({"cell": "D5"})).is_ok_and(|c| c["input"] == json!("opened directly")));
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's direct draft outside its folders");
+    }
+
+    /// The person's own draft is saved by AutoSave as before, also when an agent request that
+    /// didn't change it ran meanwhile.
+    #[test]
+    fn the_persons_own_draft_is_still_autosaved() {
+        let dir = temp("own-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.begin_edit(Some("mine".into()), false);
+        // An agent request that is refused, or only reads, leaves the person's draft theirs.
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.unknown", json!({})), ("engine.commands", json!({}))]);
+        assert!(replies[0].is_err(), "{replies:?}");
+        assert!(app.commit_edit(1, 0, false, false));
+        app.grid.last_autosave = f64::MIN;
+        frame(&mut app, &ctx);
+        assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own edit must still be autosaved");
+    }
+
+    /// A pointer move an agent queues over the person's open draft leaves the draft theirs: AutoSave
+    /// still saves their commit.
+    #[test]
+    fn queued_input_that_leaves_the_persons_draft_alone_keeps_it_theirs() {
+        let dir = temp("move-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.begin_edit(Some("mine".into()), false);
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.move", json!({"x": 900.0, "y": 700.0}))]);
+        assert!(replies[0].is_ok(), "{replies:?}");
+        for _ in 0..40 {
+            frame(&mut app, &ctx);
+            if app.synthetic.is_empty() && !app.synthetic_pending && app.agent_input.is_none() {
+                break;
+            }
+        }
+        assert!(app.editor.is_some(), "the person's draft is still open");
+        assert!(app.commit_edit(1, 0, false, false));
+        app.grid.last_autosave = f64::MIN;
+        frame(&mut app, &ctx);
+        assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
+    }
 }
