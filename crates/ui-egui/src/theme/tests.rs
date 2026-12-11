@@ -139,6 +139,7 @@ fn language_reorders_only_the_han_faces() {
             "sys-telugu",
             "sys-kannada",
             "sys-malayalam",
+            "sys-latin",
             "sys-symbols",
             "sys-symbols-2"
         ]
@@ -162,6 +163,7 @@ fn language_reorders_only_the_han_faces() {
             "sys-telugu",
             "sys-kannada",
             "sys-malayalam",
+            "sys-latin",
             "sys-symbols",
             "sys-symbols-2"
         ]
@@ -169,6 +171,90 @@ fn language_reorders_only_the_han_faces() {
     assert_eq!(HanOrder::of(Language::Ja), HanOrder::Japanese);
     for l in [Language::En, Language::Zh, Language::Ko, Language::Ru, Language::PtBr, Language::De, Language::Cs, Language::Fr, Language::Tr] {
         assert_eq!(HanOrder::of(l), HanOrder::Chinese, "{l:?} shares the default order (no font rebuild)");
+    }
+}
+
+#[test]
+/// The Latin Extended fallback catches only what the script faces above leave: DejaVu Sans also
+/// maps Hebrew and Arabic, so every script face must precede it.
+fn latin_extended_fallback_follows_every_script_face() {
+    for han in [HanOrder::Japanese, HanOrder::Chinese] {
+        let keys: Vec<&str> = fallback_faces(han).into_iter().map(|(k, _)| k).collect();
+        let latin = keys.iter().position(|k| *k == "sys-latin").expect("sys-latin is a fallback face");
+        let symbols = keys.iter().position(|k| *k == "sys-symbols").expect("sys-symbols is a fallback face");
+        assert_eq!(latin + 1, symbols, "sys-latin sits immediately before the symbol faces");
+        for script in [
+            "sys-cjk-han-ja",
+            "sys-cjk-han-zh",
+            "sys-cjk-hangul",
+            "sys-thai",
+            "sys-lao",
+            "sys-hebrew",
+            "sys-arabic",
+            "sys-devanagari",
+            "sys-bengali",
+            "sys-gurmukhi",
+            "sys-gujarati",
+            "sys-odia",
+            "sys-tamil",
+            "sys-telugu",
+            "sys-kannada",
+            "sys-malayalam",
+        ] {
+            let at = keys.iter().position(|k| *k == script).unwrap_or_else(|| panic!("{script} missing from the fallback faces"));
+            assert!(at < latin, "{script} must precede sys-latin");
+        }
+    }
+}
+
+#[test]
+/// Hebrew and Arabic resolve before the Latin fallback: in every family that carries the script
+/// faces, the first face mapping each sample is never sys-latin, and sys-hebrew/sys-arabic are
+/// ahead of it. A fontconfig-preferred Arabic face may resolve Arabic first, as designed.
+fn hebrew_and_arabic_resolve_before_the_latin_fallback() {
+    let fonts = font_definitions_for_language(Language::En);
+    for (key, sample) in [("sys-hebrew", "אבג"), ("sys-arabic", "العربية")] {
+        if !fonts.font_data.contains_key(key) {
+            eprintln!("skipped {key}: no face installed");
+            continue;
+        }
+        let mut checked = 0;
+        for (family, chain) in &fonts.families {
+            // Monospace and the default families do not carry the script fallbacks.
+            let Some(at) = chain.iter().position(|k| k == key) else { continue };
+            checked += 1;
+            let first =
+                chain.iter().find(|k| fonts.font_data.get(*k).is_some_and(|d| face_covers(d, sample))).expect("the script face maps its sample");
+            assert_ne!(first.as_str(), "sys-latin", "{sample:?} must not resolve through sys-latin in {family:?}");
+            if let Some(latin) = chain.iter().position(|k| k == "sys-latin") {
+                assert!(at < latin, "{key} must precede sys-latin in {family:?}");
+            }
+            let data = fonts.font_data.get(key).expect("the chain only names loaded faces");
+            assert!(face_covers(data, sample), "{key} is loaded but does not map {sample:?}");
+        }
+        assert!(checked > 0, "no family carries {key}");
+    }
+}
+
+#[test]
+/// The Latin fallback lists every DejaVu candidate before the first Noto candidate, and every Noto
+/// candidate before the first Carlito candidate, whatever the host has installed.
+fn latin_fallback_groups_families_in_preference_order() {
+    let paths: Vec<String> = super::font_fallback::latin().into_iter().map(|(p, _)| p).collect();
+    let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
+    let is_dejavu = |p: &str| file(p) == "dejavusans.ttf";
+    let is_noto = |p: &str| matches!(file(p).as_str(), "notosans-regular.ttf" | "notosans[wght].ttf");
+    let is_carlito = |p: &str| file(p) == "carlito-regular.ttf";
+    let first_noto = paths.iter().position(|p| is_noto(p)).expect("a Noto candidate");
+    let first_carlito = paths.iter().position(|p| is_carlito(p)).expect("a Carlito candidate");
+    assert!(paths.iter().any(|p| is_dejavu(p)), "DejaVu candidates exist");
+    for (i, path) in paths.iter().enumerate() {
+        if is_dejavu(path) {
+            assert!(i < first_noto, "DejaVu candidate after the first Noto candidate: {path}");
+        }
+        if is_noto(path) {
+            assert!(i < first_carlito, "Noto candidate after the first Carlito candidate: {path}");
+        }
     }
 }
 
@@ -327,6 +413,11 @@ fn chain_covers(fonts: &FontDefinitions, chain: &[String], ch: char) -> bool {
         .iter()
         .filter_map(|key| fonts.font_data.get(key))
         .any(|data| skrifa::FontRef::from_index((*data.font).as_ref(), data.index).is_ok_and(|font| font.charmap().map(ch).is_some()))
+}
+
+fn face_covers(data: &FontData, text: &str) -> bool {
+    use skrifa::MetadataProvider;
+    skrifa::FontRef::from_index((*data.font).as_ref(), data.index).is_ok_and(|font| text.chars().all(|ch| font.charmap().map(ch).is_some()))
 }
 
 #[test]

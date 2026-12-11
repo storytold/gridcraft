@@ -3,10 +3,13 @@
 //!
 //! `egui_kittest` keeps `MissingGlyphPolicy::Panic` and accessibility checks on. The production
 //! font set probes system fonts for scripts a workstation may lack; the suite must not, or a
-//! minimal CI image would fail for a reason unrelated to the change under test. `CRAFT_FONTS_DIR`
-//! is the pinned input (never a font copy in this repository); without it only egui's bundled
-//! faces are installed and the non-Latin language cases are skipped explicitly in the one test
-//! that renders every catalog.
+//! minimal CI image would fail for a reason unrelated to the change under test. The one exception
+//! is the explicit Latin Extended fallback (`sys-latin`: DejaVu Sans, Noto Sans or Carlito): the
+//! bundled faces stop at Latin-1, so the pinned set adds that face when installed, and the tests
+//! that need ẞ or Vietnamese print a skip when the host has none. `CRAFT_FONTS_DIR` is the pinned
+//! input (never a font copy in this repository); without it only egui's bundled faces are
+//! installed and the non-Latin language cases are skipped explicitly in the one test that renders
+//! every catalog.
 
 use egui_kittest::HarnessBuilder;
 use gridcraft_engine::Session;
