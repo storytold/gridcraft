@@ -608,8 +608,92 @@ pub fn save_file_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
 }
 
 /// The folder of the file at `path`, which relative paths to linked workbooks are relative to.
+///
+/// Where Save follows a symlink (see [`write_file_expecting`]), links are rebased against the
+/// folder the bytes actually land in.
 pub fn source_dir(path: &str) -> Option<std::path::PathBuf> {
-    std::path::absolute(path).ok()?.parent().map(std::path::Path::to_path_buf)
+    let file = if crate::file_access::current().is_none() { resolve_destination(path) } else { std::path::absolute(path).ok() };
+    file?.parent().map(std::path::Path::to_path_buf)
+}
+
+/// The file `path` really names once symlinks are followed: where a save through it lands.
+/// `None` when it doesn't exist (yet) or there is no file system. On Windows the path comes back
+/// in the form the user knows (`C:\dir\book.xlsx`), not the `\\?\` form `canonicalize` returns,
+/// which would end up in the folder links are rebased against and in messages.
+pub fn resolve_path(path: impl AsRef<std::path::Path>) -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::canonicalize(path.as_ref()).ok().map(simplified)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// `path` without Windows' `\\?\` prefix when the plain form names the same file: a drive path
+/// (`\\?\C:\x` is `C:\x`) or a share (`\\?\UNC\server\share\x` is `\\server\share\x`). Paths of
+/// [`MAX_PLAIN_PATH`] characters or more keep the prefix, since the plain form may not open, and
+/// so do names the plain form reads differently. Anything else is returned as it is, on every
+/// platform.
+#[cfg(not(target_arch = "wasm32"))]
+fn simplified(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path.to_str().and_then(strip_verbatim) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
+}
+
+/// Windows' default limit on a path without the `\\?\` prefix.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_PLAIN_PATH: usize = 260;
+
+/// The plain form of a verbatim Windows path (see [`simplified`]), or `None` when it is not
+/// one or has no plain form.
+#[cfg(not(target_arch = "wasm32"))]
+fn strip_verbatim(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let plain = match rest.strip_prefix("UNC\\") {
+        Some(share) => format!(r"\\{share}"),
+        None => {
+            let b = rest.as_bytes();
+            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+            if !drive {
+                return None;
+            }
+            rest.to_string()
+        }
+    };
+    // After the prefix `.`, `..` and `/` are taken literally, and so are trailing dots and spaces
+    // and device names, which the plain form would drop or redirect: keep the prefix for them.
+    let literal = plain.contains('/') || plain.split('\\').any(|part| part.ends_with(['.', ' ']) || is_dos_device(part));
+    (plain.len() < MAX_PLAIN_PATH && !literal).then_some(plain)
+}
+
+/// `CON`, `NUL.txt`, `com1` and the other names Windows keeps for devices.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_dos_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+
+/// Where a save to `path` lands: the file itself with symlinks followed, or, for a file that
+/// doesn't exist yet, its folder with symlinks followed and the name added. Falls back to the
+/// absolute path when nothing resolves.
+pub fn resolve_destination(path: &str) -> Option<std::path::PathBuf> {
+    if let Some(file) = resolve_path(path) {
+        return Some(file);
+    }
+    let absolute = std::path::absolute(path).ok()?;
+    match (absolute.parent().and_then(resolve_path), absolute.file_name()) {
+        (Some(dir), Some(name)) => Some(dir.join(name)),
+        _ => Some(absolute),
+    }
 }
 
 /// The file at `path` as `CELL("filename")` reports it: absolute, so the folder is the one the
@@ -1113,6 +1197,46 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
     atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
+/// [`write_file`] for saving a workbook: a symlink is followed, so the file at the end of the
+/// link is updated and the link stays, however long the chain. The temporary file is created
+/// beside that file, so saving needs write permission in its folder. A link that dangles or loops
+/// resolves to nothing and the save is refused.
+///
+/// `expected` is what `path` resolved to when the document was opened or last saved. If a symlink
+/// in `path` has been retargeted (or left dangling) since, the save fails instead of overwriting a
+/// file the user never opened (Save As picks a new place). Returns the file that was written,
+/// which is what the next save should expect.
+///
+/// While automation roots are in force the link is not followed and the confined [`write_file`]
+/// decides, as for every other write.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_file_expecting(path: &str, bytes: &[u8], expected: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
+    let invalid = || EngineError::Other(format!("{path}: not a file path"));
+    if crate::file_access::current().is_some() {
+        write_file(path, bytes)?;
+        return resolve_destination(path).ok_or_else(invalid);
+    }
+    script_sandbox_check(path)?;
+    // The same spellings `write_file` refuses, which `Path` would normalize away.
+    if matches!(path.rsplit(std::path::is_separator).next(), Some("" | "." | "..")) {
+        return Err(invalid());
+    }
+    let destination = resolve_destination(path).ok_or_else(invalid)?;
+    if let Some(then) = expected {
+        let dangling = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && resolve_path(path).is_none();
+        if dangling || destination != then {
+            return Err(EngineError::Other(format!("{path}: it no longer points to {}; use Save As to choose where to write", then.display())));
+        }
+    }
+    // The check and the write use the same resolved path, so a link retargeted in between cannot
+    // redirect this save. Names stay `OsStr`: a link may point at a file whose name isn't UTF-8.
+    let (parent, name) = destination.parent().zip(destination.file_name()).ok_or_else(invalid)?;
+    cap_std::fs::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+        .and_then(|dir| atomic_write(&dir, name, bytes, dir.metadata(name)))
+        .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok(destination)
+}
+
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
 /// file never blocks a later save; creation, cleanup and rename stay on the pinned directory.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1230,6 +1354,11 @@ fn flush_unsupported_on(e: &std::io::Error, unix: bool, apple: bool) -> bool {
 #[cfg(unix)]
 fn restored_mode(old: u32, group_kept: bool) -> Option<u32> {
     group_kept.then_some(old & 0o7777)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_file_expecting(path: &str, bytes: &[u8], _expected: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
+    write_file(path, bytes).map(|()| std::path::PathBuf::from(path))
 }
 
 #[cfg(target_arch = "wasm32")]
