@@ -61,7 +61,16 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         return ok();
     };
     let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
-    let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
+    // Rows of wrapped text fit with the front end's text widths, as the grid draws them; later, once
+    // the workbook's fonts are installed, when the front end asks to wait for them.
+    let measure = s.text_width.clone();
+    let defer = s.defer_row_fit && measure.is_some();
+    let (password, csv_as_text) = (str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false));
+    let (mut wb, warnings) = if defer {
+        crate::io::open_bytes_unfitted(&name, &bytes, password, csv_as_text)?
+    } else {
+        crate::io::open_bytes_measured(&name, &bytes, password, csv_as_text, measure.as_ref())?
+    };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
     if let Some(hash) = wb.write_reservation.as_ref().and_then(|r| r.password.as_ref()) {
@@ -103,6 +112,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
+    doc.rows_unfit = defer;
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
