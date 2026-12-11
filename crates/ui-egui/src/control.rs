@@ -317,6 +317,8 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
         "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(direct(app, method, p, false)),
         "ui.inspect" => ok(inspect(app, ctx)),
+        "assistant.ask" => wrap(crate::assistant::ask(app, ctx, p)),
+        "assistant.inspect" => ok(crate::assistant::inspect(app)),
         "ui.ribbon" => {
             app.ui.ribbon_tab = s("tab").unwrap_or("Home").to_string();
             app.ui.ribbon_collapsed = false;
@@ -633,7 +635,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
 
 /// Each open workbook by document uid, to see later which ones changed.
 #[cfg(not(target_arch = "wasm32"))]
-fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
+pub(crate) fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
     app.session.documents().iter().map(|d| (d.uid, d.wb.clone())).collect()
 }
 
@@ -641,7 +643,7 @@ fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model
 /// `roots` until they are saved (`SheetApp::agent_changed`). While queued agent input remains, the
 /// current state is kept for the next look.
 #[cfg(not(target_arch = "wasm32"))]
-fn mark_agent_changes(
+pub(crate) fn mark_agent_changes(
     app: &mut SheetApp,
     before: &[(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)],
     roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
