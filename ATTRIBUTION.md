@@ -45,6 +45,8 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 | `assets/app-icon/gridcraft-nightly.icns` | GridCraft contributors | original (PNG slots packed from `gridcraft-nightly.svg` renders; `packaging/nightly-icons.py`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | Nightly macOS bundle icon |
 | `assets/app-icon/gridcraft-nightly.ico` | GridCraft contributors | original (rendered from `gridcraft-nightly.svg`; `packaging/nightly-icons.py`) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | Nightly Windows exe icon |
 | `assets/app-icon/nightly-provenance.json` | GridCraft contributors | original (written by `packaging/nightly-icons.py`) | MIT OR Apache-2.0 | Hashes and method of the nightly icon derivatives |
+| `assets/app-icon/GridCraft.icon/icon.json` | GridCraft contributors, @MarcusDF1975 (AI-assisted) | Derived from `gridcraft.svg` using Icon Composer | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | Native macOS adaptive icon source |
+| `assets/app-icon/GridCraft.icon/Assets/Ledger.svg` | GridCraft contributors, @MarcusDF1975 (AI-assisted) | Derived from `gridcraft.svg` using Icon Composer | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) | Native macOS adaptive icon source |
 | `assets/app-icon/README.md` | GridCraft contributors | original | MIT OR Apache-2.0 | Icon documentation |
 | `assets/app-icon/LICENSE.txt` | (licence text) | original | — | Licence of the app icon files |
 | `docs/images/hero-sales.png` | GridCraft contributors | screenshot of GridCraft rendered offscreen (`crates/ui-egui/examples/snapshot.rs`) showing an original sample workbook | MIT OR Apache-2.0 | README screenshot; no third-party content |
