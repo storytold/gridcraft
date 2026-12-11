@@ -249,6 +249,23 @@ pub enum Refusal {
 pub enum FormatError {
     #[error("not a zip package: no end-of-central-directory record in the last {searched} bytes")]
     NotZip { searched: usize },
+    /// The end record's entry total and its directory size do not describe
+    /// the same directory: the stated entries consumed a different number
+    /// of bytes than the record declares. Every measured document states
+    /// its directory exactly, so a disagreement is corruption — and an
+    /// understated total would silently drop the trailing entries, whole
+    /// index parts with them.
+    #[error(
+        "the end-of-central-directory record declares {total} entries in {declared} directory bytes, but reading those entries consumed {consumed} bytes — the total and the directory disagree"
+    )]
+    CentralDirectorySizeMismatch {
+        /// The entry count the end record states.
+        total: u16,
+        /// The directory size the end record states.
+        declared: u64,
+        /// The bytes the entries actually consumed.
+        consumed: u64,
+    },
     #[error("the zip central directory is truncated at offset {offset}")]
     CentralDirectoryTruncated { offset: usize },
     #[error("the zip central directory holds an entry with an unknown signature at offset {offset}")]

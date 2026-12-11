@@ -52,6 +52,16 @@ impl Package {
         let mut local_offsets: HashSet<u32> = HashSet::new();
         let mut pos = cd_offset;
         for _ in 0..total {
+            // The declared entry total must describe the directory the
+            // record sizes below: walking the stated entries has to
+            // consume exactly the stated bytes. An understated total
+            // would leave trailing entries — index parts holding whole
+            // tables — unread inside an `Ok` document; all 49 measured
+            // documents state their directory exactly, so a disagreement
+            // is corruption and the honest answer is a refusal.
+            if pos >= cd_offset + cd_size as usize {
+                return Err(FormatError::CentralDirectorySizeMismatch { total, declared: cd_size, consumed: (pos - cd_offset) as u64 }.into());
+            }
             if pos.checked_add(46).is_none_or(|end| end > bytes.len()) {
                 return Err(FormatError::CentralDirectoryTruncated { offset: pos }.into());
             }
@@ -129,6 +139,14 @@ impl Package {
                 entries.insert(name, data);
             }
             pos = end;
+        }
+        // And the stated entries must have consumed exactly the stated
+        // directory: fewer bytes means trailing entries — index parts
+        // holding whole tables — sat unread inside an `Ok` document.
+        // All 49 measured documents consume their directory exactly, so a
+        // leftover is corruption, and the honest answer is this refusal.
+        if pos != cd_offset + cd_size as usize {
+            return Err(FormatError::CentralDirectorySizeMismatch { total, declared: cd_size, consumed: (pos - cd_offset) as u64 }.into());
         }
         if entries.is_empty() {
             // A zip of `readme.txt`, or an empty zip: a legal archive, but not
@@ -569,6 +587,28 @@ mod tests {
         body.extend_from_slice(&u32le(cd_at));
         body.extend_from_slice(&u16le(0));
         assert!(matches!(Package::open(&body), Err(Error::Format(FormatError::NameNotUtf8 { .. }))));
+    }
+
+    #[test]
+    fn an_entry_total_that_understates_the_directory_refuses_rather_than_losing_entries() {
+        // The maintainer's finding: the walk runs for the end record's
+        // declared entry count, so a total below the real entry count
+        // leaves the trailing entries unread — index parts holding whole
+        // tables vanish from the document an `Ok` still returns. Every
+        // measured document states its directory exactly (49 of 49), so a
+        // disagreement is corruption and must refuse, not shorten.
+        let items = [
+            Item::stored("Index/A.iwa", &[0x00, 0x00, 0x00, 0x00]),
+            Item::stored("Index/B.iwa", &[0x00, 0x00, 0x00, 0x00]),
+            Item::stored("Index/C.iwa", &[0x00, 0x00, 0x00, 0x00]),
+        ];
+        let mut two = zip_of(&items);
+        let eocd = find_eocd(&two).expect("the built archive's record");
+        two[eocd + 10..eocd + 12].copy_from_slice(&2u16.to_le_bytes());
+        let err = Package::open(&two).err();
+        assert!(matches!(err, Some(Error::Format(FormatError::CentralDirectorySizeMismatch { total: 2, .. }))), "{err:?}");
+        // Control: the same archive stating the truth reads.
+        Package::open(&zip_of(&items)).expect("three entries declared as three read");
     }
 
     #[test]
