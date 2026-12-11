@@ -18,8 +18,13 @@ fn rename_needs_focus(has_focus: bool, lost_focus: bool) -> bool {
 
 /// Rows of the All Sheets navigator as `(workbook index, name)`. Hidden sheets stay out, like on the tab strip:
 /// Unhide is the way to reach them.
-fn navigator_items(sheets: &[Arc<Sheet>]) -> Vec<(String, String)> {
-    sheets.iter().enumerate().filter(|(_, s)| s.visibility == Visibility::Visible).map(|(i, s)| (i.to_string(), s.name.clone())).collect()
+fn navigator_items(sheets: &[Arc<Sheet>], language: crate::i18n::Language, default_workbook: bool) -> Vec<(String, String)> {
+    sheets
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.visibility == Visibility::Visible)
+        .map(|(i, s)| (i.to_string(), language.sheet_title(&s.name, default_workbook)))
+        .collect()
 }
 
 /// Workbook index of the first (or, with `last`, the last) visible sheet: where Ctrl-clicking a tab arrow lands.
@@ -163,7 +168,14 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                 }
                 let all = crate::widgets::icon_button(ui, Icon::SheetList, t.text_dim, app.ui.language.tr("All sheets"), vec2(24.0, 24.0));
                 all.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, app.ui.language.tr("All sheets")));
-                let items = app.session.active().map(|d| navigator_items(&d.wb.sheets)).unwrap_or_default();
+                let items = app
+                    .session
+                    .active()
+                    .map(|d| {
+                        let default_workbook = d.path.is_none() && app.ui.language.document_title(&d.title, true) != d.title;
+                        navigator_items(&d.wb.sheets, app.ui.language, default_workbook)
+                    })
+                    .unwrap_or_default();
                 let active = app.session.active().map(|d| d.wb.active_sheet().to_string()).unwrap_or_default();
                 let rows: Vec<(&str, String)> = items.iter().map(|(i, name)| (i.as_str(), name.clone())).collect();
                 if let crate::ribbon::ComboResult::Picked(i) = crate::ribbon::editable_combo(ui, &all, "sheet_navigator", &active, &rows, false)
@@ -180,12 +192,20 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
             // dragged in a wider window is held to the same limits as a drag at this width.
             let bar_right = app.grid.rect.map_or(bar_left + bar_width, |r| r.right()).min(bar_left + bar_width);
             let share = app.grid.tab_shares.get(&uid).map(|&share| dragged_share(bar_left + bar_width * share, (bar_left, bar_width), bar_right));
+            let default_workbook = d.path.is_none() && app.ui.language.document_title(&d.title, true) != d.title;
             let sheets: Vec<(usize, String, Option<[u8; 3]>, bool)> =
                 d.wb.sheets
                     .iter()
                     .enumerate()
                     .filter(|(_, s)| s.visibility == Visibility::Visible)
-                    .map(|(i, s)| (i, s.name.clone(), s.tab_color.and_then(|c| c.resolve(&d.wb.theme)), i == d.wb.active_sheet()))
+                    .map(|(i, s)| {
+                        (
+                            i,
+                            app.ui.language.sheet_title(&s.name, default_workbook),
+                            s.tab_color.and_then(|c| c.resolve(&d.wb.theme)),
+                            i == d.wb.active_sheet(),
+                        )
+                    })
                     .collect();
             // Keep worksheet tabs in their own horizontally scrollable viewport. As in Excel, the
             // tabs get up to 60% of the bar and the grid's horizontal scrollbar the rest; a strip
@@ -432,7 +452,10 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 if let Some(d) = app.session.active() {
                     if d.wb.vba_project.is_some() {
                         ui.add_space(12.0);
-                        text(ui, egui::RichText::new("Macros preserved (not executed)").font(theme::ui_font(12.5)).color(t.danger));
+                        text(
+                            ui,
+                            egui::RichText::new(app.ui.language.tr("Macros preserved (not executed)")).font(theme::ui_font(12.5)).color(t.danger),
+                        );
                     }
                     if d.wb.calc.mode == gridcraft_engine::model::CalcMode::Manual {
                         ui.add_space(12.0);
@@ -720,7 +743,10 @@ mod tests {
         let mut very_hidden = Sheet::new("VeryHidden");
         very_hidden.visibility = Visibility::VeryHidden;
         let sheets = [Sheet::new("Data"), hidden, very_hidden, Sheet::new("Summary")].map(Arc::new);
-        assert_eq!(navigator_items(&sheets), vec![("0".to_string(), "Data".to_string()), ("3".to_string(), "Summary".to_string())]);
+        assert_eq!(
+            navigator_items(&sheets, crate::i18n::Language::En, false),
+            vec![("0".to_string(), "Data".to_string()), ("3".to_string(), "Summary".to_string())]
+        );
     }
 
     #[test]

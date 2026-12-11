@@ -138,6 +138,34 @@ impl Language {
         }
     }
 
+    /// Localizes the generated name of a new, unsaved workbook without changing
+    /// the engine title or any saved-file references.
+    pub fn document_title(self, title: &str, unsaved: bool) -> String {
+        if self == Self::PtBr
+            && unsaved
+            && let Some(number) = title.strip_prefix("Book")
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+        {
+            return format!("Pasta{number}");
+        }
+        title.to_string()
+    }
+
+    /// Localizes generated worksheet names for a new workbook.
+    pub fn sheet_title(self, title: &str, default_workbook: bool) -> String {
+        if self == Self::PtBr
+            && default_workbook
+            && let Some(number) = title.strip_prefix("Sheet")
+            && !number.is_empty()
+            && number.chars().all(|c| c.is_ascii_digit())
+        {
+            format!("Planilha{number}")
+        } else {
+            title.to_string()
+        }
+    }
+
     pub fn parse(code: &str) -> Option<Self> {
         Self::from_tag(code)
     }
@@ -190,6 +218,7 @@ impl Language {
         match self {
             Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
             Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
+            Self::PtBr => gridcraft_engine::formula::FormulaLocale::PtBr,
             _ => gridcraft_engine::formula::FormulaLocale::En,
         }
     }
@@ -200,6 +229,14 @@ impl Language {
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
     pub fn tr(self, text: &str) -> &str {
         self.translated(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
+    }
+
+    /// Returns an exact catalog translation without applying the context-label fallback.
+    ///
+    /// History entries can contain user-provided text, including `|` in macro names. Such
+    /// entries must remain verbatim when they are not catalog keys.
+    pub fn tr_exact(self, text: &str) -> Option<&'static str> {
+        self.translated(text)
     }
 
     /// A ribbon tab's name. Where a language names the tab differently from a command with the
@@ -245,6 +282,18 @@ impl Language {
 
     pub(crate) fn tr_error(self, message: &str) -> String {
         let message = if message.starts_with("command `") { crate::clean_error(message) } else { message.to_owned() };
+
+        // Formula argument-count diagnostics include the function signature, so they cannot be
+        // catalogued as one literal string. Translate the stable English parts and preserve the
+        // canonical function name/signature.
+        if self == Self::PtBr {
+            if let Some((function, rest)) = message.split_once(" has too few arguments. Use ") {
+                return format!("{function} tem argumentos insuficientes. Use {rest}");
+            }
+            if let Some((function, rest)) = message.split_once(" has too many arguments. Use ") {
+                return format!("{function} tem argumentos demais. Use {rest}");
+            }
+        }
 
         let translated = self.tr(&message);
         let fallback = message.rsplit_once('|').map_or(message.as_str(), |(_, label)| label);
@@ -426,6 +475,16 @@ fn name_sort_key(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portuguese_localizes_all_generated_sheet_names() {
+        for number in ["1", "2", "5", "10"] {
+            assert_eq!(Language::PtBr.sheet_title(&format!("Sheet{number}"), true), format!("Planilha{number}"));
+        }
+        assert_eq!(Language::PtBr.sheet_title("Sheet2", false), "Sheet2");
+        assert_eq!(Language::PtBr.sheet_title("Summary", true), "Summary");
+        assert_eq!(Language::En.sheet_title("Sheet2", true), "Sheet2");
+    }
 
     /// Every shipped catalog names GridCraft's own Diagram and Decorative Text features, and
     /// Diagram never repeats that catalog's chart word (both sit on the Insert tab).
