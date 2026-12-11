@@ -240,3 +240,59 @@ fn turkish_interface_retains_its_canonical_formula_fallback() {
     let restored: UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
     assert_eq!(restored.language, Language::Tr);
 }
+
+/// Types and shows formulas in the regional format `tag`, whatever the interface language.
+fn in_region(app: &mut SheetApp, tag: &str) {
+    let region = gridcraft_engine::core::region::find(tag).unwrap();
+    std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().wb).region = region;
+}
+
+fn shown(app: &mut SheetApp) -> String {
+    app.begin_edit(None, true);
+    let text = app.editor.as_ref().unwrap().text.clone();
+    app.cancel_edit();
+    text
+}
+
+#[test]
+fn a_decimal_comma_region_enters_and_shows_semicolon_formulas() {
+    let mut app = app();
+    in_region(&mut app, "de-DE");
+    // The region's separators are entered, English names stay, and the file syntax is English.
+    assert!(enter(&mut app, "=ROUND(2,675;2)"));
+    assert_eq!(formula(&app), "ROUND(2.675,2)");
+    assert_eq!(shown(&mut app), "=ROUND(2,675;2)");
+    // The English separator is no longer a list separator there.
+    assert!(!enter(&mut app, "=MAX(A1,B1)"));
+    // A number typed with the region's decimal is a number, not text.
+    assert!(enter(&mut app, "3,25"));
+    assert_eq!(app.session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(3.25));
+    // The API stays English whatever the region.
+    assert!(app.run("cell.set", json!({"cell":"B1","input":"=MAX(1,2)"})).is_ok());
+    assert!(app.run("cell.set", json!({"cell":"B2","input":"=MAX(1;2)"})).is_err());
+}
+
+#[test]
+fn a_region_with_a_decimal_point_keeps_comma_separated_formulas() {
+    for tag in ["en-GB", "de-CH"] {
+        let mut app = app();
+        in_region(&mut app, tag);
+        assert!(!enter(&mut app, "=MAX(1;2)"), "{tag}");
+        assert!(enter(&mut app, "=MAX(1.5,2)"), "{tag}");
+        assert_eq!(shown(&mut app), "=MAX(1.5,2)", "{tag}");
+    }
+}
+
+#[test]
+fn the_region_changes_separators_but_not_the_language_with_its_own_function_names() {
+    let mut app = app();
+    in_region(&mut app, "de-DE");
+    app.run("app.language.set", json!({"language":"es"})).unwrap();
+    assert!(enter(&mut app, "=SI(VERDADERO;SUMA(1,5;2);0)"));
+    assert_eq!(formula(&app), "IF(TRUE,SUM(1.5,2),0)");
+    // A language without a formula table of its own follows the region.
+    app.run("app.language.set", json!({"language":"ru"})).unwrap();
+    assert_eq!(shown(&mut app), "=IF(TRUE;SUM(1,5;2);0)");
+    in_region(&mut app, "en-US");
+    assert_eq!(shown(&mut app), "=IF(TRUE,SUM(1.5,2),0)");
+}

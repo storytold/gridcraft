@@ -2,7 +2,16 @@
 
 View → Interface language is the existing, persisted language preference. Choose **Español**
 for Spanish formula entry and display. On first run the preference follows the system language.
-English and the other interface languages currently use the English formula table and separators.
+English and the other interface languages use the English formula table; their separators follow
+the workbook's region (below).
+
+**Separators follow the region.** A language without a formula table of its own (English and every
+other interface language) takes the separators its workbook's region writes, as Excel takes them
+from the regional settings rather than from the language. A region that writes a decimal comma
+(`de-DE`, `fr-FR`, `ru-RU`…) takes `;` between arguments and reference unions, `,` as the decimal
+and `\` between array columns, with English function names: `=SUM(1,5;2)`. A region that writes a
+decimal point keeps `,` and `.`. A language with its own table (Spanish, Polish) keeps its names and
+separators whatever the region.
 
 | Spanish | Canonical English |
 | --- | --- |
