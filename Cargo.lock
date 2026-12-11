@@ -3016,6 +3016,8 @@ name = "gridcraft-cli"
 version = "0.20.0"
 dependencies = [
  "craft-control",
+ "craft-xlsx",
+ "craft-xml",
  "gridcraft-engine",
  "gridcraft-mcp",
  "gridcraft-sandbox",
