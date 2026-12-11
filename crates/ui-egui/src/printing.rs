@@ -1,5 +1,5 @@
 //! The print page's printer controls (craft-print's `PrintPanel` over its `State`) and their
-//! localized feedback. The panel's own words come from the framework host.
+//! localized feedback. The panel's own words come from GridCraft's catalog ([`show`]).
 pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Settings, State, Submit};
 
 /// Draws the shared print controls and the feedback of the last discovery or job.
@@ -8,10 +8,24 @@ pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Sett
 /// That poll is idempotent (it only drains worker messages into the same state), and the
 /// logic-side poll is what lets a hidden window and a logic-only frame see completion, so it stays.
 pub fn show(state: &mut State, ui: &mut egui::Ui, discover: &Discover, translate: impl Fn(&str) -> String) {
-    ui.push_id("gridcraft_print_settings", |ui| state.run(ui, discover));
+    use craft_ui::runtime::env::{WordsOverride, with_env};
+    let rows = panel_words(&translate);
+    with_env(ui, |scope| scope.words = Some(WordsOverride::Overlay(rows)), |ui| {
+        ui.push_id("gridcraft_print_settings", |ui| state.run(ui, discover))
+    });
     if let Some(message) = &state.message {
         ui.label(feedback(message, crate::i18n::current(ui.ctx()), translate));
     }
+}
+
+/// The panel's English words in the interface language, from GridCraft's catalog: the framework host has
+/// no catalog of its own, so without these rows the panel reads in English whatever the language.
+fn panel_words(translate: &impl Fn(&str) -> String) -> craft_ui::runtime::env::WordRows {
+    use craft_ui::runtime::env::{WordRows, WordSet as _};
+    craft_print::ui::PrintWords::WORDS.iter().fold(WordRows::new(), |rows, word| {
+        let text = translate(word.english);
+        if text == word.english { rows } else { rows.row(*word, text) }
+    })
 }
 
 /// The printer queue the settings name; empty for none.
