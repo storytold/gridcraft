@@ -18,8 +18,8 @@ gridcraft-engine = { workspace = true }
 gridcraft-ui-egui = { workspace = true }
 # The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
 # The page command API (storytold/craft-libs#413): window.gridcraft over the control channel.
-craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "283439aed1caf917c07f932d4f3b4aeb83999588", version = "0.1.0" }
-craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "283439aed1caf917c07f932d4f3b4aeb83999588", version = "0.1.0" }
+craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "33437d68207f8e4636da6d6562836beea52d488f", version = "0.1.0" }
+craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "33437d68207f8e4636da6d6562836beea52d488f", version = "0.1.0" }
 egui = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }
