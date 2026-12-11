@@ -538,6 +538,7 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         page_order: (p.page_order != PageOrder::DownThenOver).then(|| p.page_order.id().to_string()),
         orientation: Some(if p.orientation == Orientation::Landscape { "landscape" } else { "portrait" }.to_string()),
         use_first_page_number: p.first_page_number.map(|_| true),
+        errors: p.error_print_mode.map(|mode| mode.id().into()),
         rel_id: kept.page_setup_id().map(str::to_string),
         ..Default::default()
     });

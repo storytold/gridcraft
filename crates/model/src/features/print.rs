@@ -28,6 +28,9 @@ pub struct PrintSettings {
     pub headings: bool,
     pub center_h: bool,
     pub center_v: bool,
+    /// XLSX `pageSetup errors`. Absent uses Displayed without adding metadata on save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_print_mode: Option<ErrorPrintMode>,
     /// The header and footer of odd pages, and of every page unless the variants below apply.
     pub header: String,
     pub footer: String,
@@ -68,6 +71,38 @@ pub struct PrintSettings {
     /// Imported XLSX `pageSetup cellComments` for legacy notes. An absent setting stays absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_print_mode: Option<NotePrintMode>,
+}
+
+/// SpreadsheetML cell-error display for print (ISO/IEC 29500-1, ST_PrintError).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorPrintMode {
+    Displayed,
+    Blank,
+    Dash,
+    #[serde(rename = "NA", alias = "na")]
+    Na,
+}
+
+impl ErrorPrintMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Displayed => "displayed",
+            Self::Blank => "blank",
+            Self::Dash => "dash",
+            Self::Na => "NA",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "displayed" => Some(Self::Displayed),
+            "blank" => Some(Self::Blank),
+            "dash" => Some(Self::Dash),
+            "NA" => Some(Self::Na),
+            _ => None,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -217,6 +252,7 @@ impl Default for PrintSettings {
             headings: false,
             center_h: false,
             center_v: false,
+            error_print_mode: None,
             header: String::new(),
             footer: String::new(),
             row_breaks: vec![],
