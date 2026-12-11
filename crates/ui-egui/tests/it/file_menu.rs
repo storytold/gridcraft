@@ -158,6 +158,71 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
 }
 
 #[test]
+fn clear_recent_files_from_backstage_keeps_open_workbooks() {
+    use egui::accesskit::Role;
+    use gridcraft_engine::model::Workbook;
+
+    const CLEAR: &str = "Clear recent files";
+    const FIRST: &str = "Recent Alpha.xlsx";
+    const SECOND: &str = "Recent Beta.xlsx";
+    let dir = std::env::temp_dir().join(format!("gridcraft-clear-recent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let alpha = dir.join(FIRST);
+    let beta = dir.join(SECOND);
+    let bytes = gridcraft_xlsx::write_xlsx(&Workbook::new()).unwrap();
+    for path in [&alpha, &beta] {
+        std::fs::write(path, &bytes).unwrap();
+    }
+    let mut h = harness(Services::default());
+    h.state_mut().ui.autocomplete = false;
+    h.state_mut().open_path(alpha.to_str().unwrap());
+    h.state_mut().open_path(beta.to_str().unwrap());
+    assert_eq!(h.state().ui.recent, [beta.to_str().unwrap(), alpha.to_str().unwrap()]);
+    let documents = |app: &SheetApp| app.session.documents().iter().map(|doc| (doc.uid, doc.path.clone(), doc.is_dirty())).collect::<Vec<_>>();
+    let before = documents(h.state());
+    let active = h.state().session.active_window();
+    assert!(before.iter().any(|(_, path, dirty)| path.as_deref() == alpha.to_str() && !dirty));
+    assert!(before.iter().any(|(_, path, dirty)| path.as_deref() == beta.to_str() && !dirty));
+
+    choose(&mut h, "Home");
+    assert!(!h.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    choose(&mut h, "Open");
+    h.get_by_role_and_label(Role::Button, FIRST);
+    h.get_by_role_and_label(Role::Button, SECOND);
+    h.get_by_role_and_label(Role::Button, CLEAR).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, CLEAR).is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(page(&h), Some("open"));
+    assert!(h.state().ui.recent.is_empty());
+    assert!(h.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    h.get_by_label("No recent workbooks yet.");
+    assert!(h.query_by_label(FIRST).is_none());
+    assert!(h.query_by_label(SECOND).is_none());
+    assert_eq!(documents(h.state()), before);
+    assert_eq!(h.state().session.active_window(), active);
+
+    let saved_prefs = serde_json::to_vec(&h.state().ui).unwrap();
+    let mut restarted = harness(Services::default());
+    restarted.state_mut().ui = serde_json::from_slice::<gridcraft_ui_egui::UiState>(&saved_prefs).unwrap().at_startup();
+    choose(&mut restarted, "Open");
+    assert!(restarted.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    assert!(!restarted.state().ui.autocomplete);
+    restarted.state_mut().open_path(alpha.to_str().unwrap());
+    choose(&mut restarted, "Open");
+    assert_eq!(restarted.state().ui.recent, [alpha.to_str().unwrap()]);
+    assert!(!restarted.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    restarted.get_by_role_and_label(Role::Button, FIRST);
+    assert!(restarted.query_by_label(SECOND).is_none());
+    for path in [&alpha, &beta] {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn new_and_open_from_the_file_tab_keep_the_ribbon_as_it_was() {
     let opened = Arc::new(Mutex::new(0));
     let capture = opened.clone();

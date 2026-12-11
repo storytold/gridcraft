@@ -330,9 +330,9 @@ fn section(ui: &mut Ui, lang: Language, title: &str) {
     ui.add_space(8.0);
 }
 
-fn dim(ui: &mut Ui, text: &str) {
+fn dim(ui: &mut Ui, text: &str) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    ui.label(RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim));
+    ui.label(RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim))
 }
 
 /// A new-workbook tile: a small sheet drawn in code over its name.
@@ -407,8 +407,17 @@ const MODIFIED_W: f32 = 150.0;
 fn recent_list(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome, limit: usize) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
+    section(ui, lang, "Recent");
+    if !cfg!(target_arch = "wasm32") {
+        let clear = egui::Button::new(lang.tr("Clear recent files")).min_size(vec2(0.0, 24.0));
+        if ui.add_enabled(!app.ui.recent.is_empty(), clear).clicked() {
+            app.ui.recent.clear();
+            bs.recent = RecentFiles::default();
+        }
+    }
     if app.ui.recent.is_empty() {
-        dim(ui, lang.tr("No recent workbooks yet."));
+        let empty = dim(ui, lang.tr("No recent workbooks yet."));
+        ui.ctx().accesskit_node_builder(empty.id, |node| node.set_live(egui::accesskit::Live::Polite));
         return;
     }
     let width = ui.available_width().min(CONTENT_W);
@@ -588,7 +597,6 @@ fn home(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) 
     section(ui, lang, "New");
     new_tiles(app, ui, out);
     ui.add_space(22.0);
-    section(ui, lang, "Recent");
     recent_list(app, ui, bs, out, 8);
     if app.ui.recent.len() > 8 {
         ui.add_space(6.0);
@@ -613,7 +621,6 @@ fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outc
         }
     }
     ui.add_space(22.0);
-    section(ui, lang, "Recent");
     recent_list(app, ui, bs, out, usize::MAX);
 }
 
@@ -655,7 +662,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
             match &path {
                 Some(p) => dim(ui, p),
                 None => dim(ui, lang.tr("Not saved yet")),
-            }
+            };
         });
     });
     ui.add_space(18.0);
