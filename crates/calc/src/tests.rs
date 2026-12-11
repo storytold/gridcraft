@@ -1618,6 +1618,26 @@ fn subtotal_and_aggregate_cap_cells_visited() {
     assert_eq!((t.num("E5"), t.num("E6"), t.num("E7")), (3.0, 3.0, 2.0));
 }
 
+/// #4273: AGGREGATE 14-19 with an array of ranks or percentiles returns one result per element,
+/// in the array's shape, instead of only the first.
+#[test]
+fn aggregate_array_k_spills_one_result_per_element() {
+    let mut t = T::new();
+    for (i, v) in [10, 20, 30, 40].iter().enumerate() {
+        t.set(&format!("A{}", i + 1), &v.to_string());
+    }
+    t.set("D1", "=AGGREGATE(14,6,A1:A4,{1;2})");
+    assert_eq!((t.num("D1"), t.num("D2")), (40.0, 30.0));
+    t.set("F1", "=AGGREGATE(15,6,A1:A4,{1,2})");
+    assert_eq!((t.num("F1"), t.num("G1")), (10.0, 20.0));
+    // A bad element is an error in its own place only.
+    t.set("I1", "=AGGREGATE(14,6,A1:A4,{5;1})");
+    assert_eq!((t.get("I1"), t.num("I2")), (Value::Error(CellError::Num), 40.0));
+    // Every element reads all the values again, so ranks × values past the cell budget is #NUM!.
+    t.set("K1", "=AGGREGATE(14,6,SEQUENCE(5000),SEQUENCE(4000))");
+    assert_eq!(t.get("K1"), Value::Error(CellError::Num));
+}
+
 /// SUBTOTAL leaves out rows a filter hides for every function number, while 1-11 keep rows
 /// hidden by hand (as in ConditionalFormattingSamples.xlsx, where `SUBTOTAL(9,Table69[Sales])`
 /// under a filtered table adds only the visible rows).
