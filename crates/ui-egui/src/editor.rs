@@ -385,15 +385,15 @@ impl EditState {
             return;
         }
         let before = self.text.get(..self.byte_caret()).unwrap_or("");
-        let word: String =
-            before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
+        // Unicode word characters: a Russian name like СУММ is one word, not an empty one.
+        let is_name_char = |c: &char| c.is_alphanumeric() || *c == '.' || *c == '_';
+        let word: String = before.chars().rev().take_while(is_name_char).collect::<String>().chars().rev().collect();
         if word.is_empty() || word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return;
         }
-        let u = word.to_ascii_uppercase();
         // Not after a column letter of a reference like A1 (digits follow) – fine either way.
-        self.autocomplete = names.iter().filter(|n| n.starts_with(&u)).take(12).cloned().collect();
-        if self.autocomplete.len() == 1 && self.autocomplete[0] == u {
+        self.autocomplete = names.iter().filter(|n| starts_with_name(&word, n)).take(12).cloned().collect();
+        if self.autocomplete.len() == 1 && starts_with_name(&word, &self.autocomplete[0]) && starts_with_name(&self.autocomplete[0], &word) {
             self.autocomplete.clear();
         }
         self.ac_index = self.ac_index.min(self.autocomplete.len().saturating_sub(1));
@@ -404,7 +404,7 @@ impl EditState {
         let Some(name) = self.autocomplete.get(self.ac_index).cloned() else { return false };
         let caret_b = self.byte_caret();
         let before = self.text.get(..caret_b).unwrap_or("");
-        let wlen: usize = before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').map(char::len_utf8).sum();
+        let wlen: usize = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '_').map(char::len_utf8).sum();
         let start = caret_b - wlen;
         let (Some(a), Some(b)) = (self.text.get(..start), self.text.get(caret_b..)) else { return false };
         self.text = format!("{a}{name}({b}");
@@ -434,7 +434,7 @@ impl EditState {
         }
         let head = before.strip_suffix('(').unwrap_or(before);
         let name: String =
-            head.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
+            head.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
         if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
             return false;
         }
@@ -482,7 +482,7 @@ impl EditState {
                         let name: String = chars[..i]
                             .iter()
                             .rev()
-                            .take_while(|c| c.is_ascii_alphanumeric() || **c == '.' || **c == '_')
+                            .take_while(|c| c.is_alphanumeric() || **c == '.' || **c == '_')
                             .collect::<String>()
                             .chars()
                             .rev()
@@ -490,7 +490,7 @@ impl EditState {
                         if name.is_empty() {
                             return None;
                         }
-                        return Some((name.to_ascii_uppercase(), arg));
+                        return Some((gridcraft_engine::formula::normalize_function_name(&name), arg));
                     }
                     depth -= 1;
                 }
@@ -517,6 +517,21 @@ impl EditState {
         self.caret_to_end = false;
         self.sync_caret = true;
     }
+}
+
+/// Whether a localized function name starts with what the user typed: case-insensitive
+/// beyond ASCII, with ё read as е, as Russian Excel does.
+fn starts_with_name(prefix: &str, name: &str) -> bool {
+    let pc: Vec<char> = prefix.chars().flat_map(char::to_uppercase).collect();
+    let nc: Vec<char> = name.chars().flat_map(char::to_uppercase).collect();
+    pc.len() <= nc.len() && pc.iter().zip(nc).all(|(a, b)| letter_matches(*a, b))
+}
+
+/// One alias letter against one typed letter: `Е` and `Ё` answer to each other, the way
+/// `eq_ignore_russian` folds them in the parser, so a typed `СЧЕТ` completes `СЧЁТ` and the
+/// other way round.
+fn letter_matches(a: char, b: char) -> bool {
+    a == b || ((a == 'Е' || a == 'Ё') && (b == 'Е' || b == 'Ё'))
 }
 
 /// References in formula text with their byte spans and colour index (same reference text ⇒
@@ -694,6 +709,31 @@ mod tests {
         assert_eq!(e.text, "=SUM(");
         let e = EditState::new(1, 0, CellRef::new(0, 0), "=IF(A1>0,SUM(B1,".into(), true, false);
         assert_eq!(e.current_function(), Some(("SUM".into(), 1)));
+    }
+
+    #[test]
+    fn autocomplete_folds_yo_both_ways() {
+        // The parser accepts СЧЁТ and СЧЕТ alike (input.rs folds Ё to Е), so completion must
+        // match in both directions: typed Е completes a name with Ё, and typed Ё completes Е.
+        let names: Vec<String> = ["СЧЁТ", "СЧЁТЕСЛИ"].iter().map(|s| s.to_string()).collect();
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=СЧЕТ".into(), true, false);
+        e.update_autocomplete(&names);
+        assert_eq!(e.autocomplete, vec![names[0].clone(), names[1].clone()], "typed е completes both ё names");
+        // Typed exactly, the unique full name is accepted rather than listed (the `len() == 1` rule).
+        let names2: Vec<String> = vec!["СЧЁТ".to_string()];
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=СЧЕ".into(), true, false);
+        e.update_autocomplete(&names2);
+        assert_eq!(e.autocomplete, names2, "a shorter typed prefix lists the ё name");
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=СЧЕТ".into(), true, false);
+        e.update_autocomplete(&names2);
+        assert_eq!(e.autocomplete, Vec::<String>::new(), "the fold makes the unique name a full match: accepted, not listed");
+        // Tab with no pending list falls through to the completion of the word the fold matched:
+        // re-listing with one candidate and accepting it inserts the catalogue's own spelling.
+        e.text = "=СЧЕ".into();
+        e.caret = 4;
+        e.update_autocomplete(&names2);
+        assert!(e.accept_autocomplete());
+        assert_eq!(e.text, "=СЧЁТ(", "inserted with the catalogue's own spelling");
     }
 
     #[test]
