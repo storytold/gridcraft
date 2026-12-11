@@ -245,23 +245,258 @@ fn spill_list_source(f: &str) -> Option<String> {
 }
 
 /// The Source text for a spill list, including when a workbook stored it without the leading '='.
+/// A literal list is shown as its items joined with commas, the form Excel's Source box shows: a
+/// stored quoted list (`"a,b"`) displays as `a,b`, and an item containing a comma (which is stored
+/// in the list with that comma inside quotes, see [`literal_items`]) displays with quotes around
+/// it, so the Source box it is saved from again gives the same items.
 pub fn display_validation_list_source(f: &str) -> String {
-    spill_list_source(f).unwrap_or_else(|| f.to_owned())
+    if let Some(source) = spill_list_source(f) {
+        return source;
+    }
+    let t = f.trim();
+    if !is_literal_list(t) {
+        return f.to_owned();
+    }
+    display_items_join(&literal_items(t))
+}
+
+fn encode(item: &str) -> String {
+    if item.contains(',') { format!("\"{}\"", item.replace('"', "\"\"")) } else { item.to_owned() }
+}
+
+fn display_items_join(items: &[String]) -> String {
+    items.iter().map(|x| encode(x)).collect::<Vec<_>>().join(",")
 }
 
 /// The workbook model's source for a list rule. A literal list typed without quotes, as in Excel's
 /// Source box (`Open,In progress,Closed`), becomes the quoted string Excel saves
 /// (`"Open,In progress,Closed"`, inner quotes doubled); unquoted, the file would read it as a
-/// formula. A formula (`=…`), a reference, a name or an already quoted list is kept as before.
+/// formula. A formula (`=…`), a reference or a name is kept as before, and an already quoted list
+/// is parsed for its items first (see [`literal_items`]) and kept as typed when no item contains
+/// a comma. An item containing a comma is written as a quoted field (`""Hello,world""` for the
+/// single item `Hello,world`), so the comma inside it does not split it on reopen and saving the
+/// encoded form again gives the same source; a comma in a plain item is a separator, as typed.
 fn list_source(f: &str) -> String {
     let t = f.trim();
     if let Some(source) = spill_list_source(t) {
         return source;
     }
-    if t.is_empty() || t.starts_with('=') || t.starts_with('"') || !is_literal_list(t) {
+    if t.is_empty() || t.starts_with('=') || !is_literal_list(t) {
         return f.trim_start_matches('=').to_string();
     }
+    if t.starts_with('"') {
+        return quoted_list_source(t);
+    }
+    let items = source_box_items(t).unwrap_or_else(|| literal_items(t));
+    if items.iter().any(|x| x.contains(',')) {
+        return encode_list_items(&items);
+    }
     format!("\"{}\"", t.replace('"', "\"\""))
+}
+
+/// The quoted source for a literal list that already starts with a quote (`"a,b"`). A displayed
+/// form is parsed first (see [`source_box_items`]) and re-encoded; otherwise items are parsed as
+/// in [`literal_items`] (quoted fields first, so an encoded list parses back to the items it was
+/// encoded from); with no comma in an item the source is kept as typed, and an item containing a
+/// comma is written as a quoted field (see [`encode_list_items`]).
+fn quoted_list_source(t: &str) -> String {
+    if let Some(items) = source_box_items(t) {
+        return encode_list_items(&items);
+    }
+    let items = literal_items(t);
+    if !items.iter().any(|x| x.contains(',')) {
+        return t.to_string();
+    }
+    let encoded = encode_list_items(&items);
+    // An already encoded list (inside its outer quotes) stays as typed; a list whose comma
+    // item is still plain, or one shown without the outer quotes, is first written in encoded
+    // form, so saving it gives the same source from then on.
+    let body = t.strip_prefix('"').and_then(|x| x.strip_suffix('"'));
+    if body.is_some_and(|body| quoted_fields(body).is_some_and(|fields| fields == items)) {
+        return t.to_string();
+    }
+    encoded
+}
+
+/// The quoted source encoding `items`: an item containing a comma is written as a quoted field
+/// (`"a,b"`), other items plain, inner quotes doubled, all inside the list's outer quotes.
+fn encode_list_items(items: &[String]) -> String {
+    let quoted: Vec<String> =
+        items.iter().map(|x| if x.contains(',') { format!("\"{}\"", x.replace('"', "\"\"")) } else { x.replace('"', "\"\"") }).collect();
+    format!("\"{}\"", quoted.join(","))
+}
+
+/// Items joined by a comma followed by a space, for a plain list whose separators are mixed
+/// (`Hello, world,Hello,world`): a comma-space inside an item keeps a single-word piece with
+/// that item, while a comma without a following space separates items, so the pieces after it
+/// are `Hello` and `world`, not `Hello,world` (a comma-containing item like that is preserved
+/// only as a quoted field, see [`quoted_fields`]). A list whose separators are all comma-space
+/// (`Yes, No, Maybe`) splits on every comma as before, with no joining. `None` in that case,
+/// and when there is no comma-space at all or the joining produces no comma-containing item.
+fn comma_space_items(f: &str) -> Option<Vec<String>> {
+    let body = f.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(f);
+    let pieces: Vec<&str> = body.split(',').collect();
+    if pieces.len() < 2 {
+        return None;
+    }
+    let comma_space = pieces[1..].iter().any(|p| p.starts_with(' '));
+    let comma_without_space = pieces[1..].iter().any(|p| !p.is_empty() && !p.starts_with(' ') && !p.starts_with('"'));
+    if !comma_space || !comma_without_space {
+        return None;
+    }
+    if body.contains('"') {
+        return None;
+    }
+    let mut items: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < pieces.len() {
+        let mut cur = pieces[i].trim().to_string().replace("\"\"", "\"");
+        if i + 1 < pieces.len()
+            && !cur.contains(' ')
+            && !pieces[i + 1].trim().is_empty()
+            && !pieces[i + 1].trim().contains(' ')
+            && pieces[i + 1].starts_with(' ')
+        {
+            i += 1;
+            cur = format!("{cur}, {}", pieces[i].trim());
+        }
+        items.push(cur);
+        i += 1;
+    }
+    let items: Vec<String> = items.into_iter().filter(|x| !x.is_empty()).collect();
+    items.iter().any(|x| x.contains(',')).then_some(items)
+}
+
+/// Whether `body` holds a quote that is not part of a doubled (escaped) quote. A stored list
+/// escapes its quotes by doubling them, so an unpaired quote in the body stripped from a fully
+/// quoted source means that source was a displayed list of quoted fields, not a stored list.
+fn has_stray_quote(body: &str) -> bool {
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' && chars.next() != Some('"') {
+            return true;
+        }
+    }
+    false
+}
+
+/// The items of a displayed list that a stored list could be mistaken for: a displayed comma
+/// item is written as a quoted field, so a list whose first and last items hold commas displays
+/// as `"a,b","c,d"`, which also reads as one fully quoted string. Stripping its outer quotes
+/// would split the comma items on every comma, so the whole-input quoted-field parse is used
+/// when it yields a comma item and the stripped body still holds a stray quote (the
+/// quote-comma-quote between the fields). A plain quoted list (`"Yes, No, Maybe"`) has no quote
+/// in its body, so it still splits on its commas in [`literal_items`]; and a single quoted field
+/// holding one comma (`"a,b"`) is such a plain list split into `a` and `b` there, never a
+/// single item.
+fn quoted_display_items(f: &str, body: &str) -> Option<Vec<String>> {
+    let items = quoted_fields(f)?;
+    if !items.iter().any(|x| x.contains(',')) {
+        return None;
+    }
+    if items.len() == 1 || !has_stray_quote(body) {
+        return None;
+    }
+    let items: Vec<String> = items.into_iter().filter(|x| !x.is_empty()).collect();
+    (!items.is_empty()).then_some(items)
+}
+
+/// The items of a literal list source. A fully quoted list (`"a,b"`) splits on its commas, except
+/// a comma inside a quoted field: `"Say ""hi"",Bye"` is `Say "hi"` and `Bye`, and an item written
+/// quoted (`""Hello,world"",Bye`) keeps its comma. Without quoted fields a comma is a separator,
+/// so `"Yes, No, Maybe"` is three items; only a list mixing comma-space and comma separators
+/// (`"Hello, world,Hello,world"`) keeps its comma-space piece with the preceding item, as
+/// `Hello, world`, `Hello` and `world` (a comma item without a space is a separator here too,
+/// and is preserved only written as a quoted field). Commas in a plain stored list always
+/// separate, so `"a,b"` is `a` and `b`; a displayed list's quoted fields are parsed only from
+/// Source-box input (see [`source_box_items`]).
+fn literal_items(f: &str) -> Vec<String> {
+    let body = match f.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+        Some(body) => body,
+        None => return quoted_fields(f).map_or_else(|| fallback_items(f), |items| items.into_iter().filter(|x| !x.is_empty()).collect()),
+    };
+    if let Some(items) = quoted_fields(body) {
+        return items.into_iter().filter(|x| !x.is_empty()).collect();
+    }
+    if let Some(items) = comma_space_items(body) {
+        return items;
+    }
+    let pieces: Vec<&str> = body.split(',').collect();
+    let mut items: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < pieces.len() {
+        let cur = pieces[i].trim().to_string().replace("\"\"", "\"");
+        items.push(cur);
+        i += 1;
+    }
+    items.into_iter().filter(|x| !x.is_empty()).collect()
+}
+
+fn fallback_items(f: &str) -> Vec<String> {
+    comma_space_items(f).unwrap_or_else(|| f.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+}
+
+/// The items of Source-box input (the text a user typed or pasted into the dialog). Unlike a
+/// stored `formula1` (see [`literal_items`]), this input may carry a displayer's quoted fields:
+/// its items keep commas only where the display form wrote them as quoted fields, so a fully
+/// quoted display (`"a,b","c,d"` and a lone `"Hello,world"`) parses as the displayed items.
+/// `None` when the display parse fails or holds no comma item, so callers fall back to the
+/// stored parse.
+fn source_box_items(f: &str) -> Option<Vec<String>> {
+    let display_items = match f.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+        Some(body) => quoted_display_items(f, body),
+        None => quoted_fields(f).filter(|items| items.iter().any(|x| x.contains(','))),
+    }?;
+    Some(display_items.into_iter().filter(|x| !x.is_empty()).collect())
+}
+
+/// Items written as quoted fields (`"a,b",c` becomes `a,b` and `c`), or `None` when no quoted
+/// field was parsed, or the fields do not cover the whole body. A quoted field may appear at
+/// any position, so an encoded list (`a,"b,c"`) parses back to the items it was encoded from;
+/// an unquoted item is trimmed of the spaces around its separators. A doubled quote inside a
+/// field stands for one quote.
+fn quoted_fields(body: &str) -> Option<Vec<String>> {
+    if body.is_empty() {
+        return None;
+    }
+    let mut items = Vec::new();
+    let mut chars = body.chars().peekable();
+    let mut quoted_any = false;
+    loop {
+        if chars.peek() == Some(&'"') {
+            quoted_any = true;
+            chars.next();
+            let mut cur = String::new();
+            loop {
+                match chars.next() {
+                    // A doubled quote is a literal quote, not the end of the item.
+                    Some('"') if chars.peek() == Some(&'"') => {
+                        cur.push('"');
+                        chars.next();
+                    }
+                    Some('"') => break,
+                    Some(c) => cur.push(c),
+                    None => return None,
+                }
+            }
+            items.push(cur);
+        } else {
+            let mut cur = String::new();
+            while let Some(&c) = chars.peek() {
+                if c == ',' {
+                    break;
+                }
+                cur.push(c);
+                chars.next();
+            }
+            items.push(cur.trim().replace("\"\"", "\""));
+        }
+        match chars.next() {
+            None => return quoted_any.then_some(items),
+            Some(',') => {}
+            Some(_) => return None,
+        }
+    }
 }
 
 /// List entries of a list validation (literal or from a range) for the cell `at`. A relative
@@ -270,12 +505,7 @@ fn list_source(f: &str) -> String {
 pub fn list_items(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validation) -> Vec<String> {
     let f = dv.f1.trim();
     if is_literal_list(f) {
-        // A quoted list is a string literal: `""` inside stands for one `"`.
-        let items = match f.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
-            Some(body) => body.replace("\"\"", "\""),
-            None => f.trim_matches('"').to_string(),
-        };
-        return items.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        return literal_items(f);
     }
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
     match gridcraft_calc::evaluate(wb, sheet, at, &formula_at(f, first, at)) {
@@ -640,4 +870,33 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
         }
     }
     Ok(json!({"invalid": bad_cells, "truncated": truncated}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_source_reencodes_an_encoded_comma_item_identically() {
+        // `Hello, world` keeps its comma-space only in a mixed list; the encoded form writes
+        // that item as a quoted field, and saving it again gives the same source and items.
+        let encoded = list_source("\"Hello, world,Hello,world\"");
+        assert_eq!(encoded, "\"\"Hello, world\",Hello,world\"");
+        assert_eq!(list_source(&encoded), encoded);
+        assert_eq!(literal_items(&encoded), ["Hello, world", "Hello", "world"]);
+        // The displayed source saves back to the same items, so a comma item survives
+        // editing the rule in the dialog and saving it again.
+        let shown = display_validation_list_source(&encoded);
+        assert_eq!(shown, "\"Hello, world\",Hello,world");
+        assert_eq!(literal_items(&shown), ["Hello, world", "Hello", "world"]);
+        assert_eq!(list_source(&shown), encoded);
+        // The same holds when the comma-containing item is not the first item.
+        let later = "\"a,\"b,c\"\"";
+        assert_eq!(list_source(later), later);
+        assert_eq!(literal_items(later), ["a", "b,c"]);
+        // A plain comma-space list keeps every comma a separator.
+        assert_eq!(literal_items("\"Yes, No, Maybe\""), ["Yes", "No", "Maybe"]);
+        assert_eq!(list_source("Yes, No, Maybe"), "\"Yes, No, Maybe\"");
+        assert_eq!(list_source(&list_source("Yes, No, Maybe")), "\"Yes, No, Maybe\"");
+    }
 }
