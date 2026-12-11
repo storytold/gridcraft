@@ -770,11 +770,23 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
 
 fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> CraftCell {
     let CellWriteInput { reference: c, cell, picture, header_override: ov, spill_value: extra, dynamic_range: dynamic } = input;
+    // A picture IMAGE fetched that the file cannot hold (GIF, BMP, too large, past the workbook's
+    // picture budget) is left out: the formula and its value are saved, and the picture is fetched
+    // again when the file opens.
+    let picture = picture.filter(|p| cell.and_then(|x| x.formula.as_ref()).is_none() || out.cell_pictures.can_add(p));
     let style = cell.map(|x| sid(x.style)).unwrap_or(0);
     let at = to_craft_cell_ref(c);
     if let Some(picture) = picture {
         let vm = out.cell_pictures.index(picture);
-        return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), value_metadata: Some(vm), ..Default::default() };
+        // A picture from a formula (IMAGE) keeps the formula, so it is calculated again on open.
+        let formula = cell.and_then(|x| x.formula.as_ref()).map(|f| CraftFormula {
+            kind: CraftFormulaKind::Normal,
+            text: crate::fmla::to_file(f),
+            shared_index: None,
+            range: None,
+            attrs: Vec::new(),
+        });
+        return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), formula, value_metadata: Some(vm), ..Default::default() };
     }
     let formula = if ov.is_some() { None } else { cell.and_then(|x| x.formula.as_ref()) };
     let py_text = if ov.is_some() || formula.is_some() {
@@ -796,9 +808,11 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
     };
     let value = match value {
         Value::Error(CellError::Circ) => Value::Number(0.0),
-        Value::Error(CellError::Spill | CellError::Calc | CellError::Python | CellError::Busy | CellError::Timeout | CellError::Blocked) => {
-            Value::Error(CellError::Value)
-        }
+        // #SPILL! and #CALC! are not error codes of the file format (Excel refuses a file that
+        // caches them); Excel itself caches them as #VALUE!. The Python errors and #CONNECT! are the same kind.
+        Value::Error(
+            CellError::Spill | CellError::Calc | CellError::Connect | CellError::Python | CellError::Busy | CellError::Timeout | CellError::Blocked,
+        ) => Value::Error(CellError::Value),
         v => v,
     };
     let own = formula.filter(|f| f.dynamic && f.array.is_none()).map(|_| RangeRef::cell(c));
