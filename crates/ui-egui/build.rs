@@ -14,8 +14,12 @@ use serde_json::Value;
 #[path = "src/craft_fonts_policy.rs"]
 mod craft_fonts_policy;
 
+#[path = "../../build-support/wingman.rs"]
+mod wingman_build;
+
 /// Build script: reads the contributor JSON/TOML and writes generated `credits.rs`, then emits `craft_fonts.rs`; missing or malformed optional inputs warn, while required mode reports build errors.
 fn main() {
+    wingman_build::main();
     // Read when the script runs: `env!` would keep the path from when the script was compiled,
     // which goes stale if the checkout moves (and a missing file reruns the script every build).
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from).unwrap_or_default();

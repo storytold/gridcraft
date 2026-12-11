@@ -9,6 +9,7 @@ description = "GridCraft engine: sessions, commands, history, clipboard, fill, s
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 gridcraft-core = { workspace = true }
 gridcraft-numfmt = { workspace = true }
 gridcraft-formula = { workspace = true }
@@ -40,3 +41,7 @@ zip = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.27"
+
+[features]
+default = []
+wingman = ["gridcraft-calc/wingman", "gridcraft-chart/wingman", "gridcraft-formula/wingman", "gridcraft-model/wingman", "gridcraft-xlsx/wingman"]

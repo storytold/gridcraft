@@ -2961,6 +2961,7 @@ version = "0.20.0"
 dependencies = [
  "arboard",
  "chrono",
+ "craft-ai-agents",
  "craft-automation",
  "craft-control",
  "craft-nightly",
@@ -2991,6 +2992,7 @@ dependencies = [
 name = "gridcraft-calc"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "gridcraft-core",
  "gridcraft-formula",
  "gridcraft-functions",
@@ -3052,6 +3054,7 @@ name = "gridcraft-engine"
 version = "0.20.0"
 dependencies = [
  "cap-std",
+ "craft-ai-agents",
  "craft-csv",
  "craft-gridcraft-format",
  "getrandom 0.4.3",
@@ -3080,6 +3083,7 @@ dependencies = [
 name = "gridcraft-formula"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "gridcraft-core",
  "serde",
  "thiserror 2.0.21",
@@ -3121,6 +3125,7 @@ dependencies = [
 name = "gridcraft-model"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "gridcraft-core",
  "gridcraft-formula",
  "gridcraft-math",
@@ -3165,6 +3170,7 @@ dependencies = [
 name = "gridcraft-ui-egui"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-automation",
  "craft-behavior",
  "craft-control",
@@ -3218,6 +3224,7 @@ dependencies = [
 name = "gridcraft-xlsx"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-cfb",
  "craft-csv",
  "craft-drawingml",
@@ -3234,6 +3241,7 @@ dependencies = [
  "gridcraft-math",
  "gridcraft-model",
  "quick-xml 0.42.0",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zip",
@@ -8462,8 +8470,10 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.20.0"
 dependencies = [
+ "craft-ai-agents",
  "gridcraft-engine",
  "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

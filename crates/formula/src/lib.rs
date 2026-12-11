@@ -3,6 +3,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod adjust;
 pub mod ast;
 mod input;
@@ -44,3 +45,4 @@ pub fn fold_name(s: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+}} // wingman:host

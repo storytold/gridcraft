@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod b64;
 pub mod cell;
 mod cellmap;
@@ -39,3 +40,4 @@ pub use workbook::{
 /// (e.g. the metric-compatible Carlito) when it isn't installed.
 pub const DEFAULT_FONT: &str = "Calibri";
 pub const DEFAULT_FONT_SIZE: f32 = 11.0;
+}} // wingman:host
