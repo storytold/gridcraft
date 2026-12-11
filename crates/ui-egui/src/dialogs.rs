@@ -25,6 +25,7 @@ mod function_arguments;
 mod insert_function;
 mod names;
 mod paste;
+mod picture;
 mod ref_edit;
 mod show;
 mod sort_dialog;

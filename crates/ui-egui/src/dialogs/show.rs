@@ -22,6 +22,9 @@ use gridcraft_engine::model::PageOrder;
 pub(crate) fn build_params(d: &Dialog) -> Json {
     let mut v = Json::Object(d.values.clone());
     match d.name.as_str() {
+        "fromPicture" => {
+            v["rows"] = crate::dialogs::picture::submission_rows(d);
+        }
         "insertLink" => {
             if d.original_link_text.as_deref().is_some_and(|text| d.values.get("text").and_then(Json::as_str) == Some(text))
                 && let Some(m) = v.as_object_mut()
@@ -189,6 +192,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
         | "equation" => 520.0,
         "macros" => 480.0,
+        "fromPicture" => 760.0,
+        "modelPanel" => 620.0,
         "recommendedCharts" => 600.0,
         "analysisToolPak" => 420.0,
         "solver" => 460.0,
@@ -209,6 +214,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         .open(&mut win_open);
     let window = match d.name.as_str() {
         "insertPicture" => window.default_height(240.0),
+        "fromPicture" => window.default_height(420.0),
         "advancedFilter" => window.default_height(0.0),
         _ => window,
     };
@@ -275,6 +281,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.monospace(serde_json::to_string_pretty(&r.unwrap_or(Json::Null)).unwrap_or_default());
                     });
                 }
+                "fromPicture" => crate::dialogs::picture::from_picture(app, ui, &mut d, &mut confirm, &mut open),
+                "modelPanel" => crate::dialogs::picture::model_panel(app, ui, &mut d, &mut confirm, &mut open),
                 "insertPicture" => {
                     // A private inbox dies with this dialog; late browser results
                     // cannot affect a later picture choice or another workbook.

@@ -27,6 +27,7 @@ pub mod record;
 pub mod sample;
 pub mod selection;
 pub mod tables;
+pub mod vision;
 pub mod windows;
 
 use std::sync::Arc;
@@ -577,6 +578,11 @@ pub struct Session {
     /// Measures cell text for AutoFit Column Width. Without it (CLI, MCP) AutoFit uses
     /// [`cmd::format::approx_text_width`].
     pub text_width: Option<TextWidth>,
+    /// The vision model a front end installed (Data ▸ From Picture). `None` refuses with an
+    /// install message and leaves the workbook unchanged.
+    pub vision: Option<vision::SharedVision>,
+    /// The model folder the host uses, named by an install error when no recognizer is installed.
+    pub vision_model_dir: Option<String>,
 }
 
 impl Session {

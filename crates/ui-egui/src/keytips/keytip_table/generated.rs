@@ -267,9 +267,9 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("AC", Entry::Finish(Action::Command("data.clearFilter"))), // Excel: Clear Filter
     ("AD", Entry::Finish(Action::Command("data.consolidate"))), // Excel: Consolidate
     ("AE", Entry::Finish(Action::Dialog("textToColumns"))),    // Excel: Text to Columns
-    ("AF1", Entry::Continue), // Excel: Data from Picture Menu; group level: feature gap; reserved until the command lands
-    ("AF1C", Entry::Finish(Action::Command("insert.picture"))), // Excel: Picture from Clipboard (source TBD)
-    ("AF1P", Entry::Finish(Action::Command("insert.picture"))), // Excel: Picture from File (source TBD)
+    ("AF1", Entry::Continue),                                  // Excel: Data from Picture Menu; group level: C clipboard, P file
+    ("AF1C", Entry::Finish(Action::CommandWith("data.fromPicture", "{\"source\":\"clipboard\"}"))), // Excel: Picture from Clipboard
+    ("AF1P", Entry::Finish(Action::CommandWith("data.fromPicture", "{\"source\":\"file\"}"))), // Excel: Picture from File
     ("AFA", Entry::Finish(Action::Pending("data.fromAccess"))), // pending; Excel: Get External Data: From Access; gap #12 Get & Transform; reserved until the command lands
     ("AFC", Entry::Finish(Action::Command("data.forecastSheet"))), // Excel: Forecast Sheet; IN FLIGHT: vangel76 PR #325; reserved until the command lands
     ("AFE", Entry::Finish(Action::Pending("data.analyzeData"))),   // pending; Excel: Analyze Data; AI feature GAP; reserved until the command lands

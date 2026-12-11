@@ -1946,14 +1946,16 @@ fn keytip_af1_() {
 fn keytip_af1c_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1C", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "AF1C must journal insert.picture");
+    assert!(h.state().dialog.is_none(), "AF1C must not open a preview");
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("picture")), "AF1C must report the missing picture");
 }
 
 #[test]
 fn keytip_af1p_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1P", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "AF1P must journal insert.picture");
+    assert!(h.state().dialog.is_none(), "AF1P must not open a preview");
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("picture")), "AF1P must report the missing picture");
 }
 
 #[test]

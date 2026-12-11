@@ -338,11 +338,17 @@ fn another_dialog_never_replaces_the_open_editor() {
     three(&mut h);
     h.state_mut().macros.editor.as_mut().unwrap().draft.name = "Unsaved".into();
     h.run_steps(2);
-    for name in ["formatCells", "macros", "macroEditor"] {
+    for name in ["formatCells", "macros", "macroEditor", "fromPicture", "modelPanel"] {
         h.state_mut().open_dialog(name, json!({}));
         h.run_steps(2);
         assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("macroEditor"), "{name}");
         assert_eq!(h.state().macros.editor.as_ref().map(|e| e.draft.name.as_str()), Some("Unsaved"), "{name}");
+    }
+    for source in ["clipboard", "file"] {
+        let error = h.state_mut().run("data.fromPicture", json!({"source": source})).expect_err("the editor refuses a source-routed import");
+        assert!(error.contains("macro step editor"), "{error}");
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("macroEditor"));
+        assert_eq!(h.state().macros.editor.as_ref().map(|e| e.draft.name.as_str()), Some("Unsaved"));
     }
     click(&mut h, "New Macro");
     assert_eq!(h.state().macros.editor.as_ref().map(|e| e.draft.name.as_str()), Some("Unsaved"));

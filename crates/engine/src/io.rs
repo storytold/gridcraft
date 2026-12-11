@@ -1090,10 +1090,33 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Read at most `limit` bytes plus one, so a large input is refused before it is allocated.
+/// Uses the same sandbox, file-access and regular-file checks as [`read_file`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_file_limited(path: &str, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    script_sandbox_check(path)?;
+    let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
+    if !f.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
+        return Err(EngineError::Other(format!("{path}: only regular files can be opened")));
+    }
+    let mut buf = Vec::new();
+    (&f).take(limit.saturating_add(1)).read_to_end(&mut buf).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    if buf.len() as u64 > limit {
+        return Err(EngineError::Other(format!("{path}: the file is larger than {limit} bytes")));
+    }
+    Ok(buf)
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     script_sandbox_check(path)?;
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_file_limited(path: &str, _limit: u64) -> Result<Vec<u8>> {
+    read_file(path)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

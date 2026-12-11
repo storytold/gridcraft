@@ -34,7 +34,9 @@ mod profile_root;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use craft_ai_vlm::Recognizer as _;
 use gridcraft_engine::Session;
 use gridcraft_ui_egui::doc_windows::DocWindows;
 use gridcraft_ui_egui::{Services, SheetApp};
@@ -113,6 +115,82 @@ impl eframe::App for App {
         // run-and-return. `on_exit` only runs once the app exists, never on a failed start.
         #[cfg(target_os = "macos")]
         std::process::exit(0);
+    }
+}
+
+/// The vision model the app installs: craft-ai-vlm's local Qwen3-VL GGUF adapter, whose server
+/// the person starts (the model panel shows the command). Recognition is lazy — constructing
+/// this reads no file, starts no process and opens no socket.
+struct PictureRecognizer {
+    model: craft_ai_vlm::LocalVlm,
+}
+
+impl gridcraft_engine::vision::VisionRecognizer for PictureRecognizer {
+    fn recognize(&self, task: gridcraft_engine::vision::VisionTask, image: &[u8], media_type: &str) -> std::result::Result<String, String> {
+        let prompt = match task {
+            gridcraft_engine::vision::VisionTask::Table => craft_ai_vlm::TABLE_PROMPT,
+            gridcraft_engine::vision::VisionTask::Math => craft_ai_vlm::MATH_PROMPT,
+        };
+        let request = craft_ai_vlm::VisionRequest { image, media_type, prompt };
+        self.model.recognize(&request).map_err(|error| error.to_string())
+    }
+
+    fn model_hint(&self) -> Option<String> {
+        Some(self.model.dir().display().to_string())
+    }
+}
+
+/// The recognizer's HTTP transport for the loopback llama.cpp server. ureq's default agent reads
+/// `ALL_PROXY`/`HTTPS_PROXY`/`HTTP_PROXY`, which would send plain-HTTP image bytes to a proxy
+/// even though this feature promises local recognition; this client never uses one.
+#[derive(Clone, Copy)]
+struct LoopbackClient;
+
+impl LoopbackClient {
+    fn agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_connect(Some(std::time::Duration::from_secs(15)))
+            .timeout_send_request(Some(std::time::Duration::from_secs(30)))
+            .timeout_send_body(Some(std::time::Duration::from_secs(60)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(300)))
+            .timeout_recv_body(Some(std::time::Duration::from_secs(300)))
+            .build()
+            .into()
+    }
+}
+
+impl craft_ai_vlm::HttpClient for LoopbackClient {
+    fn post_json(&self, url: &str, bearer: Option<&str>, body: &[u8], max_response: usize) -> Result<Vec<u8>, craft_ai_vlm::HttpError> {
+        type Error = craft_ai_vlm::HttpError;
+        let mut request = Self::agent().post(url).header("Content-Type", "application/json");
+        if let Some(token) = bearer.filter(|token| !token.is_empty()) {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let mut response = request.send(body).map_err(|error| match error {
+            ureq::Error::StatusCode(401 | 403) => Error::new("authentication failed — check the API token"),
+            ureq::Error::StatusCode(404) => Error::new("model or endpoint not found — check both fields"),
+            ureq::Error::StatusCode(code) => Error::new(format!("HTTP {code}")),
+            other => Error::new(other.to_string()),
+        })?;
+        response
+            .body_mut()
+            .with_config()
+            .limit(u64::try_from(max_response).unwrap_or(u64::MAX))
+            .read_to_vec()
+            .map_err(|error| Error::new(format!("the reply could not be read: {error}")))
+    }
+}
+
+/// Install the local recognizer and record the model folder even when the runtime is not
+/// reachable: a command then refuses with the folder's name, and the model panel can fill it.
+fn install_vision(session: &mut Session) {
+    let root = config_dir().map(|dir| dir.join("models")).unwrap_or_else(|| std::path::PathBuf::from("models"));
+    let dir = craft_ai_vlm::model_dir(&root, &craft_ai_vlm::qwen3_vl_2b());
+    session.vision_model_dir = Some(dir.display().to_string());
+    match craft_ai_vlm::LocalVlm::qwen3_vl_2b(&root, "http://127.0.0.1:8080/v1", Arc::new(LoopbackClient)) {
+        Ok(model) => session.vision = Some(Arc::new(PictureRecognizer { model })),
+        Err(error) => log::warn!("local vision model: {error}"),
     }
 }
 
@@ -268,7 +346,7 @@ fn services() -> Services {
         })),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new()
-                .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
+                .add_filter("Pictures (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"])
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
         })),
@@ -580,6 +658,7 @@ fn main() -> eframe::Result<()> {
         }
     }
     let mut session = Session::new();
+    install_vision(&mut session);
     if let Some(s) = &sample
         && let Err(e) = session.execute("file.new", json!({"sample": s}))
     {

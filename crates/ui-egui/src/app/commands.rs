@@ -235,6 +235,29 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "data.fromClipboard" => self.import_clipboard_text(p),
+            "data.fromPicture" if p.get("source").is_some() => {
+                let clipboard = p.get("source").and_then(Json::as_str) == Some("clipboard");
+                if let Some(error) = self.refuse_macro_replacement() {
+                    return Some(Err(error));
+                }
+                // End any reference pick before recognition captures the destination, but keep
+                // the open preview if acquisition is cancelled or fails: its edits are unsaved.
+                let mut previous = self.dialog.take();
+                let cleanup = previous.as_mut().and_then(|dialog| dialog.end_pick(self).err());
+                if let Some(error) = cleanup {
+                    self.dialog = previous;
+                    return Some(Err(format!("From Picture: {}", clean_error(&error))));
+                }
+                let picked = self.pick_picture(clipboard);
+                if self.dialog.is_none() {
+                    self.dialog = previous;
+                }
+                match picked {
+                    Ok(()) if self.dialog.is_some() || self.pending_picture.is_some() => Ok(Json::Null),
+                    Ok(()) => Err("From Picture: no picture was chosen".into()),
+                    Err(error) => Err(format!("From Picture: {error}")),
+                }
+            }
             "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
             "ui.printSubmit" => self.submit_print(p.clone()),
             "ui.ribbonTab" => {
@@ -471,6 +494,21 @@ impl SheetApp {
             self.run_or_alert("review.unprotectSheet", json!({}));
             return;
         }
+        // These two entry points open a dialog without `replace_dialog`, so go through it here
+        // too: the macro editor's draft and any reference pick stay intact.
+        if name == "fromPicture" {
+            self.replace_dialog(|app| {
+                if let Err(error) = app.show_picture_dialog(params) {
+                    app.message = Some(("From Picture".into(), error));
+                }
+                app.dialog.take()
+            });
+            return;
+        }
+        if name == "modelPanel" {
+            self.replace_dialog(|_| Some(dialogs::Dialog::custom("modelPanel", "Vision Model", json!({}))));
+            return;
+        }
         match name {
             "open" => {
                 if let Some(start) = &self.services.open_async {
@@ -506,13 +544,7 @@ impl SheetApp {
 
     /// Shows the dialog `make` builds in place of the one that is open.
     pub(super) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
-        // The macro step editor stays until it closes itself (its draft, overlays and debug
-        // run go with it), so another dialog can't replace it.
-        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
-            self.message = Some((
-                "Macro".into(),
-                "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".into(),
-            ));
+        if self.refuse_macro_replacement().is_some() {
             return;
         }
         // A dialog replaced while one of its reference boxes picks (a ribbon command opening
@@ -523,6 +555,19 @@ impl SheetApp {
             let _ = old.end_pick(self);
         }
         self.dialog = make(self);
+    }
+
+    /// The macro step editor keeps its window and unsaved draft until it closes itself; another
+    /// dialog may not replace it. Returns the error so command callers see the refusal too.
+    fn refuse_macro_replacement(&mut self) -> Option<String> {
+        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
+            let error =
+                "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".to_string();
+            self.message = Some(("Macro".into(), error.clone()));
+            Some(error)
+        } else {
+            None
+        }
     }
 
     /// Opens the File tab's Backstage view on `page`, committing a cell still being edited first

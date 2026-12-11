@@ -19,6 +19,7 @@ use crate::selection::current_region;
 
 mod filter;
 mod grouping;
+mod picture;
 mod sort;
 mod tools;
 mod validation;
@@ -177,6 +178,9 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("data.flashFill", "Flash Fill", ["Data", "Data Tools"], None, "{range?}", has_doc, |s, p| s.execute("edit.flashFill", p.clone())),
     ]
+    .into_iter()
+    .chain(picture::specs())
+    .collect()
 }
 
 fn col_param(v: Option<&Json>, base: u32) -> Option<u32> {

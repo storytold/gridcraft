@@ -193,6 +193,7 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
     // Data
     ("data.getData", "Data", "Get & Transform Data", "Get Data"),
     ("data.fromTextCsv", "Data", "Get & Transform Data", "From Text/CSV"),
+    ("data.fromPicture", "Data", "Get & Transform Data", "From Picture"),
     ("data.fromWeb", "Data", "Get & Transform Data", "From Web"),
     ("data.fromTableRange", "Data", "Get & Transform Data", "From Table/Range"),
     ("data.refreshAll", "Data", "Queries & Connections", "Refresh All"),

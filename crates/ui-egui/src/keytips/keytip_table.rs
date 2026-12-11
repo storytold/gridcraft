@@ -259,6 +259,9 @@ mod tests {
         assert_eq!(item_letter_with("HB", "home.borders", &json!({"preset": "bottom"})), Some("HBO"));
         assert_eq!(item_letter_with("HB", "home.borders", &json!({"preset": "nope"})), None);
         assert_eq!(item_letter_with("H", "home.borders", &json!({"preset": "all"})), None);
+        assert!(opens_menu("AF1", "data.fromPicture"), "AF1 opens the From Picture menu");
+        assert_eq!(item_letter_with("AF1", "data.fromPicture", &json!({"source": "clipboard"})), Some("AF1C"));
+        assert_eq!(item_letter_with("AF1", "data.fromPicture", &json!({"source": "file"})), Some("AF1P"));
         // Params compare as JSON values: key order and spacing don't matter.
         let parsed: serde_json::Value = serde_json::from_str("{ \"preset\" : \"all\" }").unwrap();
         assert_eq!(item_letter_with("HB", "home.borders", &parsed), Some("HBA"));
