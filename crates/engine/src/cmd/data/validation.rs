@@ -1,3 +1,5 @@
+use gridcraft_formula::{Expr, UnOp};
+
 use super::{
     Cell, CellRef, CfOperator, EngineError, ErrorStyle, Json, RangeRef, Result, Session, Validation, ValidationKind, Value, Workbook, bad,
     bool_param, cell_param, edit, json, ok, str_param, target_ranges, target_sheet,
@@ -233,15 +235,29 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
 fn is_literal_list(f: &str) -> bool {
     f.starts_with('"')
         || (!f.contains('!')
-            && gridcraft_formula::parse(f).map(|e| !matches!(e, gridcraft_formula::Expr::Ref(_) | gridcraft_formula::Expr::Name(_))).unwrap_or(true))
+            && gridcraft_formula::parse(f).map(|e| !matches!(e, Expr::Ref(_) | Expr::Name(_) | Expr::Unary(UnOp::Spill, _))).unwrap_or(true))
 }
 
-/// A list rule's source as a file stores it. A literal list typed without quotes, as in Excel's
+fn spill_list_source(f: &str) -> Option<String> {
+    let t = f.trim();
+    let reference = t.strip_prefix('=').unwrap_or(t).trim_start();
+    matches!(gridcraft_formula::parse(reference), Ok(Expr::Unary(UnOp::Spill, _))).then(|| format!("={reference}"))
+}
+
+/// The Source text for a spill list, including when a workbook stored it without the leading '='.
+pub fn display_validation_list_source(f: &str) -> String {
+    spill_list_source(f).unwrap_or_else(|| f.to_owned())
+}
+
+/// The workbook model's source for a list rule. A literal list typed without quotes, as in Excel's
 /// Source box (`Open,In progress,Closed`), becomes the quoted string Excel saves
 /// (`"Open,In progress,Closed"`, inner quotes doubled); unquoted, the file would read it as a
 /// formula. A formula (`=…`), a reference, a name or an already quoted list is kept as before.
 fn list_source(f: &str) -> String {
     let t = f.trim();
+    if let Some(source) = spill_list_source(t) {
+        return source;
+    }
     if t.is_empty() || t.starts_with('=') || t.starts_with('"') || !is_literal_list(t) {
         return f.trim_start_matches('=').to_string();
     }
