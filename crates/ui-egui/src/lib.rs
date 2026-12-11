@@ -39,6 +39,7 @@ pub mod equation;
 mod floating_pictures;
 pub mod fonts;
 pub mod form_controls;
+mod format_locale;
 pub mod formula_bar;
 mod formula_locale;
 pub mod frame;
