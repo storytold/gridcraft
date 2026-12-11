@@ -853,6 +853,23 @@ fn calculated_field_on_sums() {
 }
 
 #[test]
+fn field_list_hides_and_shows_the_fields_pane() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
+    let r = s.execute("pivot.fieldList", json!({"on": false})).unwrap();
+    assert_eq!(r["on"], false);
+    assert!(s.field_list_hidden);
+    // Without `on` it toggles, and it still lists the fields of the PivotTable at the active cell.
+    let r = s.execute("pivot.fieldList", json!({})).unwrap();
+    assert_eq!(r["on"], true);
+    assert!(!s.field_list_hidden);
+    assert!(r["fields"].as_array().is_some_and(|f| !f.is_empty()));
+    // A PivotTable named that isn't there is an error and leaves the pane shown.
+    assert!(s.execute("pivot.fieldList", json!({"on": false, "pivot": "No such report"})).is_err());
+    assert!(!s.field_list_hidden);
+}
+
+#[test]
 fn calculated_field_errors() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
