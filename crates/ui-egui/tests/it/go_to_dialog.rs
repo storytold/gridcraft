@@ -1,8 +1,7 @@
-//! The Go To dialog lists the named ranges of every sheet and the references entered before; a
-//! double-click on an entry goes there.
+//! Go To activates visible sheets and selects named ranges or recent references.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use gridcraft_engine::Session;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::control::{Outcome, handle};
@@ -15,7 +14,12 @@ fn harness() -> Harness {
     session.new_workbook();
     session.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
     session.execute("selection.set", json!({"sheet": 0})).unwrap();
-    for (name, refers, scope) in [("Price", "=Sheet1!$B$2:$B$5", "Workbook"), ("Local", "=Sheet2!$C$3", "Sheet2"), ("Rate", "=0.07", "Workbook")] {
+    for (name, refers, scope) in [
+        ("Price", "=Sheet1!$B$2:$B$5", "Workbook"),
+        ("Local", "=Sheet1!$E$4", "Workbook"),
+        ("Local", "=Sheet2!$C$3", "Sheet2"),
+        ("Rate", "=0.07", "Workbook"),
+    ] {
         session.execute("formulas.defineName", json!({"name": name, "refersTo": refers, "scope": scope})).unwrap();
     }
     let mut h = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0)).build_ui_state(
@@ -69,6 +73,47 @@ fn double_clicking_a_name_scoped_to_another_sheet_goes_there() {
     double_click(&mut h, "Sheet2!Local");
     assert!(h.state().dialog.is_none(), "the dialog closed");
     assert_eq!(place(&h), (1, "C3".to_string()));
+}
+
+#[test]
+fn go_to_lists_visible_sheets_and_keyboard_activation_restores_the_selection() {
+    let mut h = harness();
+    let session = &mut h.state_mut().session;
+    session.execute("home.insertSheet", json!({"name": "Hidden data"})).unwrap();
+    session.execute("sheet.hide", json!({"sheet": "Hidden data"})).unwrap();
+    session.execute("selection.set", json!({"sheet": "Sheet2", "range": "D5:E6"})).unwrap();
+    session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    assert!(h.query_by_label("Hidden data").is_none());
+    assert!(h.query_by_label("Sheet2!Local").is_some());
+
+    let role = egui::accesskit::Role::Button;
+    h.get_by_role_and_label(role, "Sheet2").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(role, "Sheet2").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(place(&h), (1, "D5:E6".to_owned()));
+}
+
+#[test]
+fn a_focused_go_to_sheet_row_keeps_its_target_after_reorder() {
+    let mut h = harness();
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    let role = egui::accesskit::Role::Button;
+    h.get_by_role_and_label(role, "Sheet2").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(role, "Sheet2").is_focused());
+
+    h.state_mut().session.execute("sheet.move", json!({"sheet": "Sheet2", "to": 0})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().wb.sheet_index("Sheet2"), Some(0));
+    assert!(h.get_by_role_and_label(role, "Sheet2").is_focused(), "focus follows the sheet rather than its former position");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().name, "Sheet2");
 }
 
 #[test]
