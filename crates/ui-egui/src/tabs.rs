@@ -101,7 +101,12 @@ fn dragged_share(x: f32, bar: (f32, f32), right: f32) -> f32 {
 pub(crate) struct TabStripLayout {
     document: u64,
     bar: (f32, f32),
-    right: f32,
+}
+
+pub(crate) struct TabStripRatioRequest {
+    window: u64,
+    document: u64,
+    ratio: f32,
 }
 
 fn active_tab_strip_layout(app: &SheetApp) -> Option<TabStripLayout> {
@@ -119,17 +124,31 @@ pub(crate) fn tab_strip_ratio(app: &SheetApp) -> Option<f32> {
 
 pub(crate) fn set_tab_strip_ratio(app: &mut SheetApp, ratio: f64) -> Result<(), &'static str> {
     let layout = active_tab_strip_layout(app).ok_or("the active workbook has no rendered tab strip splitter")?;
-    let (left, width) = layout.bar;
-    let x = left + width * ratio.clamp(0.0, 1.0) as f32;
-    app.grid.tab_shares.insert(layout.document, dragged_share(x, layout.bar, layout.right));
+    let window = app.session.active_window().ok_or("there is no active window")?;
+    app.tab_strip_ratio_request = Some(TabStripRatioRequest { window, document: layout.document, ratio: ratio.clamp(0.0, 1.0) as f32 });
     Ok(())
+}
+
+/// The tabs are drawn before the grid. Only after both have laid out do they describe the same frame.
+pub(crate) fn apply_tab_strip_ratio(app: &mut SheetApp, ctx: &egui::Context) {
+    let Some(request) = app.tab_strip_ratio_request.take() else { return };
+    let Some(layout) = active_tab_strip_layout(app).filter(|layout| layout.document == request.document) else { return };
+    if app.session.active_window() != Some(request.window) {
+        return;
+    }
+    let Some(grid) = app.grid.rect else { return };
+    let (left, width) = layout.bar;
+    let right = grid.right().min(left + width);
+    let share = dragged_share(left + width * request.ratio, layout.bar, right);
+    app.grid.tab_shares.insert(layout.document, share);
+    ctx.request_repaint();
 }
 
 /// The handle at the left edge of the horizontal scrollbar: dragging it gives the sheet tabs more
 /// or less of the bar, as in Excel, for the workbook `uid`.
 fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32), right: f32, uid: u64, t: &Tokens) {
     app.grid.tab_split = Some(split);
-    app.grid.tab_strip_layout = (bar.1.is_finite() && bar.1 > 0.0).then_some(TabStripLayout { document: uid, bar, right });
+    app.grid.tab_strip_layout = (bar.1.is_finite() && bar.1 > 0.0).then_some(TabStripLayout { document: uid, bar });
     let resp = ui.interact(split, ui.scope_id().with("tab_split"), Sense::drag());
     let name = app.ui.language.tr("Split tabs");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));

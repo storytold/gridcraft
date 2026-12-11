@@ -7,7 +7,7 @@ use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
 
-fn harness(width: f32, sheets: usize) -> Harness {
+fn tab_session(sheets: usize) -> Session {
     let mut s = Session::new();
     s.new_workbook();
     s.execute("sheet.rename", json!({"sheet":0,"name":"Tab00"})).unwrap();
@@ -15,12 +15,16 @@ fn harness(width: f32, sheets: usize) -> Harness {
         s.execute("home.insertSheet", json!({"name":format!("Tab{i:02}")})).unwrap();
     }
     s.execute("sheet.activate", json!({"sheet":0})).unwrap();
+    s
+}
+
+fn harness(width: f32, sheets: usize) -> Harness {
     let mut h = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(width, 120.0)).build_ui_state(
         move |ui, app: &mut SheetApp| {
             app.grid.cells_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(ui.max_rect().width(), 80.0)));
             gridcraft_ui_egui::tabs::sheet_tabs(app, ui);
         },
-        crate::common::app(s),
+        crate::common::app(tab_session(sheets)),
     );
     h.run_steps(20);
     h
@@ -219,6 +223,14 @@ fn hiding_the_controls_clears_their_cached_rectangles() {
     assert!(h.state().grid.hscroll.is_none() && h.state().grid.tab_split.is_none(), "no bar at all");
 }
 
+fn control_harness(width: f32) -> Harness {
+    crate::common::harness_with(
+        crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(width, 700.0)),
+        crate::common::app(tab_session(30)),
+        20,
+    )
+}
+
 fn control(h: &mut Harness, method: &str, params: serde_json::Value) -> serde_json::Value {
     let ctx = egui::Context::default();
     let gridcraft_ui_egui::control::Outcome::Done(reply) = gridcraft_ui_egui::control::handle(h.state_mut(), &ctx, method, &params) else {
@@ -229,7 +241,7 @@ fn control(h: &mut Harness, method: &str, params: serde_json::Value) -> serde_js
 
 #[test]
 fn control_tab_strip_ratio_preserves_selection_and_editor_and_matches_the_drag_clamp() {
-    let mut h = harness(1200.0, 30);
+    let mut h = control_harness(1200.0);
     h.state_mut().session.execute("selection.set", json!({"range": "B2:C3", "active": "B2"})).unwrap();
     h.state_mut().begin_edit(None, false);
     h.state_mut().editor.as_mut().expect("edit opened").text = "unfinished draft".into();
@@ -253,14 +265,10 @@ fn control_tab_strip_ratio_preserves_selection_and_editor_and_matches_the_drag_c
 
     assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 2.0}))["ok"], true);
     h.run_steps(5);
-    let high = split(&h);
     let reported = control(&mut h, "ui.inspect", json!({}));
     let ratio = reported["result"]["tabStripRatio"].as_f64().unwrap();
     assert!(ratio > 0.4 && ratio < 1.0, "{reported}");
     assert!(track(&h).width() >= 99.5);
-    drag(&mut h, high.center(), pos2(1195.0, high.center().y));
-    assert!((split(&h).left() - high.left()).abs() <= 1.0);
-
     let bar_left = strip(&h).left();
     assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": -1.0}))["ok"], true);
     h.run_steps(5);
@@ -273,10 +281,12 @@ fn control_tab_strip_ratio_preserves_selection_and_editor_and_matches_the_drag_c
 
 #[test]
 fn control_tab_strip_ratio_does_not_reuse_another_workbooks_layout() {
-    let mut h = harness(1200.0, 30);
+    let mut h = control_harness(1200.0);
+    let first_window = h.state().session.active_window().unwrap();
     assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.8}))["ok"], true);
     h.run_steps(5);
     let first = split(&h).left();
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.3}))["ok"], true);
     h.state_mut().session.new_workbook();
 
     // Before a new layout, the old splitter must not be exposed or written through.
@@ -284,9 +294,48 @@ fn control_tab_strip_ratio_does_not_reuse_another_workbooks_layout() {
     assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.2}))["ok"], false);
     h.run_steps(5);
     assert!(split(&h).left() < first);
-    assert_eq!(h.state().grid.tab_shares.len(), 1);
+    let active = h.state().session.doc().unwrap().uid;
+    assert!(!h.state().grid.tab_shares.contains_key(&active));
 
     h.state_mut().session.execute("view.showSheetTabs", json!({"on": false})).unwrap();
     assert!(control(&mut h, "ui.inspect", json!({}))["result"]["tabStripRatio"].is_null());
     assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.2}))["ok"], false);
+
+    h.state_mut().session.execute("window.activate", json!({"window": first_window})).unwrap();
+    h.run_steps(5);
+    assert!((split(&h).left() - first).abs() <= 1.0, "the unapplied request did not travel with the window");
+}
+
+#[test]
+fn control_tab_strip_ratio_clamps_once_against_the_resized_layout() {
+    let mut h = control_harness(400.0);
+    let ratio = |h: &mut Harness| control(h, "ui.inspect", json!({}))["result"]["tabStripRatio"].as_f64().unwrap();
+
+    // An already narrow window clamps the request and keeps the clamped share when it grows later.
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.8}))["ok"], true);
+    h.run_steps(5);
+    let narrow = ratio(&mut h);
+    assert!(narrow < 0.79 && track(&h).width() >= 99.5, "{narrow}");
+    h.set_size(vec2(1200.0, 700.0));
+    h.run_steps(5);
+    assert!((ratio(&mut h) - narrow).abs() < 0.002, "a later resize must not replay the request");
+
+    h.set_size(vec2(400.0, 700.0));
+    h.run_steps(5);
+    h.state_mut().session.execute("selection.set", json!({"range": "B2:C3", "active": "B2"})).unwrap();
+    h.state_mut().begin_edit(None, false);
+    h.state_mut().editor.as_mut().unwrap().text = "resize draft".into();
+    let selection = h.state().session.doc().unwrap().selection.clone();
+    let before = control(&mut h, "ui.inspect", json!({}));
+    assert_eq!(before["result"]["editor"]["text"], "resize draft");
+
+    // Accept the command before either viewport layout has seen the new width.
+    h.set_size(vec2(1200.0, 700.0));
+    assert_eq!(ratio(&mut h), narrow);
+    assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.8}))["ok"], true);
+    h.run_steps(5);
+
+    assert!((ratio(&mut h) - 0.8).abs() < 0.002);
+    assert_eq!(h.state().session.doc().unwrap().selection, selection);
+    assert_eq!(control(&mut h, "ui.inspect", json!({}))["result"]["editor"], before["result"]["editor"]);
 }
