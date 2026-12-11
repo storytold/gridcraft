@@ -436,6 +436,24 @@ pub struct DxfStated {
     pub protection: bool,
 }
 
+/// A custom table or PivotTable style read from a file (`<tableStyle>` in `xl/styles.xml`): the
+/// differential format of each part it styles, by the file's element name (`wholeTable`,
+/// `headerRow`, `totalRow`, `pageFieldLabels`, …).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomTableStyle {
+    pub name: String,
+    /// The style may be applied to a PivotTable (`pivot`, on unless the file turns it off).
+    pub pivot: bool,
+    pub elements: Vec<(String, Style)>,
+}
+
+impl CustomTableStyle {
+    /// The format of the part named `kind`, if the style sets one.
+    pub fn element(&self, kind: &str) -> Option<&Style> {
+        self.elements.iter().find(|(k, _)| k == kind).map(|(_, s)| s)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NumFmt(pub Arc<str>);
 
