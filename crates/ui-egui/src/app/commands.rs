@@ -1,3 +1,5 @@
+use gridcraft_engine::io::FileKind;
+
 use super::{
     INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SaveRequest, SheetApp, UiRequest, backstage, clamp_interface_scale,
     clean_error, dialogs, formula_locale, i18n, json, now_ms, printing,
@@ -163,6 +165,15 @@ impl SheetApp {
             self.ui.ribbon_tab = "View".into();
             self.ui.ribbon_collapsed = false;
             self.open_switch_windows = true;
+            return;
+        }
+        if id == "file.save"
+            && self.after_save.is_some_and(|after| after.close)
+            && self.close_save_needs_workbook_format()
+            && let Some(path) = params.get("path").and_then(Json::as_str)
+            && !matches!(FileKind::from_path(path), Some(FileKind::Xlsx | FileKind::Json))
+        {
+            self.alert(self.ui.language.tr("Choose a workbook format (.xlsx or .json) to save before closing.").to_string());
             return;
         }
         // A menu-style save that would lose something asks first; programmatic callers of `run`
@@ -483,6 +494,11 @@ impl SheetApp {
             }
             "saveAs" => {
                 let suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+                let suggested = if self.after_save.is_some_and(|after| after.close) && self.close_save_needs_workbook_format() {
+                    std::path::Path::new(&suggested).with_extension("xlsx").to_string_lossy().into_owned()
+                } else {
+                    suggested
+                };
                 if let Some(pick) = &self.services.pick_save {
                     if let Some(path) = pick(&suggested) {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
