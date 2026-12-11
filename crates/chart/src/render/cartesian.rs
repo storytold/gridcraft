@@ -1,4 +1,4 @@
-use super::frame::{Bx, CatAxis, ValAxis, frame, on, value_range};
+use super::frame::{Bx, CatAxis, Gridlines, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
 use super::lines::{decimate_area, draw_markers, draw_runs};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
@@ -344,7 +344,15 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         data.category_levels.iter().map(|l| (0..ncat_slots).map(|j| l.get(j).cloned().unwrap_or_default()).collect()).collect();
     let (area, table) = super::table::reserve(ctx, chart, data, area, ncat_slots);
     let category_axis = super::table::category_axis(&table, &labels, &outer);
-    let plot = frame(ctx, area, category_axis, &y1, y2.as_ref(), horizontal, chart.gridlines);
+    let plot = frame(
+        ctx,
+        area,
+        category_axis,
+        &y1,
+        y2.as_ref(),
+        horizontal,
+        Gridlines { major: chart.gridlines, minor: chart.minor_gridlines, minor_category: chart.minor_category_gridlines },
+    );
     if !plot.ok() {
         return;
     }
@@ -523,7 +531,15 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let ys = nice_scale(ylo, yhi, false);
     let fx = Fmt::new("General");
     let fy = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys, fmt: &fy }, None, false, chart.gridlines);
+    let plot = frame(
+        ctx,
+        area,
+        CatAxis::Numeric(xs, &fx),
+        &ValAxis { scale: ys, fmt: &fy },
+        None,
+        false,
+        Gridlines { major: chart.gridlines, minor: chart.minor_gridlines, minor_category: chart.minor_category_gridlines },
+    );
     if !plot.ok() {
         return;
     }

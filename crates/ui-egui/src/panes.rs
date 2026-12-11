@@ -247,6 +247,14 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
         if ui.checkbox(&mut gl, "Gridlines").changed() {
             app.run_or_alert("chart.set", json!({"chart": id, "gridlines": gl}));
         }
+        let mut minor = chart.minor_gridlines;
+        if ui.checkbox(&mut minor, lang.tr("Minor Value Gridlines")).changed() {
+            app.run_or_alert("chart.set", json!({"chart": id, "minorGridlines": minor}));
+        }
+        let mut minor_category = chart.minor_category_gridlines;
+        if ui.checkbox(&mut minor_category, lang.tr("Minor Category Gridlines")).changed() {
+            app.run_or_alert("chart.set", json!({"chart": id, "minorCategoryGridlines": minor_category}));
+        }
         ui.horizontal(|ui| {
             ui.label("Horizontal axis title:");
             let field = egui::Id::unique(("gridcraft.chart_x_title", id));

@@ -62,6 +62,12 @@ fn line_group_markers(g: &El) -> bool {
     group_markers && !(all_none && g.kids("ser").next().is_some())
 }
 
+/// A minor gridlines element with a no-fill line is hidden.
+fn minor_lines_visible(axis: &El) -> bool {
+    axis.child("minorGridlines")
+        .is_some_and(|gridlines| gridlines.path(&["spPr", "ln", "noFill"]).is_none())
+}
+
 fn map_chart_type(k: ChartType, plot: Option<&El>) -> ChartKind {
     let line_groups = || plot.into_iter().flat_map(|p| p.kids("lineChart").chain(p.kids("line3DChart")));
     match k {
@@ -539,6 +545,22 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
     };
+    let primary_x_ax = plot.into_iter().flat_map(|p| p.children.iter()).find(|a| {
+        a.child_val("axId").is_some_and(|id| primary_axes.contains(&id))
+            && if matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble) {
+                a.name == "valAx" && a.child_val("axPos").is_some_and(|pos| matches!(pos, "b" | "t"))
+            } else {
+                matches!(a.name.as_str(), "catAx" | "dateAx")
+            }
+    });
+    let minor_category_ax = primary_x_ax.or(x_ax);
+    let primary_y_ax = plot.into_iter().flat_map(|p| p.children.iter()).find(|a| {
+        a.name == "valAx"
+            && a.child_val("axId").is_some_and(|id| primary_axes.contains(&id))
+            && (!matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble)
+                || a.child_val("axPos").is_some_and(|pos| matches!(pos, "l" | "r")))
+    });
+    let minor_y_ax = primary_y_ax.or(y_ax);
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax), title_of(y_ax)) } else { dc.axis_titles.clone() };
     // Each series element with its axes and the kind its group draws it as (a line's markers and
@@ -665,6 +687,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             outline: t.outline,
         }),
         gridlines: dc.gridlines,
+        minor_gridlines: minor_y_ax.is_some_and(minor_lines_visible),
+        minor_category_gridlines: minor_category_ax.is_some_and(minor_lines_visible),
         // Excel can wrap the legacy chart style in mc:AlternateContent.
         // The c14 Choice uses different IDs, so read the c:style Fallback.
         style: root
@@ -1201,6 +1225,7 @@ struct Ax<'a> {
     pos: &'a str,
     delete: bool,
     grid: bool,
+    minor_grid: bool,
     title: Option<&'a str>,
     crosses_max: bool,
 }
@@ -1215,6 +1240,9 @@ fn axis_xml(a: &Ax<'_>) -> String {
     );
     if a.grid {
         s.push_str("<c:majorGridlines/>");
+    }
+    if a.minor_grid {
+        s.push_str("<c:minorGridlines/>");
     }
     if let Some(t) = a.title {
         s.push_str(&title_xml(t));
@@ -1353,6 +1381,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             pos: cat_pos,
             delete: false,
             grid: false,
+            minor_grid: ch.minor_category_gridlines,
             title: ch.x_title.as_deref(),
             crosses_max: false,
         }));
@@ -1363,6 +1392,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             pos: val_pos,
             delete: false,
             grid: ch.gridlines,
+            minor_grid: ch.minor_gridlines,
             title: ch.y_title.as_deref(),
             crosses_max: false,
         }));
@@ -1375,8 +1405,28 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Category => (true, "b", "r"),
     };
     if !cat_pos.is_empty() {
-        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false }));
-        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: val_pos, delete: false, grid: false, title: None, crosses_max: true }));
+        s.push_str(&axis_xml(&Ax {
+            cat,
+            id: 3,
+            cross: 4,
+            pos: cat_pos,
+            delete: true,
+            grid: false,
+            minor_grid: false,
+            title: None,
+            crosses_max: false,
+        }));
+        s.push_str(&axis_xml(&Ax {
+            cat: false,
+            id: 4,
+            cross: 3,
+            pos: val_pos,
+            delete: false,
+            grid: false,
+            minor_grid: false,
+            title: None,
+            crosses_max: true,
+        }));
     }
     if let Some(t) = &ch.data_table {
         let _ = write!(
