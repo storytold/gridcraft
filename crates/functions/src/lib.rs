@@ -68,6 +68,7 @@ pub(crate) mod date;
 pub(crate) mod dynamic;
 pub(crate) mod engineering;
 pub(crate) mod ets;
+pub mod external;
 pub(crate) mod financial;
 pub(crate) mod info;
 pub(crate) mod lift;
@@ -80,6 +81,7 @@ pub(crate) mod text;
 pub(crate) mod util;
 
 pub use ets::Timeline;
+pub use external::{ExternalCaller, ExternalSpec, all_external, register_external};
 pub use stat::{aggregate_values, aggregate_values_k};
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
@@ -245,8 +247,9 @@ fn registry() -> &'static (Vec<FnSpec>, HashMap<&'static str, usize>) {
     })
 }
 
-/// Looks a function up by name (case-insensitive; `_xlfn.`- and `_xlws.`-free names). A
-/// `_xludf.` name is user-defined and never found.
+/// Looks a function up by name (case-insensitive; `_xlfn.`- and `_xlws.`-free names): the
+/// built-in functions first, then the ones registered through [`external`]. A `_xludf.` name is
+/// user-defined: it never finds a built-in, only an external function.
 pub fn lookup(name: &str) -> Option<&'static FnSpec> {
     let mut n = name.trim().to_ascii_uppercase();
     loop {
@@ -258,19 +261,29 @@ pub fn lookup(name: &str) -> Option<&'static FnSpec> {
             break;
         }
     }
+    if let Some(udf) = n.strip_prefix("_XLUDF.") {
+        return external::lookup(udf);
+    }
     let (v, map) = registry();
-    map.get(n.as_str()).and_then(|&i| v.get(i))
+    map.get(n.as_str()).and_then(|&i| v.get(i)).or_else(|| external::lookup(&n))
 }
 
-/// Every registered function.
+/// Every built-in function ([`all_external`] lists the registered external ones).
 pub fn all() -> &'static [FnSpec] {
     &registry().0
 }
 
-/// Calls a function with array lifting applied. Wrong arity gives `#VALUE!`.
+/// Calls a function with array lifting applied. Wrong arity gives `#VALUE!`. An external
+/// function gets its arguments as they are (no lifting) through its [`ExternalCaller`].
 pub fn call(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx) -> Value {
     if !spec.accepts(args.len()) {
         return Value::Error(CellError::Value);
+    }
+    if spec.category == Category::AddIn
+        && let Some(caller) = external::caller(spec.name)
+    {
+        let values: Vec<Value> = args.iter().map(|a| a.value.clone()).collect();
+        return caller.call(spec.name, &values);
     }
     lift::call_lifted(spec, args, ctx)
 }

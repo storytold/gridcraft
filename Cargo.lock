@@ -2972,6 +2972,7 @@ dependencies = [
  "fmv-macos-events",
  "gridcraft-engine",
  "gridcraft-mcp",
+ "gridcraft-plugin",
  "gridcraft-sandbox",
  "gridcraft-ui-egui",
  "image",
@@ -3018,6 +3019,7 @@ dependencies = [
  "craft-control",
  "gridcraft-engine",
  "gridcraft-mcp",
+ "gridcraft-plugin",
  "gridcraft-sandbox",
  "log",
  "quick-xml 0.42.0",
@@ -3148,6 +3150,16 @@ dependencies = [
  "sha2 0.11.1",
  "skrifa 0.44.0",
  "unicode-bidi",
+]
+
+[[package]]
+name = "gridcraft-plugin"
+version = "0.20.0"
+dependencies = [
+ "gridcraft-core",
+ "gridcraft-functions",
+ "log",
+ "serde_json",
 ]
 
 [[package]]
