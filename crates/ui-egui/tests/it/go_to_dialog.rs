@@ -94,7 +94,9 @@ fn go_to_lists_visible_sheets_and_keyboard_activation_restores_the_selection() {
     h.key_press(Key::Enter);
     h.run_steps(2);
     assert!(h.state().dialog.is_none());
-    assert_eq!(place(&h), (1, "D5:E6".to_owned()));
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.wb.active().unwrap().name, "Sheet2");
+    assert_eq!(doc.selection.a1(), "D5:E6");
 }
 
 #[test]
