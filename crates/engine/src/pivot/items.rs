@@ -315,9 +315,15 @@ pub(super) struct Node {
 /// an other-axis path.
 pub(super) type ValueLookup<'a> = &'a dyn Fn(&[u32], &[u32], usize) -> Option<f64>;
 
+/// Where the report as last laid out on the sheet shows the item at a path among its siblings.
+pub(super) type ShownRank<'a> = &'a dyn Fn(&[u32]) -> Option<u32>;
+
 pub(super) struct ByValue<'a> {
     pub(super) fields: Vec<Option<(usize, Vec<u32>)>>,
     pub(super) value: ValueLookup<'a>,
+    /// Items with the same value keep the order the report on the sheet shows them in, as in
+    /// Excel, whose order for ties can't be told from the file otherwise.
+    pub(super) shown: Option<ShownRank<'a>>,
 }
 
 pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField], items: &[FieldItems], by_value: &ByValue) -> Vec<Node> {
@@ -334,12 +340,14 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
         }
     }
     let vi = by_value.fields.get(depth).and_then(Option::as_ref).filter(|_| field.sort != PivotSort::None);
-    let mut nodes: Vec<(Option<f64>, Node)> = order
+    let mut nodes: Vec<(Option<f64>, Option<u32>, Node)> = order
         .into_iter()
         .map(|it| {
             let ps = groups.remove(&it).unwrap_or_default();
-            let key = vi.and_then(|(vi, other)| ps.first().and_then(|p| p.get(..=depth)).and_then(|p| (by_value.value)(p, other, *vi)));
-            (key, Node { item: it, children: build_tree(&ps, depth + 1, fields, items, by_value) })
+            let path = ps.first().and_then(|p| p.get(..=depth));
+            let key = vi.and_then(|(vi, other)| path.and_then(|p| (by_value.value)(p, other, *vi)));
+            let shown = by_value.shown.filter(|_| vi.is_some()).and_then(|f| path.and_then(f));
+            (key, shown, Node { item: it, children: build_tree(&ps, depth + 1, fields, items, by_value) })
         })
         .collect();
     let by_label = |a: &Node, b: &Node| match (fi.get(a.item), fi.get(b.item)) {
@@ -353,7 +361,8 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
         },
         _ => Ordering::Equal,
     };
-    // By value: numbers in the sort direction, then items without a number; ties by label.
+    // By value: numbers in the sort direction, then items without a number; ties as the sheet
+    // shows them, items it doesn't show after those, then by label.
     let by_key = |a: &Option<f64>, b: &Option<f64>| match (a, b) {
         (Some(x), Some(y)) if field.sort == PivotSort::Desc => y.total_cmp(x),
         (Some(x), Some(y)) => x.total_cmp(y),
@@ -361,8 +370,14 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
     };
-    nodes.sort_by(|(ka, a), (kb, b)| by_key(ka, kb).then_with(|| by_label(a, b)));
-    nodes.into_iter().map(|(_, n)| n).collect()
+    let by_shown = |a: &Option<u32>, b: &Option<u32>| match (a, b) {
+        (Some(x), Some(y)) => x.cmp(y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    };
+    nodes.sort_by(|(ka, ra, a), (kb, rb, b)| by_key(ka, kb).then_with(|| by_shown(ra, rb)).then_with(|| by_label(a, b)));
+    nodes.into_iter().map(|(_, _, n)| n).collect()
 }
 
 pub(super) fn is_collapsed(field: &PivotField, label: &str) -> bool {
