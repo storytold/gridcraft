@@ -133,12 +133,16 @@ fn expr_to_file(e: Expr) -> String {
         // Nor the `[@Col]` shorthand: files spell it `[[#This Row],[Col]]`, or Excel repairs
         // the file and drops the table. Carried as a name, which prints verbatim.
         Expr::Struct(st) => Expr::Name(gridcraft_formula::printer::struct_ref_file(&st)),
-        // Nor trim-reference operators: written as the equivalent `TRIMRANGE(range,n,n)`, which
-        // every Excel with trim references reads. (Excel's own file spelling of `A1:.E10` is
-        // not publicly documented; the `_xlfn._TRO_*` call forms are accepted on read.)
+        // Nor trim-reference operators: written as Excel writes them, `_xlfn._TRO_ALL`,
+        // `_xlfn._TRO_LEADING` or `_xlfn._TRO_TRAILING`, so a saved file reads back with
+        // the dot syntax intact. (The reader already maps those call forms back.)
         Expr::Unary(gridcraft_formula::UnOp::Trim(mode), x) => {
-            let code = Expr::Number(f64::from(mode.code()));
-            Expr::Call("_xlfn.TRIMRANGE".into(), vec![*x, code.clone(), code])
+            let name = match mode {
+                gridcraft_formula::TrimMode::Leading => "_xlfn._TRO_LEADING",
+                gridcraft_formula::TrimMode::Trailing => "_xlfn._TRO_TRAILING",
+                gridcraft_formula::TrimMode::All => "_xlfn._TRO_ALL",
+            };
+            Expr::Call(name.into(), vec![*x])
         }
         other => other,
     });
@@ -387,9 +391,17 @@ mod tests {
 
     #[test]
     fn trim_references() {
-        assert_eq!(to_file(&Formula::new("SUM(A1:.E10)+SUM(Data!A.:A)")), "SUM(_xlfn.TRIMRANGE(A1:E10,2,2))+SUM(_xlfn.TRIMRANGE(Data!A:A,1,1))");
-        assert_eq!(text_to_file("=ROWS(1.:.5)"), "ROWS(_xlfn.TRIMRANGE(1:5,3,3))");
+        assert_eq!(to_file(&Formula::new("SUM(A1:.E10)+SUM(Data!A.:A)")), "SUM(_xlfn._TRO_TRAILING(A1:E10))+SUM(_xlfn._TRO_LEADING(Data!A:A))");
+        assert_eq!(text_to_file("=ROWS(1.:.5)"), "ROWS(_xlfn._TRO_ALL(1:5))");
+        assert_eq!(to_file(&Formula::new("VSTACK(B6.:.B16,C6.:.C16)")), "_xlfn.VSTACK(_xlfn._TRO_ALL(B6:B16),_xlfn._TRO_ALL(C6:C16))");
+        assert_eq!(from_file("VSTACK(_xlfn._TRO_ALL(B6:B16),_xlfn._TRO_ALL(C6:C16))"), "VSTACK(B6.:.B16,C6.:.C16)");
         assert_eq!(from_file("SUM(_xlfn._TRO_TRAILING(A1:E10))+_xlfn._TRO_ALL($A:$B)"), "SUM(A1:.E10)+$A.:.$B");
+        // A quoted sheet name on the right end of a trim operator still round-trips
+        // (CodeRabbit review on #5146).
+        for text in ["SUM(INDEX('My Sheet'!A:A,1).:.'My Sheet'!B1)", "A1:.'My Sheet'!B10"] {
+            let f = Formula::new(text);
+            assert_eq!(from_file(&to_file(&f)), text);
+        }
     }
 
     #[test]

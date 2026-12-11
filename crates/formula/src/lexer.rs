@@ -68,9 +68,10 @@ fn is_range_end(w: &str) -> bool {
     letters.len() <= 3 && if digits.is_empty() { !letters.is_empty() && rest.is_empty() } else { digits.bytes().all(|b| b.is_ascii_digit()) }
 }
 
-/// Whether `c` can start the second end of a range after `:.` (`A1:.E10`, `A:.$C`, `1:.5`).
+/// Whether `c` can start the second end of a range after `:.` (`A1:.E10`, `A:.$C`, `1:.5`,
+/// `A1:.'My Sheet'!B10`): a word, a number, or a quoted sheet name.
 fn starts_range_end(c: Option<char>) -> bool {
-    c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '$')
+    c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '$' || c == '\'')
 }
 
 fn byte_pos(src: &str, chars: &[(usize, char)], index: usize) -> usize {
