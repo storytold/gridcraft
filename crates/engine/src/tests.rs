@@ -6094,6 +6094,46 @@ fn encrypted_book(password: &str) -> Vec<u8> {
 }
 
 #[test]
+fn open_bytes_with_a_save_target_keeps_it_without_recording_a_disk_source() {
+    let mut session = s();
+    let bytes = crate::io::save_bytes(&session.doc().unwrap().wb, "book.xlsx").unwrap();
+    session.execute("file.open", json!({"name": "book.xlsx", "base64": crate::io::base64_encode(&bytes), "path": "copy.xlsx"})).unwrap();
+    let document = session.doc().unwrap();
+    assert_eq!(document.path.as_deref(), Some("copy.xlsx"));
+    assert!(document.opened_from.is_none());
+}
+
+#[test]
+fn pdf_output_preserves_imported_and_encrypted_sources() {
+    const PASSWORD: &str = "synthetic-open-password";
+    let dir = std::env::temp_dir().join(format!("gridcraft-pdf-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let destination = dir.join("export.pdf");
+
+    for (name, bytes) in [("imported.ods", ods_fixture()), ("encrypted.xlsx", encrypted_book(PASSWORD))] {
+        let source = dir.join(name);
+        std::fs::write(&source, &bytes).unwrap();
+
+        let mut disk = Session::new();
+        disk.execute("file.open", json!({"path": source, "password": PASSWORD})).unwrap();
+        assert!(disk.doc().unwrap().path.is_none());
+        for command in ["file.exportPdf", "file.print"] {
+            let error = disk.execute(command, json!({"path": source})).unwrap_err();
+            assert!(error.to_string().contains("source workbook"), "{error}");
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        }
+        disk.execute("file.exportPdf", json!({"path": destination})).unwrap();
+        assert!(std::fs::read(&destination).unwrap().starts_with(b"%PDF-"));
+
+        let mut upload = Session::new();
+        upload.execute("file.open", json!({"name": name, "path": source, "base64": crate::io::base64_encode(&bytes), "password": PASSWORD})).unwrap();
+        assert!(upload.doc().unwrap().opened_from.is_none());
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_password_to_modify_asks_for_it_or_a_read_only_open() {
     const PW: &str = "synthetic-modify-pw";
     let mut src = s();

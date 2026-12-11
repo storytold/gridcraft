@@ -1720,6 +1720,26 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
 }
 
 #[test]
+#[cfg(any(unix, windows))]
+fn pdf_output_preserves_source_workbook_and_its_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    let link = dir.path().join("alias.pdf");
+    let mut session = s();
+    session.execute("file.save", json!({"path": source})).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    std::fs::hard_link(&source, &link).unwrap();
+
+    for command in ["file.print", "file.exportPdf"] {
+        for path in [&source, &link] {
+            let error = session.execute(command, json!({"path": path})).unwrap_err();
+            assert!(error.to_string().contains("source workbook"), "{error}");
+            assert_eq!(std::fs::read(path).unwrap(), original);
+        }
+    }
+}
+
+#[test]
 fn printed_cells_are_formatted_once_with_the_same_text() {
     // A non-General cell was formatted for its colour and again for its text.
     let mut s = s();
