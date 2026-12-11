@@ -120,6 +120,13 @@ pub fn formula_hidden(wb: &Workbook, sheet: &Sheet, c: CellRef) -> bool {
     wb.styles.get(sheet.style_id(at)).protection.hidden
 }
 
+/// Only text values and visible formula text can wrap across lines. A number format does not
+/// turn a numeric value into text for layout.
+pub fn cell_can_wrap(wb: &Workbook, sheet: &Sheet, c: CellRef, value: &Value) -> bool {
+    matches!(value, Value::Text(_))
+        || (sheet.show_formulas && sheet.cell(c).is_some_and(|cell| cell.formula.is_some()) && !formula_hidden(wb, sheet, c))
+}
+
 /// The text a cell shows (General up to the 11-character cell width; the grid narrows General
 /// further to fit the column).
 pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {

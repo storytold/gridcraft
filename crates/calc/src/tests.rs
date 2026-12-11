@@ -810,6 +810,7 @@ fn arrays_do_not_spill_in_tables() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     t.set("C4", "=SEQUENCE(2)");
     t.set("E1", "=SEQUENCE(4)");
@@ -839,6 +840,7 @@ fn one_value_array_in_a_table_is_not_a_spill() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     };
     let mut t = T::new();
     t.wb.sheet_mut(0).unwrap().tables.push(table("B3:C6"));
@@ -956,6 +958,78 @@ fn indirect_r1c1_valid_references() {
     for (reference, expected) in [("R[1]C[1]", 11.0), ("R1C1", 22.0), ("R[-1]C", 33.0)] {
         t.set("D5", &format!("=INDIRECT(\"{reference}\",FALSE)"));
         assert_eq!(t.num("D5"), expected, "{reference}");
+    }
+}
+
+#[test]
+fn indirect_uses_the_workbook_convention_and_distinguishes_omission_from_a_gap() {
+    use gridcraft_model::IndirectReferenceSyntax::{ExcelA1, ExcelR1C1};
+
+    let mut t = T::new();
+    t.set("A1", "41");
+    let bad_ref = Value::Error(CellError::Ref);
+    let value = Value::Number(41.0);
+    for (setting, a1, r1c1, missing) in
+        [(None, &value, &bad_ref, &bad_ref), (Some(ExcelA1), &value, &bad_ref, &value), (Some(ExcelR1C1), &bad_ref, &value, &value)]
+    {
+        t.wb.calc.indirect_reference_syntax = setting;
+        t.wb.calc.r1c1 = setting == Some(ExcelA1);
+        for (formula, expected) in [
+            (r#"=INDIRECT("A1")"#, a1),
+            (r#"=INDIRECT("R1C1")"#, r1c1),
+            (r#"=INDIRECT("R1C1",)"#, missing),
+            (r#"=INDIRECT("R1C1",FALSE)"#, &value),
+            (r#"=INDIRECT("A1",TRUE)"#, a1),
+        ] {
+            t.set("B2", formula);
+            assert_eq!(&t.get("B2"), expected, "{setting:?} {formula}");
+        }
+    }
+    t.wb.calc.indirect_reference_syntax = Some(ExcelA1);
+    for (formula, expected) in [
+        (r#"=INDIRECT("R1C1","0")"#, value),
+        (r#"=INDIRECT("R1C1",A2)"#, Value::Number(41.0)),
+        (r#"=INDIRECT("R1C1","")"#, Value::Error(CellError::Value)),
+        (r#"=INDIRECT("R1C1","x")"#, Value::Error(CellError::Value)),
+        (r#"=INDIRECT("R1C1",1/0)"#, Value::Error(CellError::Div0)),
+    ] {
+        t.set("B2", formula);
+        assert_eq!(t.get("B2"), expected, "{formula}");
+    }
+}
+
+#[test]
+fn indirect_calc_qualifiers_resolve_quotes_and_ranges_in_the_selected_dialect() {
+    use gridcraft_model::IndirectReferenceSyntax::{CalcA1, CalcA1ExcelA1, ExcelA1, Unspecified};
+
+    let mut t = T::new();
+    t.set("A1", "41");
+    let mut sheet = gridcraft_model::Sheet::new("O'Brien.Q1");
+    sheet.set_value(c("A1"), Value::Number(71.0));
+    sheet.set_value(c("A2"), Value::Number(3.0));
+    t.wb.sheets.push(sheet.into());
+    let bad_ref = Value::Error(CellError::Ref);
+    for (setting, dot, bang, range) in [
+        (CalcA1, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
+        (CalcA1ExcelA1, Value::Number(71.0), Value::Number(71.0), Value::Number(74.0)),
+        (ExcelA1, bad_ref.clone(), Value::Number(71.0), bad_ref.clone()),
+        (Unspecified, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
+    ] {
+        t.wb.calc.indirect_reference_syntax = Some(setting);
+        let calc_range = |sum| if setting == ExcelA1 { bad_ref.clone() } else { Value::Number(sum) };
+        for (formula, expected) in [
+            (r#"=INDIRECT("'O''Brien.Q1'.A1")"#, dot),
+            (r#"=INDIRECT("'O''Brien.Q1'!A1")"#, bang),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'.A2"))"#, range),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'!A2"))"#, bad_ref.clone()),
+            (r#"=SUM(INDIRECT("A1:Sheet1.A2"))"#, calc_range(41.0)),
+            (r#"=SUM(INDIRECT("A1:$'O''Brien.Q1'.$A$2"))"#, calc_range(115.0)),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:A2"))"#, calc_range(74.0)),
+            (r#"=SUM(INDIRECT("A1:Missing.A2"))"#, bad_ref.clone()),
+        ] {
+            t.set("B1", formula);
+            assert_eq!(t.get("B1"), expected, "{setting:?} {formula}");
+        }
     }
 }
 
@@ -1569,6 +1643,7 @@ fn subtotal_skips_filtered_rows() {
             totals_label: None,
             formula: None,
             unique_name: None,
+            query_field_id: None,
             xml: None,
         }],
         style: String::new(),
@@ -1580,6 +1655,7 @@ fn subtotal_skips_filtered_rows() {
         filter: crit(),
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     sh.autofilter = Some(AutoFilter { range: gridcraft_core::RangeRef::parse("C1:C7").unwrap(), criteria: crit() });
     // Rows 3 and 5 are filtered out; row 9 (outside both filters) is hidden by hand.
@@ -2495,6 +2571,21 @@ fn blank_lookup_values_match_excel_windows_observation() {
         t.set(at, f);
         assert_eq!(t.get(at), want, "{f}");
     }
+}
+
+#[test]
+fn written_blank_lookup_argument_is_numeric_zero() {
+    // #4044: `XMATCH(, array)` writes a blank argument, which Excel reads as numeric zero. Only a
+    // reference to a blank cell (B1 here) is a blank lookup value.
+    let mut t = T::new();
+    t.set("A1", "=XMATCH(,{0,1,3})");
+    t.set("A2", "=XMATCH(B1,{0,1,3})");
+    t.set("A3", "=XLOOKUP(,{0,1,3},{10,20,30})");
+    t.set("A4", "=XLOOKUP(B1,{0,1,3},{10,20,30},\"none\")");
+    assert_eq!(t.get("A1"), Value::Number(1.0));
+    assert_eq!(t.get("A2"), Value::Error(CellError::NA));
+    assert_eq!(t.get("A3"), Value::Number(10.0));
+    assert_eq!(t.get("A4"), Value::from("none"));
 }
 
 #[test]
