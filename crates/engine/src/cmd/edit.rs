@@ -242,8 +242,10 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
 
 // ---------------------------------------------------------------- clear
 
-/// The rows of `range` an applied filter hides (rows hidden by hand are not among them).
-fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collections::BTreeSet<u32> {
+/// The rows of `range` an applied filter can hide. The stored row state has one `hidden` flag, so
+/// a row hidden by hand inside an active filter's span is classified the same way, as the Clear
+/// commands already do; telling the two apart needs per-row state the model does not keep.
+pub(super) fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collections::BTreeSet<u32> {
     let spans = sh.filter_row_spans();
     if spans.is_empty() {
         return Default::default();

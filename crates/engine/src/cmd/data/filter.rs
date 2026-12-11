@@ -742,6 +742,8 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {
         let prepared = PreparedFilter::new(sh, af_range, criteria);
+        // The header row is never hidden by the filter, and clearing criteria leaves it as it is:
+        // a header hidden by hand stays hidden.
         (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).map(|row| (row, !prepared.row_passes(wb, sh, row, false))).collect()
     } else {
         return;

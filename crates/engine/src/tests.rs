@@ -1377,6 +1377,36 @@ fn insert_cut_cells_moves_whole_rows() {
 }
 
 #[test]
+fn a_cut_source_removes_rows_a_filter_hides() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Status", "Note", "Value"],
+            ["keep", "a", 1],
+            ["drop", "b", 2],
+            ["keep", "c", 3],
+            ["drop", "d", 4],
+            ["keep", "e", 5],
+            ["after", "z", 9],
+        ]}),
+    )
+    .unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2), "row 3 is filtered out");
+
+    // Cut all five data rows, including the hidden ones, and move them below "after".
+    s.execute("edit.cut", json!({"range": "2:6"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A8"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let a: Vec<String> = (0..7).map(|r| sh.value(CellRef::new(r, 0)).display()).collect();
+    assert_eq!(a, ["Status", "after", "keep", "drop", "keep", "drop", "keep"], "the source gap closes over every cut row");
+}
+
+#[test]
 fn inserting_or_deleting_cells_cancels_copy_mode() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3]]})).unwrap();
@@ -1832,6 +1862,189 @@ fn clearing_a_filtered_selection_leaves_the_rows_the_filter_hides() {
     s.execute("edit.clearContents", json!({"range": "A3:A5"})).unwrap();
     assert_eq!(v(&s, "A3"), Value::Empty);
     assert_eq!(v(&s, "A5"), Value::Empty);
+}
+
+/// Deleting sheet rows over a filtered range deletes only the rows the filter shows; the rows it
+/// hides stay for when the filter is cleared, as the Clear commands already do (#1419).
+#[test]
+fn deleting_rows_on_a_filtered_range_keeps_the_rows_the_filter_hides() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Status", "Note"],
+            ["Edit", "e1"],
+            ["Read-only", "r1"],
+            ["Edit", "e2"],
+            ["Read-only", "r2"],
+            ["Edit", "e3"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Edit"]})).unwrap();
+
+    s.execute("selection.set", json!({"range": "A2:B6"})).unwrap();
+    s.execute("home.deleteRows", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(
+        (sh.value(CellRef::new(1, 0)), sh.value(CellRef::new(2, 0))),
+        (Value::from("Read-only"), Value::from("Read-only")),
+        "the rows the filter hides are the only ones left"
+    );
+    assert_eq!((sh.value(CellRef::new(1, 1)), sh.value(CellRef::new(2, 1))), (Value::from("r1"), Value::from("r2")));
+    assert!(sh.value(CellRef::new(3, 0)).is_empty(), "no row survives below the two the filter hid");
+    assert!(sh.is_row_hidden(1) && sh.is_row_hidden(2), "the surviving rows stay hidden while the filter is on");
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(
+        (sh.value(CellRef::new(1, 0)), sh.value(CellRef::new(2, 0))),
+        (Value::from("Read-only"), Value::from("Read-only")),
+        "clearing the filter shows the rows it kept"
+    );
+    assert!(!sh.is_row_hidden(1) && !sh.is_row_hidden(2));
+}
+
+/// The Delete dialog's Entire row path on a filtered table leaves the rows the filter hides and
+/// shrinks the table by the rows it did delete.
+#[test]
+fn deleting_entire_rows_in_a_filtered_table_keeps_the_filtered_out_rows() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Status", "Note"],
+            ["Edit", "e1"],
+            ["Read-only", "r1"],
+            ["Edit", "e2"],
+            ["Read-only", "r2"],
+            ["Edit", "e3"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B6", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Edit"]})).unwrap();
+
+    s.execute("selection.set", json!({"range": "A2:B6"})).unwrap();
+    s.execute("home.deleteCells", json!({"shift": "row"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].range.a1(), "A1:B3", "the table keeps only the rows that were not deleted");
+    assert_eq!(
+        (sh.value(CellRef::new(1, 0)), sh.value(CellRef::new(2, 0))),
+        (Value::from("Read-only"), Value::from("Read-only")),
+        "the rows the filter hides are the only ones left"
+    );
+    assert!(sh.is_row_hidden(1) && sh.is_row_hidden(2), "the surviving rows stay hidden while the filter is on");
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(
+        (sh.value(CellRef::new(1, 0)), sh.value(CellRef::new(2, 0))),
+        (Value::from("Read-only"), Value::from("Read-only")),
+        "clearing the filter shows the rows the table kept"
+    );
+    assert!(!sh.is_row_hidden(1) && !sh.is_row_hidden(2));
+}
+
+/// A filter saved on the table (as a file stores it, with no sheet AutoFilter) is what the delete
+/// path consults too: the rows it hides survive and the table shrinks only by the rows deleted.
+#[test]
+fn deleting_rows_in_a_table_with_saved_filter_criteria_keeps_the_hidden_rows() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Status", "Note"],
+            ["Edit", "e1"],
+            ["Read-only", "r1"],
+            ["Edit", "e2"],
+            ["Read-only", "r2"],
+            ["Edit", "e3"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B6", "header": true})).unwrap();
+    // As a file stores a table filter: criteria on the table and the rows it hid, no sheet AutoFilter.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["Edit".into()], blanks: false, identities: vec![] })];
+        for row in [2, 4] {
+            sh.rows.entry(row).or_default().hidden = true;
+        }
+    }
+
+    s.execute("selection.set", json!({"range": "A2:B6"})).unwrap();
+    s.execute("home.deleteRows", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].range.a1(), "A1:B3", "only the three visible rows are deleted");
+    assert_eq!(
+        (sh.value(CellRef::new(1, 0)), sh.value(CellRef::new(2, 0))),
+        (Value::from("Read-only"), Value::from("Read-only")),
+        "the rows the saved criteria hid are the only ones left"
+    );
+    assert!(sh.is_row_hidden(1) && sh.is_row_hidden(2), "they stay hidden while the table filter is on");
+    assert!(sh.tables[0].filter.iter().any(|(off, _)| *off == 0), "the saved criterion stays on column A");
+}
+
+/// Deleting the filter's header row promotes the row below it. If the filter had hidden that row,
+/// the deletion reveals it; clearing the criteria later is not what reveals it.
+#[test]
+fn deleting_a_filter_header_reveals_the_promoted_hidden_row() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1), "the drop row is filtered out");
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "the promoted hidden row is revealed");
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "clearing the filter leaves it visible");
+}
+
+/// Clearing criteria leaves the header row alone: one hidden by hand stays hidden.
+#[test]
+fn clearing_a_filter_keeps_a_manually_hidden_header() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["keep"], ["drop"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "1:1"})).unwrap();
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "a header hidden by hand stays hidden");
+}
+
+/// A selection the filter hides entirely deletes nothing, so it changes neither the sheet nor
+/// copy mode.
+#[test]
+fn deleting_only_rows_the_filter_hides_changes_nothing() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["Edit"], ["Read-only"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Edit"]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+
+    // Row 3 is the row the filter hides.
+    s.execute("selection.set", json!({"range": "A3"})).unwrap();
+    s.execute("home.deleteRows", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(2, 0)), Value::from("Read-only"), "the hidden row is still there");
+    assert!(sh.is_row_hidden(2));
+    assert!(s.clipboard.is_some(), "a delete that removes nothing leaves copy mode alone");
 }
 
 /// Top 10 keeps the top or bottom N items or percent, ties at the threshold included.
