@@ -614,12 +614,14 @@ fn draw_bar_label(ctx: &mut Ctx, t: &str, at: &BarLabel, pos: LabelPosition, rot
     };
     let off = if horizontal { gap * dir * 3.0 } else { -gap * dir * 3.0 };
     let (x, y) = if horizontal { (along + off, at.across) } else { (at.across, along + off) };
-    // Where the text sits against its anchor: away from the bar's base or end, or centred.
+    // Where the text sits against its anchor: away from the bar's base or end, or centred. Text
+    // rotated clockwise (negative) reads down the screen, so it starts on the other side.
     let leading = gap > 0.0;
+    let reads_up = rotation.to_radians().sin() >= 0.0;
     let align = match (horizontal, rotation != 0.0, gap == 0.0) {
         (_, _, true) => (HAlign::Center, VAlign::Middle),
         (true, _, false) => (if leading == (dir > 0.0) { HAlign::Left } else { HAlign::Right }, VAlign::Middle),
-        (false, true, false) => (if leading == (dir > 0.0) { HAlign::Left } else { HAlign::Right }, VAlign::Middle),
+        (false, true, false) => (if (leading == (dir > 0.0)) == reads_up { HAlign::Left } else { HAlign::Right }, VAlign::Middle),
         (false, false, false) => (HAlign::Center, if leading == (dir > 0.0) { VAlign::Bottom } else { VAlign::Top }),
     };
     let rot = if horizontal { 0.0 } else { rot };

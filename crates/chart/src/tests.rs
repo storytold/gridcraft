@@ -2136,6 +2136,40 @@ fn series_labels_override_the_charts() {
     assert!(named.iter().all(|t| t.2 > 200.0), "{named:?}");
 }
 
+/// A column label rotated to read top to bottom (-90°) runs into the bar from its base and out of
+/// its end, as one reading bottom to top (90°) does: its alignment flips with the direction.
+#[test]
+fn rotated_column_labels_run_the_right_way_in_either_direction() {
+    use gridcraft_model::{LabelPosition, SeriesLabels};
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.legend = LegendPos::None;
+    let mut d = sample(ChartKind::ColumnClustered);
+    d.series.truncate(1);
+    // Columns growing up from the axis.
+    for v in d.series[0].values.iter_mut().flatten() {
+        *v = v.abs().max(1.0);
+    }
+    let name = d.series[0].name.clone();
+    for (rotation, pos, want) in [
+        (90.0, LabelPosition::InsideBase, HAlign::Left),
+        (-90.0, LabelPosition::InsideBase, HAlign::Right),
+        (90.0, LabelPosition::InsideEnd, HAlign::Right),
+        (-90.0, LabelPosition::InsideEnd, HAlign::Left),
+        (90.0, LabelPosition::OutsideEnd, HAlign::Left),
+        (-90.0, LabelPosition::OutsideEnd, HAlign::Right),
+    ] {
+        d.series[0].labels = Some(SeriesLabels { series_name: true, position: Some(pos), rotation, ..Default::default() });
+        let aligns: Vec<HAlign> = render(&c, &d, 640.0, 400.0, &ApproxMeasure)
+            .into_iter()
+            .filter_map(|p| match p {
+                Prim::Text { text, align, .. } if text == name => Some(align),
+                _ => None,
+            })
+            .collect();
+        assert!(!aligns.is_empty() && aligns.iter().all(|a| *a == want), "{rotation} {pos:?}: {aligns:?}");
+    }
+}
+
 /// A pie labels its values as its series says: shown there though the chart's are off, hidden
 /// there though the chart's are on.
 #[test]
