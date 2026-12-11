@@ -980,4 +980,34 @@ mod fuel_tests {
         let r = eval_with(3, "=MAP({1,2,3},LAMBDA(x,x*2))");
         assert!(matches!(r, Value::Array(_)) && !matches!(&r, Value::Array(a) if a.data.iter().any(|v| matches!(v, Value::Error(_)))), "{r:?}");
     }
+
+    #[test]
+    fn switch_over_arrays_is_charged_per_cell_and_pair() {
+        let wb = Workbook::default();
+        // A 100 x 100 broadcast checked against 3 pairs: 30,000 units.
+        let src = "=ROWS(SWITCH(SEQUENCE(1,100),SEQUENCE(100),1,0,2,-1,3,4))";
+        let (v, _) = eval_work(wb.clone(), EVAL_WORK, src);
+        assert_eq!(v, Value::number(100.0));
+        let (v, _) = eval_work(wb.clone(), 20_000, src);
+        assert!(is_calc(&v), "{v:?}");
+        // Branch arrays are charged as each argument is evaluated, stopping before later pairs run.
+        let branches = "=ROWS(SWITCH({1,2},1,SEQUENCE(100,100),2,SEQUENCE(100,100),3,SEQUENCE(4001),4,SEQUENCE(1,4001),0))";
+        let (v, _) = eval_work(wb.clone(), 15_000, branches);
+        assert!(is_calc(&v), "{v:?}");
+        // Single-pair case isolates the result-array charge (~40k with charge vs ~30k without).
+        let one_pair = "=ROWS(SWITCH({1,2},1,SEQUENCE(100,100)))";
+        let (v, _) = eval_work(wb.clone(), EVAL_WORK, one_pair);
+        assert_eq!(v, Value::number(100.0));
+        let (v, _) = eval_work(wb.clone(), 35_000, one_pair);
+        assert!(is_calc(&v), "{v:?}");
+        // Expanding a small 2D expression past its bounds skips replay on #N/A cells instead of
+        // charging new_n * prior.len() upfront (which would cost 250,000+ units here).
+        let mut many_pairs = String::from("=ROWS(SWITCH({1,2;3,4}");
+        for _ in 0..100 {
+            many_pairs.push_str(",0,0");
+        }
+        many_pairs.push_str(",1,SEQUENCE(50,50)))");
+        let (v, _) = eval_work(wb, 50_000, &many_pairs);
+        assert_eq!(v, Value::number(50.0));
+    }
 }
