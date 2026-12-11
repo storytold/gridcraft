@@ -1,12 +1,12 @@
-//! Agents in the open window: GridCraft's side of the ArtCraft Launcher's switch.
+//! Agents in the open window: GridCraft's side of the agent link.
 //!
-//! While the launcher's *Settings › AI agents* switch names GridCraft (behind the suite's `AI-MCP`
-//! flag), the desktop app serves its control channel on loopback and publishes where in its
-//! settings folder (`craft_automation::agents::AgentLink`). Plain `gridcraft-cli mcp` reads that
+//! While the person lets agents use the open window (File › Options › Agents › Let AI agents use
+//! this window; with the suite's `AI-MCP` flag, the ArtCraft Launcher's *Settings › AI agents*
+//! switch instead), the desktop app serves its control channel on loopback and publishes where in
+//! its settings folder (`craft_automation::agents::AgentLink`). Plain `gridcraft-cli mcp` reads that
 //! file on every tool call ([`LiveBackend`], over the shared `craft_control::agents::Live`), so an
 //! MCP client's configuration holds no port and no token, and the app may start, quit or move to
-//! another port while the client stays connected. Adding GridCraft to MCP clients is the
-//! launcher's job (one entry for every Craft app); GridCraft writes no client configuration.
+//! another port while the client stays connected. GridCraft writes no MCP client configuration.
 //!
 //! What is GridCraft's here: its launcher id, its agent settings file ([`SETTINGS_FILE`]), its
 //! window client ([`Window`], which authenticates the app before it proves it holds the token)
@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use craft_automation::security::{self, ProofRole};
 use craft_control::agents::{self as shared, AgentFolders, AgentSettings, Consent, HeadlessFolders, Route, WhenAppClosed};
-use gridcraft_engine::file_access::AutomationRoots;
+use gridcraft_engine::file_access::{Access, AutomationRoots};
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
@@ -33,9 +33,14 @@ pub const APP_NAME: &str = "GridCraft";
 /// The desktop app's file name beside the CLI (without `.exe`).
 pub const APP_EXE: &str = "gridcraft";
 /// The agent settings in the settings folder: `{"controlPort", "readRoot", "writeRoot",
-/// "whenAppClosed", "allowAgentControl"}` (`craft_control::agents::AgentSettings`). The app writes it
-/// when they change, so `gridcraft-cli mcp` reads the current choice on every tool call.
+/// "whenAppClosed", "allowAgentControl"}` (`craft_control::agents::AgentSettings`) and
+/// [`CONNECT_AGENTS`]. The app writes it when they change, so `gridcraft-cli mcp` reads the current
+/// choice on every tool call.
 pub const SETTINGS_FILE: &str = "agents.json";
+/// The key of the person's own consent in [`SETTINGS_FILE`]: without the suite's `AI-MCP` flag,
+/// agents may use the open window (File › Options › Agents › Let AI agents use this window). Off
+/// unless saved as `true`; settings saved before the key leave it off.
+pub const CONNECT_AGENTS: &str = "connectAgents";
 /// The method the `agent_folders` tool calls: the folders this session's file commands may use.
 pub const FOLDERS_METHOD: &str = "agent.folders";
 
@@ -63,15 +68,13 @@ pub fn settings_dir() -> Option<PathBuf> {
     settings_dir_for(std::env::consts::OS, &|key| std::env::var_os(key))
 }
 
-/// The agent settings saved in `dir`; the defaults when nothing is saved or the file can't be
-/// read, so neither the app nor the CLI fails over them. One bad value resets only itself.
-pub fn read_settings(dir: &Path) -> AgentSettings {
-    let Ok(file) = std::fs::File::open(dir.join(SETTINGS_FILE)) else { return AgentSettings::default() };
-    let mut text = String::new();
-    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
-        return AgentSettings::default();
-    }
-    let Ok(Value::Object(saved)) = serde_json::from_str::<Value>(&text) else { return AgentSettings::default() };
+/// The agent settings and the person's own consent ([`CONNECT_AGENTS`]) saved in `dir`, from one
+/// read of [`SETTINGS_FILE`], so the two never come from different saves. The defaults when nothing
+/// is saved or the file can't be read, so neither the app nor the CLI fails over them; one bad
+/// value resets only itself. The consent is on only when saved as `true`.
+pub fn read_agents_file(dir: &Path) -> (AgentSettings, bool) {
+    let Some(saved) = read_saved(dir) else { return (AgentSettings::default(), false) };
+    let connect_agents = saved.get(CONNECT_AGENTS).and_then(Value::as_bool).unwrap_or(false);
     let mut settings = AgentSettings::default();
     for (key, value) in saved {
         let mut one = serde_json::to_value(&settings).unwrap_or_default();
@@ -84,14 +87,32 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
             }
         }
     }
-    settings
+    (settings, connect_agents)
 }
 
-/// Saves `settings` in `dir` (created when missing), replacing the file in one step so a
-/// `gridcraft-cli mcp` reading it at the same time sees the old or the new settings, never half.
-pub fn write_settings(dir: &Path, settings: &AgentSettings) -> std::io::Result<()> {
+/// The object saved in [`SETTINGS_FILE`], if it can be read.
+fn read_saved(dir: &Path) -> Option<serde_json::Map<String, Value>> {
+    let file = std::fs::File::open(dir.join(SETTINGS_FILE)).ok()?;
+    let mut text = String::new();
+    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
+        return None;
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(saved)) => Some(saved),
+        _ => None,
+    }
+}
+
+/// Saves `settings` and the person's own consent (`connect_agents`, [`CONNECT_AGENTS`]) in `dir`
+/// (created when missing), replacing the file in one step so a `gridcraft-cli mcp` reading it at
+/// the same time sees the old or the new settings, never half.
+pub fn write_settings(dir: &Path, settings: &AgentSettings, connect_agents: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let text = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    let mut saved = serde_json::to_value(settings).map_err(std::io::Error::other)?;
+    if let Some(saved) = saved.as_object_mut() {
+        saved.insert(CONNECT_AGENTS.into(), Value::Bool(connect_agents));
+    }
+    let text = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
     let partial = dir.join(format!("{SETTINGS_FILE}.{}.tmp", std::process::id()));
     std::fs::write(&partial, text)?;
     std::fs::rename(&partial, dir.join(SETTINGS_FILE)).inspect_err(|_| {
@@ -99,11 +120,20 @@ pub fn write_settings(dir: &Path, settings: &AgentSettings) -> std::io::Result<(
     })
 }
 
-/// Whether the person lets agents use GridCraft now: with the suite's `AI-MCP` flag, the
-/// launcher's switch. GridCraft had no agent consent of its own before the switch, so without the
-/// flag agents get a headless session, as `mcp` always gave them.
-pub fn allowed_now() -> bool {
-    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), false)
+/// Whether the person lets agents use GridCraft now ([`shared::agents_allowed`]): with the suite's
+/// `AI-MCP` flag the launcher's switch, without it the saved `connect_agents` ([`CONNECT_AGENTS`]).
+pub fn allowed_now(connect_agents: bool) -> bool {
+    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), connect_agents)
+}
+
+/// Where the person lets agents use GridCraft's window, for messages: the launcher's switch with
+/// the suite's `AI-MCP` flag, otherwise File › Options › Agents.
+pub fn how_to_let_agents_in() -> &'static str {
+    if shared::mcp_flag() {
+        "AI agents are on in ArtCraft Launcher › Settings › AI agents"
+    } else {
+        "File › Options › Agents › Let AI agents use this window is on in GridCraft"
+    }
 }
 
 /// The automation roots for `folders`: what a session with these folders may open and save. A
@@ -259,6 +289,43 @@ pub fn control_window(addr: &str) -> Result<Window, String> {
     Ok(window)
 }
 
+/// `gridcraft-cli mcp --connect ADDR`: the [`control_window`] at `addr`, used only while it keeps
+/// agents inside its agent folders ([`kept_to_folders`]). It takes no automation roots of its own:
+/// the window confines every request it runs to its folders.
+pub fn connect_window(addr: &str) -> Result<Window, String> {
+    kept_to_folders(control_window(addr)?)
+}
+
+/// `window`, once it has said which folders it keeps agents to (`agent.folders`). `Err` says why
+/// not when it keeps them to none (an `unrestricted` answer) or doesn't say (an app too old to
+/// confine agents, or one with Allow Agent Control off).
+pub fn kept_to_folders(mut window: Window) -> Result<Window, String> {
+    let addr = window.addr;
+    let answer = window
+        .call(FOLDERS_METHOD, json!({}))
+        .map_err(|e| format!("the GridCraft app on {addr} didn't say which folders it keeps agents to ({e}), so --connect can't keep to them"))?;
+    let says_folders = answer.as_object().is_some_and(|a| a.contains_key("read_folder") && a.contains_key("write_folder"));
+    if !says_folders || answer.get("unrestricted").and_then(Value::as_bool) == Some(true) {
+        return Err(format!(
+            "the GridCraft app on {addr} keeps agents inside no folders, so --connect can't keep to any; give plain `gridcraft-cli mcp` both --automation-read-root and --automation-write-root instead"
+        ));
+    }
+    Ok(window)
+}
+
+/// Why the open window's agent folders (the settings in `dir`, `default` for an empty one) aren't
+/// inside `roots`; `None` when they are, so a session given `roots` may use the window.
+pub fn window_outside(roots: &AutomationRoots, dir: &Path, default: Option<&Path>) -> Option<String> {
+    let folders = read_agents_file(dir).0.folders_with(default);
+    let checks = folders.read.iter().map(|f| (f, Access::Read)).chain(folders.write.iter().map(|f| (f, Access::Write)));
+    for (folder, access) in checks {
+        if let Err(e) = roots.check(&folder.to_string_lossy(), access) {
+            return Some(format!("the GridCraft window's agent folder {} isn't inside the automation roots ({e})", folder.display()));
+        }
+    }
+    None
+}
+
 // ---- The live backend --------------------------------------------------------------------------
 
 type SharedWindow = Arc<Mutex<Window>>;
@@ -276,11 +343,15 @@ pub struct LiveConfig {
     /// The command's folders (`--automation-read-root`, `--automation-write-root`).
     pub read_root: Option<PathBuf>,
     pub write_root: Option<PathBuf>,
+    /// The same folders opened: the window is used only while its agent folders lie inside them
+    /// ([`window_outside`]); otherwise the session works without a window, inside them.
+    pub roots: Option<Arc<AutomationRoots>>,
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
-    /// Whether agents may use the app now ([`allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    /// Whether agents may use the app now, given the saved `connect_agents` ([`allowed_now`]);
+    /// tests replace it.
+    pub allowed: fn(bool) -> bool,
     /// The default agent folder for an empty folder setting; tests replace it.
     pub default_folder: Option<PathBuf>,
     /// Prepares each new headless session.
@@ -295,6 +366,7 @@ impl LiveConfig {
             when_closed: None,
             read_root: None,
             write_root: None,
+            roots: None,
             launch: None,
             launch_timeout: shared::LAUNCH_TIMEOUT,
             allowed: allowed_now,
@@ -305,16 +377,29 @@ impl LiveConfig {
 }
 
 /// Plain `gridcraft-cli mcp`: every call goes to the open window while the person lets agents use
-/// it, otherwise to a headless session; a closed app follows the closed-app choice. The lookup is
-/// the shared `craft_control::agents::Live`; a session that went headless stays headless.
+/// it and its agent folders lie inside the command's roots, otherwise to a headless session; a
+/// closed app follows the closed-app choice. The lookup is the shared `craft_control::agents::Live`;
+/// a session that went headless stays headless.
 pub struct LiveBackend {
     live: shared::Live<SharedWindow, SharedHeadless>,
+    roots: Option<Arc<AutomationRoots>>,
+    config_dir: PathBuf,
+    default_folder: Option<PathBuf>,
+    prepare: Option<Arc<PrepareFn>>,
+    /// The session inside the roots, kept once the window's agent folders weren't inside them, so
+    /// documents don't move under the agent.
+    kept: Option<SharedHeadless>,
 }
 
 impl LiveBackend {
     pub fn new(cfg: LiveConfig) -> Self {
-        let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder, prepare } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
+        let LiveConfig { config_dir, when_closed, read_root, write_root, roots, launch, launch_timeout, allowed, default_folder, prepare } = cfg;
+        let prepare = prepare.map(Arc::new);
+        let prepare_each = prepare.clone();
+        let consent = move |dir: &Path| {
+            let (settings, connect_agents) = read_agents_file(dir);
+            Consent::new(allowed(connect_agents), settings)
+        };
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
             let mut window = Window::new(w.port, w.token.clone());
             window.connect()?;
@@ -333,7 +418,7 @@ impl LiveBackend {
                 Some(roots_for(&wanted)?)
             };
             let mut session = Headless::new().with_automation_roots(roots);
-            if let Some(prepare) = &prepare {
+            if let Some(prepare) = &prepare_each {
                 prepare(&mut session)?;
             }
             Ok(Arc::new(Mutex::new(session)))
@@ -344,24 +429,51 @@ impl LiveBackend {
         shared_cfg.write_root = write_root;
         shared_cfg.launch = launch;
         shared_cfg.launch_timeout = launch_timeout;
-        shared_cfg.default_folder = default_folder;
-        Self { live: shared::Live::new(shared_cfg) }
+        shared_cfg.default_folder = default_folder.clone();
+        Self { live: shared::Live::new(shared_cfg), roots, config_dir, default_folder, prepare, kept: None }
+    }
+
+    /// Why the open window can't take this session's calls: its agent folders aren't inside the
+    /// command's roots. `None` without roots, or when they are.
+    fn window_outside_roots(&self) -> Option<String> {
+        self.roots.as_deref().and_then(|roots| window_outside(roots, &self.config_dir, self.default_folder.as_deref()))
+    }
+
+    /// Where this call goes: the kept session inside the roots, or the shared lookup's route, with
+    /// a window whose agent folders reach past the roots replaced by a session inside them.
+    fn route(&mut self) -> Result<Route<SharedWindow, SharedHeadless>, String> {
+        if let Some(kept) = &self.kept {
+            return Ok(Route::Headless(Arc::clone(kept)));
+        }
+        let route = self.live.resolve()?;
+        if !matches!(route, Route::Window(_)) {
+            return Ok(route);
+        }
+        let Some(why) = self.window_outside_roots() else { return Ok(route) };
+        eprintln!("gridcraft-cli: {why}; working without a window, inside the roots");
+        let mut session = Headless::new().with_automation_roots(self.roots.clone());
+        if let Some(prepare) = &self.prepare {
+            prepare(&mut session)?;
+        }
+        let session = Arc::new(Mutex::new(session));
+        self.kept = Some(Arc::clone(&session));
+        Ok(Route::Headless(session))
     }
 }
 
 impl Backend for LiveBackend {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        match self.live.resolve()? {
+        match self.route()? {
             Route::Window(w) => w.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
             Route::Headless(h) => h.lock().unwrap_or_else(PoisonError::into_inner).call(method, params),
         }
     }
 
     fn has_ui(&self) -> bool {
-        matches!(self.live.resolve(), Ok(Route::Window(_)))
+        self.kept.is_none() && matches!(self.live.resolve(), Ok(Route::Window(_))) && self.window_outside_roots().is_none()
     }
 
     fn describe(&self) -> String {
-        "the open GridCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window".into()
+        format!("the open GridCraft window while {}, otherwise a session without a window", how_to_let_agents_in())
     }
 }
