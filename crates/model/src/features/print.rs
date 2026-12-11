@@ -26,6 +26,9 @@ pub struct PrintSettings {
     pub fit_to: Option<(u16, u16)>,
     pub gridlines: bool,
     pub headings: bool,
+    /// Print worksheet cells without graphics (XLSX `pageSetup draft`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     pub center_h: bool,
     pub center_v: bool,
     /// The header and footer of odd pages, and of every page unless the variants below apply.
@@ -215,6 +218,7 @@ impl Default for PrintSettings {
             fit_to: None,
             gridlines: false,
             headings: false,
+            draft: false,
             center_h: false,
             center_v: false,
             header: String::new(),

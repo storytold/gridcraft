@@ -987,6 +987,100 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 }
 
 #[test]
+fn draft_print_omits_graphics_but_keeps_text_and_page_setup() {
+    let mut s = s();
+    for (cell, input) in [("A1", "Print text alpha"), ("A12", "Print text omega")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    s.execute("pageLayout.pageSetup", json!({"paper": "A4", "orientation": "landscape", "printArea": "A1:J13"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "H10", "color": "#DDEEAA"})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "F6", "width": 75, "height": 50, "fill": "#EE3366"})).unwrap();
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(22, 15, image::Rgba([0, 85, 211, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let id = wb.next_object_id();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.images.push(Image {
+        id,
+        anchor: Anchor { cell: CellRef::new(2, 2), width: 85.0, height: 45.0, ..Default::default() },
+        data: std::sync::Arc::new(png.clone()),
+        mime: "image/png".into(),
+        alt: String::new(),
+    });
+    sh.set_picture(CellRef::new(8, 2), std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new() }));
+    for draft in [false, true, false] {
+        s.execute("pageLayout.pageSetup", json!({"draft": draft})).unwrap();
+        let (pdf, pages) = pdf_of(&mut s, json!({}));
+        assert_eq!(pages, 1);
+        for unchanged in ["/MediaBox [0 0 841.89 595.28]", "(Print text alpha) Tj", "(Print text omega) Tj", "0.867 0.933 0.667 rg"] {
+            assert!(contains(&pdf, unchanged), "{unchanged}");
+        }
+        assert!(!contains(&pdf, "(#VALUE!) Tj"), "a suppressed cell picture must not print its error fallback");
+        assert_eq!(String::from_utf8_lossy(&pdf).matches(" Do Q").count(), if draft { 0 } else { 2 });
+        assert_eq!(contains(&pdf, "0.933 0.2 0.4 rg"), !draft);
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!((sh.images.len(), sh.shapes.len(), sh.cell_pictures.len()), (1, 1, 1));
+    }
+}
+
+#[test]
+fn draft_print_only_grows_the_automatic_range_for_printed_drawings() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Keep this on page one"})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "B141", "width": 45, "height": 25, "fill": "#EE3366"})).unwrap();
+    let preview = |s: &mut Session| s.execute("file.printPreview", json!({})).unwrap()["pages"].as_u64().unwrap();
+
+    let ordinary = preview(&mut s);
+    assert!(ordinary > 1, "the outlying shape expands the ordinary print area");
+    assert_eq!(pdf_of(&mut s, json!({})).1, ordinary);
+    s.execute("pageLayout.pageSetup", json!({"draft": true})).unwrap();
+    assert_eq!(preview(&mut s), 1);
+    let (draft, pages) = pdf_of(&mut s, json!({}));
+    assert_eq!(pages, 1);
+    assert!(contains(&draft, "(Keep this on page one) Tj"));
+    assert!(!contains(&draft, "0.933 0.2 0.4 rg"));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes.len(), 1);
+
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B145"})).unwrap();
+    let explicit = preview(&mut s);
+    assert!(explicit > 1, "Draft honors the explicit print area");
+    assert_eq!(pdf_of(&mut s, json!({})).1, explicit);
+    s.execute("pageLayout.pageSetup", json!({"draft": false, "printArea": ""})).unwrap();
+    assert_eq!(preview(&mut s), ordinary);
+    assert_eq!(pdf_of(&mut s, json!({})).1, ordinary);
+}
+
+#[test]
+fn workbook_draft_print_skips_object_only_sheets_and_keeps_one_blank_fallback() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "B141", "width": 45, "height": 25, "fill": "#EE3366"})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert!(sheet.used_range().is_none(), "the shape is the only content");
+    let name = sheet.name.clone();
+    let book = json!({"sheets": "all"});
+    let ordinary = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(ordinary["pageList"][0]["sheet"], name.as_str());
+    assert_ne!(ordinary["pageList"][0]["range"], "A1");
+
+    s.execute("pageLayout.pageSetup", json!({"draft": true})).unwrap();
+    let fallback = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(fallback["pages"], 1);
+    assert_eq!(fallback["pageList"][0]["sheet"], name.as_str());
+    assert_eq!(fallback["pageList"][0]["range"], "A1");
+
+    s.execute("home.insertSheet", json!({"name": "Text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Visible sheet text"})).unwrap();
+    let preview = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(preview["pages"], 1);
+    assert_eq!(preview["pageList"][0]["sheet"], "Text");
+    let (pdf, pages) = pdf_of(&mut s, book);
+    assert_eq!(pages, 1);
+    assert!(contains(&pdf, "(Visible sheet text) Tj"));
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().shapes.len(), 1);
+}
+
+#[test]
 fn page_setup_edits_settings() {
     let mut s = s();
     let r = s
