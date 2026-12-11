@@ -645,7 +645,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     // Up/down bars belong to a line or stock group; the chart keeps those of a group on the
     // primary axes, where they are drawn and written back.
     let up_down_bars = groups.iter().filter(|g| ax_ids(g) == primary_axes).find_map(|g| g.child("upDownBars")).map(|u| ChartUpDownBars {
-        gap_width: u.child_val("gapWidth").and_then(|v| v.trim().trim_end_matches('%').parse::<u16>().ok()).unwrap_or(150).min(500),
+        gap_width: u.child_val("gapWidth").and_then(|v| v.trim().trim_end_matches('%').parse::<u32>().ok()).map_or(150, |w| w.min(500) as u16),
         up: u.path(&["upBars", "spPr", "solidFill"]).and_then(dml_color),
         down: u.path(&["downBars", "spPr", "solidFill"]).and_then(dml_color),
         up_opacity: u.path(&["upBars", "spPr", "solidFill"]).and_then(fill_opacity),

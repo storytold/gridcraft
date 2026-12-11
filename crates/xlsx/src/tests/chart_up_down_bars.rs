@@ -63,6 +63,7 @@ fn up_down_bars_are_read() {
     // No gap width is Excel's 150; an out-of-range one is held to 500.
     assert_eq!(chart("<c:upDownBars><c:upBars/><c:downBars/></c:upDownBars>").up_down_bars.map(|u| u.gap_width), Some(150));
     assert_eq!(chart("<c:upDownBars><c:gapWidth val=\"9000\"/></c:upDownBars>").up_down_bars.map(|u| u.gap_width), Some(500));
+    assert_eq!(chart("<c:upDownBars><c:gapWidth val=\"90000\"/></c:upDownBars>").up_down_bars.map(|u| u.gap_width), Some(500));
 }
 
 #[test]
