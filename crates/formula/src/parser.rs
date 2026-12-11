@@ -362,7 +362,7 @@ impl Parser<'_> {
             self.next();
             Ok(())
         } else {
-            Err(self.err(format!("expected {}, found {}", self.typed_last(&t), self.typed(self.i))))
+            Err(self.err(format!("expected {}, found {}", describe(&t), self.typed(self.i))))
         }
     }
 
@@ -804,4 +804,20 @@ pub fn parse_struct(table: &str, body: &str) -> Result<StructRef, String> {
     let col_start = it.next();
     let col_end = it.next();
     Ok(StructRef { table: table.to_string(), specifiers, col_start, col_end })
+}
+
+#[cfg(test)]
+mod expect_tests {
+    use super::*;
+
+    /// `expect` names the token it expected, which was not read, not the token read before it.
+    #[test]
+    fn expect_names_the_expected_token() {
+        let body = "1+2";
+        let toks = significant_spaces(tokenize_locale(body, crate::FormulaLocale::En).unwrap());
+        let mut p = Parser { src: body, toks, i: 0, depth: 0, locale: crate::FormulaLocale::En };
+        p.next();
+        let e = p.expect(Tok::Number(3.0)).unwrap_err();
+        assert!(e.msg.starts_with(&format!("expected {}, ", describe(&Tok::Number(3.0)))), "{}", e.msg);
+    }
 }
