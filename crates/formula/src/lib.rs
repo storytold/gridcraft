@@ -18,6 +18,14 @@ pub use printer::{Dialect, print, print_r1c1, print_with, quote_sheet};
 /// The XLSX qualifier for an explicit workbook-scoped defined name.
 pub const WORKBOOK_NAME_PREFIX: &str = "[0]!";
 
+/// Whether a LET variable or LAMBDA parameter in scope can stand for `name` as written: a
+/// workbook-qualified `[0]!Name` is the workbook-wide defined name whatever is bound, even a
+/// binding spelled `[0]!Name`. The evaluator, the precedent walk and the engine's search for a
+/// name's readers all ask this, so they agree on which uses are bindings.
+pub fn may_be_bound(name: &str) -> bool {
+    !name.starts_with(WORKBOOK_NAME_PREFIX)
+}
+
 /// Whether two LET/LAMBDA names are the same: case-insensitive in any script, as in Excel
 /// (`dług` = `DŁUG`, `ß` = `ẞ`). Close to Unicode's default case folding: lower case, plus the
 /// folds lower-casing misses for letters a name may hold (`ß`/`ẞ` -> `ss`, `ſ` -> `s`, `ς` -> `σ`).
