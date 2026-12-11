@@ -10,7 +10,7 @@ pub enum FormulaLocale {
     #[default]
     En,
     Es,
-    Pl,
+    PtBr,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -32,7 +32,147 @@ const SPANISH: &[(&str, &str)] = &[
     ("FALSE", "FALSO"),
 ];
 
-mod pl;
+/// Brazilian Portuguese (pt-BR) worksheet function aliases.
+const PORTUGUESE_BR: &[(&str, &str)] = &[
+    // Lookup & Reference
+    ("VLOOKUP", "PROCV"),
+    ("HLOOKUP", "PROCH"),
+    ("XLOOKUP", "PROCX"),
+    ("LOOKUP", "PROC"),
+    ("MATCH", "CORRESP"),
+    ("XMATCH", "CORRESPX"),
+    ("INDEX", "ÍNDICE"),
+    ("INDEX", "INDICE"),
+    ("OFFSET", "DESLOC"),
+    ("INDIRECT", "INDIRETO"),
+    ("ROW", "LIN"),
+    ("ROWS", "LINS"),
+    ("COLUMN", "COL"),
+    ("COLUMNS", "COLS"),
+    ("TRANSPOSE", "TRANSPOR"),
+    ("CHOOSE", "ESCOLHER"),
+    ("ADDRESS", "ENDEREÇO"),
+    ("ADDRESS", "ENDERECO"),
+    // Math & Trig
+    ("SUM", "SOMA"),
+    ("SUMIF", "SOMASE"),
+    ("SUMIFS", "SOMASES"),
+    ("PRODUCT", "MULT"),
+    ("ROUND", "ARRED"),
+    ("ROUNDUP", "ARREDONDAR.PARA.CIMA"),
+    ("ROUNDDOWN", "ARREDONDAR.PARA.BAIXO"),
+    ("ABS", "ABS"),
+    ("INT", "INT"),
+    ("MOD", "RESTO"),
+    ("POWER", "POTÊNCIA"),
+    ("POWER", "POTENCIA"),
+    ("SQRT", "RAIZ"),
+    ("SUBTOTAL", "SUBTOTAL"),
+    ("AGGREGATE", "AGREGAR"),
+    // Statistical
+    ("AVERAGE", "MÉDIA"),
+    ("AVERAGE", "MEDIA"),
+    ("AVERAGEIF", "MÉDIASE"),
+    ("AVERAGEIF", "MEDIASE"),
+    ("AVERAGEIFS", "MÉDIASES"),
+    ("AVERAGEIFS", "MEDIASES"),
+    ("COUNT", "CONT.NUM"),
+    ("COUNTA", "CONT.VALORES"),
+    ("COUNTBLANK", "CONTAR.VAZIO"),
+    ("COUNTIF", "CONT.SE"),
+    ("COUNTIFS", "CONT.SES"),
+    ("MAX", "MÁXIMO"),
+    ("MAX", "MAXIMO"),
+    ("MIN", "MÍNIMO"),
+    ("MIN", "MINIMO"),
+    ("LARGE", "MAIOR"),
+    ("SMALL", "MENOR"),
+    ("MEDIAN", "MED"),
+    ("MODE", "MODO"),
+    // Logical
+    ("IF", "SE"),
+    ("IFS", "SES"),
+    ("IFERROR", "SEERRO"),
+    ("IFNA", "SENÃODISP"),
+    ("IFNA", "SENAODISP"),
+    ("AND", "E"),
+    ("OR", "OU"),
+    ("NOT", "NÃO"),
+    ("NOT", "NAO"),
+    ("XOR", "OUEXCL"),
+    ("TRUE", "VERDADEIRO"),
+    ("FALSE", "FALSO"),
+    // Text
+    ("CONCAT", "CONCAT"),
+    ("CONCATENATE", "CONCATENAR"),
+    ("TEXT", "TEXTO"),
+    ("TEXTJOIN", "UNIRTEXTO"),
+    ("LEFT", "ESQUERDA"),
+    ("RIGHT", "DIREITA"),
+    ("MID", "EXT.TEXTO"),
+    ("LEN", "NÚM.CARACT"),
+    ("LEN", "NUM.CARACT"),
+    ("TRIM", "ARRUMAR"),
+    ("UPPER", "MAIÚSCULA"),
+    ("UPPER", "MAIUSCULA"),
+    ("LOWER", "MINÚSCULA"),
+    ("LOWER", "MINUSCULA"),
+    ("PROPER", "PRI.MAIÚSCULA"),
+    ("PROPER", "PRI.MAIUSCULA"),
+    ("REPLACE", "MUDAR"),
+    ("SUBSTITUTE", "SUBSTITUIR"),
+    ("FIND", "PROCURAR"),
+    ("SEARCH", "LOCALIZAR"),
+    // Date & Time
+    ("TODAY", "HOJE"),
+    ("NOW", "AGORA"),
+    ("DATE", "DATA"),
+    ("TIME", "TEMPO"),
+    ("YEAR", "ANO"),
+    ("MONTH", "MÊS"),
+    ("MONTH", "MES"),
+    ("DAY", "DIA"),
+    ("HOUR", "HORA"),
+    ("MINUTE", "MINUTO"),
+    ("SECOND", "SEGUNDO"),
+    ("WEEKDAY", "DIA.DA.SEMANA"),
+    ("NETWORKDAYS", "DIATRABALHOTOTAL"),
+    ("EDATE", "DATAM"),
+    ("EOMONTH", "FIMMÊS"),
+    ("EOMONTH", "FIMMES"),
+    // Information
+    ("ISBLANK", "ÉVAZIA"),
+    ("ISBLANK", "EVAZIA"),
+    ("ISERROR", "ÉERRO"),
+    ("ISERROR", "EERRO"),
+    ("ISNUMBER", "ÉNÚM"),
+    ("ISNUMBER", "ENUM"),
+    ("ISTEXT", "ÉTEXTO"),
+    ("ISTEXT", "ETEXTO"),
+    ("ISNA", "É.NÃO.DISP"),
+    ("ISNA", "E.NAO.DISP"),
+    // Dynamic Arrays
+    ("FILTER", "FILTRO"),
+    ("SORT", "CLASSIFICAR"),
+    ("SORTBY", "CLASSIFICARPOR"),
+    ("UNIQUE", "ÚNICO"),
+    ("UNIQUE", "UNICO"),
+    ("SEQUENCE", "SEQUÊNCIA"),
+    ("SEQUENCE", "SEQUENCIA"),
+    ("RANDARRAY", "MATRIZALEATÓRIA"),
+    ("RANDARRAY", "MATRIZALEATORIA"),
+    ("DROP", "DESCARTAR"),
+    ("TAKE", "OBTER"),
+    ("EXPAND", "EXPANDIR"),
+    ("TOCOL", "PARACOL"),
+    ("TOROW", "PARALIN"),
+    ("VSTACK", "EMPILHARV"),
+    ("HSTACK", "EMPILHARH"),
+    ("CHOOSEROWS", "ESCOLHERLINS"),
+    ("CHOOSECOLS", "ESCOLHERCOLS"),
+    ("WRAPROWS", "MOLDARLINS"),
+    ("WRAPCOLS", "MOLDARCOLS"),
+];
 
 impl FormulaLocale {
     /// `(English, localized)` function names; functions not listed keep their English name.
@@ -143,19 +283,27 @@ impl FormulaLocale {
         }
     }
     pub fn list_separator(self) -> char {
-        if self == Self::En { ',' } else { ';' }
+        if self == Self::Es || self == Self::PtBr { ';' } else { ',' }
     }
     pub fn decimal_separator(self) -> char {
-        if self == Self::En { '.' } else { ',' }
+        if self == Self::Es || self == Self::PtBr { ',' } else { '.' }
     }
     pub fn array_column_separator(self) -> char {
-        if self == Self::En { ',' } else { '\\' }
+        if self == Self::Es || self == Self::PtBr { '\\' } else { ',' }
     }
     pub fn function_name(self, canonical: &str) -> &str {
-        self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
+        match self {
+            Self::Es => SPANISH.iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, es)| *es).unwrap_or(canonical),
+            Self::PtBr => PORTUGUESE_BR.iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, pt)| *pt).unwrap_or(canonical),
+            Self::En => canonical,
+        }
     }
     pub fn canonical_name(self, localized: &str) -> &str {
-        self.aliases().iter().find(|(_, local)| crate::same_name(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
+        match self {
+            Self::Es => SPANISH.iter().find(|(_, es)| crate::same_name(es, localized)).map(|(en, _)| *en).unwrap_or(localized),
+            Self::PtBr => PORTUGUESE_BR.iter().find(|(_, pt)| crate::same_name(pt, localized)).map(|(en, _)| *en).unwrap_or(localized),
+            Self::En => localized,
+        }
     }
 }
 
@@ -231,12 +379,14 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
 }
 
 pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
-    let (truth, falsity) = locale.boolean_names();
-    if locale == FormulaLocale::En {
-        None
-    } else if crate::same_name(name, truth) {
+    let (t, f) = match locale {
+        FormulaLocale::En => return None,
+        FormulaLocale::Es => ("VERDADERO", "FALSO"),
+        FormulaLocale::PtBr => ("VERDADEIRO", "FALSO"),
+    };
+    if name.eq_ignore_ascii_case(t) {
         Some(true)
-    } else if crate::same_name(name, falsity) {
+    } else if name.eq_ignore_ascii_case(f) {
         Some(false)
     } else {
         None
@@ -293,8 +443,14 @@ fn normalize(
     let bound = |name: &str, bindings: &Bindings| bindings.contains(name) || known_name(name);
     match expr {
         Expr::Bool(value) if display => {
-            let (truth, falsity) = locale.boolean_names();
-            let alias = if *value { truth } else { falsity };
+            let alias = match (locale, *value) {
+                (FormulaLocale::En, true) => "TRUE",
+                (FormulaLocale::En, false) => "FALSE",
+                (FormulaLocale::Es, true) => "VERDADERO",
+                (FormulaLocale::Es, false) => "FALSO",
+                (FormulaLocale::PtBr, true) => "VERDADEIRO",
+                (FormulaLocale::PtBr, false) => "FALSO",
+            };
             if !bound(alias, bindings) {
                 *expr = Expr::Name(alias.into());
             }
