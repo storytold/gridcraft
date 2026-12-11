@@ -186,6 +186,35 @@ fn arabic_with_characters_its_font_lacks_still_exports() {
 }
 
 #[test]
+fn wrapped_booleans_and_errors_stay_inside_their_pdf_cells() {
+    for (input, shown) in [("=TRUE()", "TRUE"), ("=1/0", "#DIV/0!")] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 24})).unwrap();
+        s.execute("home.fontSize", json!({"range": "A1", "size": 24})).unwrap();
+        s.execute("home.alignLeft", json!({"range": "A1"})).unwrap();
+        s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B1"})).unwrap();
+
+        let clip_width = |s: &mut Session| {
+            let page = pdf_pages(s).remove(0);
+            let (before, _) = page.split_once(&format!("({shown}) Tj")).expect("the cell text is drawn");
+            let (_, cell) = before.rsplit_once("\nq\n").expect("the cell has its own graphics state");
+            let clip = cell.lines().find_map(|line| line.strip_suffix(" re W n")).expect("the cell text has a clip");
+            clip.split_whitespace().nth(2).unwrap().parse::<f32>().unwrap()
+        };
+
+        let unwrapped = clip_width(&mut s);
+        s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+        let wrapped = clip_width(&mut s);
+        s.execute("home.wrapText", json!({"range": "A1", "on": false})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "x"})).unwrap();
+        let blocked = clip_width(&mut s);
+        assert!(unwrapped > blocked, "unwrapped {shown} spills into the empty neighbour");
+        assert_eq!(wrapped, blocked, "Wrap Text confines {shown} to the same cell width as a blocked neighbour");
+    }
+}
+
+#[test]
 fn wrap_text_keeps_dates_on_one_line_in_pdf() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();

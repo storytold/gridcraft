@@ -304,8 +304,11 @@ pub(crate) fn paint_checkbox(p: &egui::Painter, rect: Rect, size: f32, on: bool)
     }
 }
 
-fn text_overflows_cell(numeric: bool, value: &Value, rotation: i16, width: f32, rect_width: f32, pad: f32) -> bool {
-    !numeric && !matches!(value, Value::Number(_)) && rotation.abs() != 90 && width > rect_width - 2.0 * pad
+fn text_overflows_cell(numeric: bool, value: &Value, alignment: &gridcraft_engine::model::Alignment, width: f32, rect_width: f32, pad: f32) -> bool {
+    let rotation = alignment.rotation;
+    // Wrap Text still clips non-rotated values that use a single line, such as booleans and errors.
+    let wrapped_in_cell = alignment.wrap && matches!(rotation, 0 | 255);
+    !wrapped_in_cell && !numeric && !matches!(value, Value::Number(_)) && rotation.abs() != 90 && width > rect_width - 2.0 * pad
 }
 
 fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: u32, in_merge: bool) -> bool {
@@ -476,7 +479,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     };
     // Overflow into empty neighbours for text (not upright text, whose width is its line height).
     let mut clip = *rect;
-    let overflows = text_overflows_cell(numeric, &v, st.align.rotation, w, rect.width(), pad);
+    let overflows = text_overflows_cell(numeric, &v, &st.align, w, rect.width(), pad);
     if should_expand_text(filter_space, overflows, across_end, c.col, in_merge(c).is_some()) {
         let mut right = rect.right();
         let mut left = rect.left();
