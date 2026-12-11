@@ -67,6 +67,8 @@ pub struct Tokens {
     /// Behind the pages in Page Layout view.
     pub desk: Color32,
     pub gridline: Color32,
+    /// Normal view's dashed page breaks: dark on the light sheet, light on the dark sheet.
+    pub page_break: Color32,
     pub header_bg: Color32,
     pub header_text: Color32,
     pub header_line: Color32,
@@ -443,6 +445,7 @@ impl Tokens {
             grid_bg: sheet.grid_bg,
             desk: pick(dark, Color32::from_rgb(0xDE, 0xDE, 0xDE), Color32::from_rgb(0x3A, 0x3A, 0x3A)),
             gridline: sheet.gridline,
+            page_break: if dark_sheet { Color32::from_rgb(0xA6, 0xA6, 0xA6) } else { Color32::from_rgb(0x61, 0x61, 0x61) },
             header_bg: pick(dark, Color32::from_rgb(0xF8, 0xF8, 0xF8), Color32::from_rgb(0x30, 0x30, 0x30)),
             header_text: pick(dark, Color32::from_rgb(0x42, 0x42, 0x42), Color32::from_rgb(0xCC, 0xCC, 0xCC)),
             header_line: pick(dark, Color32::from_rgb(0xD6, 0xD6, 0xD6), Color32::from_rgb(0x45, 0x45, 0x45)),
@@ -799,6 +802,7 @@ mod contrast_tests {
         add("fill-drag outline on sheet", t.sheet_drag_outline, t.grid_bg, GLYPH);
         add("move outline on sheet", t.sheet_move_outline, t.grid_bg, GLYPH);
         add("page-break line on sheet", t.sheet_page_break, t.grid_bg, GLYPH);
+        add("Normal view page-break line on sheet", t.page_break, t.grid_bg, GLYPH);
         add("fill-handle fill on its halo", t.sel_border, t.sheet_handle_halo, GLYPH);
         // The macro step editor: breakpoint dots in the gutter, error markers, the current step.
         add("breakpoint on window", t.breakpoint, t.window, GLYPH);

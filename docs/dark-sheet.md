@@ -114,6 +114,7 @@ against `#333333` (4.5:1 for text, 3:1 for glyphs and lines) by `theme::contrast
 | Frozen-pane lines | `#969696` | `#8A8A8A` (3.7:1) |
 | Fill-drag preview, move outline | `#5A5A5A`, `#6E6E6E` | `#C8C8C8` (5.8:1) |
 | Page Break Preview: outside the print area, break lines, "Page N" | black at 70, `#2E6FD8`, black at 45 | black at 120, `#6FA3F5`, white at 70 |
+| Normal view page breaks (Show page breaks) | `#616161` | `#A6A6A6` |
 
 Row and column headers, the select-all corner and their selection highlight are interface: they
 follow Display theme, not the dark sheet.
