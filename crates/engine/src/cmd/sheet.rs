@@ -175,6 +175,8 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         if let Some(r) = map_range(t.range) {
             if axis == Axis::Cols {
                 shift_table_columns(t, at, count, insert);
+            } else if !insert && t.totals_row && map_line(t.range.end.row).is_none() {
+                t.totals_row = false;
             }
             t.range = r;
         } else {
