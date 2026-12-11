@@ -1,5 +1,5 @@
 use super::create::source_param;
-use super::fields::{canonical, in_axes, shift_values, update};
+use super::fields::{canonical, in_axes, shift_values, stored_name, update};
 use super::params::{group_param, layout_name};
 use super::{
     Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, Result, Session, bad, bool_param, edit, find_pivot,
@@ -71,8 +71,25 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
         "none" | "manual" | "source" => PivotSort::None,
         o => return Err(bad(C, format!("unknown order `{o}` (asc|desc|none)"))),
     };
+    // Sort by a value field (its caption or source field) instead of by the item labels.
+    let by = str_param(p, "by").map(str::to_string);
     update(s, p, |pt, _, _| {
-        axis_field(C, pt, &field)?.sort = order;
+        let by = match by {
+            Some(b) => Some(
+                pt.values
+                    .iter()
+                    .find(|v| v.name.eq_ignore_ascii_case(&b))
+                    .or_else(|| pt.values.iter().find(|v| v.source_col.eq_ignore_ascii_case(&b)))
+                    .map(|v| v.name.clone())
+                    .ok_or_else(|| bad(C, format!("`{b}` isn't in the values area")))?,
+            ),
+            None => None,
+        };
+        let field = stored_name(pt, &field, "axes");
+        let f = axis_field(C, pt, &field)?;
+        f.sort = order;
+        f.sort_by = by;
+        f.sort_scope.clear();
         Ok(json!({}))
     })
 }
@@ -83,6 +100,7 @@ pub(super) fn group(s: &mut Session, p: &Json) -> Result<Json> {
     let raw = str_param(p, "by").unwrap_or("months");
     let by = group_param(Some(raw)).ok_or_else(|| bad(C, format!("unknown grouping `{raw}` (years|quarters|months|days|none)")))?;
     update(s, p, |pt, src, _| {
+        let field = stored_name(pt, &field, "axes");
         if by != PivotDateGroup::None {
             let c = src.col(&field).ok_or_else(|| bad(C, format!("no field `{field}` in the source data")))?;
             if !src.numeric.get(c).copied().unwrap_or(false) {
@@ -103,6 +121,7 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
     let items: Option<Vec<String>> =
         p.get("items").and_then(Json::as_array).map(|a| a.iter().take(100_000).filter_map(|x| x.as_str().map(str::to_string)).collect());
     update(s, p, |pt, src, wb| {
+        let field = stored_name(pt, &field, "axes");
         let all = match &items {
             Some(v) => v.clone(),
             None => {
@@ -164,7 +183,11 @@ pub(super) fn layout(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some((on, top)) = subtotals {
+            // Design › Subtotals applies to every field, replacing per-field settings.
             pt.subtotals = on;
+            for f in pt.rows.iter_mut().chain(pt.columns.iter_mut()) {
+                f.subtotal = None;
+            }
             if let Some(t) = top {
                 pt.subtotals_top = t;
             }

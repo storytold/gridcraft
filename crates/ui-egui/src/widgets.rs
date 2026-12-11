@@ -321,14 +321,14 @@ pub fn committed_text_with_hint(ui: &mut Ui, id: egui::Id, current: &str, width:
     // changed saved value is newer than that draft and must not be overwritten.
     if had_draft && r.lost_focus() {
         ui.data_mut(|d| d.remove::<CommittedTextDraft>(draft));
-        return (!ui.input(|i| i.key_pressed(egui::Key::Escape)) && saved_value_unchanged).then_some(text);
+        return (!crate::framework::escape_pressed(ui.ctx()) && saved_value_unchanged).then_some(text);
     }
     let memory_has_focus = ui.memory(|memory| memory.has_focus(id));
     if memory_has_focus {
         ui.data_mut(|d| d.insert_temp(draft, CommittedTextDraft { text, original: original.to_string() }));
     } else {
         ui.data_mut(|d| d.remove::<CommittedTextDraft>(draft));
-        if r.changed() && saved_value_unchanged && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if r.changed() && saved_value_unchanged && !crate::framework::escape_pressed(ui.ctx()) {
             return Some(text);
         }
     }
@@ -605,7 +605,28 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((title, msg)) = app.message.clone() else { return };
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
-    let mut close = false;
+    // Dismissal keys belong to this message, not `Modal` or the dialog underneath; key-repeat and modified
+    // Enter/Escape events are drained up front without dismissing the alert or closing the open dialog.
+    let (enter, escape) = ctx.input_mut(|i| {
+        let (mut enter, mut escape) = (false, false);
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    enter = true;
+                }
+                false
+            }
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    escape = true;
+                }
+                false
+            }
+            _ => true,
+        });
+        (enter, escape)
+    });
+    let mut close = enter || escape || crate::framework::take_window_cancel(ctx);
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {
@@ -620,7 +641,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         });
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("  OK  ").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
+            if ui.button("  OK  ").clicked() {
                 close = true;
             }
         });
@@ -649,7 +670,8 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
         |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
-                ui.label(msg);
+                let label = ui.label(msg);
+                ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             });
         },
     );
