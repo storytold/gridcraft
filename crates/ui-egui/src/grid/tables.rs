@@ -1,5 +1,5 @@
 use super::geo::Geo;
-use super::{CellRef, Painter, Pos2, RangeRef, Rect, Sheet, Stroke, StrokeKind, Tokens, pos2, vec2};
+use super::{CellRef, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, StrokeKind, Tokens, pos2, vec2};
 
 pub fn filter_button_rect(geo: &Geo, sh: &Sheet, c: CellRef) -> Rect {
     let rect = geo.cell_rect(sh, c);
@@ -79,6 +79,25 @@ pub(super) fn paint_filter_button(p: &Painter, r: Rect, filtered: bool) {
 pub(super) fn is_filter_button(sh: &Sheet, geo: &Geo, p: Pos2) -> bool {
     let c = geo.cell_at(sh, p);
     sh.has_filter_button(c) && filter_button_rect(geo, sh, c).contains(p)
+}
+
+/// The data and whole-column ranges for a real table header's narrow top-edge target.
+pub(super) fn column_selection_edge(app: &SheetApp, ctx: &egui::Context, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(RangeRef, RangeRef)> {
+    if sh.tables.is_empty() || app.editor.is_some() || app.dialog.is_some() || app.grid.selection_mode != SelectionMode::Off || !geo.in_cells(p) {
+        return None;
+    }
+    let cell = geo.cell_at(sh, p);
+    let rect = geo.cell_rect(sh, cell);
+    let edge_height = (4.0 * geo.z).min(rect.height() * 0.25);
+    if p.y < rect.top() || p.y >= rect.top() + edge_height || is_filter_button(sh, geo, p) {
+        return None;
+    }
+    if ctx.input(|i| i.modifiers.any() || i.any_touches() || i.events.iter().any(|event| matches!(event, egui::Event::Touch { .. }))) {
+        return None;
+    }
+    let table = sh.tables.iter().find(|table| table.header_range().is_some_and(|header| header.contains(cell)))?;
+    let column = |range: RangeRef| RangeRef::new(CellRef::new(range.start.row, cell.col), CellRef::new(range.end.row, cell.col));
+    Some((column(table.data_range()?), column(table.range)))
 }
 
 /// The table whose header cell (`row`, `col`) was clicked, not just the first table in the column.

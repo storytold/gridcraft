@@ -1,12 +1,15 @@
 //! A Table's header names and filter buttons stand in for the column letters while its header row
 //! is scrolled out of view and the active cell is inside it, as in Excel (#1423).
 
-use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use std::sync::Arc;
+
+use egui::{CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
-use gridcraft_engine::model::Sheet;
+use gridcraft_engine::model::{Sheet, Style};
 use gridcraft_ui_egui::SheetApp;
-use gridcraft_ui_egui::grid::{Geo, heading_table, table_headings};
+use gridcraft_ui_egui::grid::{Drag, Geo, filter_button_rect, heading_table, table_headings, validation_arrow};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -32,6 +35,12 @@ fn session(active: &str) -> Session {
 
 fn sheet(s: &Session) -> Sheet {
     s.active().unwrap().wb.active().unwrap().clone()
+}
+
+fn style(h: &Harness, at: &str) -> Style {
+    let doc = h.state().session.active().unwrap();
+    let sh = doc.wb.active().unwrap();
+    doc.wb.styles.get(sh.style_id(CellRef::parse(at).unwrap())).clone()
 }
 
 /// The grid scrolled so that `row` is the first one under the frozen rows.
@@ -118,12 +127,247 @@ fn hidden_columns_leave_the_other_names_over_their_own_columns() {
     }
 }
 
+fn primary_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
 fn click(h: &mut Harness, at: Pos2) {
-    let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    h.input_mut().events.extend([Event::PointerMoved(at), press(true)]);
+    h.input_mut().events.extend([Event::PointerMoved(at), primary_button(at, true)]);
     h.step();
-    h.input_mut().events.push(press(false));
+    h.input_mut().events.push(primary_button(at, false));
     h.run_steps(3);
+}
+
+#[test]
+fn a_table_header_edge_yields_to_the_fill_handle_and_selection_border() {
+    for (cursor, after_click) in [(CursorIcon::Crosshair, "B2:C2"), (CursorIcon::Move, "C3")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D8", &["Region", "Units"]);
+        s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        let sh = sheet(&h.state().session);
+        let geo = h.state().grid.geo.clone().unwrap();
+        let selection = RangeRef::parse("B2:C2").unwrap();
+        let rect = geo.range_rect(&sh, selection);
+        let overlap = if cursor == CursorIcon::Crosshair {
+            // Just below and right of C2's corner, over the near edge of D3.
+            rect.right_bottom() + vec2(1.0, 1.0)
+        } else {
+            // Below the middle of C2's bottom border, away from its fill handle.
+            pos2(geo.cell_rect(&sh, selection.end).center().x, rect.bottom() + 1.0)
+        };
+        h.input_mut().events.push(Event::PointerMoved(overlap));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None, "this point is a table edge before selecting B2:C2");
+
+        let select_source = |h: &mut Harness| {
+            h.state_mut().session.execute("selection.set", json!({"range": selection.a1()})).unwrap();
+            h.run_steps(2);
+        };
+        select_source(&mut h);
+        assert_eq!(h.output().platform_output.cursor_icon, cursor);
+        click(&mut h, overlap);
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), after_click);
+
+        select_source(&mut h);
+        h.input_mut().events.push(primary_button(overlap, true));
+        h.step();
+        let target = geo.cell_rect(&sh, CellRef::parse("F2").unwrap()).center();
+        h.input_mut().events.push(Event::PointerMoved(target));
+        h.step();
+        assert!(matches!((cursor, &h.state().grid.drag), (CursorIcon::Crosshair, Drag::Fill { .. }) | (CursorIcon::Move, Drag::Move { .. })));
+        h.input_mut().events.push(primary_button(target, false));
+        h.run_steps(3);
+
+        h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        h.run_steps(2);
+        let d3 = geo.cell_rect(&sh, CellRef::parse("D3").unwrap());
+        let clear_edge = pos2(d3.center().x, d3.top() + geo.z);
+        h.input_mut().events.push(Event::PointerMoved(clear_edge));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None);
+        click(&mut h, clear_edge);
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "D4:D8");
+    }
+}
+
+#[test]
+fn a_table_header_edge_yields_to_the_active_validation_arrow() {
+    let mut s = Session::new();
+    s.new_workbook();
+    table(&mut s, "B2:C8", &["Region", "Units"]);
+    s.execute("range.setValues", json!({"range": "H1", "values": [["North"], ["South"]]})).unwrap();
+    s.execute("data.validation", json!({"range": "A2", "type": "list", "formula1": "=$H$1:$H$2"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = crate::support::stepped_harness(s);
+    let sh = sheet(&h.state().session);
+    let geo = h.state().grid.geo.clone().unwrap();
+    let a2 = CellRef::parse("A2").unwrap();
+    let b2 = geo.cell_rect(&sh, CellRef::parse("B2").unwrap());
+    let arrow = validation_arrow(&sh, &geo, a2).unwrap();
+    let overlap = pos2(arrow.center().x, b2.top() + geo.z);
+    assert!(arrow.contains(overlap) && b2.contains(overlap));
+    h.input_mut().events.push(Event::PointerMoved(overlap));
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None, "the inactive arrow leaves the table edge exposed");
+
+    h.state_mut().session.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::Cell, "the active validation arrow suppresses the table cursor");
+    click(&mut h, overlap);
+    assert_eq!(h.state().grid.list_picker, Some(a2));
+    assert_eq!(h.state().session.active().unwrap().selection.a1(), "A2");
+}
+
+#[test]
+fn table_header_edge_selects_data_then_the_whole_table_column() {
+    for (totals, whole) in [(false, "C3:C8"), (true, "C3:C9")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D8", &["Region", "Units"]);
+        if totals {
+            s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+        }
+        let doc = s.active_mut().unwrap();
+        doc.saved = Arc::clone(&doc.wb);
+        let undo: Vec<_> = doc.undo.iter().map(|entry| entry.label.clone()).collect();
+        let builder = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0));
+        let mut h = crate::common::harness_with(builder, crate::common::app(s), 4);
+        let sh = sheet(&h.state().session);
+        let geo = h.state().grid.geo.clone().unwrap();
+        let c3 = CellRef::parse("C3").unwrap();
+        let c = geo.cell_rect(&sh, c3);
+        let d = geo.cell_rect(&sh, CellRef::parse("D3").unwrap());
+        let top = pos2(c.center().x, c.top() + geo.z);
+        h.input_mut().events.push(Event::PointerMoved(top));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None, "the drawn arrow replaces the usual cell cursor");
+
+        click(&mut h, top);
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C4:C8");
+        click(&mut h, top);
+        let app = h.state();
+        let doc = app.session.active().unwrap();
+        assert_eq!(doc.selection.a1(), whole);
+        assert!(app.editor.is_none(), "the second edge click must not rename the header");
+        assert!(!doc.is_dirty(), "selecting table cells changes only the selection");
+        assert_eq!(doc.undo.iter().map(|entry| entry.label.as_str()).collect::<Vec<_>>(), undo);
+
+        click(&mut h, pos2(d.center().x, d.top() + geo.z));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "D4:D8");
+        click(&mut h, c.center());
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C3");
+        click(&mut h, filter_button_rect(&geo, &sh, c3).center());
+        assert_eq!(h.state().grid.filter_menu.map(|(col, row, _)| (col, row)), Some((2, 2)));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C3");
+        h.state_mut().grid.filter_menu = None;
+
+        click(&mut h, pos2(c.center().x, geo.cells.top() - geo.header_h * 0.5));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C:C");
+
+        h.state_mut().session.execute("selection.set", json!({"cell": "F8"})).unwrap();
+        h.state_mut().begin_edit(Some("=SUM(".into()), false);
+        h.run_steps(2);
+        click(&mut h, top);
+        assert_eq!(h.state().editor.as_ref().unwrap().text, "=SUM(C3");
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "F8");
+    }
+}
+
+#[test]
+fn table_header_edge_applies_the_format_painter_to_the_selected_data() {
+    for sticky in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D8", &["Region", "Units"]);
+        s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+        s.execute("home.bold", json!({"range": "A1", "on": true})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A1", "color": "#FFFF00"})).unwrap();
+        s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        let source = style(&h, "A1");
+        let before = style(&h, "D4");
+        let header = style(&h, "C3");
+        let totals = style(&h, "C9");
+        assert!(source.font.bold);
+        assert_ne!(style(&h, "C4"), source);
+        assert_ne!(before, source);
+        if sticky {
+            h.state_mut().session.execute("edit.formatPainter", json!({"sticky": true})).unwrap();
+        } else {
+            h.get_by_label("Format Painter").click();
+        }
+        h.run_steps(2);
+        assert!(h.state().session.format_painter.is_some());
+
+        let sh = sheet(&h.state().session);
+        let geo = h.state().grid.geo.clone().unwrap();
+        let rect = geo.cell_rect(&sh, CellRef::parse("C3").unwrap());
+        click(&mut h, pos2(rect.center().x, rect.top() + geo.z));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C4:C8");
+        for row in 4..=8 {
+            assert_eq!(style(&h, &format!("C{row}")), source, "data row {row} must be painted");
+        }
+        assert_eq!(style(&h, "C3"), header, "the table header is outside the selection");
+        assert_eq!(style(&h, "C9"), totals, "the totals row is outside the selection");
+        assert_eq!(style(&h, "D4"), before, "the adjacent column was not painted");
+        assert_eq!(h.state().session.format_painter.is_some(), sticky);
+
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("D4").unwrap()).center());
+        assert_eq!(style(&h, "D4"), if sticky { source } else { before }, "only the sticky painter can paint another click");
+    }
+}
+
+#[test]
+fn format_painter_keeps_a_one_cell_table_edge_selection_inside_the_clicked_column() {
+    for (totals, sticky) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D4", &["Region", "Units"]);
+        if totals {
+            s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+        }
+        s.execute("home.bold", json!({"range": "A1:B2", "on": true})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A1:B2", "color": "#FFFF00"})).unwrap();
+        s.execute("home.fillColor", json!({"range": "B2", "color": "#00FF00"})).unwrap();
+        s.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        if sticky {
+            h.state_mut().session.execute("edit.formatPainter", json!({"sticky": true})).unwrap();
+        } else {
+            h.get_by_label("Format Painter").click();
+        }
+        h.run_steps(2);
+        assert!(h.state().session.format_painter.is_some());
+
+        let sh = sheet(&h.state().session);
+        assert_eq!(sh.tables[0].data_range().unwrap().a1(), "C4:D4");
+        let geo = h.state().grid.geo.clone().unwrap();
+        let rect = geo.cell_rect(&sh, CellRef::parse("C3").unwrap());
+        let source = style(&h, "A1");
+        assert_ne!(style(&h, "B2"), source, "the source pattern has distinct corners");
+        let untouched = ["C3", "D4", "C5", "D5"].map(|at| (at, style(&h, at)));
+        assert_ne!(style(&h, "C4"), source);
+        click(&mut h, pos2(rect.center().x, rect.top() + geo.z));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C4", "totals={totals}");
+        assert_eq!(style(&h, "C4"), source);
+        for (at, original) in untouched {
+            assert_eq!(style(&h, at), original, "{at} is outside the selected data, totals={totals}");
+        }
+        assert_eq!(h.state().session.format_painter.is_some(), sticky);
+
+        if sticky {
+            // An ordinary cell click still uses the 2-by-2 shape held by the same painter.
+            let at = geo.cell_rect(&sh, CellRef::parse("F4").unwrap()).center();
+            click(&mut h, at);
+            assert_eq!(h.state().session.active().unwrap().selection.a1(), "F4:G5");
+            for (from, target) in [("A1", "F4"), ("B1", "G4"), ("A2", "F5"), ("B2", "G5")] {
+                assert_eq!(style(&h, target), style(&h, from), "ordinary painting must copy {from} to {target}");
+            }
+            assert!(h.state().session.format_painter.is_some());
+        }
+    }
 }
 
 #[test]

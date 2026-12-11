@@ -160,7 +160,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Painter",
             ["Home", "Clipboard"],
             None,
-            "{sticky?: bool} — first call picks up the selection's formats; with {apply: \"C3:D4\"} pastes them",
+            "{sticky?: bool} — picks up the selection's formats; {apply: \"C3:D4\", exact?: bool} pastes them. Exact keeps a one-cell target from expanding to the source size.",
             has_doc,
             format_painter
         ),
@@ -386,13 +386,15 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
 
 fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(dest) = str_param(p, "apply").and_then(RangeRef::parse) {
+        let exact = bool_param(p, "exact").unwrap_or(false);
         let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
         let dest_sheet = s.doc()?.wb.active_sheet();
         let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
         edit(s, |cx| {
             let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
             let (h, w) = (src.height(), src.width());
-            let dest = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
+            let dest =
+                if dest.is_single() && !exact { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
             // Whole rows or columns take a line format, as the ribbon's formatting commands give
             // them, instead of a style on each of their cells (a column alone has a million). The
             // line format comes from the first cell of the source pattern across the line; cells

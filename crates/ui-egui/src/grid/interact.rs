@@ -5,7 +5,7 @@ use super::geo::Geo;
 use super::keyboard::keyboard;
 use super::menus::set_fill_tag;
 use super::selection::{add_mode_base, select_ranges};
-use super::tables::{is_filter_button, table_headings};
+use super::tables::{column_selection_edge, is_filter_button, table_headings};
 use super::{
     CellRef, Color32, CursorIcon, Drag, EditState, MAX_COLS, MAX_ROWS, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, Tokens,
     Workbook, json, pos2, vec2,
@@ -472,6 +472,9 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.filter_menu = Some((c.col, c.row, geo.mirror_pos(p)));
         return;
     }
+    if handle_table_column_click(app, input, p) {
+        return;
+    }
     // A dialog's formula box in point mode (New Formatting Rule) takes the reference; the
     // selection, which the dialog acts on, stays.
     if let Some(d) = app.dialog.as_mut().filter(|d| d.picks_references()) {
@@ -598,6 +601,25 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         // The first recognised drag already includes movement away from the press.
         select_to_pointer(app, geo, sh, wb, p);
     }
+}
+
+fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p: Pos2) -> bool {
+    // The table edge yields to the selection's fill handle and border, as in hover.
+    if !input.primary_clicked || input.on_handle(p) || input.on_current_border(p) {
+        return false;
+    }
+    let Some((data, whole)) = column_selection_edge(app, &input.context, input.geo, input.sheet, p) else { return false };
+    let range = match input.selection.ranges.as_slice() {
+        [current] if *current == data || *current == whole => whole,
+        _ => data,
+    };
+    if app.session.run("selection.set", json!({"range": range.a1()})).is_ok() {
+        // The edge click selects an exact range, even when a table has only one data row.
+        format_painter_apply(app, true);
+    }
+    app.grid.last_click = None;
+    input.response.request_focus();
+    true
 }
 
 /// Tells the open dialog that a press on the grid selects: the reference box being picked into
@@ -833,10 +855,10 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 {
                     select_to_pointer(app, geo, sh, wb, p);
                 }
-                format_painter_apply(app);
+                format_painter_apply(app, false);
             }
             // Whole rows or columns clicked or dragged over by their headers.
-            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app),
+            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app, false),
             // The release may be the first frame to report the pointer's last position.
             drag @ (Drag::PointRows(_) | Drag::PointCols(_)) => {
                 if resp.drag_stopped()
@@ -926,14 +948,14 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
 
 /// An armed Format Painter pastes onto the cells just clicked or dragged over (not while
 /// pointing a formula reference, which also drags a Select).
-fn format_painter_apply(app: &mut SheetApp) {
+fn format_painter_apply(app: &mut SheetApp, exact: bool) {
     if app.session.format_painter.is_some()
         && !app.editor.as_ref().is_some_and(|ed| ed.can_point())
         && !app.dialog.as_ref().is_some_and(|d| d.picks_references())
     {
         let dest = app.session.active().map(|d| d.selection.current().a1());
         if let Some(dest) = dest
-            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest}))
+            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest, "exact": exact}))
         {
             app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
         }
