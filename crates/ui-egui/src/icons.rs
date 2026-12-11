@@ -189,6 +189,8 @@ pub enum Icon {
     RunTo,
     /// Stop: a square.
     StopSquare,
+    /// The AI Assistant: a large and a small four-pointed spark.
+    Sparkle,
 }
 
 struct G<'a> {
@@ -625,6 +627,15 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, c: Color32, pal: &Palette) {
             g.line(&[(6.0, 10.0), (10.0, 6.0)], c, 1.2);
             g.rect(2.0, 8.0, 6.0, 4.0, None, Some(c));
             g.rect(8.0, 4.0, 6.0, 4.0, None, Some(c));
+        }
+        Icon::Sparkle => {
+            // Our own mark: two four-pointed sparks, the large one in the accent blue, the small
+            // one in violet.
+            let spark = |cx: f32, cy: f32, r: f32, w: f32| {
+                [(cx, cy - r), (cx + w, cy - w), (cx + r, cy), (cx + w, cy + w), (cx, cy + r), (cx - w, cy + w), (cx - r, cy), (cx - w, cy - w)]
+            };
+            g.poly(&spark(6.5, 9.0, 6.0, 1.5), blue);
+            g.poly(&spark(12.5, 3.8, 2.8, 0.8), Color32::from_rgb(0x8E, 0x4F, 0xB5));
         }
         Icon::Comment | Icon::Note => {
             g.poly(&[(2.0, 3.0), (14.0, 3.0), (14.0, 11.0), (2.0, 11.0)], if icon == Icon::Note { pal.wash(Cat::Amber) } else { paper });

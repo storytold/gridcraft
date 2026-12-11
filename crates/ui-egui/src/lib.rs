@@ -17,6 +17,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+pub mod assistant;
 pub mod backstage;
 mod border_preview;
 mod capture;
@@ -288,6 +289,8 @@ pub struct SheetApp {
     /// folder, in a nightly and in tests.
     #[cfg(not(target_arch = "wasm32"))]
     pub agents: Option<agents::Agents>,
+    /// The AI Assistant pane's conversation and the turn it is running (`assistant`).
+    pub assistant: assistant::Assistant,
     /// The agent folders while input an agent queued (`ui.key`, `ui.click`, …) is still being
     /// applied: the app's passes run confined to them until that input is gone
     /// (`control::poll_agents`).

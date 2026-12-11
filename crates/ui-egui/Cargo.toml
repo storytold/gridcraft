@@ -46,6 +46,9 @@ gridcraft-xlsx = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }
+# The AI Assistant pane's calls to the Claude API (`assistant`). The same declaration as
+# craft-update's, so it adds nothing to the tree: rustls with ring and the platform's verifier.
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
 # Agents in the open window (`agents`): the ArtCraft Launcher's switch, the link host with its
 # control server, and the Agents page of File › Options.
 craft-automation = { workspace = true, features = ["agents", "ui"] }

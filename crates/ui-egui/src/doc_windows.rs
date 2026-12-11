@@ -193,7 +193,7 @@ impl DocWindows {
                 let dropped: Vec<String> = ui
                     .ctx()
                     .input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path().to_str().map(str::to_string)).filter(|p| !p.is_empty()).collect());
-                for path in dropped {
+                for path in crate::assistant::take_drops(app, ui.ctx(), dropped) {
                     app.open_path(&path);
                 }
                 app.ui(ui);
