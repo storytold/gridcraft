@@ -893,8 +893,9 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         if !sweep.charge(row_merges.len()) {
             return;
         }
+        let at = CellRef::new(row, c);
         // Merged cells never auto-fit their rows, like Excel (column autofit skips them too).
-        if row_merges.iter().any(|m| m.contains(CellRef::new(row, c))) {
+        if row_merges.iter().any(|m| m.contains(at)) {
             continue;
         }
         let st = wb.styles.get(cell.style);
@@ -907,8 +908,8 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             // Only a cell whose text folds (wrapped, justified or distributed) is laid out over
             // several lines: each explicit line break starts one, and each line folds at the
             // column width.
-            if st.align.folds() {
-                let text = crate::display::cell_text(wb, sh, CellRef::new(row, c));
+            if st.align.folds() && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
+                let text = crate::display::cell_text(wb, sh, at);
                 let w = sh.col_width(c).max(1.0) - 6.0;
                 lines = text.lines().map(|l| wrapped_line_count(l, w.max(1.0), size, st.font.bold)).sum::<f32>().max(1.0);
             }

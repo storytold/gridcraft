@@ -134,6 +134,7 @@ fn a_modelled_extension_with_an_unmodelled_child_is_reported_dropped() {
 #[test]
 fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
     use gridcraft_core::CellRef;
+    use gridcraft_model::IndirectReferenceSyntax::{CalcA1, CalcA1ExcelA1, ExcelA1, ExcelR1C1, Unspecified};
 
     const URI: &str = "{7626C862-2A13-11E5-B345-FEFF819CDC9F}";
     const LOEXT: &str = "http://schemas.libreoffice.org/";
@@ -142,11 +143,15 @@ fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
         <c r="B1"><f>INDIRECT("R1C1")</f></c><c r="C1"><f>INDIRECT("R1C1",FALSE())</f></c>
         <c r="D1"><f>INDIRECT("A1",TRUE())</f></c><c r="E1"><f>INDIRECT("A1")</f></c></row></sheetData>"#;
 
-    for (namespace, syntax, mode, kept) in [
-        (LOEXT, Some("ExcelR1C1"), "A1", true),
-        (LOEXT, Some("ExcelA1"), "R1C1", true),
-        (LOEXT, None, "A1", false),
-        ("urn:unrelated", Some("ExcelR1C1"), "A1", false),
+    for (namespace, syntax, mode, setting) in [
+        (LOEXT, Some("ExcelR1C1"), "A1", Some(ExcelR1C1)),
+        (LOEXT, Some("ExcelA1"), "R1C1", Some(ExcelA1)),
+        (LOEXT, Some("CalcA1"), "R1C1", Some(CalcA1)),
+        (LOEXT, Some("CalcA1ExcelA1"), "A1", Some(CalcA1ExcelA1)),
+        (LOEXT, Some("Unspecified"), "A1", Some(Unspecified)),
+        (LOEXT, Some("Unknown"), "A1", None),
+        (LOEXT, None, "A1", None),
+        ("urn:unrelated", Some("ExcelR1C1"), "A1", None),
     ] {
         // The producer namespace may be declared on an ancestor and use any prefix.
         let ext = syntax.map_or_else(String::new, |syntax| {
@@ -155,13 +160,14 @@ fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
         let extras = format!(r#"<calcPr refMode="{mode}"/>{ext}"#);
         let (wb, report) = read_xlsx(&super::minimal(SHEET, &[], "", &extras)).unwrap();
         assert_eq!(wb.calc.r1c1, mode == "R1C1");
-        assert_eq!(report.warnings.iter().any(|warning| warning.contains(URI)), syntax.is_some() && !kept);
-        let expected_warning = kept && syntax == Some("ExcelR1C1");
-        assert_eq!(report.warnings.iter().any(|warning| warning.contains("GridCraft uses A1 for INDIRECT")), expected_warning);
+        assert_eq!(wb.calc.indirect_reference_syntax, setting);
+        assert_eq!(report.warnings.iter().any(|warning| warning.contains(URI)), syntax.is_some() && setting.is_none());
+        assert!(!report.warnings.iter().any(|warning| warning.contains("GridCraft uses A1 for INDIRECT")));
 
         let saved = write_xlsx(&wb).unwrap();
         let (reopened, _) = read_xlsx(&saved).unwrap();
         assert_eq!(reopened.calc.r1c1, wb.calc.r1c1);
+        assert_eq!(reopened.calc.indirect_reference_syntax, setting);
         for (cell, text) in
             [("B1", r#"INDIRECT("R1C1")"#), ("C1", r#"INDIRECT("R1C1",FALSE())"#), ("D1", r#"INDIRECT("A1",TRUE())"#), ("E1", r#"INDIRECT("A1")"#)]
         {
@@ -170,7 +176,7 @@ fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
         }
         for file in [saved, write_xlsx(&reopened).unwrap()] {
             let xml = part(&file, "xl/workbook.xml");
-            if kept {
+            if setting.is_some() {
                 let syntax = syntax.unwrap();
                 let expected =
                     format!(r#"<extLst><ext uri="{URI}" xmlns:loext="{LOEXT}"><loext:extCalcPr stringRefSyntax="{syntax}"/></ext></extLst>"#);
