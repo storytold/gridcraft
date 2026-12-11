@@ -383,25 +383,28 @@ const EMU_PER_PT: f64 = 12_700.0;
 const GRID_C14: u32 = 0x898989;
 /// GridCraft's own gridlines, written out so Excel shows the same.
 const GRID_DEFAULT: u32 = 0xD9D9D9;
+/// GridCraft's own gridline width: the 0.75 px it draws, in EMU (0.5625 pt).
+const GRID_DEFAULT_EMU: i64 = 7144;
 
 /// The major gridlines of the value axes: whether there are any, their colour and their width.
-/// An `a:noFill` line hides them; a colour the file doesn't give is Excel's default for the file.
+/// An `a:noFill` line hides an axis's gridlines, so the first axis with visible ones gives them; a
+/// colour the file doesn't give is Excel's default for the file.
 fn read_gridlines(root: &El, val_axes: &[&El]) -> (bool, Option<Color>, Option<f32>) {
-    let Some(g) = val_axes.iter().find_map(|a| a.child("majorGridlines")) else { return (false, None, None) };
+    let visible = |g: &&El| !g.path(&["spPr", "ln"]).is_some_and(|l| l.child("noFill").is_some());
+    let Some(g) = val_axes.iter().filter_map(|a| a.child("majorGridlines")).find(visible) else { return (false, None, None) };
     let ln = g.path(&["spPr", "ln"]);
-    if ln.is_some_and(|l| l.child("noFill").is_some()) {
-        return (false, None, None);
-    }
     let c14 = root.kids("AlternateContent").any(|a| a.path(&["Choice", "style"]).is_some());
     let color = ln.and_then(|l| l.child("solidFill")).and_then(dml_color).unwrap_or(Color::Rgb(if c14 { GRID_C14 } else { 0 }));
     let width = ln.and_then(|l| l.attr_f64("w")).map(|w| w / EMU_PER_PT).filter(|w| w.is_finite() && *w >= 0.0).map(|w| w.min(1584.0) as f32);
     (true, Some(color), width)
 }
 
-/// The `c:spPr` of a chart's gridlines: its colour, else GridCraft's; its width, else 0.75 pt.
+/// The `c:spPr` of a chart's gridlines: its colour, else GridCraft's; its width, else the 0.75 px
+/// GridCraft draws.
 fn gridlines_sp(ch: &Chart, wb: &Workbook) -> String {
     let color = ch.gridline_color.and_then(|c| srgb(&c, &wb.theme)).unwrap_or_else(|| format!("<a:srgbClr val=\"{GRID_DEFAULT:06X}\"/>"));
-    let w = ch.gridline_width.filter(|w| w.is_finite() && *w >= 0.0).map_or(9525, |w| (f64::from(w).min(1584.0) * EMU_PER_PT).round() as i64);
+    let w =
+        ch.gridline_width.filter(|w| w.is_finite() && *w >= 0.0).map_or(GRID_DEFAULT_EMU, |w| (f64::from(w).min(1584.0) * EMU_PER_PT).round() as i64);
     format!("<c:spPr><a:ln w=\"{w}\"><a:solidFill>{color}</a:solidFill></a:ln></c:spPr>")
 }
 

@@ -40,10 +40,16 @@ fn formatted_gridlines_keep_their_line() {
     // A line with no fill hides them.
     let c = chart(C14, r#"<c:majorGridlines><c:spPr><a:ln><a:noFill/></a:ln></c:spPr></c:majorGridlines>"#);
     assert!(!c.gridlines);
+    // Hidden on the first value axis but shown on the second: the second's line is kept.
+    let c = chart(
+        C14,
+        r#"<c:majorGridlines><c:spPr><a:ln><a:noFill/></a:ln></c:spPr></c:majorGridlines></c:valAx><c:valAx><c:axId val="3"/><c:axPos val="r"/><c:majorGridlines><c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>"#,
+    );
+    assert_eq!((c.gridlines, c.gridline_color, c.gridline_width), (true, Some(Color::Rgb(0xFF0000)), Some(1.5)));
 }
 
-/// Written with their line, so Excel draws them as GridCraft does: GridCraft's light grey and
-/// 0.75 pt when the chart doesn't set them.
+/// Written with their line, so Excel draws them as GridCraft does: GridCraft's light grey and the
+/// 0.75 px it draws (0.5625 pt) when the chart doesn't set them, so reopening draws them the same.
 #[test]
 fn gridlines_are_written_with_their_line() {
     let written = |color: Option<Color>, width: Option<f32>| {
@@ -62,11 +68,12 @@ fn gridlines_are_written_with_their_line() {
     let (xml, back) = written(None, None);
     assert!(
         xml.contains(
-            r#"<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>"#
+            r#"<c:majorGridlines><c:spPr><a:ln w="7144"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>"#
         ),
         "{xml}"
     );
-    assert_eq!((back.gridline_color, back.gridline_width), (Some(Color::Rgb(0xD9D9D9)), Some(0.75)));
+    assert_eq!(back.gridline_color, Some(Color::Rgb(0xD9D9D9)));
+    assert!(back.gridline_width.is_some_and(|w| (w - 0.5625).abs() < 1e-4), "{:?}", back.gridline_width);
     let (xml, back) = written(Some(Color::Rgb(0x898989)), Some(2.0));
     assert!(xml.contains(r#"<a:ln w="25400"><a:solidFill><a:srgbClr val="898989"/>"#), "{xml}");
     assert_eq!((back.gridline_color, back.gridline_width), (Some(Color::Rgb(0x898989)), Some(2.0)));
