@@ -470,9 +470,9 @@ pub(crate) fn render_number(sec: &Section, v: f64) -> Out {
     // Pieces replace the token's own output; `before` is inserted ahead of a token; literal
     // replacements blank the literals of a hidden fraction part (see [`Parts`]).
     let mut parts = Parts::new(n);
-    let mut zero = false;
+    let zero;
     if sec.fraction {
-        render_fraction(sec, x, &mut parts);
+        zero = render_fraction(sec, x, &mut parts);
     } else {
         let NumberLayout { point, exp, int_idx, frac_idx } = number_layout(toks);
         let (int_s, frac_s) = if let Some(e_at) = exp {
@@ -547,7 +547,9 @@ pub(crate) fn render_number(sec: &Section, v: f64) -> Out {
     out
 }
 
-/// Best rational approximation of `x` with denominator at most `max_den` (continued fractions).
+/// The last continued-fraction convergent of `x` whose denominator is at most `max_den`. Excel
+/// stops there and never takes a closer semiconvergent: 0.7 under `?/?` is 2/3 (not 5/7), pi
+/// under `# ??/??` is 3 1/7 (not 3 14/99), and 0.951 under `??/??` is 39/41 (not 58/61).
 fn approximate(x: f64, max_den: u64) -> (u64, u64) {
     if x.is_nan() || x <= 0.0 || !x.is_finite() {
         return (0, 1);
@@ -578,12 +580,7 @@ fn approximate(x: f64, max_den: u64) -> (u64, u64) {
     if q1 == 0 {
         return (x.round() as u64, 1);
     }
-    // Semiconvergent bound.
-    let k = (max_den - q0) / q1;
-    let (pb, qb) = (p0.saturating_add(k.saturating_mul(p1)), q0.saturating_add(k.saturating_mul(q1)));
-    let err_a = (p1 as f64 / q1 as f64 - x).abs();
-    let err_b = if qb > 0 { (pb as f64 / qb as f64 - x).abs() } else { f64::INFINITY };
-    if err_b < err_a { (pb, qb) } else { (p1, q1) }
+    (p1, q1)
 }
 
 /// Display width of a token in a fraction section, for blanking a hidden part with spaces.
@@ -662,6 +659,14 @@ fn fraction_parts(lay: &FractionLayout, x: f64) -> (f64, f64, u64) {
     // Without a whole part the numerator carries the whole value and can pass u64::MAX, so it
     // stays an f64 (a float-to-u64 cast saturates).
     let (mut num, den): (f64, u64) = match lay.fixed_den {
+        // Rounds the f64 product x * d (matching what the improper form `??/100` already does) and
+        // subtracts whole * d whenever x * d stays below 2^52 (so half-integers remain
+        // representable and whole * d is exact): 2.675 under `# ??/100` rounds x * 100 up to 267.5
+        // -> 2 68/100 (whereas (2.675 - 2.0) * 100 is 67.49999999999999 -> 67), and
+        // 1.2349999999999997 stays 1 23/100. Because the half-ULP snap of x * d grows with
+        // magnitude, values such as 1e12 + 23/512 also match `??/100` (5/100); at x * d >= 2^52,
+        // fractional-remainder rounding is kept so large values do not lose sub-integer precision.
+        Some(d) if has_whole && f > 0.0 && (x * d as f64) < (1u64 << 52) as f64 => (((x * d as f64).round() - whole * d as f64).max(0.0), d),
         Some(d) => ((f * d as f64).round(), d),
         None if f >= 1e15 => (f.round(), 1),
         None => {
@@ -687,9 +692,13 @@ fn fraction_parts(lay: &FractionLayout, x: f64) -> (f64, f64, u64) {
 /// becomes spaces when the whole part or the numerator has a `?`); when the fraction is zero and
 /// the numerator has no `0` placeholder, the separator, numerator, bar and denominator disappear
 /// (or become spaces when any part has a `?`) and the whole part shows at least `0`.
-fn render_fraction(sec: &Section, x: f64, parts: &mut Parts) {
+///
+/// Returns true when a fraction with no whole part is drawn as zero (`0/1` under `?/?`, `0/12`):
+/// Excel then drops a negative number's minus sign. With a whole part it keeps it (`-0/1` under
+/// `# 0/0`, `-0      ` under `# ??/??`).
+fn render_fraction(sec: &Section, x: f64, parts: &mut Parts) -> bool {
     let toks = &sec.toks;
-    let Some(lay) = fraction_layout(toks) else { return };
+    let Some(lay) = fraction_layout(toks) else { return false };
     let (whole, num, den) = fraction_parts(&lay, x);
     let FractionLayout { slash, num_start, whole_idx, num_idx, sep_start, fixed_den, den_start, den_end, den_idx } = lay;
     let has_q = |idx: &[usize]| idx.iter().any(|&i| toks.get(i) == Some(&Tok::Digit('?')));
@@ -700,7 +709,7 @@ fn render_fraction(sec: &Section, x: f64, parts: &mut Parts) {
         fill_int(toks, &whole_idx, &whole_s, sec.thousands, true, parts);
         let spaces = has_q(&whole_idx) || has_q(&num_idx) || has_q(&den_idx);
         blank_range(toks, sep_start..den_end, spaces, parts);
-        return;
+        return false;
     }
     if has_whole {
         // A zero value shows `0` in a `?` or `0` units place, nothing in a `#` one.
@@ -746,6 +755,7 @@ fn render_fraction(sec: &Section, x: f64, parts: &mut Parts) {
             parts.set_piece(ti, &s);
         }
     }
+    num == 0.0 && !has_whole
 }
 
 #[cfg(test)]
@@ -756,7 +766,9 @@ mod tests {
     fn approximations() {
         assert_eq!(approximate(0.5, 9), (1, 2));
         assert_eq!(approximate(0.333333, 9), (1, 3));
-        assert_eq!(approximate(std::f64::consts::PI - 3.0, 99), (14, 99));
+        // Excel takes the last convergent, never a closer semiconvergent (14/99 here).
+        assert_eq!(approximate(std::f64::consts::PI - 3.0, 99), (1, 7));
+        assert_eq!(approximate(0.951, 99), (39, 41));
         assert_eq!(approximate(std::f64::consts::PI - 3.0, 9), (1, 7));
         assert_eq!(approximate(0.0, 9), (0, 1));
         assert_eq!(approximate(0.999, 9), (1, 1));
