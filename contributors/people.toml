@@ -129,3 +129,7 @@ real_name = "Madhav Agarwal"
 
 [people.alosslessdev]
 real_name = "Francisco Herrera"
+
+[people.danilo-aguiar-br]
+display_name = "daniloaguiarbr"
+sync_github_name = false
