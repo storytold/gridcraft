@@ -118,6 +118,34 @@ fn equations_write_office_math_with_a_text_fallback_and_read_back() {
 }
 
 #[test]
+fn native_office_math_export_keeps_nonbreaking_space_runs() {
+    let cases = [
+        (r"x_i~+y^2", '\u{a0}', false, &["<m:sSub>", "<m:sSup>"][..]),
+        (r"\frac{x}{y}~", '\u{a0}', true, &["<m:f>"][..]),
+        (r"\frac{x}{y}\nobreakspace", '\u{a0}', true, &["<m:f>"][..]),
+        (r"\text{if }x", ' ', false, &[][..]),
+    ];
+    for (source, gap, trailing, structures) in cases {
+        let wb = book(vec![equation(1, "B2", source, Color::Rgb(0x1F4E79))]);
+        let d = drawing(&unzip(&write_xlsx(&wb).unwrap()));
+        // Inspect the native math, independently of the stored source marker and text fallback.
+        let (_, math) = d.split_once("<m:oMath>").expect("the shape remains structured Office Math");
+        let (math, _) = math.split_once("</m:oMath>").unwrap();
+        let run = format!(r#"<m:t xml:space="preserve">{gap}</m:t>"#);
+        assert!(math.contains(&run), "{source}: {math}");
+        let other_gap = if gap == ' ' { '\u{a0}' } else { ' ' };
+        assert!(!math.contains(&format!(r#"<m:t xml:space="preserve">{other_gap}</m:t>"#)), "{source}: {math}");
+        if trailing {
+            assert!(math.ends_with(&format!("{run}</m:r>")), "{source}: {math}");
+        }
+        for structure in structures {
+            assert!(math.contains(structure), "{source} lost {structure}: {math}");
+        }
+        assert!(math.contains(r#"<a:solidFill><a:srgbClr val="1F4E79"/></a:solidFill>"#), "{source}: {math}");
+    }
+}
+
+#[test]
 fn office_math_without_a_source_is_converted_to_latex() {
     let quad = "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}";
     let wb = book(vec![equation(1, "B2", quad, Color::Auto), equation(2, "B8", "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty", Color::Auto)]);
