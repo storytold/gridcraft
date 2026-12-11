@@ -124,6 +124,7 @@ fn convert_notes(s: &mut Session, _: &Json) -> Result<Json> {
             for c in cx.sheet_mut(*i)?.comments.values_mut().filter(|c| !c.threaded) {
                 c.threaded = true;
                 c.visible = false;
+                c.preserved_note_text = None;
                 n += 1;
             }
         }
