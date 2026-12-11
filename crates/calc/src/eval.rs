@@ -519,6 +519,8 @@ impl<'h> Evaluator<'h> {
         }
     }
 
+    /// The value of a name: a LET/LAMBDA binding first (any script, any case), then a defined
+    /// name in the sheet's or workbook's scope, `Sheet1!Name` included.
     fn name(&mut self, n: &str) -> Ev {
         let workbook_name = n.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX);
         if !workbook_name && let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
