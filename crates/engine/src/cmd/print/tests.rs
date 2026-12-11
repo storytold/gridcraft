@@ -221,6 +221,26 @@ fn rotated_wrapped_dates_fit_the_row_height_in_pdf() {
 }
 
 #[test]
+fn rotated_wrapped_general_uses_row_height_and_region_in_pdf() {
+    for (angle, matrix) in [("up", "\n0 1 -1 0 "), ("down", "\n0 -1 1 0 ")] {
+        let mut s = s();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": 1234.5})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+        s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 20})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 267})).unwrap();
+        let tall = pdf_pages(&mut s).remove(0);
+        assert!(tall.contains(matrix) && tall.contains("(1234,5) Tj"), "{angle}: the tall cell fits the full regional number: {tall}");
+
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 120})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 20})).unwrap();
+        let short = pdf_pages(&mut s).remove(0);
+        assert!(short.contains(matrix) && !short.contains("(1234,5) Tj"), "{angle}: a wider column cannot compensate for a short row: {short}");
+    }
+}
+
+#[test]
 fn unwrapped_upright_dates_keep_their_pdf_shrink_to_fit() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [[46363]]})).unwrap();
