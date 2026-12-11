@@ -1,0 +1,284 @@
+//! The crate's error types: three classes, kept apart deliberately.
+//!
+//! * [`Refusal`] — a cell's bytes are well formed but hold something the
+//!   behaviour specification does not prove we can reproduce exactly (a
+//!   formula cell, a duration cell, an error cell, …). A refusal never comes
+//!   with a substituted or partially decoded value; it reports what was
+//!   found. Refusals are per cell: the caller already holds the address.
+//! * [`Guard`] — a whole-document refusal: the package, a part, or a table's
+//!   layout holds a fact the reader will not interpret (a compressed entry, a
+//!   row of an unproven storage version, a tile that is missing). A guard
+//!   carries a [`Location`] naming the table, tile and row where the fact is
+//!   known, and the resource bound it enforced.
+//! * [`FormatError`] — the bytes are not a package this reader can walk at
+//!   all: bad zip, bad chunk framing, a truncated record, two objects making
+//!   contradictory claims. Corruption, not interpretation.
+
+use std::fmt;
+
+/// The crate's error type: a [`FormatError`] (bytes that break the proven
+/// layout), a [`Refusal`] (cell content the specification does not prove), or
+/// a [`Guard`] (a whole-document refusal with its location). Match on it, or
+/// take one arm with [`Error::refusal`] / [`Error::guard`].
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Refusal(#[from] Refusal),
+    #[error(transparent)]
+    Guard(#[from] Guard),
+    #[error(transparent)]
+    Format(#[from] FormatError),
+}
+
+impl Error {
+    /// The per-cell semantic gate behind this error, if it is one.
+    pub fn refusal(&self) -> Option<&Refusal> {
+        match self {
+            Error::Refusal(refusal) => Some(refusal),
+            Error::Guard(_) | Error::Format(_) => None,
+        }
+    }
+
+    /// The whole-document gate behind this error, if it is one.
+    pub fn guard(&self) -> Option<&Guard> {
+        match self {
+            Error::Guard(guard) => Some(guard),
+            Error::Refusal(_) | Error::Format(_) => None,
+        }
+    }
+}
+
+/// Where in a document a [`Guard`] found the fact it refuses. The numbers are
+/// the object identifiers the file itself stores; the parts a fact does not
+/// know are `None` rather than guessed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Location {
+    /// The table object's identifier, where the fact sits under a table.
+    pub table: Option<u64>,
+    /// The tile object's identifier, where the fact sits under a tile.
+    pub tile: Option<u64>,
+    /// The table row address, where the fact sits at a row.
+    pub row: Option<u32>,
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(table) = self.table {
+            parts.push(format!("table {table}"));
+        }
+        if let Some(tile) = self.tile {
+            parts.push(format!("tile {tile}"));
+        }
+        if let Some(row) = self.row {
+            parts.push(format!("row {row}"));
+        }
+        if parts.is_empty() { write!(f, "the package") } else { write!(f, "{}", parts.join(", ")) }
+    }
+}
+
+/// A whole-document refusal: a fact about the package, a part, or a table's
+/// layout that the reader will not interpret, with the [`Location`] where the
+/// fact is known. Match on this to tell the user which feature a document
+/// uses or which bound a hostile file crossed.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum Guard {
+    // Container: the specification proves the container only in its stored,
+    // unencrypted, no-data-descriptor form.
+    #[error("zip entry {name} uses compression method {method:#04x}; this format stores every entry (method 0)")]
+    CompressedEntry { name: String, method: u16 },
+    #[error("zip entry {name} is encrypted, a container feature this reader holds no reading for")]
+    EncryptedEntry { name: String },
+    #[error("zip entry {name} carries a data descriptor, which the specification does not cover")]
+    DataDescriptor { name: String },
+    #[error("the package uses zip64, which the specification does not cover")]
+    Zip64,
+    #[error("the archive names {name} twice, so its content is ambiguous")]
+    DuplicateEntryName { name: String },
+    #[error("zip entry {name} shares its local header with another entry, which this reader refuses instead of copying the same bytes twice")]
+    AliasedLocalOffset { name: String },
+    #[error("the package holds no part under Index/ with the .iwa suffix, so it is a zip archive rather than a document of this format")]
+    NoIndexParts,
+    #[error("the package's index parts hold no objects at all; even the empty-table document measured here carries 555, so this shape is unproven")]
+    IndexEmpty,
+    #[error("the package would need more than the {limit} bytes of working memory this reader allows, so it is refused as a resource attack")]
+    BudgetExceeded { limit: u64 },
+
+    // Object streams: the types whose grammar this reader trusts must carry a
+    // version the measurement corpus has actually shown.
+    #[error("object type {object} identifier {identifier} carries no version entry; every measured table, tile and data list declares one")]
+    VersionMissing { object: u64, identifier: u64 },
+    #[error(
+        "the object {object} with identifier {identifier} carries the unmeasured version {version}; only versions seen in our own documents are read"
+    )]
+    VersionUnproven { object: u64, identifier: u64, version: String },
+
+    // Rows and tables: rows are proven only in their version-5, 16-bit-slot
+    // form within a 256-column ceiling, and a cell address is proven only
+    // inside a tile the table names.
+    #[error("{at} declares {found} rows per tile; the specification proves only 256")]
+    RowsPerTile { at: Location, found: u64 },
+    #[error("{at} {}",
+        match .declared {
+            Some(found) => format!("declares storage version {found}; only version 5 is proven"),
+            None => "declares no storage version; only version 5 is proven".to_string(),
+        }
+    )]
+    StorageVersion { at: Location, declared: Option<u64> },
+    #[error(
+        "{at} stores its column slots in the length-delimited field 8 form, the shape a wide offset array would take, which the specification does not prove"
+    )]
+    WideOffsetTable { at: Location },
+    #[error("{at} {}",
+        match .declared {
+            Some(found) => format!("declares its column slots with field 8 value {found} on the {wire} wire type"),
+            None => format!("carries its column-slot field 8 on the {wire} wire type, which holds no varint value"),
+        }
+        + "; only an absent field 8, and the varint 1 of the one measured wide-row file, are proven"
+    )]
+    OffsetUnit { at: Location, declared: Option<u64>, wire: &'static str },
+    #[error("{at} declares no column count; every measured table states one, and the rows' slot arrays are sized from it")]
+    ColumnsMissing { at: Location },
+    #[error("{at} declares {columns} columns, past the 256-column maximum every measured table stays inside")]
+    SlotTableTooWide { at: Location, columns: u64 },
+    #[error(
+        "{at} carries {found} column slots in its offset array; every row of this table holds {expected} slots — the larger of the table's declared column count and the 255-slot floor — so the row and the table disagree"
+    )]
+    SlotCountsDiffer { at: Location, expected: usize, found: usize },
+    #[error("{at} names tile ordinal {ordinal}, whose rows would pass the highest addressable row")]
+    TileOrdinalTooHigh { at: Location, ordinal: u64 },
+    #[error(
+        "{at} repeats a tile reference at ordinal {ordinal} naming tile object {tile}; every measured table names each ordinal and each tile once"
+    )]
+    TileRefRepeated { at: Location, ordinal: u64, tile: u64 },
+    #[error("{at} points ordinal {ordinal} at tile object {tile}, which the package does not hold")]
+    TileMissing { at: Location, ordinal: u64, tile: u64 },
+    #[error("{at} names shared string list {list}, but the package holds no data list object with that identifier")]
+    DataListMissing { at: Location, list: u64 },
+    #[error("{at} holds no tile covering that row, so its content is unknown rather than empty")]
+    NoTileFor { at: Location },
+    #[error("{at} covers {columns} columns, so column {requested} lies outside the table")]
+    ColumnBeyondTable { at: Location, requested: u16, columns: usize },
+
+    /// The whole sheet model is unproven: which object is a sheet, how sheets
+    /// map to tables, sheet names and order. A caller that asks for sheets
+    /// gets this, never an empty list passed off as success.
+    #[error("sheets cannot be enumerated: the specification proves no sheet object, sheet name, or sheet-to-table mapping")]
+    SheetsUnproven,
+}
+
+/// Well-formed cell content this reader refuses to read as a value, because
+/// the specification does not prove the byte grammar behind it. Match on this
+/// to tell the user which feature a cell uses; a refusal never arrives with a
+/// value.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum Refusal {
+    #[error(
+        "the cell holds a computed (formula) value (kind {kind:#04x}, flags {flag:#04x}, formula entry {}); \
+         the cached value's bytes depend on the unproven result type, so no value is returned",
+        entry.map_or_else(|| "unknown".to_string(), |e| e.to_string())
+    )]
+    FormulaCell {
+        /// The cell record's kind byte (0, 2, 3, 5, …).
+        kind: u8,
+        /// The flags byte that marks the cell computed (a typed cell carries the same byte without bit 1).
+        flag: u8,
+        /// The formula-list entry number the cell names, where the record is long enough to carry it.
+        entry: Option<u32>,
+    },
+    #[error(
+        "the cell matches a measured currency footprint (kind {kind:#04x}{}); currency has three different byte footprints and no byte is proven to carry the symbol, so no value is returned",
+        marker.map_or_else(String::new, |(at, value)| format!(", where byte {at} of this record reads {value:#04x}"))
+    )]
+    CurrencyCell {
+        /// The cell record's kind byte: one currency footprint is kind 10, one rides on kind 2.
+        kind: u8,
+        /// The marker byte and its value that put the record into a currency footprint, where the footprint is not the kind alone.
+        marker: Option<(u8, u8)>,
+    },
+    #[error(
+        "the cell carries byte {at} = {value:#04x}, a header byte the specification ties to no meaning; the same bytes are a sterling currency cell and the static zero the application stores for a formula it dropped at import, so no value is returned"
+    )]
+    UnprovenHeaderByte {
+        /// The record offset of the byte that could not be attributed.
+        at: u8,
+        /// Its value.
+        value: u8,
+    },
+    #[error("the cell stores an error value (kind 8); the errors the application produces are byte-identical, only the bound formula entry names which one — {}",
+        entry.map_or_else(|| "no entry number is stored".to_string(), |e| format!("entry {e} is stored")))]
+    ErrorCell {
+        /// The formula entry number the record carries at offset 12, where the record is long enough to hold it.
+        entry: Option<u32>,
+    },
+    #[error(
+        "the cell is a duration cell (kind 7): raw seconds with no epoch, a different kind and space from the kind-5 epoch dates; the reading gate holds duration cells out, so no value is returned"
+    )]
+    DurationCell,
+    #[error(
+        "the cell has kind byte {kind:#04x}, outside the proven list (0 empty, 2 number, 3 text, 5 date/time, 7 duration, 8 error, 10 the kind-10 currency footprint)"
+    )]
+    UnknownKind { kind: u8 },
+    #[error(
+        "the cell's decimal128 number uses the `110`/`111` continuation form (combination bits {combo:#05b}); no measured value in our documents uses that form and its field positions are unproven, so no value is returned"
+    )]
+    ContinuationFormNumber {
+        /// The three combination bits at position 126 to 124.
+        combo: u8,
+    },
+    #[error(
+        "the cell's decimal128 coefficient ({coefficient}) is past the largest value a decimal128 can legitimately hold, so the number is refused"
+    )]
+    NonCanonicalNumber { coefficient: u128 },
+    #[error("the cell's date/time value ({seconds} seconds since 2001-01-01) is not finite, outside the proven finite grammar")]
+    SpecialDate { seconds: f64 },
+    #[error("the text cell names string index {index}, which the table's shared string list does not hold")]
+    StringIndexMissing { index: u32 },
+    #[error("the table holds no shared string list reference, so its text cells cannot be resolved")]
+    StringListMissing,
+}
+
+/// Bytes this reader cannot walk: a package that diverges from the proven
+/// container, framing, or record layout at some offset it reports. These are
+/// corruption or a foreign file, not a feature gate — see [`Guard`].
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum FormatError {
+    #[error("not a zip package: no end-of-central-directory record in the last {searched} bytes")]
+    NotZip { searched: usize },
+    #[error("the zip central directory is truncated at offset {offset}")]
+    CentralDirectoryTruncated { offset: usize },
+    #[error("the zip central directory holds an entry with an unknown signature at offset {offset}")]
+    CentralDirectorySignature { offset: usize },
+    #[error("the zip central directory holds an entry name that is not valid UTF-8 at offset {offset}")]
+    NameNotUtf8 { offset: usize },
+    #[error("a zip extra field is truncated at offset {offset}")]
+    ExtraFieldTruncated { offset: usize },
+    #[error("zip entry {name} has a truncated local header at offset {offset}")]
+    LocalHeaderTruncated { name: String, offset: usize },
+    #[error("zip entry {name} does not declare the same size compressed and uncompressed, impossible for a stored entry")]
+    StoredSizeMismatch { name: String },
+    #[error("zip entry {name} fails its CRC-32 check: stored {expected:#010x}, computed {actual:#010x}")]
+    CrcMismatch { name: String, expected: u32, actual: u32 },
+    #[error("an IWA part holds {have} bytes, not reaching byte {want} that its chunk framing asks for")]
+    EntryTruncated { want: usize, have: usize },
+    #[error("too large for one package part: an entry declares {declared} bytes, past the {limit}-byte limit")]
+    PartTooLarge { declared: u64, limit: u64 },
+    #[error("an IWA chunk starts with tag {tag:#04x} in {part}; every chunk of this format carries the 00 tag")]
+    ChunkTag { part: String, tag: u8 },
+    #[error("the Snappy block at chunk offset {offset} is invalid: {detail}")]
+    Snappy { offset: usize, detail: String },
+    #[error("the object stream framing breaks at byte {offset}: {detail}")]
+    Framing { offset: usize, detail: String },
+    #[error("two objects share identifier {identifier} with different payloads, so the package contradicts itself")]
+    DuplicateObject { identifier: u64 },
+    #[error("the {object} object {identifier} payload is invalid: {detail}")]
+    ObjectPayload { object: String, identifier: u64, detail: String },
+    #[error("a tile row record is invalid: {detail}")]
+    RowRecord { detail: String },
+    #[error("a cell record in the row buffer is invalid: {detail}")]
+    CellRecord { detail: String },
+}
