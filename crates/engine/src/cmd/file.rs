@@ -14,6 +14,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
+        cmd!(
+            "file.reload",
+            "Reload from File",
+            [],
+            None,
+            "{force?: bool, csvAsText?: bool} → {index, title, sheets, warnings, reloaded}: reads the active workbook's file again and shows that version in place (same window and workbook id), as one step Undo takes back. A workbook with unsaved changes is refused unless `force: true`, which discards them",
+            has_doc,
+            reload
+        ),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
@@ -125,6 +134,55 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     )
 }
 
+/// Reads the active workbook's file again and replaces the workbook with that version. The
+/// document stays the one it was (its id, windows, title and history), so the change is one undo
+/// step; after it the workbook has no unsaved changes, and Undo brings the version before back as
+/// unsaved changes.
+fn reload(s: &mut Session, p: &Json) -> Result<Json> {
+    let d = s.doc()?;
+    let Some(path) = d.path.clone() else { return Err(bad("file.reload", "the workbook has no file to read again")) };
+    if d.is_dirty() && !bool_param(p, "force").unwrap_or(false) {
+        return Err(bad("file.reload", "the workbook has unsaved changes; `force: true` discards them"));
+    }
+    let bytes = crate::io::read_file(&path)?;
+    let (mut wb, warnings) = crate::io::open_bytes_with(&path, &bytes, None, bool_param(p, "csvAsText").unwrap_or(false))?;
+    // A version that now needs a password to modify is not this document's any more: Open asks.
+    if wb.write_reservation.as_ref().is_some_and(|r| r.password.is_some()) {
+        return Err(EngineError::Other(format!("'{path}' {}", crate::io::MODIFY_PASSWORD_REQUIRED)));
+    }
+    wb.source_dir = crate::io::source_dir(&path);
+    wb.source_path = crate::io::source_path(&path);
+    // The sheet in front stays in front when the new version still has it.
+    let front = d.wb.active().map(|sh| sh.name.clone());
+    let same_sheets = d.wb.sheets.iter().map(|sh| &sh.name).eq(wb.sheets.iter().map(|sh| &sh.name));
+    // Not one the new version hides: a hidden sheet is never the one in front.
+    let shown = |sh: &gridcraft_model::Sheet| sh.visibility == gridcraft_model::Visibility::Visible;
+    if let Some(i) = front.and_then(|name| wb.sheets.iter().position(|sh| sh.name == name && shown(sh))) {
+        wb.set_active_sheet(i);
+    }
+    // Built as Open builds it (calculated, equations laid out, scripts untrusted until the user
+    // trusts them again: another program wrote this version).
+    let fresh = DocState::new(wb, Some(path), String::new(), crate::Trust::FromFile);
+    let i = s.active_index();
+    let d = s.doc_mut()?;
+    d.wb = fresh.wb;
+    d.saved = d.wb.clone();
+    d.calc = fresh.calc;
+    d.scripts_trusted = fresh.scripts_trusted;
+    d.trust = fresh.trust;
+    d.unlocked_ranges.clear();
+    d.file_io = d.file_io.wrapping_add(1);
+    if !same_sheets {
+        d.sheet_selections.clear();
+        d.selection = fresh.selection;
+    } else if let Some(sh) = d.wb.active() {
+        // A cell the new version merged is selected whole, as a click on it selects it.
+        d.selection.expand_merges(sh);
+    }
+    let sheets: Vec<String> = d.wb.sheets.iter().map(|sh| sh.name.clone()).collect();
+    Ok(json!({"index": i, "title": d.display_title(), "sheets": sheets, "warnings": warnings, "reloaded": true}))
+}
+
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
 fn same_file(a: &str, b: &str) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -177,6 +235,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
+    }
+    // The workbook's own file was written, also in a format that keeps its unsaved changes.
+    if d.path.as_deref() == Some(path.as_str()) {
+        d.file_io = d.file_io.wrapping_add(1);
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));

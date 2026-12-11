@@ -3439,6 +3439,138 @@ fn ods_import_never_reuses_source_as_save_target() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Another program rewrites an open workbook's file: `file.reload` shows that version in the
+/// same document, with no unsaved changes, and Undo brings the version before back.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_reads_the_file_again_in_place_and_undo_takes_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let (uid, windows) = (s.doc().unwrap().uid, s.windows().len());
+    // The other program: a second session saving over the same file.
+    let mut other = crate::Session::new();
+    other.execute("file.open", json!({"path": path})).unwrap();
+    other.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    other.execute("file.save", json!({})).unwrap();
+
+    let r = s.execute("file.reload", json!({})).unwrap();
+    assert_eq!(r["reloaded"], json!(true));
+    assert_eq!(v(&s, "A1"), Value::Number(2.0));
+    let d = s.doc().unwrap();
+    assert!(!d.is_dirty());
+    assert_eq!((d.uid, s.windows().len(), s.documents().len()), (uid, windows, 1));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(1.0));
+    assert!(s.doc().unwrap().is_dirty(), "the version before the reload is not the file's");
+}
+
+/// Unsaved changes are only discarded when the caller says so, and a workbook that was never
+/// saved has nothing to read again.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_refuses_unsaved_changes_unless_forced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut s = s();
+    assert!(s.execute("file.reload", json!({})).is_err(), "no file yet");
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+
+    assert!(s.execute("file.reload", json!({})).is_err());
+    assert_eq!(v(&s, "A1"), Value::Number(5.0));
+    assert!(s.doc().unwrap().is_dirty());
+
+    s.execute("file.reload", json!({"force": true})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(1.0));
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+/// The sheet in front stays in front across a reload, unless the new version hides it; and a
+/// selected cell the new version merged is selected whole.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_keeps_the_sheet_in_front_unless_hidden_and_selects_merges_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    s.execute("edit.goTo", json!({"reference": "B1"})).unwrap();
+    let front = |s: &Session| s.doc().unwrap().wb.active().unwrap().name.clone();
+    assert_eq!(front(&s), "Two");
+
+    // Another program merges A1:B1 on Two and leaves the other sheet in front.
+    let mut other = crate::Session::new();
+    other.execute("file.open", json!({"path": path})).unwrap();
+    other.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    other.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    let first = other.doc().unwrap().wb.sheets[0].name.clone();
+    other.execute("sheet.activate", json!({"sheet": first})).unwrap();
+    other.execute("file.save", json!({})).unwrap();
+    s.execute("file.reload", json!({"force": true})).unwrap();
+    assert_eq!(front(&s), "Two");
+    let selected = s.doc().unwrap().selection.ranges[0];
+    assert!(selected.contains(CellRef::parse("A1").unwrap()) && selected.contains(CellRef::parse("B1").unwrap()), "{selected:?}");
+
+    // Now it hides Two: the sheet the file has in front shows.
+    other.execute("sheet.hide", json!({"sheet": "Two"})).unwrap();
+    other.execute("file.save", json!({})).unwrap();
+    s.execute("file.reload", json!({"force": true})).unwrap();
+    assert_ne!(front(&s), "Two");
+}
+
+/// The engine counts its own reads and writes of the workbook's file, and nothing else: a front
+/// end that watches the file tells GridCraft's versions of it from another program's by this.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn file_io_counts_only_reads_and_writes_of_the_workbooks_own_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut s = s();
+    let count = |s: &Session| s.doc().unwrap().file_io;
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let saved = count(&s);
+
+    // Another file or format, the bytes alone, a changed view: not the workbook's file.
+    s.execute("file.save", json!({"path": dir.path().join("copy.csv")})).unwrap();
+    s.execute("file.saveBytes", json!({})).unwrap();
+    s.doc_mut().unwrap().store_view(&[(0, CellRef::parse("C9").unwrap())]);
+    assert_eq!(count(&s), saved);
+
+    s.execute("file.save", json!({})).unwrap();
+    assert_ne!(count(&s), saved);
+    let saved = count(&s);
+    s.execute("file.reload", json!({})).unwrap();
+    assert_ne!(count(&s), saved);
+}
+
+/// A file caught half-written can't be read: the workbook stays as it was.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_of_an_unreadable_file_leaves_the_workbook_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    let history = s.doc().unwrap().undo.len();
+
+    assert!(s.execute("file.reload", json!({})).is_err());
+    let d = s.doc().unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(1.0));
+    assert!(!d.is_dirty());
+    assert_eq!(d.undo.len(), history);
+}
+
 /// Open a `;` CSV by path (a double-click), edit, Save: the file keeps its `;` separator.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]

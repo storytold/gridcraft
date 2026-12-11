@@ -50,6 +50,8 @@ craft-update = { workspace = true }
 # control server, and the Agents page of File › Options.
 craft-automation = { workspace = true, features = ["agents", "ui"] }
 craft-control = { workspace = true, features = ["agents"] }
+# Open workbooks' files, watched for versions another program writes (`doc_watch`).
+craft-platform = { workspace = true }
 # The desktop's preferred language for the first-run interface language.
 sys-locale = { workspace = true }
 

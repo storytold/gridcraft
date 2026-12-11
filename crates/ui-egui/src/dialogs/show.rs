@@ -391,6 +391,29 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         }
                     });
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                "fileChanged" => {
+                    let lang = app.ui.language;
+                    let name = d.values.get("title").and_then(Json::as_str).unwrap_or_default();
+                    ui.label(lang.tr_fill("“{name}” changed on disk. Reload it?", &[("name", name)]));
+                    ui.label(lang.tr("Changes made since it was last saved will be lost."));
+                    ui.add_space(8.0);
+                    // The buttons at the right, as OK and Cancel are, Reload as the dialog's
+                    // action. Enter does not press it: it discards the unsaved changes.
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let t = crate::theme::Tokens::get(ui.ctx());
+                            if ui.button(format!(" {} ", lang.tr("Cancel"))).clicked() {
+                                open = false;
+                            }
+                            let reload = egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("Reload"))).color(t.on_accent)).fill(t.accent);
+                            if ui.add(reload).clicked() {
+                                let _ = app.reload_changed_file(true);
+                                open = false;
+                            }
+                        });
+                    });
+                }
                 "saveLoss" => {
                     let lang = app.ui.language;
                     let pending = d.pending_save();

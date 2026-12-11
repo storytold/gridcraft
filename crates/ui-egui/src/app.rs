@@ -106,6 +106,8 @@ impl SheetApp {
             updates_rt: Default::default(),
             framework_dialogs: Default::default(),
             framework_host: crate::framework::host(),
+            #[cfg(not(target_arch = "wasm32"))]
+            doc_watch: Default::default(),
         }
     }
 
@@ -162,6 +164,9 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        // Before AutoSave, which waits for a file another program changed.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tick_doc_watch(ctx);
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);

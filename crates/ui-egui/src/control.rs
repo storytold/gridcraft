@@ -382,6 +382,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
+                    // The File Changed question's Reload, with what the window's button adds: the
+                    // toast, the new version's open warnings and the watcher's record.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let r = if d.name == crate::doc_watch::DIALOG { app.reload_changed_file(true) } else { app.run(cmd, params) };
+                    #[cfg(target_arch = "wasm32")]
                     let r = app.run(cmd, params);
                     if r.is_err() {
                         app.return_dialog(home, d);
@@ -564,6 +569,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     // and so is a cell draft it left open: committed later by anyone, it is still the agent's edit.
     if let Some(roots) = app.agent_input.clone() {
         let seen = std::mem::take(&mut app.agent_seen);
+        mark_agent_opens(app, &seen, &roots);
         mark_agent_changes(app, &seen, &roots);
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
@@ -596,6 +602,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         let before = workbooks(app);
         let draft_before = app.editor.as_ref().map(|e| e.text.clone());
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
+        mark_agent_opens(app, &before, &roots);
         mark_agent_changes(app, &before, &roots);
         // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
         // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
@@ -635,6 +642,23 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
 #[cfg(not(target_arch = "wasm32"))]
 fn workbooks(app: &SheetApp) -> Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)> {
     app.session.documents().iter().map(|d| (d.uid, d.wb.clone())).collect()
+}
+
+/// Workbooks opened since `before`, a snapshot from right before an agent's request or its
+/// queued input, are the agent's opens: their files are read again only inside `roots`
+/// (`doc_watch`). Not for the snapshot an agent's cell draft keeps, which can be older than a
+/// workbook the person opened since.
+#[cfg(not(target_arch = "wasm32"))]
+fn mark_agent_opens(
+    app: &mut SheetApp,
+    before: &[(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)],
+    roots: &std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
+) {
+    for d in app.session.documents() {
+        if !before.iter().any(|(uid, _)| *uid == d.uid) {
+            app.doc_watch.agent_opened(d.uid, roots.clone());
+        }
+    }
 }
 
 /// Workbooks that changed since `before` are an agent's changes: AutoSave writes them only inside

@@ -33,6 +33,8 @@ pub mod credits;
 pub mod dialogs;
 pub mod dnd;
 #[cfg(not(target_arch = "wasm32"))]
+mod doc_watch;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod doc_windows;
 pub mod editor;
 pub mod equation;
@@ -401,6 +403,9 @@ pub struct SheetApp {
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// Who GridCraft is to the framework's dialogs.
     framework_host: std::sync::Arc<craft_host::Host>,
+    /// The open workbooks' files, watched for versions another program writes (desktop only).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) doc_watch: doc_watch::DocWatch,
 }
 
 /// Strips the engine's error prefixes for message boxes.

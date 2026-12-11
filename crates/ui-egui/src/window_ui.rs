@@ -175,6 +175,11 @@ impl SheetApp {
             .min()
     }
 
+    /// The dialogs named `name` that are open, in the current window and in the others.
+    pub(crate) fn dialogs_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a dialogs::Dialog> + 'a {
+        self.dialog.iter().chain(self.parked.values().filter_map(|w| w.dialog.as_ref())).filter(move |d| d.name == name)
+    }
+
     /// Whether a window other than the current one has a cell or text-box draft open.
     pub fn parked_window_with_draft(&self) -> Option<u64> {
         self.parked.iter().filter(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some()).map(|(id, _)| *id).min()
