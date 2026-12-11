@@ -480,6 +480,87 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
     s
 }
 
+/// A report cell in a custom style from the file: the style's whole-table format, then the format
+/// of the cell's part over it (what the part states wins, a bold turned off too). A part the style
+/// doesn't set stays plain, as in Excel; the report filters take no whole-table format. The
+/// layout's alignment, indent and number format are kept.
+pub(super) fn custom_cell_style(cs: &gridcraft_model::CustomTableStyle, rk: RowKind, col: usize, laid: Style) -> Style {
+    if rk == RowKind::Placeholder {
+        return laid;
+    }
+    let mut s = Style::default();
+    let part = match rk {
+        RowKind::Filter if col == 0 => Some("pageFieldLabels"),
+        RowKind::Filter => Some("pageFieldValues"),
+        RowKind::Header => Some("headerRow"),
+        RowKind::Item(true) => Some("firstRowSubheading"),
+        RowKind::Subtotal => Some("firstSubtotalRow"),
+        RowKind::Grand => Some("totalRow"),
+        _ => None,
+    };
+    let whole = (rk != RowKind::Filter).then_some("wholeTable");
+    for e in whole.into_iter().chain(part).filter_map(|k| cs.element(k)) {
+        lay_over(&mut s, e);
+    }
+    Style { align: laid.align, num_fmt: laid.num_fmt, ..s }
+}
+
+/// Puts what the differential format `e` states over `s`: its fill, font colour and borders when
+/// set, and bold, italic, strike and underline when set or stated off.
+fn lay_over(s: &mut Style, e: &Style) {
+    if e.fill.pattern != gridcraft_model::PatternType::None {
+        s.fill = e.fill;
+    }
+    if e.font.color != Color::Auto {
+        s.font.color = e.font.color;
+    }
+    let st = &e.dxf_stated;
+    if e.font.bold || st.bold {
+        s.font.bold = e.font.bold;
+    }
+    if e.font.italic || st.italic {
+        s.font.italic = e.font.italic;
+    }
+    if e.font.strike || st.strike {
+        s.font.strike = e.font.strike;
+    }
+    if e.font.underline != gridcraft_model::Underline::None || st.underline {
+        s.font.underline = e.font.underline;
+    }
+    let b = &mut s.borders;
+    for (dst, src) in [(&mut b.left, e.borders.left), (&mut b.right, e.borders.right), (&mut b.top, e.borders.top), (&mut b.bottom, e.borders.bottom)]
+    {
+        if !src.is_none() {
+            *dst = src;
+        }
+    }
+}
+
+/// A cell's own style with the report style `report` under it, as Excel shows a PivotTable style
+/// beneath a cell's formatting: the report's fill, font colour, borders, bold, italic, strike and
+/// underline show where the cell sets none. `plain`, the font colour of unformatted cells, sets
+/// none. The rest (number format, alignment, font face and size) stays the cell's.
+pub(super) fn under_cell(own: &Style, report: Style, plain: Color) -> Style {
+    let mut top = own.clone();
+    if top.font.color == plain {
+        top.font.color = Color::Auto;
+    }
+    let mut laid = report;
+    lay_over(&mut laid, &top);
+    let mut s = own.clone();
+    s.fill = laid.fill;
+    // The style has no diagonals: the cell keeps its own.
+    s.borders = gridcraft_model::Borders { diag_down: own.borders.diag_down, diag_up: own.borders.diag_up, ..laid.borders };
+    if laid.font.color != Color::Auto {
+        s.font.color = laid.font.color;
+    }
+    s.font.bold = laid.font.bold;
+    s.font.italic = laid.font.italic;
+    s.font.strike = laid.font.strike;
+    s.font.underline = laid.font.underline;
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

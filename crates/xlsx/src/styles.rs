@@ -30,6 +30,8 @@ pub struct StylesIn {
     pub named: Vec<(String, Style)>,
     /// Custom number formats (`numFmts`) by id.
     pub num_fmts: HashMap<u32, String>,
+    /// Custom table and PivotTable styles (`tableStyles`), their parts' formats taken from `dxfs`.
+    pub table_styles: Vec<gridcraft_model::CustomTableStyle>,
 }
 
 pub fn read_color(e: &El, palette: &[u32]) -> Color {
@@ -386,8 +388,25 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     }
     // Inline dxf format codes are interned: a code repeated by many dxfs is one allocation.
     let mut inline_fmts = HashMap::new();
-    let dxfs = root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
-    StylesIn { xfs, dxfs, palette, named, num_fmts: fmts }
+    let dxfs: Vec<Style> =
+        root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
+    let table_styles = root.child("tableStyles").map(|t| read_table_styles(t, &dxfs)).unwrap_or_default();
+    StylesIn { xfs, dxfs, palette, named, num_fmts: fmts, table_styles }
+}
+
+/// Custom table styles (`tableStyle` under `tableStyles`): each element with the differential
+/// format it names; an element without one, or with an id past the list, styles nothing.
+fn read_table_styles(t: &El, dxfs: &[Style]) -> Vec<gridcraft_model::CustomTableStyle> {
+    t.kids("tableStyle")
+        .filter_map(|ts| {
+            let name = ts.attr("name")?.to_string();
+            let elements = ts
+                .kids("tableStyleElement")
+                .filter_map(|e| Some((e.attr("type")?.to_string(), dxfs.get(e.attr_u32("dxfId")? as usize)?.clone())))
+                .collect();
+            Some(gridcraft_model::CustomTableStyle { name, pivot: ts.flag("pivot", true), elements })
+        })
+        .collect()
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.
@@ -859,6 +878,19 @@ mod tests {
             assert_eq!(align, Alignment::default(), "{attribute}");
             assert_eq!(alignment_xml(&align), None);
         }
+    }
+
+    #[test]
+    fn custom_table_styles_take_their_parts_from_the_differential_formats() {
+        let xml = r#"<styleSheet><dxfs><dxf><font><b/></font></dxf><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf></dxfs>
+            <tableStyles count="2"><tableStyle name="Ours" table="0"><tableStyleElement type="headerRow" dxfId="1"/>
+            <tableStyleElement type="totalRow" dxfId="9"/></tableStyle><tableStyle name="Tables" pivot="0"/></tableStyles></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let [ours, tables] = styles.table_styles.as_slice() else { panic!("{:?}", styles.table_styles) };
+        assert!(ours.pivot && !tables.pivot);
+        assert_eq!(ours.element("headerRow"), styles.dxfs.get(1));
+        // An element naming no differential format styles nothing.
+        assert_eq!(ours.element("totalRow"), None);
     }
 
     #[test]
