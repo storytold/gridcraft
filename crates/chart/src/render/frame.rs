@@ -125,6 +125,10 @@ pub(super) fn wrap_labels(ctx: &Ctx, labels: &[String], size: f32, maxw: f32, ma
                     _ => lines.push(word.to_string()),
                 }
             }
+            // A label with no words still takes its one (empty) line, so row counts never reach 0.
+            if lines.is_empty() {
+                lines.push(String::new());
+            }
             (lines.len() <= max_lines).then_some(lines)
         })
         .collect()

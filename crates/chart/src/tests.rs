@@ -1872,6 +1872,25 @@ fn a_short_chart_thins_long_labels_instead_of_losing_its_plot() {
     assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == d.series[0].color)), "the bars are drawn: {prims:?}");
 }
 
+/// Category labels of spaces only, too wide for their slots, still take one row on the axis and
+/// in the data table instead of none.
+#[test]
+fn blank_wide_category_labels_keep_one_row() {
+    for table in [false, true] {
+        let mut c = chart(ChartKind::ColumnClustered);
+        c.legend = LegendPos::None;
+        c.data_labels = false;
+        c.data_table = table.then(gridcraft_model::ChartDataTable::default);
+        let mut d = sample(ChartKind::ColumnClustered);
+        d.series.truncate(1);
+        d.categories = vec![" ".repeat(400); 4];
+        d.series[0].values.truncate(4);
+        let prims = render(&c, &d, 420.0, 300.0, &ApproxMeasure);
+        assert_sane(&prims, 420.0, 300.0);
+        assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == d.series[0].color)), "table {table}: {prims:?}");
+    }
+}
+
 /// Volatile functions in series values or names mark the chart as volatile.
 #[test]
 fn volatile_series_formulas_are_detected() {
