@@ -36,6 +36,7 @@ pub(super) struct PassHost<'a> {
     now: f64,
     cycle: bool,
     pub(super) cycles: Vec<Key>,
+    pub(super) cycle_paths: HashMap<Key, Vec<Key>>,
     depth: usize,
     /// A formula needed at [`MAX_NESTED`] levels deep: the evaluations in progress are abandoned
     /// and it is calculated first.
@@ -67,7 +68,7 @@ pub(super) struct PassHost<'a> {
     pub(super) iterate: bool,
     /// Values from the previous iteration; cells not in it read their stored value.
     prev: HashMap<Key, Value>,
-    /// Formulas being evaluated, innermost last (kept only when iterating).
+    /// Formulas being evaluated, innermost last.
     stack: Vec<Key>,
     /// Formulas found on a circular reference (when iterating).
     pub(super) members: HashSet<Key>,
@@ -108,6 +109,7 @@ impl<'a> PassHost<'a> {
             now,
             cycle: false,
             cycles: vec![],
+            cycle_paths: HashMap::default(),
             depth: 0,
             suspend: None,
             waiting: HashSet::default(),
@@ -333,10 +335,7 @@ impl PassHost<'_> {
             if self.iterate {
                 return self.circular_read(k);
             }
-            // Once each, though a suspended evaluation meets it again.
-            if self.cycle_seen.insert(k) {
-                self.cycles.push(k);
-            }
+            self.record_cycle(k);
             return Value::Error(CellError::Circ);
         }
         if self.depth >= MAX_NESTED {
@@ -349,9 +348,7 @@ impl PassHost<'_> {
         self.in_progress.insert(k);
         self.depth += 1;
         let outer_taint = std::mem::replace(&mut self.taint, false);
-        if self.iterate {
-            self.stack.push(k);
-        }
+        self.stack.push(k);
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let v = {
@@ -365,9 +362,7 @@ impl PassHost<'_> {
             self.suspend = Some(k);
             self.depth -= 1;
             self.in_progress.remove(&k);
-            if self.iterate {
-                self.stack.pop();
-            }
+            self.stack.pop();
             self.taint = outer_taint;
             return Value::Error(CellError::Calc);
         }
@@ -376,9 +371,7 @@ impl PassHost<'_> {
             self.depth -= 1;
             self.in_progress.remove(&k);
             self.abandoned.push(k);
-            if self.iterate {
-                self.stack.pop();
-            }
+            self.stack.pop();
             self.taint = outer_taint;
             return Value::Error(CellError::Calc);
         }
@@ -391,8 +384,8 @@ impl PassHost<'_> {
         self.depth -= 1;
         self.in_progress.remove(&k);
         self.pending.remove(&k);
+        self.stack.pop();
         if self.iterate {
-            self.stack.pop();
             if self.taint {
                 self.tainted.insert(k);
             } else {
@@ -497,6 +490,22 @@ impl PassHost<'_> {
             None => self.wb.sheet(k.0).map(|s| s.value(k.1)).unwrap_or_default(),
         };
         if matches!(v, Value::Empty | Value::Error(CellError::Circ)) { Value::Number(0.0) } else { v }
+    }
+
+    /// Records the representative as before, and keeps the path when it is wholly on the stack.
+    fn record_cycle(&mut self, k: Key) {
+        if !self.cycle_seen.insert(k) {
+            return;
+        }
+        self.cycles.push(k);
+        // A suspended formula can close a cycle without its earlier callers on this stack.
+        if let Some(start) = self.stack.iter().position(|&key| key == k) {
+            let mut path = self.stack[start..].to_vec();
+            if let Some((first, _)) = path.iter().enumerate().min_by_key(|(_, key)| **key) {
+                path.rotate_left(first);
+            }
+            self.cycle_paths.insert(k, path);
+        }
     }
 
     /// Reading `k` while it is being evaluated, with iterative calculation on: its previous value.

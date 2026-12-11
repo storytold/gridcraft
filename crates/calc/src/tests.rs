@@ -429,6 +429,32 @@ fn circular_references_stay_listed_until_the_loop_is_removed() {
 }
 
 #[test]
+fn circular_path_preserves_read_order_when_the_representative_moves() {
+    let mut t = T::new();
+    let (b2, c2, d2) = ((0, c("B2")), (0, c("C2")), (0, c("D2")));
+    let expected = [b2, d2, c2];
+    t.set("B2", "=INDIRECT(\"D2\")");
+    t.set("C2", "=B2");
+    t.set("D2", "=C2");
+    assert_eq!(t.calc.circular, [b2]);
+    assert_eq!(t.calc.circular_path(b2), Some(expected.as_slice()));
+
+    t.set("A1", "=C2");
+    assert_eq!(t.calc.circular, [c2]);
+    assert_eq!(t.calc.circular_path(c2), Some(expected.as_slice()));
+    assert_eq!(t.calc.circular_path(b2), None);
+    assert_eq!(t.get("A1"), Value::Error(CellError::Circ));
+
+    t.calc.rebuild(&t.wb);
+    assert_eq!(t.calc.circular_path(c2), None);
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.calc.circular_path(c2), Some(expected.as_slice()));
+    t.set("D2", "0");
+    assert!(t.calc.circular.is_empty());
+    assert_eq!(t.calc.circular_path(c2), None);
+}
+
+#[test]
 fn date_text_coerces_in_the_workbook_date_system() {
     for (sys, serial) in [(gridcraft_core::DateSystem::D1900, 1462.0), (gridcraft_core::DateSystem::D1904, 0.0)] {
         let mut t = T::new();
@@ -3024,6 +3050,7 @@ fn deep_loop_is_found_where_it_closes() {
     }
     t.calc.recalc_all(&mut t.wb);
     assert_eq!(t.calc.circular, vec![(0, c("A30"))]);
+    assert_eq!(t.calc.circular_path((0, c("A30"))), None);
     assert_eq!(t.get("A1"), Value::Error(CellError::Circ));
     assert_eq!(t.num("B1"), -1.0);
 }

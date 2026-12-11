@@ -6,6 +6,7 @@
 use egui::{Event, Shape, pos2, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
+use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::i18n::Language;
 use gridcraft_ui_egui::theme::Tokens;
@@ -96,6 +97,62 @@ fn error_checking_button_opens_the_dialog_and_its_arrow_opens_the_menu() {
 }
 
 #[test]
+fn first_entered_circular_reference_is_announced_once_and_keyboard_dismissible() {
+    let mut h = harness(false);
+    let app = h.state_mut();
+    app.run("cell.set", json!({"cell": "A1", "input": "=B1"})).unwrap();
+    app.run("formulas.errorChecking", json!({})).unwrap();
+    assert!(app.message.is_none());
+    app.run("selection.set", json!({"cell": "B1"})).unwrap();
+    app.begin_edit(Some("=A1".into()), false);
+    assert!(app.commit_edit(0, 0, false, false));
+
+    h.run_steps(2);
+    let (title, message) = h.state().message.clone().expect("the first loop shows a warning");
+    assert_eq!(title, CIRCULAR);
+    assert!(message.contains("Sheet1!A1") || message.contains("Sheet1!B1"), "{message}");
+    assert_eq!(h.get_by_label(&message).accesskit_node().live(), egui::accesskit::Live::Polite);
+
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().message.is_none());
+    let next = h.state_mut().run("cell.set", json!({"cell": "C1", "input": "=C1+1"})).unwrap();
+    assert_eq!(next["newCircularReferences"], json!(["Sheet1!C1"]));
+    h.run_steps(2);
+    assert!(h.state().message.is_none(), "later loops are still reported to commands without opening a second warning");
+}
+
+#[test]
+fn enter_pastes_a_circular_formula_without_dismissing_its_warning() {
+    let mut h = harness(false);
+    let app = h.state_mut();
+    app.run("cell.set", json!({"cell": "B1", "input": "=$A$1"})).unwrap();
+    app.run("selection.set", json!({"cell": "B1"})).unwrap();
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert!(h.state().session.clipboard.is_some());
+    h.state_mut().run("selection.set", json!({"cell": "A1"})).unwrap();
+
+    h.key_down(egui::Key::Enter);
+    h.step();
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let formula = sheet.cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap();
+    assert_eq!(formula.text, "$A$1", "Enter pasted the copied formula into A1");
+    assert!(app.session.clipboard.is_none(), "Enter ended copy mode");
+    let (title, message) = app.message.as_ref().expect("the Enter that created the warning must leave it open");
+    assert_eq!(title, CIRCULAR);
+    assert!(message.contains("Sheet1!A1"), "{message}");
+
+    h.key_up(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().message.is_some(), "releasing Enter leaves the warning visible");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().message.is_none(), "a fresh Enter dismisses the warning");
+}
+
+#[test]
 fn circular_references_is_unavailable_without_a_circular_reference() {
     let mut h = harness(false);
     open_menu(&mut h);
@@ -122,7 +179,8 @@ fn circular_references_lists_the_loops_and_selects_the_cell_picked() {
 #[test]
 fn circular_references_scrolls_to_the_cell_picked() {
     let mut h = harness(false);
-    h.state_mut().run("cell.set", json!({"cell": "C500", "input": "=C500+1"})).unwrap();
+    // Seed an existing loop; this test exercises the ribbon navigation.
+    h.state_mut().session.execute("cell.set", json!({"cell": "C500", "input": "=C500+1"})).unwrap();
     h.state_mut().run("selection.set", json!({"range": "H20"})).unwrap();
     h.run_steps(4);
     assert_eq!(h.state().view().scroll.y, 0.0, "setup: the view is at the top of the sheet");
@@ -139,7 +197,7 @@ fn circular_references_scrolls_to_the_cell_picked() {
 fn circular_references_scrolls_a_list_taller_than_the_window() {
     let mut h = harness(false);
     for row in 1..=100 {
-        h.state_mut().run("cell.set", json!({"cell": format!("A{row}"), "input": format!("=A{row}+1")})).unwrap();
+        h.state_mut().session.execute("cell.set", json!({"cell": format!("A{row}"), "input": format!("=A{row}+1")})).unwrap();
     }
     h.state_mut().run("selection.set", json!({"range": "H20"})).unwrap();
     h.run_steps(4);

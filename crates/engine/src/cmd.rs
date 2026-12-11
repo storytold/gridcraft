@@ -29,12 +29,15 @@ pub mod view;
 pub mod whatif;
 pub mod wordart;
 
-use gridcraft_calc::Key;
+use std::collections::HashSet;
+
+use gridcraft_calc::{Calc, Key};
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::Workbook;
 use serde::Serialize;
 use serde_json::Value as Json;
 
+use crate::circular::{Change, Observation, Relocation, trace_paths};
 use crate::{DocState, EngineError, Result, Selection, Session};
 
 pub type Run = fn(&mut Session, &Json) -> Result<Json>;
@@ -392,26 +395,108 @@ pub struct Ctx<'a> {
     /// table grow it. Other commands that rewrite or move cells (sort, Format Painter, checkboxes)
     /// leave tables as they are.
     pub entry: bool,
+    /// Check a direct rewrite of cell inputs for newly formed circular references.
+    pub check_circular: bool,
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
+    /// The cut/paste relocation is also used to compare circular paths before and after the paste.
+    pub cut_move: Option<(String, gridcraft_formula::adjust::Edit)>,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
+    let report = s.journal_paused == 0;
+    let follow = report && !s.circular_references.is_empty();
     let d = s.doc_mut()?;
-    commit(d, |cx| {
+    let before = follow.then(|| d.wb.clone());
+    let (result, EditEffects { circular, relocation }) = commit(d, |cx| {
         let r = f(cx)?;
         crate::tables::auto_expand_tables(cx);
         crate::tables::sync_headers(cx);
         Ok(r)
-    })
+    })?;
+    if report {
+        let moved = before.zip(relocation).map(|(before, relocation)| Change::structural(d.uid, &before, &d.wb, relocation));
+        s.circular_references.extend(moved);
+        s.circular_references.extend(circular.into_iter().map(Change::Observed));
+    }
+    Ok(result)
+}
+
+pub(crate) struct EditEffects {
+    circular: Vec<Observation>,
+    relocation: Option<Relocation>,
 }
 
 fn wall_clock() -> std::time::Duration {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default()
 }
 
-pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
+#[derive(Default)]
+struct PreviousCircular {
+    paths: HashSet<Vec<Key>>,
+    untraced: HashSet<Key>,
+    representatives: HashSet<Key>,
+}
+
+impl PreviousCircular {
+    fn capture(calc: &Calc) -> Self {
+        let mut previous = Self::default();
+        for &key in &calc.circular {
+            previous.representatives.insert(key);
+            if let Some(path) = calc.circular_path(key) {
+                previous.paths.insert(path.to_vec());
+            } else {
+                previous.untraced.insert(key);
+            }
+        }
+        previous
+    }
+
+    fn recover_paths(&mut self, workbook: &Workbook, calculated: &Calc) {
+        if self.untraced.is_empty() {
+            return;
+        }
+        let mut candidates: Vec<_> = calculated
+            .circular
+            .iter()
+            .filter_map(|&key| calculated.circular_path(key))
+            .filter(|&path| !self.paths.contains(path) && path.iter().any(|member| self.untraced.contains(member)))
+            .flatten()
+            .copied()
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let prior = trace_paths(workbook, calculated, &mut candidates);
+        self.paths.extend(prior.circular.iter().filter_map(|&key| prior.circular_path(key)).map(<[_]>::to_vec));
+    }
+
+    fn relocate(&mut self, workbook: &Workbook, calculated: &Calc, relocation: &Relocation) {
+        // Undo can leave representatives without paths. Trace the prior workbook using its
+        // own coordinates, limited to old candidates that could match a new loop.
+        if !self.untraced.is_empty() {
+            let members: HashSet<_> = calculated.circular.iter().filter_map(|&key| calculated.circular_path(key)).flatten().copied().collect();
+            let mut candidates: Vec<_> =
+                self.untraced.iter().copied().filter(|&key| relocation.cell(key).is_some_and(|key| members.contains(&key))).collect();
+            if !candidates.is_empty() {
+                let prior = trace_paths(workbook, calculated, &mut candidates);
+                self.paths.extend(prior.circular.iter().filter_map(|&key| prior.circular_path(key)).map(<[_]>::to_vec));
+            }
+        }
+        self.paths = self.paths.iter().filter_map(|path| relocation.path(path)).collect();
+        self.representatives = self.representatives.iter().filter_map(|&key| relocation.cell(key)).collect();
+    }
+
+    fn contains(&self, calc: &Calc, key: Key) -> bool {
+        match calc.circular_path(key) {
+            Some(path) => self.paths.contains(path),
+            None => self.representatives.contains(&key),
+        }
+    }
+}
+
+pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<(R, EditEffects)> {
     // `GRIDCRAFT_PROFILE` timing, never on wasm where the clock traps. `elapsed` on the epoch
     // reads the wall clock without the (disallowed) `now`.
     let t0 = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("GRIDCRAFT_PROFILE").map(|_| wall_clock()) };
@@ -426,12 +511,29 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         fit_rows: Vec::new(),
         protection_checked: false,
         edits: Vec::new(),
+        cut_move: None,
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
+        check_circular: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
+    let Ctx {
+        mut wb,
+        mut changed,
+        structural,
+        recalc_all,
+        mut fit_rows,
+        protection_checked,
+        mut edits,
+        cut_move,
+        rebuild_deps,
+        grown,
+        entry,
+        check_circular,
+        ..
+    } = ctx;
+    let previous_circular = ((entry || check_circular) && !wb.calc.iterative).then(|| PreviousCircular::capture(&d.calc));
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -452,8 +554,10 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
     }
     if let Some(log) = d.edits.as_mut() {
-        log.extend(edits);
+        log.extend(edits.iter().cloned());
     }
+    edits.extend(cut_move);
+    let relocation = Relocation::new(&d.wb, edits);
     if changed.len() <= 200_000 {
         fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
     }
@@ -496,9 +600,17 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
     }
+    let circular = previous_circular.map_or_else(Vec::new, |mut before| {
+        if let Some(relocation) = &relocation {
+            before.relocate(&d.wb, &d.calc, relocation);
+        } else {
+            before.recover_paths(&d.wb, &d.calc);
+        }
+        d.calc.circular.iter().copied().filter(|key| !before.contains(&d.calc, *key)).map(|key| Observation::new(d.uid, &d.calc, key)).collect()
+    });
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;
-    Ok(r)
+    Ok((r, EditEffects { circular, relocation }))
 }
 
 /// "Set precision as displayed": a number typed, pasted or reformatted is stored as its format

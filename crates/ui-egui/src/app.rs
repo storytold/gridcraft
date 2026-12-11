@@ -38,6 +38,8 @@ impl SheetApp {
             dialog: None,
             backstage: None,
             message: None,
+            circular_reference_shown: false,
+            pending_circular_reference: None,
             toast: None,
             notice: None,
             services,

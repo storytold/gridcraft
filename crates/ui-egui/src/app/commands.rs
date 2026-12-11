@@ -408,6 +408,11 @@ impl SheetApp {
             match req {
                 UiRequest::Dialog(name, params) => self.open_dialog(&name, params),
                 UiRequest::Message(m) => self.message = Some(("GridCraft".into(), m)),
+                UiRequest::CircularReference(at) => {
+                    if !self.circular_reference_shown && self.pending_circular_reference.is_none() {
+                        self.pending_circular_reference = Some(at);
+                    }
+                }
                 UiRequest::EditCell(text) => {
                     let text = text.map(|text| {
                         self.session

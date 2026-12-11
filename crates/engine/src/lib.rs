@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod cf;
 pub mod chart_data;
 mod chart_svg;
+mod circular;
 mod clip_html;
 pub mod cmd;
 pub mod display;
@@ -488,6 +489,7 @@ impl Default for Prefs {
 pub enum UiRequest {
     Dialog(String, Json),
     Message(String),
+    CircularReference(String),
     /// Start editing the active cell (F2) with optional initial text.
     EditCell(Option<String>),
     /// Put a defined name at the caret of the cell being edited, in place of selected text; with
@@ -527,6 +529,8 @@ pub struct Session {
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
     pub ui_requests: Vec<UiRequest>,
+    /// Newly detected circular references from the current command and its nested commands.
+    circular_references: Vec<circular::Change>,
     /// Format painter source style (sticky when double-clicked).
     pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
     /// Find state (last search).
@@ -769,6 +773,7 @@ impl Session {
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
+        let circular_before = self.circular_references.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
         self.depth = self.depth.saturating_add(1);
@@ -823,6 +828,7 @@ impl Session {
                     self.trim_history();
                     self.group_step = None;
                 }
+                self.circular_references.truncate(circular_before);
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
         };
@@ -831,6 +837,7 @@ impl Session {
         // command that succeeds keeps a group it opened (a debugger's start).
         if result.is_err() {
             self.rollback_groups_from(first_group);
+            self.circular_references.truncate(circular_before);
         }
         if spec.journal && result.is_ok() {
             // A command that started recording is not part of the recording; one that stopped it
@@ -933,7 +940,17 @@ impl Session {
         } else if let Some(uid) = doc_uid {
             self.bound_tail(uid);
         }
-        result
+        let completed = (self.depth == 0).then(|| std::mem::take(&mut self.circular_references));
+        let circular = completed.as_deref().unwrap_or_else(|| self.circular_references.get(circular_before..).unwrap_or_default());
+        result.map(|mut value| {
+            if !circular.is_empty() && (value.is_object() || value.is_null()) {
+                let surviving = circular::surviving(&self.docs, circular);
+                if !surviving.is_empty() {
+                    value["newCircularReferences"] = Json::Array(surviving.into_iter().map(Json::String).collect());
+                }
+            }
+            value
+        })
     }
 
     /// Runs `f` as one undo step labelled `label` on the active document: whatever commands `f`
@@ -1150,7 +1167,21 @@ impl Session {
     }
 
     pub fn run(&mut self, id: &str, params: Json) -> std::result::Result<Json, String> {
-        self.execute(id, params).map_err(|e| e.to_string())
+        let result = self.execute(id, params).map_err(|e| e.to_string())?;
+        if let Some(at) = result["newCircularReferences"].get(0).and_then(Json::as_str) {
+            self.ui_requests.push(UiRequest::CircularReference(at.to_string()));
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn circular_view_snapshot(&self) -> Option<Arc<Workbook>> {
+        if self.journal_paused == 0 && !self.circular_references.is_empty() { self.active().map(|doc| doc.wb.clone()) } else { None }
+    }
+
+    /// A view-only copy retains its identity for the circular journal used by Undo and Redo.
+    pub(crate) fn record_circular_view_copy(&mut self, before: Option<Arc<Workbook>>) {
+        let copied = before.and_then(|before| circular::Change::view_copy(&before, &self.active()?.wb));
+        self.circular_references.extend(copied);
     }
 
     pub fn take_ui_requests(&mut self) -> Vec<UiRequest> {

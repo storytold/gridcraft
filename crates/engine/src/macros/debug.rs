@@ -333,7 +333,8 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
         view: None,
     });
     if s.macro_debug.as_ref().and_then(|d| d.machine.as_ref()).is_some_and(Machine::is_done) {
-        return finish(s, None);
+        let circular_before = s.circular_references.len();
+        return finish(s, None, circular_before);
     }
     remember_view(s);
     state(s)
@@ -359,6 +360,7 @@ fn all_paths(steps: &[gridcraft_model::Step], prefix: &str) -> BTreeSet<String> 
 /// Runs one step (`Step`), or steps until a breakpoint, the target step or the end.
 fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
     put_back_view(s);
+    let circular_before = s.circular_references.len();
     let d = s.macro_debug.as_mut().ok_or_else(not_debugging)?;
     let (name, base) = (d.name.clone(), d.base);
     let breakpoints = d.breakpoints.clone();
@@ -396,6 +398,7 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
         Some(d) => d.machine = Some(machine),
         // The macro.debug call panicked and `recover` has already rolled the run back.
         None => {
+            s.circular_references.truncate(circular_before);
             return match outcome {
                 Err(e) => Ok(failed(&name, machine.executed.saturating_sub(base), &e)),
                 Ok(()) => Err(not_debugging()),
@@ -404,10 +407,10 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
     }
     note_touched(s, &before);
     if let Err(e) = outcome {
-        return finish(s, Some(e));
+        return finish(s, Some(e), circular_before);
     }
     if done {
-        return finish(s, None);
+        return finish(s, None, circular_before);
     }
     remember_view(s);
     let mut out = state(s)?;
@@ -428,7 +431,7 @@ fn add_notes(out: &mut Json, d: &Debugger, wrote_files: &[String]) {
 
 /// Ends the run after its last step (kept as one undo step, unless a Stop step asked for a
 /// rollback) or a failed step (rolled back).
-fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
+fn finish(s: &mut Session, error: Option<StepError>, circular_before: usize) -> Result<Json> {
     let Some(mut d) = s.macro_debug.take() else { return Err(not_debugging()) };
     let (changed, cells) = changed(s, &d);
     let executed = d.executed();
@@ -444,6 +447,9 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
     if !ended {
         let step = error.map(|e| format!("{} ", e.describe())).unwrap_or_default();
         return Err(EngineError::Other(format!("{step}{}", already_ended(&d.name))));
+    }
+    if rollback {
+        s.circular_references.truncate(circular_before);
     }
     if let Some(e) = &error {
         return Ok(failed(&d.name, executed, e));

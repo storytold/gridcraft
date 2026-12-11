@@ -262,6 +262,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                 n += 1;
             }
         }
+        cx.check_circular = n != 0;
         Ok(n)
     })?;
     if skipped > 0 {
