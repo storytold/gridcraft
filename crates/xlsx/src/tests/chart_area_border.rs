@@ -196,7 +196,7 @@ fn chart_area_border_reads_theme_tints() {
 }
 
 /// Waterfall, histogram and the other chartEx charts keep their border too. One that sets none
-/// is written with the light line GridCraft has always given them, and reads back as that line.
+/// is written with the automatic border GridCraft draws for it, and reads back as that line.
 #[test]
 fn chartex_chart_area_borders_round_trip() {
     let set = [
@@ -214,6 +214,6 @@ fn chartex_chart_area_borders_round_trip() {
     let read: Vec<ChartBorder> = back.sheets[0].charts.iter().map(|c| c.border.clone()).collect();
     assert!(back.sheets[0].charts.iter().all(|c| c.kind == ChartKind::Waterfall));
     assert_eq!(read[..3], set);
-    assert_eq!(read[3], ChartBorder::Line { color: Some(Color::Theme(1, 750)), width: Some(0.75) });
+    assert_eq!(read[3], ChartBorder::Line { color: Some(Color::Rgb(0x898989)), width: Some(0.75) });
     assert_eq!(chart_parts(&write_xlsx(&back).unwrap()), chart_parts(&bytes));
 }
