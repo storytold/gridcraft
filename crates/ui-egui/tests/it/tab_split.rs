@@ -314,13 +314,15 @@ fn control_tab_strip_ratio_waits_for_layout_after_backstage() {
     let ratio = |h: &mut Harness| control(h, "ui.inspect", json!({}))["result"]["tabStripRatio"].clone();
 
     assert_eq!(control(&mut h, "view.setTabStripRatio", json!({"ratio": 0.8}))["ok"], true);
-    assert_eq!(control(&mut h, "ui.backstage", json!({"page": "info"}))["ok"], true);
+    h.state_mut().run("ui.backstage", json!({"page": "info"})).unwrap();
     h.run_steps(5);
+    assert_eq!(control(&mut h, "ui.inspect", json!({}))["result"]["backstage"], "info");
     assert!(ratio(&mut h).is_null());
     assert!(!h.state().grid.tab_shares.contains_key(&doc));
 
-    assert_eq!(control(&mut h, "ui.backstage", json!({"page": "close"}))["ok"], true);
+    h.state_mut().run("ui.backstage", json!({"page": "close"})).unwrap();
     h.run_steps(5);
+    assert!(control(&mut h, "ui.inspect", json!({}))["result"]["backstage"].is_null());
     assert_eq!(h.state().session.active_window(), window);
     let applied = ratio(&mut h).as_f64().unwrap();
     assert!((0.65..0.79).contains(&applied), "ratio applied using the restored narrow layout: {applied}");
