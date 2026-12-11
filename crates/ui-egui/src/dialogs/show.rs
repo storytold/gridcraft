@@ -7,6 +7,7 @@ use super::data::{advanced_filter_form, data_validation_form, sort};
 use super::find::{find, go_to};
 use super::format_cells::format_cells;
 use super::function_arguments::function_arguments;
+use super::grammar;
 use super::insert_function::insert_function;
 use super::names::{name_manager, paste_name};
 use super::paste::{paste_special, paste_special_shortcuts};
@@ -244,7 +245,14 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "analysisToolPak" => analysis_toolpak(app, ui, &mut d, &mut confirm, &mut open),
                 "solver" => solver(app, ui, &mut d, &mut confirm, &mut open),
                 "solverResults" => solver_results(app, ui, &mut d, &mut open),
-                "spelling" => spelling(app, ui, &mut d, &mut open),
+                "spelling" => {
+                    if ui.button(app.ui.language.tr("Check English grammar")).clicked() {
+                        app.dialog = grammar::open(&app.session);
+                    } else {
+                        spelling(app, ui, &mut d, &mut open);
+                    }
+                }
+                "spellingGrammar" => grammar::show(app.ui.language, ui, &mut d, &mut open),
                 "assignAction" => crate::control_ui::assign_dialog(app, ui, &mut d, &mut open),
                 "formatControl" => crate::control_ui::format_dialog(app, ui, &mut d, &mut open),
                 "controlQuestion" => crate::control_ui::question_dialog(app, ui, &mut d, &mut open),

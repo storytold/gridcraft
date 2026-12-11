@@ -1441,6 +1441,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-proof"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
+dependencies = [
+ "log",
+ "miniz_oxide 0.9.1",
+ "toml",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "craft-quit"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
@@ -3171,6 +3182,7 @@ dependencies = [
  "craft-host",
  "craft-keymap",
  "craft-print",
+ "craft-proof",
  "craft-theme",
  "craft-ui",
  "craft-update",
