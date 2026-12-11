@@ -882,6 +882,43 @@ fn next_corner_skips_corners_the_sheet_protection_does_not_let_you_select() {
 }
 
 #[test]
+fn a_refused_cross_sheet_selection_preserves_both_sheets_selections() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Source"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "D4:E4", "on": false})).unwrap();
+    s.execute("selection.set", json!({"range": "D4:E4"})).unwrap();
+    s.execute("review.protectSheet", json!({"selectLockedCells": false})).unwrap();
+    s.execute("selection.set", json!({"cell": "Sheet1!C3"})).unwrap();
+    let current = s.doc().unwrap().selection.clone();
+    let remembered = s.doc().unwrap().sheet_selections.clone();
+
+    let e = s.execute("selection.set", json!({"cell": "Source!B14"})).unwrap_err();
+    assert!(e.to_string().contains("does not allow selecting"));
+    let d = s.doc().unwrap();
+    assert_eq!(d.wb.active_sheet(), 0);
+    assert_eq!(d.selection, current);
+    assert_eq!(d.sheet_selections, remembered);
+
+    // An omitted range still uses the destination's remembered range, and a qualified active cell works there.
+    let r = s.execute("selection.set", json!({"sheet": "Source", "active": "Source!E4"})).unwrap();
+    assert_eq!(r, json!({"selection": "D4:E4", "active": "E4"}));
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 1);
+}
+
+#[test]
+fn an_empty_precedent_selection_is_silent_only_when_requested() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=1+2"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    assert!(matches!(s.execute("formulas.selectPrecedents", json!({})), Err(EngineError::BadParams { msg, .. }) if msg == "No precedent cells."));
+    assert_eq!(s.execute("formulas.selectPrecedents", json!({"allowEmpty": true})).unwrap(), Json::Null);
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "A1");
+    assert!(s.execute("formulas.selectPrecedents", json!({"cell": "?", "allowEmpty": true})).is_err());
+}
+
+#[test]
 fn next_corner_stops_once_on_a_merged_corner_at_its_top_left_cell() {
     // A corner inside a merged cell is that merged cell, whose active cell is its top-left one.
     let mut s = Session::new();
