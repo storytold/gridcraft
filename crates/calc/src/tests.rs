@@ -2428,6 +2428,32 @@ fn aggregate_arguments_are_read_in_order() {
 }
 
 #[test]
+fn aggregate_intersects_bare_rank_and_percentile_ranges() {
+    let mut t = T::new();
+    for (at, input) in
+        [("A1", "10"), ("A2", "20"), ("A3", "30"), ("A4", "40"), ("B1", "1"), ("B2", "2"), ("B6", "2"), ("C6", "1"), ("C1", "0.25"), ("C2", "0.75")]
+    {
+        t.set(at, input);
+    }
+    let outside = Value::Error(CellError::Value);
+    for (formula, cells) in [
+        ("=AGGREGATE(14,6,A1:A4,B1:B2)", [("D1", Value::Number(40.0)), ("D2", Value::Number(30.0)), ("D3", outside.clone())]),
+        ("=AGGREGATE(14,6,A1:A4,B6:C6)", [("B8", Value::Number(30.0)), ("C8", Value::Number(40.0)), ("D8", outside.clone())]),
+        ("=AGGREGATE(16,6,A1:A4,C1:C2)", [("E1", Value::Number(17.5)), ("E2", Value::Number(32.5)), ("E3", outside)]),
+    ] {
+        for (at, expected) in cells {
+            t.set(at, formula);
+            assert_eq!(t.get(at), expected, "{at}: {formula}");
+        }
+    }
+
+    t.set("D5", "=AGGREGATE(14,6,A1:A4,B2)");
+    // A computed array stays on the value path even when the formula is outside the rank rows.
+    t.set("F5", "=AGGREGATE(14,6,A1:A4,SEQUENCE(2,1,2,-1))");
+    assert_eq!((t.num("D5"), t.num("F5")), (30.0, 30.0));
+}
+
+#[test]
 fn sum_count_average_follow_edits_inside_the_range() {
     // A range read in place must still count as a precedent of the formula: if it didn't, an
     // edit inside it would leave the formula showing a stale value. Each step below changes one
