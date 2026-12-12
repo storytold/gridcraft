@@ -139,6 +139,67 @@ fn whole_rows_pivot_cache_keeps_declared_column_origin() {
     assert_sparse_cache(wb, &["Column1", "Column2", "Month", "Amount"], &[vec!["", "", "Jan", "17"]], 2, 3);
 }
 
+/// A real header keeps its identity when it matches a blank column's default name.
+#[test]
+fn whole_rows_pivot_padding_preserves_real_field_identity() {
+    for row_header in ["Column1", "column1", " Column1 "] {
+        let cells = [("C1", Value::text(row_header)), ("D1", Value::text("Amount")), ("C2", Value::text("Jan")), ("D2", Value::Number(17.0))];
+        let wb = sparse_pivot_source("Data!1:9", &cells, row_header.trim(), "Amount");
+        assert_sparse_cache(wb, &["Column1_2", "Column2", row_header, "Amount"], &[vec!["", "", "Jan", "17"]], 2, 3);
+    }
+}
+
+/// A calculated value must not be replaced by a blank database field with the same default name.
+#[test]
+fn whole_rows_pivot_padding_preserves_calculated_value() {
+    let cells = [("C1", Value::text("Month")), ("D1", Value::text("Amount")), ("C2", Value::text("Jan")), ("D2", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("LocalRows", &cells, "Month", "Column1");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.calculated_fields.push(PivotCalcField { name: "Column1".into(), formula: "=Amount*2".into() });
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+    assert_eq!(pivot.values[0].source_col, "Column1");
+}
+
+/// Any one missing selection is enough to make a whole-axis cache unsafe to write.
+#[test]
+fn whole_axis_pivot_rejects_unmatched_selections() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    for (source, area) in [("Data!C:D", "row"), ("LocalColumns", "column"), ("GlobalColumns", "filter"), ("Data!C:D", "value")] {
+        let mut wb = sparse_pivot_source(source, &cells, "Month", "Amount");
+        let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+        if area != "row" {
+            pivot.rows.clear();
+        }
+        if area != "value" {
+            pivot.values.clear();
+        }
+        if area == "column" {
+            pivot.columns.push(field("Month"));
+        }
+        if area == "filter" {
+            pivot.filters.push(PivotFilter { source_col: "Month".into(), selected: Some(vec!["Jan".into()]) });
+        }
+        let result = write_xlsx(&wb);
+        assert!(matches!(result, Err(crate::IoError::Format(_))), "lost {area} selection in {source}");
+        let message = result.unwrap_err().to_string();
+        let missing = if area == "value" { "Amount" } else { "Month" };
+        assert!(message.contains(missing) && message.contains("header row 1"), "{message}");
+    }
+}
+
+/// A later header matching a placeholder is still data in the declared cache.
+/// Accepting it as a field could bind the pivot to an empty or even a different column.
+#[test]
+fn whole_columns_reject_late_headers_matching_default_names() {
+    let cells = [("C5", Value::text("Column1")), ("D5", Value::text("Column2")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    for source in ["Data!A:D", "Data!C:D"] {
+        let wb = sparse_pivot_source(source, &cells, "Column1", "Column2");
+        assert!(matches!(write_xlsx(&wb), Err(crate::IoError::Format(_))), "late headers in {source}");
+    }
+}
+
 /// Whole-column sources retain their own header and both leading/trailing column offsets.
 #[test]
 fn whole_columns_pivot_cache_keeps_declared_header_row_and_field_origins() {

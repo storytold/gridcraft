@@ -1,6 +1,6 @@
 # Keep whole-axis PivotTable sources on XLSX save
 
-> **Last updated:** 2026-12-12
+> **Last updated:** 2026-12-13
 
 A PivotTable whose source is `Sheet1!$A:$B` used to save the source as the current
 used rectangle, for example `A1:B3`. After reopening that XLSX file, Refresh All
@@ -19,9 +19,17 @@ whole-row source's used cells begin at C, the cache retains the empty A/B fields
 instead of assigning C the field index 0. A whole-column source retains its full
 declared width, including unused leading or trailing columns. Whole-row sources
 stop at the rightmost used column while retaining their declared first column.
-The existing writer defaults (`Column1`, `Column2`, ...) apply at the declared
-header row; the first used row is never silently promoted to a header. This does
-not change PivotTable source-header validation in the engine.
+For whole axes the writer assigns default names to blank headers after reserving
+real headers and calculated field names. If C1 contains `Column1`, for example,
+the empty A1 gets `Column1_2` and the selected field still points to C.
+
+The engine can create a pivot over `C:D` with its first labels in C5 and D5.
+The XLSX cache needs the headers on row 1. If a selected row, column, filter or
+value cannot be mapped, the save fails with the pivot name, field and declared
+header row. Move the headers to row 1 or choose a range starting at the actual
+header row. The writer reserves names from a later first used row
+so even labels like `Column1` cannot silently match a blank column in row 1.
+That later row remains a data record in the cache.
 
 Only candidate record rows in the used intersection are visited; empty leading
 rows need no scan. The existing 10-million-cell source limit includes the header
@@ -31,7 +39,7 @@ save error instead of silently omitting the PivotTable. File Save and Save As
 serialize before writing: a refused save preserves an existing destination file,
 the document's saved snapshot and path, and its unsaved changes. Save Bytes also
 returns the error instead of a partial workbook. Sources that cannot be resolved
-retain the writer's existing behavior; this change concerns the source-work limit.
+retain the writer's existing behavior.
 The two-million-cell records-snapshot limit also counts padded fields;
 over it, the cache definition is retained without a records snapshot. Fixed
 rectangles and table sources keep their prior bounds. Saving two whole columns
@@ -44,6 +52,8 @@ The tests construct all workbooks in Rust, without private data or binary fixtur
 ```sh
 cargo test -p gridcraft-xlsx --lib whole_axis_pivot_sources_survive_xlsx_with_bounded_cache_records
 cargo test -p gridcraft-xlsx --lib pivot_cache_
+cargo test -p gridcraft-xlsx --lib whole_rows_pivot_padding
+cargo test -p gridcraft-xlsx --lib whole_axis_pivot_rejects_unmatched_selections
 cargo test -p gridcraft-engine --test it whole_axis_pivot_sources
 ```
 
@@ -80,9 +90,9 @@ history stay unchanged. These tests cover the writer's existing
 placeholder-header behavior; they do not claim that an empty source header becomes
 a valid input for Refresh or that a desktop Excel comparison was performed.
 
-## Compatibility with current main
+## Integrated upstream changes
 
-The contribution is aligned with main `a13d6261ae6585032c7150415f3609950eda4cc7`.
+The branch includes main at `a13d6261ae6585032c7150415f3609950eda4cc7`.
 Cache generation follows the upstream `pivot/write.rs` split, including its field
 and grouping helpers. The extracted `write_sheets` helper propagates cache-limit
 errors before package publication. The upstream `write_xlsx_named_with` entry
@@ -99,6 +109,7 @@ Enable show details option are retained alongside cache-budget error propagation
 
 | Date | Change |
 |---|---|
+| 2026-12-13 | Reserve real and calculated names before padding whole-axis caches and reject saves that would drop selected fields |
 | 2026-12-12 | Preserve calculated and grouped fields after the last source column on XLSX save and reopen |
 | 2026-12-12 | Align with main at `a13d6261`, retaining header matching, kept pivot caches and active chart tabs alongside declared sources and save limits |
 | 2026-11-10 | Align with main at `a36e4987`, keeping legacy formula export and PivotTable cache-limit errors on the named XLSX save path |
