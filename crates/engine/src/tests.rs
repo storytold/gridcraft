@@ -5586,6 +5586,21 @@ fn undo_and_redo_list_the_circular_references_of_the_restored_cells() {
     assert!(listed(&s).is_empty());
 }
 
+#[test]
+fn error_checking_lists_self_spill_circular_references() {
+    for formula in ["=SEQUENCE(3)+C2", "=LET(below,C2,SEQUENCE(3)+below)", "=SEQUENCE(3)+INDIRECT(\"C2\")"] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "C1", "input": formula})).unwrap();
+        let r = s.execute("formulas.errorChecking", json!({})).unwrap();
+        assert_eq!(r["circular"], json!(["Sheet1!C1"]), "{formula}");
+        assert_eq!((v(&s, "C1"), v(&s, "C2"), v(&s, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)), "{formula}");
+        // Shrinking the array away from C2 removes it from Error Checking.
+        s.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(1)+C2"})).unwrap();
+        let r = s.execute("formulas.errorChecking", json!({})).unwrap();
+        assert_eq!(r["circular"], json!([]), "{formula}");
+    }
+}
+
 fn chart_data(s: &mut Session) {
     s.execute(
         "range.setValues",
