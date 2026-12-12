@@ -15,7 +15,7 @@
 //! - `gridcraft:save` (to the host): `{ name, saveAs, bytes, export }` for every file GridCraft
 //!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
 //!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
-//!   `saveAs` remains `false`; it does not distinguish Save from Save As here.
+//!   `saveAs` is `true` for an explicit workbook Save As and `false` for ordinary Save and exports.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -76,11 +76,9 @@ impl Bridge {
     pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
         self.listen(inbox, ctx);
         let bridge = self.clone();
-        services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
-            if let Err(e) = bridge.post_save(name, bytes) {
-                log::error!("couldn't hand {name} to the page: {e}");
-            }
-        }));
+        services.download = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, false)));
+        let bridge = self.clone();
+        services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));
     }
 
     /// `?author=`: the host's name for the user signs new notes and comments.
@@ -108,11 +106,15 @@ impl Bridge {
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
-    fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) {
         let name = file_name(Some(path), "document");
-        self.save_target.post(SaveMessage::new(&name, bytes)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
-        self.saved.borrow_mut().push(name);
-        Ok(())
+        match self.save_target.post(SaveMessage::new(&name, bytes, save_as)) {
+            Ok(()) => self.saved.borrow_mut().push(name),
+            Err(e) => {
+                let error = e.as_string().unwrap_or_else(|| format!("{e:?}"));
+                log::error!("couldn't hand {path} to the page: {error}");
+            }
+        }
     }
 
     fn listen(&self, inbox: Inbox, ctx: egui::Context) {
@@ -139,7 +141,7 @@ impl SaveTarget {
         let set = |key, value: JsValue| js_sys::Reflect::set(&payload, &JsValue::from_str(key), &value);
         set("name", save.name.into())?;
         set("bytes", buffer.clone().into())?;
-        set("saveAs", JsValue::FALSE)?;
+        set("saveAs", JsValue::from_bool(save.save_as))?;
         set("export", JsValue::from_bool(save.export))?;
         match self {
             Self::Parent { parent, origin } => {

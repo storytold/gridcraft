@@ -488,8 +488,11 @@ impl SheetApp {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
                         self.run_or_alert("file.save", json!({"path": path}));
                     }
-                } else if self.services.download.is_some() && !self.hold_save(SaveRequest::Download) {
-                    self.download_workbook("xlsx");
+                } else if self.services.download.is_some() {
+                    let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
+                    if !self.hold_save(SaveRequest::Download { save_as }) {
+                        self.download_workbook("xlsx", save_as);
+                    }
                 }
             }
             // The notice AutoSave holds back with: Save asks what the notice says.
@@ -535,7 +538,7 @@ impl SheetApp {
             return;
         }
         match &mut self.backstage {
-            Some(b) => b.page = page,
+            Some(b) => b.select_page(page, true),
             None => self.backstage = Some(backstage::Backstage::new(page)),
         }
     }

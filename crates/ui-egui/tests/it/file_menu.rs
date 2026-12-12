@@ -296,6 +296,83 @@ fn save_actions_include_the_cell_draft_and_close_keeps_the_unsaved_prompt() {
     assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(123.0));
 }
 
+#[test]
+fn hosted_save_and_save_as_keep_the_same_name_and_send_distinct_edits() {
+    use serde_json::json;
+
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let saves = files.clone();
+    let copies = files.clone();
+    let mut h = harness(Services {
+        download: Some(Box::new(move |name, bytes| saves.lock().unwrap().push((false, name.to_owned(), bytes.to_vec())))),
+        host_save_as: Some(Box::new(move |name, bytes| copies.lock().unwrap().push((true, name.to_owned(), bytes.to_vec())))),
+        ..Default::default()
+    });
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "11"})).unwrap();
+    choose(&mut h, "Save");
+    assert_eq!(page(&h), Some("saveAs"));
+    click(&mut h, "Download (.xlsx)");
+    let first_save = files.lock().unwrap().pop().unwrap();
+    assert!(!first_save.0, "first Save keeps its intent when it uses the Save As page");
+    h.state_mut().run("file.open", json!({"name": "same-name.xlsx", "base64": gridcraft_engine::io::base64_encode(&first_save.2)})).unwrap();
+    h.run_steps(3);
+
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "22"})).unwrap();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    crate::support::frames(&mut h, 3);
+
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "33"})).unwrap();
+    h.key_press(egui::Key::F12);
+    crate::support::frames(&mut h, 3);
+
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "44"})).unwrap();
+    choose(&mut h, "Save");
+    assert_eq!(page(&h), Some("saveAs"));
+    // Choosing Save As explicitly on the same page overrides the ordinary-Save fallback.
+    choose(&mut h, "Save As");
+    click(&mut h, "Download (.xlsx)");
+    h.state_mut().run("file.exportPdf", json!({})).unwrap();
+
+    let captured = files.lock().unwrap();
+    assert_eq!(captured.len(), 4);
+    for ((save_as, name, bytes), (expected_intent, value)) in captured.iter().zip([(false, 22.0), (true, 33.0), (true, 44.0)]) {
+        assert_eq!(*save_as, expected_intent);
+        assert_eq!(name, "same-name.xlsx");
+        let (wb, _) = gridcraft_engine::io::open_bytes(name, bytes).unwrap();
+        assert_eq!(wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(value));
+    }
+    let (save_as, name, bytes) = &captured[3];
+    assert!(!save_as && name == "same-name.pdf" && bytes.starts_with(b"%PDF-"));
+}
+
+#[test]
+fn hosted_save_as_keeps_its_intent_after_loss_confirmation() {
+    use serde_json::json;
+
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let saves = files.clone();
+    let copies = files.clone();
+    let mut h = harness(Services {
+        download: Some(Box::new(move |_, _| saves.lock().unwrap().push(false))),
+        host_save_as: Some(Box::new(move |_, _| copies.lock().unwrap().push(true))),
+        ..Default::default()
+    });
+    h.state_mut().run("pageLayout.pageSetup", json!({"excluded": true})).unwrap();
+    h.state_mut().run_or_alert("file.saveAs", json!({}));
+    h.run_steps(3);
+    assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+    assert!(files.lock().unwrap().is_empty());
+    click(&mut h, "Cancel");
+    assert!(files.lock().unwrap().is_empty());
+    assert!(h.state().session.active().unwrap().is_dirty());
+
+    h.state_mut().run_or_alert("file.saveAs", json!({}));
+    h.run_steps(3);
+    assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+    click(&mut h, "Save Anyway");
+    assert_eq!(files.lock().unwrap().as_slice(), &[true]);
+}
+
 /// Where the title bar's icon button for `name` is. Its icon has no text, so it is found by
 /// hovering along the title bar until its tooltip ("Save (⌘S)") shows.
 fn title_bar_button(h: &mut egui_kittest::Harness<'static, SheetApp>, name: &str) -> egui::Pos2 {

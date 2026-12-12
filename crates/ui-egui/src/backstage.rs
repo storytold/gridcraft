@@ -151,6 +151,8 @@ pub struct Backstage {
     preview: Option<(PreviewKey, Json)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
+    /// Save can open this same page as a fallback without requesting a new host file.
+    save_as_explicit: bool,
     /// Home and Open: when the recent workbooks were last changed.
     recent: RecentFiles,
 }
@@ -171,8 +173,14 @@ impl Backstage {
             preview_page: 0,
             preview: None,
             save_format: "xlsx",
+            save_as_explicit: true,
             recent: RecentFiles::default(),
         }
+    }
+
+    pub(crate) fn select_page(&mut self, page: Page, save_as_explicit: bool) {
+        self.page = page;
+        self.save_as_explicit = save_as_explicit;
     }
 }
 
@@ -181,6 +189,7 @@ impl Backstage {
 struct Outcome {
     close: bool,
     page: Option<Page>,
+    ordinary_save: bool,
 }
 
 /// Draws the Backstage view in place of the ribbon, formula bar, grid and sheet tabs.
@@ -273,7 +282,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         out.close = true;
     }
     if let Some(page) = out.page {
-        bs.page = page;
+        bs.select_page(page, !out.ordinary_save);
     }
     // A command run from a page may itself have opened (or replaced) the view; keep that.
     if out.close {
@@ -293,6 +302,7 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
         app.run_or_alert("file.save", json!({}));
         out.close = true;
     } else {
+        out.ordinary_save = true;
         out.page = Some(Page::SaveAs);
     }
 }
@@ -732,7 +742,7 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
     if square_button(ui, Icon::OpenFolder, &label).clicked() && app.commit_edit(0, 0, false, false) {
         if fmt == "xlsx" {
             let before = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
-            app.open_dialog("saveAs", json!({}));
+            app.open_dialog("saveAs", json!({"saveAs": bs.save_as_explicit}));
             let after = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
             // A question about what the save would lose shows over the sheet.
             let asking = app.dialog.as_ref().is_some_and(|d| d.name() == "saveLoss");
