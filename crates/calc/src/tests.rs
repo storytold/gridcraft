@@ -1,4 +1,4 @@
-use gridcraft_core::{CellError, CellRef, Value};
+use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{Cell, Formula, Workbook};
 
 use crate::Calc;
@@ -65,6 +65,135 @@ fn spill_range_operator() {
     assert_eq!(t.num("E1"), 30.0);
     t.set("A1", "4");
     assert_eq!(t.num("E1"), 100.0);
+}
+
+#[test]
+fn external_workbook_references_keep_their_cached_values_on_recalculation() {
+    let mut t = T::new();
+    let external = Formula::new("'https://d.docs.live.net/account/Folder/[Source.xlsx]Sheet1'!A1");
+    assert!(external.expr.is_some(), "test formula must parse as an external sheet reference");
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+    assert!(t.wb.sheet(0).unwrap().cell(c("A1")).unwrap().formula.is_some());
+}
+
+#[test]
+fn external_workbook_formula_changes_preserve_cached_value_and_invalidate_dependents() {
+    let mut t = T::new();
+    let external = Formula::new("=IFERROR('[Source.xlsx]Sheet1'!A1,42)");
+    assert!(external.expr.is_some(), "test formula must parse");
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=A1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+    t.calc.cells_changed(&mut t.wb, &[(0, c("A1"))]);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.num("B1"), 43.0);
+}
+
+#[test]
+fn cached_external_scalar_replacing_a_spill_clears_its_old_values() {
+    let mut t = T::new();
+    t.set("A1", "=SEQUENCE(2)");
+    t.set("B1", "=A2");
+    assert_eq!(t.num("B1"), 2.0);
+
+    let external = Formula::new("='[Source.xlsx]Sheet1'!A1");
+    t.wb.sheet_mut(0)
+        .unwrap()
+        .cells
+        .set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(external)), ..Cell::default() });
+    t.calc.cells_changed(&mut t.wb, &[(0, c("A1"))]);
+
+    assert_eq!(t.get("A1"), Value::Number(42.0));
+    assert_eq!(t.get("A2"), Value::Empty);
+    assert_eq!(t.num("B1"), 0.0);
+}
+
+#[test]
+fn newly_entered_external_scalar_is_evaluated_without_a_cached_result() {
+    let mut t = T::new();
+    t.set("A1", "='[Source.xlsx]Sheet1'!A1");
+    t.set("B1", "=IFERROR('[Source.xlsx]Sheet1'!A1,42)");
+
+    assert_eq!(t.get("A1"), Value::Error(CellError::Ref));
+    assert_eq!(t.get("B1"), Value::Number(42.0));
+}
+
+#[test]
+fn newly_entered_external_scalar_recalculates_after_graph_rebuilds() {
+    let mut t = T::new();
+    t.set("A1", "1");
+    t.set("B1", "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)");
+    t.calc.recalc_all(&mut t.wb);
+    t.set("A1", "2");
+    assert_eq!(t.num("B1"), 2.0);
+
+    t.wb.calc.mode = gridcraft_model::CalcMode::Manual;
+    t.set("A1", "3");
+    assert_eq!(t.num("B1"), 2.0);
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 3.0);
+}
+
+#[test]
+fn registering_structural_entries_leaves_existing_empty_caches_untouched() {
+    let mut t = T::new();
+    t.wb.sheet_mut(0).unwrap().cells.set(c("A1"), Cell::formula(Formula::new("=IFERROR('[Source.xlsx]Sheet1'!A1,42)")));
+    let before = t.wb.clone();
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=IFERROR('[Source.xlsx]Sheet1'!A1,42)")));
+
+    t.calc.register_changed_formulas(&before, &t.wb, &[(0, c("A1")), (0, c("B1"))]);
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Empty);
+    assert_eq!(t.num("B1"), 42.0);
+}
+
+#[test]
+fn rebuilding_restored_formulas_keeps_entered_and_saved_external_results_distinct() {
+    let mut t = T::new();
+    t.set("A1", "1");
+    t.set("B1", "=IF(FALSE,'[Source.xlsx]Sheet1'!A1,A1)");
+    let entered = t.wb.sheet(0).unwrap().cell(c("B1")).unwrap().clone();
+
+    let saved = Cell { value: Value::Number(42.0), formula: entered.formula.as_ref().map(|f| std::sync::Arc::new((**f).clone())), ..Cell::default() };
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), saved);
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 42.0);
+
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), entered);
+    t.calc.rebuild(&t.wb);
+    t.set("A1", "2");
+    assert_eq!(t.num("B1"), 2.0);
+}
+
+#[test]
+fn external_spill_is_not_mistaken_for_a_preserved_scalar() {
+    let mut t = T::new();
+    let mut formula = Formula::new("='[Source.xlsx]Sheet1'!A1:B1");
+    formula.dynamic = true;
+    let sheet = t.wb.sheet_mut(0).unwrap();
+    sheet.cells.set(c("A1"), Cell { value: Value::Number(42.0), formula: Some(std::sync::Arc::new(formula)), ..Cell::default() });
+    sheet.spill_ranges.insert(c("A1"), RangeRef::new(c("A1"), c("B1")));
+    sheet.spill.insert(c("B1"), Value::Number(43.0));
+
+    t.calc.recalc_all(&mut t.wb);
+
+    assert_eq!(t.get("A1"), Value::Error(CellError::Ref));
+    assert_eq!(t.get("B1"), Value::Empty);
 }
 
 #[test]

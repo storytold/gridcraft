@@ -253,7 +253,7 @@ pub(super) fn rewrite(cx: &mut Ctx, target: &str, e: &Edit) -> Result<()> {
 /// [`rewrite`] for several edits applied in order, parsing each reference once.
 fn rewrite_many(cx: &mut Ctx, target: &str, edits: &[Edit]) -> Result<()> {
     cx.edits.extend(edits.iter().map(|e| (target.to_string(), e.clone())));
-    super::edit::rewrite_all_formulas_many(&mut cx.wb, target, edits)
+    cx.rewrite_formulas_in_place(|wb| super::edit::rewrite_all_formulas_many(wb, target, edits))
 }
 
 /// Inserting or deleting cells moves the copied block away from the stored source range, so, like
