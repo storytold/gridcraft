@@ -955,11 +955,15 @@ impl Session {
             Ok(Err(e)) => {
                 // The error from `f` is the one to report. A rollback fails only when the group
                 // has already ended, and then there is nothing left to undo.
-                let _ = self.group_rollback(token);
+                if let Err(rollback) = self.group_rollback(token) {
+                    log::debug!("group rollback after a failed command: {rollback}");
+                }
                 Err(e)
             }
             Err(panic) => {
-                let _ = self.group_rollback(token);
+                if let Err(rollback) = self.group_rollback(token) {
+                    log::debug!("group rollback after a panic: {rollback}");
+                }
                 std::panic::resume_unwind(panic)
             }
         }
@@ -1031,8 +1035,10 @@ impl Session {
         let opened: Vec<(u64, u64)> = self.groups.iter().filter(|g| g.id >= first).map(|g| (g.id, g.doc)).collect();
         for (id, doc) in opened {
             // A group inside one rolled back before it is already gone.
-            if self.groups.iter().any(|g| g.id == id) {
-                let _ = self.group_rollback(GroupToken { id, doc });
+            if self.groups.iter().any(|g| g.id == id)
+                && let Err(e) = self.group_rollback(GroupToken { id, doc })
+            {
+                log::debug!("group {id} rollback: {e}");
             }
         }
     }
