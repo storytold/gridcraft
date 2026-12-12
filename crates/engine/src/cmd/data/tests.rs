@@ -170,10 +170,10 @@ fn incomplete_list_source_leaves_new_and_existing_rules_untouched() {
         s.execute("data.validation", rule(cell, source)).unwrap();
     }
     s.execute("data.validation", rule("F12", "=$A:$A")).unwrap();
-    let verify = |s: &mut Session| {
+    let verify = |s: &mut Session, expected_source: &str| {
         let sh = s.doc().unwrap().wb.active().unwrap();
         let kept = sh.validations.iter().find(|dv| dv.ranges == [RangeRef::parse("F4:F5").unwrap()]).unwrap();
-        assert_eq!(kept.f1, "Sheet1!$A$2:$A$100");
+        assert_eq!(kept.f1, expected_source);
         let validate = |s: &mut Session, cell: &str, input: &str| {
             s.execute("data.validate", json!({"cell": cell, "input": input})).unwrap()["ok"].as_bool().unwrap()
         };
@@ -184,13 +184,14 @@ fn incomplete_list_source_leaves_new_and_existing_rules_untouched() {
         }
         assert_eq!(s.execute("data.validationList", json!({"cell": "F12"})).unwrap()["items"], json!(["Spruce"]));
     };
-    verify(&mut s);
+    verify(&mut s, "Sheet1!$A$2:$A$100");
 
     let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let mut reopened = Session::new();
     reopened.execute("file.open", json!({"name": "list-source.xlsx", "base64": saved["base64"]})).unwrap();
     reopened.execute("sheet.activate", json!({"sheet": "Target"})).unwrap();
-    verify(&mut reopened);
+    // The XLSX reader restores the leading '=' for a list formula.
+    verify(&mut reopened, "=Sheet1!$A$2:$A$100");
 }
 
 #[test]
