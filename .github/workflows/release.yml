@@ -44,7 +44,7 @@ jobs:
       stage-flatpak-oci: true
       app-name: gridcraft
       app-title: GridCraft
-      craft-fonts-ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      craft-fonts-ref: c1db6d1a8ed772191241c3d185e2104be84d8691
       version: ${{ inputs.version }}
     secrets:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
