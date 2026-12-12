@@ -74,8 +74,9 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         let prev = cd(-1)?;
         if settle >= prev { periods(prev, settle)? } else { -periods(settle, prev)? }
     } else {
-        let start = if calc_method || settle <= first { issue } else { cd(index_of(settle)?)? };
-        periods(start, settle)?
+        // Otherwise accrue from issue to settlement, even when FALSE and settlement follows
+        // first_interest (#3955).
+        periods(issue, settle)?
     };
     num_val(par * rate / freq * sum)
 }

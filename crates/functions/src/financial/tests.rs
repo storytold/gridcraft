@@ -410,6 +410,20 @@ fn accrint_false_before_a_distant_first_interest_starts_at_the_period_before_it(
 }
 
 #[test]
+fn accrint_false_after_first_interest_accrues_from_issue() {
+    // #3955: FALSE still accrues from issue to settlement once settlement passes first_interest.
+    let call = |settle: Arg, flag: Arg| ev("ACCRINT", vec![d(2023, 1, 1), d(2023, 7, 1), settle, n(0.1), n(1000.0), n(2.0), n(0.0), flag]);
+    close_tol(call(d(2023, 10, 1), b(false)), 75.0, 1e-10);
+    close_tol(call(d(2023, 10, 1), n(0.0)), 75.0, 1e-10);
+    close_tol(call(d(2023, 10, 1), b(true)), 75.0, 1e-10);
+    // Multi-period settlement after first_interest also accrues from issue.
+    close_tol(call(d(2024, 4, 1), b(false)), 125.0, 1e-10);
+    close_tol(call(d(2024, 4, 1), b(true)), 125.0, 1e-10);
+    // Invalid calc_method is still checked even when settlement follows first_interest.
+    is_err(call(d(2023, 10, 1), t("bad")), CellError::Value);
+}
+
+#[test]
 fn accrint_rejects_a_first_interest_that_truncates_to_zero() {
     // #4073
     for first in [0.0, 0.5, 0.999] {
