@@ -407,3 +407,33 @@ fn advanced_filter_matches_headers_by_value_not_formatted_display() {
     assert_eq!(r["matched"], 1);
     assert_eq!(n(&s6, "J2"), 102.0);
 }
+
+#[test]
+fn advanced_filter_unmatched_header_error_shows_display_label() {
+    // Date criterion header should report `1/1/2024`, not its serial `45292`.
+    let mut s1 = s();
+    s1.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10]]})).unwrap();
+    s1.execute("cell.set", json!({"cell": "E1", "input": "1/1/2024"})).unwrap();
+    s1.execute("cell.set", json!({"cell": "E2", "input": "'=10"})).unwrap();
+    let err = s1.execute("data.advancedFilter", json!({"range": "A1:B2", "criteria": "E1:E2"})).unwrap_err().to_string();
+    assert!(err.contains("`1/1/2024`"), "{err}");
+    assert!(!err.contains("45292"), "{err}");
+
+    // Formatted numeric criterion header reports its displayed text (`07`).
+    let mut s2 = s();
+    s2.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10]]})).unwrap();
+    s2.execute("cell.set", json!({"cell": "E1", "input": "7"})).unwrap();
+    s2.execute("home.numberFormat", json!({"range": "E1", "code": "00"})).unwrap();
+    s2.execute("cell.set", json!({"cell": "E2", "input": "'=10"})).unwrap();
+    let err = s2.execute("data.advancedFilter", json!({"range": "A1:B2", "criteria": "E1:E2"})).unwrap_err().to_string();
+    assert!(err.contains("`07`"), "{err}");
+
+    // Format `;;;` hides display text; fall back to the unformatted value (`Missing`).
+    let mut s3 = s();
+    s3.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 10]]})).unwrap();
+    s3.execute("cell.set", json!({"cell": "E1", "input": "Missing"})).unwrap();
+    s3.execute("home.numberFormat", json!({"range": "E1", "code": ";;;"})).unwrap();
+    s3.execute("cell.set", json!({"cell": "E2", "input": "'=10"})).unwrap();
+    let err = s3.execute("data.advancedFilter", json!({"range": "A1:B2", "criteria": "E1:E2"})).unwrap_err().to_string();
+    assert!(err.contains("`Missing`"), "{err}");
+}
