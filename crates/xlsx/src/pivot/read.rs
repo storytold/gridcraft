@@ -1,7 +1,7 @@
 use super::{
-    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_GC_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
+    MAX_FIELDS, MAX_ITEMS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort,
+    PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -304,6 +304,14 @@ fn x14_ext<'a>(e: &'a El, uri: &str) -> Option<&'a El> {
     ext.children.first()
 }
 
+/// GridCraft's explicit filter selection from a `<pivotField>` extension, used only when standard
+/// OOXML carries no filter (`<pageField item>` or `<item h="1">`) on that field.
+fn gc_filter_selected(e: &El) -> Option<Vec<String>> {
+    let ext = e.child("extLst")?.kids("ext").find(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(EXT_GC_FIELD)))?;
+    let filter = ext.child("filter")?;
+    Some(filter.kids("item").take(MAX_ITEMS).filter_map(|it| it.attr("v").map(str::to_string)).collect())
+}
+
 /// A pivot field's sort by value, from its `<autoSortScope>`: the data field (dataFields
 /// position) the scope's Values reference (`4294967294`) names, and the other references as
 /// (cache field, index into that field's `<items>`). `Err(())` for a scope GridCraft can't
@@ -482,8 +490,14 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 if f.sort == PivotSort::None && (group == PivotDateGroup::None || reordered) {
                     f.item_order = items.iter().filter_map(|it| lab(it)).collect();
                 }
-                if items.iter().any(|it| it.flag("h", false)) && axis_filtered.insert(name.to_lowercase()) {
-                    let shown: Vec<String> = items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it)).collect();
+                let axis_selected = if items.iter().any(|it| it.flag("h", false)) {
+                    Some(items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it)).collect())
+                } else {
+                    gc_filter_selected(e)
+                };
+                if let Some(shown) = axis_selected
+                    && axis_filtered.insert(name.to_lowercase())
+                {
                     filters.push(PivotFilter { source_col: name.clone(), selected: Some(shown) });
                 }
             }
@@ -503,13 +517,17 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         } else {
             pf(i).and_then(|e| {
                 let items = items_of(e);
-                items.iter().any(|it| it.flag("h", false)).then(|| {
-                    items
-                        .iter()
-                        .filter(|it| !it.flag("h", false))
-                        .filter_map(|it| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned())
-                        .collect()
-                })
+                if items.iter().any(|it| it.flag("h", false)) {
+                    Some(
+                        items
+                            .iter()
+                            .filter(|it| !it.flag("h", false))
+                            .filter_map(|it| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned())
+                            .collect(),
+                    )
+                } else {
+                    gc_filter_selected(e)
+                }
             })
         };
         page_filters.push(PivotFilter { source_col: name, selected });

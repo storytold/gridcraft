@@ -492,6 +492,9 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
     } else {
         None
     };
+    // Retain selected filter items missing from the current source in `<sharedItems>` so standard
+    // OOXML (`<pageField item>` and `<item h="1">`) preserves them across save/reopen and in Excel.
+    retain_filter_items(&mut fields, &axis, &axis_map, &pt.filters);
     // Calculated fields come after the database and grouping fields.
     for cf in &pt.calculated_fields {
         let f = cf.formula.trim();
@@ -511,6 +514,73 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
         });
     }
     Some(Cache { fields, axis_map, source_xml, records })
+}
+
+/// Converts a filter label missing from the current source into a cache `<sharedItems>` value
+/// matching the field's existing value kind where exact round-tripping holds.
+fn missing_item_value(want: &str, numeric_only: bool, bool_only: bool) -> Value {
+    if want == "(blank)" {
+        return Value::Empty;
+    }
+    if numeric_only
+        && let Ok(n) = want.parse::<f64>()
+        && n.is_finite()
+        && number_to_text(n) == want
+    {
+        return Value::Number(n);
+    }
+    if bool_only {
+        if want == "TRUE" {
+            return Value::Bool(true);
+        }
+        if want == "FALSE" {
+            return Value::Bool(false);
+        }
+    }
+    Value::text(want)
+}
+
+/// Appends selected filter labels not present in the current source to each itemized cache field's
+/// shared items (and updates its stats to match), leaving the records snapshot untouched.
+fn retain_filter_items(fields: &mut [CField], axis: &[&PivotField], axis_map: &[Option<usize>], filters: &[PivotFilter]) {
+    let mut active: HashMap<usize, &PivotFilter> = HashMap::new();
+    let mut seen_pages: Vec<usize> = Vec::new();
+    for f in filters {
+        match axis.iter().position(|a| same(&a.source_col, &f.source_col)) {
+            Some(p) => {
+                if let Some(Some(i)) = axis_map.get(p) {
+                    active.insert(*i, f);
+                }
+            }
+            None => {
+                if let Some(i) = find_db_field(fields, &f.source_col)
+                    && !seen_pages.contains(&i)
+                {
+                    seen_pages.push(i);
+                    active.insert(i, f);
+                }
+            }
+        }
+    }
+    for (i, cf) in fields.iter_mut().enumerate() {
+        let Some(sel) = active.get(&i).and_then(|f| f.selected.as_deref()) else { continue };
+        if !cf.itemized || sel.is_empty() {
+            continue;
+        }
+        let numeric_only = cf.stats.number && !cf.stats.strings();
+        let bool_only = cf.stats.boolean && !cf.stats.text && !cf.stats.number && !cf.stats.error;
+        let mut existing: std::collections::HashSet<String> = cf.items.iter().map(|v| label(v).to_lowercase()).collect();
+        for want in sel {
+            if cf.items.len() >= MAX_ITEMS {
+                break;
+            }
+            if existing.insert(want.to_lowercase()) {
+                let v = missing_item_value(want, numeric_only, bool_only);
+                cf.stats.add(&v);
+                cf.items.push(v);
+            }
+        }
+    }
 }
 
 fn group_items(sys: DateSystem, by: PivotDateGroup, start: f64, end: f64) -> Vec<String> {
@@ -862,17 +932,24 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         let filter = layout.hidden_fields.get(&i).copied();
         let labels = f.item_labels();
         let is_page = axis == Some("axisPage");
+        let selected = filter.and_then(|f| f.selected.as_deref());
+        let page_single = is_page && selected.is_some_and(|sel| sel.len() == 1 && sel.first().is_some_and(|one| labels.iter().any(|l| same(l, one))));
         // Hidden items; never hide every item (a field needs one visible item).
-        let mut hide: Vec<bool> = match filter.and_then(|f| f.selected.as_ref()) {
-            Some(sel) if !(is_page && sel.len() == 1) => labels.iter().map(|l| !sel.iter().any(|x| same(x, l))).collect(),
+        let mut hide: Vec<bool> = match selected {
+            Some(sel) if !page_single => {
+                let wanted: std::collections::HashSet<String> = sel.iter().map(|x| x.to_lowercase()).collect();
+                labels.iter().map(|l| !wanted.contains(&l.to_lowercase())).collect()
+            }
             _ => vec![false; labels.len()],
         };
         if !hide.is_empty() && hide.iter().all(|h| *h) {
             hide.iter_mut().for_each(|h| *h = false);
         }
-        if is_page && hide.iter().any(|h| *h) {
+        let any_hidden = hide.iter().any(|h| *h);
+        if is_page && (any_hidden || selected.is_some_and(|sel| sel.len() > 1)) {
             s.push_str(" multipleItemSelectionAllowed=\"1\"");
         }
+        let gc_filter = selected.filter(|_| !page_single && !any_hidden);
         s.push_str(" showAll=\"0\"");
         let af = axis_field(pt, c, i);
         if let Some(af) = af {
@@ -923,9 +1000,15 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
             // the engine resolves them: outer field first, up to the first field it doesn't
             // name; none when it names an item that isn't there (the grand total).
             write_auto_sort_scope(s, pt, c, vals, af);
+            let mut ext = String::new();
             if af.is_some_and(|f| f.repeat_labels) {
-                let _ =
-                    write!(s, "<extLst><ext uri=\"{EXT_X14_FIELD}\" xmlns:x14=\"{NS_X14}\"><x14:pivotField fillDownLabels=\"1\"/></ext></extLst>");
+                let _ = write!(ext, "<ext uri=\"{EXT_X14_FIELD}\" xmlns:x14=\"{NS_X14}\"><x14:pivotField fillDownLabels=\"1\"/></ext>");
+            }
+            if let Some(sel) = gc_filter {
+                write_gc_filter_ext(&mut ext, sel);
+            }
+            if !ext.is_empty() {
+                let _ = write!(s, "<extLst>{ext}</extLst>");
             }
             s.push_str("</pivotField>");
         } else {
@@ -933,6 +1016,20 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         }
     }
     s.push_str("</pivotFields>");
+}
+
+fn write_gc_filter_ext(ext: &mut String, selected: &[String]) {
+    let _ = write!(ext, "<ext uri=\"{EXT_GC_FIELD}\" xmlns:gc=\"{NS_GC}\">");
+    if selected.is_empty() {
+        ext.push_str("<gc:filter/>");
+    } else {
+        ext.push_str("<gc:filter>");
+        for item in selected {
+            let _ = write!(ext, "<gc:item v=\"{}\"/>", esc_attr(item));
+        }
+        ext.push_str("</gc:filter>");
+    }
+    ext.push_str("</ext>");
 }
 
 fn write_auto_sort_scope(s: &mut String, pt: &PivotTable, c: &Cache, vals: &[(usize, &PivotValue)], af: Option<&PivotField>) {

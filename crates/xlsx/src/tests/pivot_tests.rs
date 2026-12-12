@@ -1068,3 +1068,188 @@ fn trimmed_pivot_field_finds_its_header_with_spaces() {
     }
     assert_eq!(table(&padded), table(&plain));
 }
+
+#[test]
+fn filter_selection_missing_from_source_round_trips() {
+    // #5346 case 1: a page or axis filter whose selected item(s) no longer appear in the source
+    // retains them in `<sharedItems>` so standard OOXML preserves them across save/reopen.
+    let mut wb = workbook();
+    {
+        let pivots = &mut wb.sheet_mut(1).unwrap().pivots;
+        // Single missing page item, multi missing page items, and missing axis item.
+        pivots[0].filters = vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Mail".into()]) }];
+        pivots[1].filters = vec![
+            PivotFilter { source_col: "Region".into(), selected: Some(vec!["South".into(), "Central".into()]) },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["Z".into()]) },
+            PivotFilter { source_col: "Date".into(), selected: Some(vec!["2020".into()]) },
+        ];
+        // Partial match + missing item on an axis, plus empty selection on a page filter.
+        pivots[2].filters = vec![
+            PivotFilter { source_col: "Channel".into(), selected: Some(vec![]) },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "Missing".into()]) },
+        ];
+    }
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = unzip(&bytes);
+    // Package invariants (cache item bounds and record counts) hold with retained items.
+    let cache_ids = assert_workbook_cache_relationships(&parts);
+    assert_pivot_tables_reference_caches(&parts, &cache_ids);
+    let t1 = String::from_utf8(parts["xl/pivotTables/pivotTable1.xml"].clone()).unwrap();
+    assert!(t1.contains("<pageField fld=\"5\" item=\"3\" hier=\"-1\"/>"), "{t1}");
+    assert!(!t1.contains("gc:filter"), "single missing page item uses native OOXML: {t1}");
+    let t2 = String::from_utf8(parts["xl/pivotTables/pivotTable2.xml"].clone()).unwrap();
+    assert!(t2.contains("multipleItemSelectionAllowed=\"1\""), "{t2}");
+    // Date-grouped missing item uses the GridCraft extension; ungrouped missing items do not.
+    assert!(t2.contains("<gc:filter><gc:item v=\"2020\"/></gc:filter>"), "{t2}");
+
+    let (back, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.to_lowercase().contains("pivot")), "{:?}", report.warnings);
+    let read = &back.sheet(1).unwrap().pivots;
+    assert_eq!(read[0].filters, vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Mail".into()]) }]);
+    assert_eq!(
+        read[1].filters,
+        vec![
+            PivotFilter { source_col: "Region".into(), selected: Some(vec!["South".into(), "Central".into()]) },
+            PivotFilter { source_col: "Date".into(), selected: Some(vec!["2020".into()]) },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["Z".into()]) },
+        ]
+    );
+    assert_eq!(
+        read[2].filters,
+        vec![
+            PivotFilter { source_col: "Channel".into(), selected: Some(vec![]) },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "Missing".into()]) },
+        ]
+    );
+    // A second round trip is stable.
+    let (again, _) = read_xlsx(&write_xlsx(&back).unwrap()).unwrap();
+    assert_eq!(&again.sheet(1).unwrap().pivots, read);
+
+    // Numeric-only and `(blank)` missing items keep valid `<sharedItems>` type flags.
+    let cols = [
+        ("Units", vec![Value::number(1.0), Value::number(2.0)]),
+        ("Code", vec![Value::number(10.0), Value::number(20.0)]),
+        ("Sales", vec![Value::number(5.0), Value::number(6.0)]),
+    ];
+    let parts = small_pivot(&cols, |p| {
+        p.rows = vec![field("Code")];
+        p.values = vec![PivotValue { source_col: "Sales".into(), name: "Sum of Sales".into(), ..PivotValue::default() }];
+        p.filters = vec![
+            PivotFilter { source_col: "Units".into(), selected: Some(vec!["99".into()]) },
+            PivotFilter { source_col: "Code".into(), selected: Some(vec!["(blank)".into()]) },
+        ];
+    });
+    let cache = &parts["xl/pivotCache/pivotCacheDefinition1.xml"];
+    assert!(cache.contains("<sharedItems containsSemiMixedTypes=\"0\" containsString=\"0\" containsNumber=\"1\" containsInteger=\"1\" minValue=\"1\" maxValue=\"99\" count=\"3\"><n v=\"1\"/><n v=\"2\"/><n v=\"99\"/></sharedItems>"), "{cache}");
+    assert!(cache.contains("containsBlank=\"1\"") && cache.contains("<m/>"), "{cache}");
+}
+
+#[test]
+fn filter_selection_matching_every_item_round_trips_distinct_from_all() {
+    // #5346 case 2: an explicit selection matching every current item (multi-item page/axis or
+    // single-item axis on a one-item column) stays an explicit selection rather than becoming
+    // `(All)`, while `selected: None` still writes no extension and reads back as `(All)`.
+    let mut wb = workbook();
+    {
+        let pivots = &mut wb.sheet_mut(1).unwrap().pivots;
+        // Pivot 1: Region already has `repeat_labels = true`, so both extensions share one `<extLst>`.
+        pivots[0].filters = vec![
+            PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into(), "Store".into(), "Phone".into()]) },
+            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "West".into(), "North".into()]) },
+        ];
+        // Pivot 2: multi-item axis filter matching every Product item.
+        pivots[1].filters = vec![
+            PivotFilter { source_col: "Region".into(), selected: None },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into(), "C".into()]) },
+        ];
+    }
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = unzip(&bytes);
+    let t1 = String::from_utf8(parts["xl/pivotTables/pivotTable1.xml"].clone()).unwrap();
+    assert!(t1.contains("multipleItemSelectionAllowed=\"1\""), "{t1}");
+    assert!(t1.contains("<x14:pivotField fillDownLabels=\"1\"/></ext><ext uri=\"{5F2E6D18-9A4B-4C73-B81E-3D0A7F64C295}\""), "{t1}");
+    let (back, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.to_lowercase().contains("pivot")), "{:?}", report.warnings);
+    let read = &back.sheet(1).unwrap().pivots;
+    assert_eq!(
+        read[0].filters,
+        vec![
+            PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into(), "Store".into(), "Phone".into()]) },
+            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "West".into(), "North".into()]) },
+        ]
+    );
+    assert!(read[0].rows[0].repeat_labels);
+    assert_eq!(
+        read[1].filters,
+        vec![
+            PivotFilter { source_col: "Region".into(), selected: None },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into(), "C".into()]) },
+        ]
+    );
+    // Pivot 3 kept `Channel: None` -> stays `(All)` without writing a GridCraft filter extension.
+    let t3 = String::from_utf8(parts["xl/pivotTables/pivotTable3.xml"].clone()).unwrap();
+    assert!(!t3.contains("gc:filter"), "{t3}");
+    assert_eq!(read[2].filters, vec![PivotFilter { source_col: "Channel".into(), selected: None }]);
+
+    // Single-item axis filter on a one-item column (with XML special characters) & empty source rows.
+    let mut one = Workbook::new();
+    let data = one.sheet_mut(0).unwrap();
+    data.name = "Data".into();
+    data.cells.set(at("A1"), Cell::value(Value::text("Tag")));
+    data.cells.set(at("B1"), Cell::value(Value::text("Val")));
+    data.cells.set(at("A2"), Cell::value(Value::text("A & <\"B\">")));
+    data.cells.set(at("B2"), Cell::value(Value::number(1.0)));
+    data.pivots.push(PivotTable {
+        id: 1,
+        source: "Data!$A$1:$B$2".into(),
+        anchor: at("D1"),
+        rows: vec![field("Tag")],
+        values: vec![PivotValue { source_col: "Val".into(), name: "Sum of Val".into(), ..PivotValue::default() }],
+        filters: vec![PivotFilter { source_col: "Tag".into(), selected: Some(vec!["A & <\"B\">".into()]) }],
+        last_range: Some(rr("D1:E3")),
+        ..PivotTable::default()
+    });
+    // Second pivot over header-only source (0 data rows) with multi-item page filter.
+    data.pivots.push(PivotTable {
+        id: 2,
+        source: "Data!$A$1:$B$1".into(),
+        anchor: at("G3"),
+        rows: vec![field("Tag")],
+        values: vec![PivotValue { source_col: "Val".into(), name: "Sum of Val".into(), ..PivotValue::default() }],
+        filters: vec![
+            PivotFilter { source_col: "Val".into(), selected: Some(vec!["1".into(), "2".into()]) },
+            PivotFilter { source_col: "Tag".into(), selected: Some(vec!["Gone".into()]) },
+        ],
+        last_range: Some(rr("G1:H4")),
+        ..PivotTable::default()
+    });
+    let (back, _) = read_xlsx(&write_xlsx(&one).unwrap()).unwrap();
+    let ps = &back.sheet(0).unwrap().pivots;
+    assert_eq!(ps[0].filters, vec![PivotFilter { source_col: "Tag".into(), selected: Some(vec!["A & <\"B\">".into()]) }]);
+    assert_eq!(
+        ps[1].filters,
+        vec![
+            PivotFilter { source_col: "Val".into(), selected: Some(vec!["1".into(), "2".into()]) },
+            PivotFilter { source_col: "Tag".into(), selected: Some(vec!["Gone".into()]) },
+        ]
+    );
+}
+
+#[test]
+fn stale_gridcraft_filter_extension_yields_to_standard_ooxml_filter() {
+    // If another editor changes the filter in standard OOXML (`pageField/@item` or `<item h="1">`)
+    // while preserving unknown `<extLst>` entries, standard OOXML wins.
+    let gc_ext = "<extLst><ext uri=\"{5F2E6D18-9A4B-4C73-B81E-3D0A7F64C295}\" xmlns:gc=\"https://github.com/storytold/gridcraft/ns/pivot/2026\"><gc:filter><gc:item v=\"x\"/><gc:item v=\"2\"/></gc:filter></ext></extLst>";
+    let page_with = |item_attr: &str, hide_attr: &str| {
+        format!(
+            r#"<pivotTableDefinition name="P" cacheId="1"><location ref="C3:D6"/><pivotFields><pivotField axis="axisPage"><items><item x="0"/><item x="1"{hide_attr}/><item t="default"/></items>{gc_ext}</pivotField><pivotField dataField="1"/></pivotFields><pageFields><pageField fld="0"{item_attr} hier="-1"/></pageFields><dataFields><dataField name="Sum of V" fld="1"/></dataFields></pivotTableDefinition>"#
+        )
+    };
+    let read_sel = |table: &str| read_xlsx(&with_pivot(table, Some(GOOD_CACHE))).unwrap().0.sheet(0).unwrap().pivots[0].filters[0].selected.clone();
+    // No standard OOXML filter -> GridCraft extension restores the explicit selection.
+    assert_eq!(read_sel(&page_with("", "")), Some(vec!["x".into(), "2".into()]));
+    // Standard single page item -> ignores stale extension.
+    assert_eq!(read_sel(&page_with(" item=\"0\"", "")), Some(vec!["x".into()]));
+    // Standard hidden item -> ignores stale extension.
+    assert_eq!(read_sel(&page_with("", " h=\"1\"")), Some(vec!["x".into()]));
+}
