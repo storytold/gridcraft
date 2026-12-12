@@ -478,43 +478,45 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let ri = r * inner;
     let ring = Ring { cx, cy, outer: r, inner: ri, stroke: Some((WHITE, 1.5)) };
     let f = Fmt::new(&s.number_format);
-    let mut a = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
+    let tau = std::f64::consts::TAU;
+    let mut a = f64::from(chart.first_slice_angle % 360) * tau / 360.0;
+    let min_sweep = f64::from(MIN_SLICE_SWEEP);
     let mut labels = Vec::new();
     // Slices too thin to draw alone (1e-4 radians or less) are drawn together, up to a pixel of
     // arc at a time, in the colour of the largest one: start angle, sweep, largest slice, its value.
     // Such a group gets no separator: a white outline wider than the group would hide its fill.
-    let mut thin: Option<(f32, f32, usize, f64)> = None;
+    let mut thin: Option<(f64, f64, usize, f64)> = None;
     let thin_ring = Ring { stroke: None, ..ring };
-    let draw_thin = |ctx: &mut Ctx, t: Option<(f32, f32, usize, f64)>| {
+    let draw_thin = |ctx: &mut Ctx, t: Option<(f64, f64, usize, f64)>| {
         // Even a small angle can span a pixel at a large radius.
         if let Some((a0, sweep, j, _)) = t
-            && (sweep > MIN_SLICE_SWEEP || sweep * r >= 1.0)
+            && (sweep > min_sweep || sweep * f64::from(r) >= 1.0)
         {
-            wedge(ctx, &thin_ring, a0, sweep, point_color(data, j));
+            wedge(ctx, &thin_ring, a0 as f32, sweep as f32, point_color(data, j));
         }
     };
     for (j, v) in vals.iter().enumerate() {
-        let sweep = (*v / total) as f32 * TAU;
-        if sweep <= MIN_SLICE_SWEEP {
+        let sweep = *v / total * tau;
+        if sweep <= min_sweep {
             if sweep > 0.0 {
                 let t = thin.get_or_insert((a, 0.0, j, *v));
                 t.1 += sweep;
                 if *v > t.3 {
                     (t.2, t.3) = (j, *v);
                 }
-                if t.1 * r >= 1.0 {
+                if t.1 * f64::from(r) >= 1.0 {
                     draw_thin(ctx, thin.take());
                 }
             }
         } else {
             draw_thin(ctx, thin.take());
             let fill = point_color(data, j);
-            wedge(ctx, &ring, a, sweep, fill);
+            wedge(ctx, &ring, a as f32, sweep as f32, fill);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let t = if names { cat_label(data, j).into_owned() } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
-                let mid = a + sweep / 2.0;
+                let mid = (a + sweep / 2.0) as f32;
                 let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
-                let room = sweep * rr;
+                let room = sweep as f32 * rr;
                 if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
                     labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
                 }

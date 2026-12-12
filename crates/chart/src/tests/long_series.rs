@@ -135,6 +135,22 @@ fn a_pie_of_slices_too_thin_to_draw_alone_still_closes() {
 }
 
 #[test]
+fn thin_pie_slices_advance_the_next_visible_wedge() {
+    let count = 99_998;
+    let mut values = vec![0.003 / f64::from(count); count as usize + 2];
+    values[0] = 0.987;
+    values[count as usize + 1] = 0.01;
+    let d = data(vec![series("P", &values, BLUE, ChartKind::Pie)]);
+    let prims = draw(&plain(ChartKind::Pie), &d);
+    let next_angle = prims.iter().rev().find_map(|p| match p {
+        Prim::Wedge { a0, a1, .. } if a1 - a0 > 0.05 => Some(*a0),
+        _ => None,
+    }).expect("the final slice is visible");
+    let expected = 0.99 * std::f32::consts::TAU;
+    assert!((next_angle - expected).abs() < 1e-5, "the final wedge starts at {next_angle}, expected {expected}");
+}
+
+#[test]
 fn thin_pie_slices_with_visible_arcs_are_drawn() {
     let d = data(vec![series("P", &vec![1.0; 100_000], BLUE, ChartKind::Pie)]);
     // At this chart size each slice reaches a full unit of outer arc despite its small angle.
