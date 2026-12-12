@@ -161,6 +161,70 @@ fn whole_columns_pivot_cache_keeps_declared_header_row_and_field_origins() {
     assert_sparse_cache(wb, &["Column1", "Column2", "Column3", "Column4"], &[vec!["", "", "Month", "Amount"], vec!["", "", "Jan", "17"]], 2, 3);
 }
 
+/// A generated full-width source with only the first two columns populated.
+fn full_width_source() -> Workbook {
+    let cells = [
+        ("A1", Value::text("Date")),
+        ("B1", Value::text("Amount")),
+        ("A2", Value::Number(date(2024, 2, 10))),
+        ("B2", Value::Number(12.0)),
+        ("A3", Value::Number(date(2025, 3, 15))),
+        ("B3", Value::Number(17.0)),
+    ];
+    let mut wb = sparse_pivot_source("Data!$A:$XFD", &cells, "Date", "Amount");
+    let date_style = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("m/d/yyyy"));
+    let data = wb.sheet_mut(0).unwrap();
+    for cell in ["A2", "A3"] {
+        data.cells.get_mut(at(cell)).unwrap().style = date_style;
+    }
+    wb
+}
+
+/// A selected calculation follows the last database column in the cache.
+#[test]
+fn full_width_pivot_preserves_calculated_values() {
+    let mut wb = full_width_source();
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.calculated_fields.push(PivotCalcField { name: "Fee".into(), formula: "=Amount*0.1".into() });
+    pivot.values.push(PivotValue { source_col: "Fee".into(), name: "Total Fee".into(), ..PivotValue::default() });
+
+    let (reopened, report) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    let original = &wb.sheet(1).unwrap().pivots[0];
+    let (sheet, range) = gridcraft_core::split_sheet(&pivot.source);
+    assert_eq!(sheet.as_deref(), Some("Data"));
+    assert_eq!(RangeRef::parse(range), Some(rr("A1:XFD1048576")));
+    assert_eq!(pivot.calculated_fields, original.calculated_fields);
+    assert_eq!(pivot.values, original.values);
+    assert!(!report.warnings.iter().any(|w| w.contains("fields past") || w.contains("field lists past")), "{:?}", report.warnings);
+}
+
+/// Years need a derived cache field and the matching pivot field for the caption.
+#[test]
+fn full_width_pivot_preserves_date_groups() {
+    let mut wb = full_width_source();
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows[0].date_group = PivotDateGroup::Years;
+    pivot.rows[0].caption = Some("Calendar Year".into());
+    pivot.rows.push(PivotField { date_group: PivotDateGroup::Months, ..field("Date") });
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    let row_groups: Vec<_> = pivot.rows.iter().map(|f| (f.source_col.as_str(), f.date_group)).collect();
+    assert_eq!(row_groups, [("Date", PivotDateGroup::Years), ("Date", PivotDateGroup::Months)]);
+    assert_eq!(pivot.rows[0].caption.as_deref(), Some("Calendar Year"));
+}
+
+/// An imported model may have more calculations than the engine would let a user create.
+#[test]
+fn full_width_pivot_refuses_to_save_past_the_readable_cache_limit() {
+    let mut wb = full_width_source();
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.calculated_fields = (0..=256 + 32).map(|i| PivotCalcField { name: format!("Fee{i}"), formula: "=Amount*0.1".into() }).collect();
+    let err = write_xlsx(&wb).unwrap_err();
+    assert!(matches!(err, crate::IoError::TooLarge(_)));
+    assert!(err.to_string().contains("PivotTable cache") && err.to_string().contains("field limit"));
+}
+
 /// A fixed rectangle uses its own header and does not acquire whole-axis padding.
 #[test]
 fn bounded_pivot_cache_keeps_its_own_header_and_column_origin() {
@@ -806,7 +870,7 @@ fn capped_pivot_field_lists_warn() {
     assert!(!report.warnings.iter().any(|w| w.contains("field lists past")), "{:?}", report.warnings);
 }
 
-/// #2159: a cache cut at 16,384 fields is reported too, as the table field lists are.
+/// #2159: a cache cut at 16,384 database fields is reported too, as the table field lists are.
 #[test]
 fn capped_cache_fields_warn() {
     let fields = r#"<cacheField name="F"><sharedItems/></cacheField>"#.repeat(16_385);
@@ -818,6 +882,31 @@ fn capped_cache_fields_warn() {
     assert!(report.warnings.iter().any(|w| w.contains("cache fields past 16384")), "{:?}", report.warnings);
     let (_, report) = read_xlsx(&with_pivot(table, Some(GOOD_CACHE))).unwrap();
     assert!(!report.warnings.iter().any(|w| w.contains("cache fields past")), "{:?}", report.warnings);
+}
+
+/// A synthetic external cache cannot bypass the total field cap by marking fields as derived.
+#[test]
+fn derived_cache_fields_are_bounded_without_shifting_value_indexes() {
+    let columns = gridcraft_core::MAX_COLS as usize;
+    let last = columns + 256 + 32 - 1;
+    let fields = r#"<cacheField name="Column"/>"#.repeat(columns);
+    let extra = r#"<cacheField name="Group" databaseField="0"/>"#.repeat(last - columns);
+    let cache = format!(
+        r#"<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource ref="A1:XFD3"/></cacheSource>
+        <cacheFields>{fields}{extra}<cacheField name="Keep" databaseField="0" formula="1"/>
+        <cacheField name="Drop" databaseField="0" formula="2"/></cacheFields></pivotCacheDefinition>"#
+    );
+    let table = format!(
+        r#"<pivotTableDefinition name="P" cacheId="1"><location ref="D5:F9"/>
+        <dataFields><dataField fld="{last}"/><dataField fld="{}"/></dataFields></pivotTableDefinition>"#,
+        last + 1
+    );
+    let (wb, report) = read_xlsx(&with_pivot(&table, Some(&cache))).unwrap();
+    let pivot = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, [PivotCalcField { name: "Keep".into(), formula: "=1".into() }]);
+    assert_eq!(pivot.values.len(), 1);
+    assert_eq!(pivot.values[0].source_col, "Keep");
+    assert!(report.warnings.iter().any(|w| w.contains("cache fields past")), "{:?}", report.warnings);
 }
 
 /// #2159: axis filters and calculated fields are deduplicated through a set of lower-cased names;

@@ -1,7 +1,7 @@
 use super::{
-    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
+    MAX_CACHE_FIELDS, MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs,
+    PivotSort, PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -198,9 +198,16 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
     };
     let sys = cx.date_system;
     let mut fields = Vec::new();
-    let mut truncated = false;
+    let mut database_fields = 0;
     if let Some(cf) = x.child("cacheFields") {
-        for f in capped(cf.kids("cacheField"), &mut truncated) {
+        for f in cf.kids("cacheField") {
+            // Stop at the first excess field. Skipping it would shift every later field index.
+            let database = f.flag("databaseField", true);
+            database_fields += usize::from(database);
+            if database_fields > MAX_FIELDS || fields.len() == MAX_CACHE_FIELDS {
+                cx.warn(format!("{part}: cache fields past {} were dropped; its PivotTables may be incomplete", fields.len()));
+                break;
+            }
             let items = f.child("sharedItems").map(|si| si.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
             let group = f.child("fieldGroup").map(|g| {
                 let base = g.attr_u32("base").map(|b| b as usize);
@@ -216,15 +223,12 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             });
             fields.push(FieldIn {
                 name: f.attr("name").unwrap_or("").to_string(),
-                database: f.flag("databaseField", true),
+                database,
                 items,
                 group,
                 formula: f.attr("formula").map(str::to_string),
             });
         }
-    }
-    if truncated {
-        cx.warn(format!("{part}: cache fields past {MAX_FIELDS} were dropped; its PivotTables may be incomplete"));
     }
     if fields.is_empty() {
         cx.warn("a PivotTable's cache has no fields; kept as plain cells");
@@ -370,13 +374,17 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     // Field lists are capped, and a field is used once (Excel puts a field on one axis, once):
     // each use walks the field's items.
     // A list cut at the cap is reported, so an incomplete PivotTable can be told apart.
-    let mut truncated = false;
-    let pfs: Vec<&El> = x.child("pivotFields").map(|p| capped(p.kids("pivotField"), &mut truncated)).unwrap_or_default();
+    let mut truncated = None;
+    // pivotFields is indexed like cacheFields, including derived fields past the last column.
+    let field_limit = MAX_FIELDS.max(cache.fields.len());
+    let pfs: Vec<&El> = x.child("pivotFields").map(|p| capped(p.kids("pivotField"), field_limit, &mut truncated)).unwrap_or_default();
     let pf = |i: usize| pfs.get(i).copied();
     let mut used_fields = std::collections::HashSet::new();
     let mut idx_list = |name: &str, attr: &str| -> Vec<i64> {
         x.child(name)
-            .map(|e| capped(e.children.iter().filter_map(|f| f.attr_i64(attr)).filter(|&i| i < 0 || used_fields.insert(i)), &mut truncated))
+            .map(|e| {
+                capped(e.children.iter().filter_map(|f| f.attr_i64(attr)).filter(|&i| i < 0 || used_fields.insert(i)), MAX_FIELDS, &mut truncated)
+            })
             .unwrap_or_default()
     };
     let row_x = idx_list("rowFields", "x");
@@ -384,7 +392,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     let mut page_fields = std::collections::HashSet::new();
     let pages: Vec<&El> = x
         .child("pageFields")
-        .map(|p| capped(p.kids("pageField").filter(|f| f.attr_i64("fld").is_none_or(|i| page_fields.insert(i))), &mut truncated))
+        .map(|p| capped(p.kids("pageField").filter(|f| f.attr_i64("fld").is_none_or(|i| page_fields.insert(i))), MAX_FIELDS, &mut truncated))
         .unwrap_or_default();
 
     // Layout from the first axis field (pivotField defaults: compact and outline on).
@@ -532,7 +540,9 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     // dataFields position -> value index.
     let mut data_value: Vec<Option<usize>> = Vec::new();
     if let Some(df) = x.child("dataFields") {
-        truncated |= df.kids("dataField").nth(MAX_FIELDS).is_some();
+        if df.kids("dataField").nth(MAX_FIELDS).is_some() {
+            truncated = Some(MAX_FIELDS);
+        }
         for d in df.kids("dataField").take(MAX_FIELDS) {
             data_value.push(None);
             let Some(i) = d.attr_u32("fld").map(|i| i as usize) else { continue };
@@ -634,8 +644,8 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         }
     }
 
-    if truncated {
-        cx.warn(format!("PivotTable \"{}\": field lists past {MAX_FIELDS} entries were dropped; the table is incomplete", pt.name));
+    if let Some(limit) = truncated {
+        cx.warn(format!("PivotTable \"{}\": field lists past {limit} entries were dropped; the table is incomplete", pt.name));
     }
     pt.anchor = loc.start;
     let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
@@ -643,12 +653,12 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     Some(pt)
 }
 
-/// The first [`MAX_FIELDS`] items; sets `truncated` when there were more.
-fn capped<T>(items: impl Iterator<Item = T>, truncated: &mut bool) -> Vec<T> {
-    let mut v: Vec<T> = items.take(MAX_FIELDS.saturating_add(1)).collect();
-    if v.len() > MAX_FIELDS {
-        v.truncate(MAX_FIELDS);
-        *truncated = true;
+/// Keep the first `limit` items and record the cutoff if the list was longer.
+fn capped<T>(items: impl Iterator<Item = T>, limit: usize, truncated: &mut Option<usize>) -> Vec<T> {
+    let mut v: Vec<T> = items.take(limit + 1).collect();
+    if v.len() > limit {
+        v.truncate(limit);
+        *truncated = Some(limit);
     }
     v
 }

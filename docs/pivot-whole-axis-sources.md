@@ -61,6 +61,14 @@ Additional sparse-source regressions check field identities, row/data-field
 indexes and decoded records through two saves. They cover whole rows with empty
 leading columns, whole columns with empty leading rows and columns, origins other
 than A1 (`C:F` and `5:9`), local/global defined names and a fixed-rectangle control.
+For a source spanning `A:XFD` with data only in A and B, separate round trips
+check a selected calculated field and a year/month grouping with a custom caption.
+The reader keeps up to 16,384 database fields. The cache and its matching pivot
+fields have room for another 256 calculations and 32 grouping fields, matching
+the engine's calculation and axis limits. The writer refuses a cache that would
+exceed this total. An oversized imported cache is truncated with a warning.
+The limits on axis, page and value lists are unchanged.
+
 Generated wide sparse cases verify the source limit and records-snapshot limit
 after accounting for padded fields. Two cells at `XFD1` and `XFD2000` in an
 `A:XFD` source exceed the source-work limit and must fail serialization. A separate
@@ -91,6 +99,7 @@ Enable show details option are retained alongside cache-budget error propagation
 
 | Date | Change |
 |---|---|
+| 2026-12-12 | Preserve calculated and grouped fields after the last source column on XLSX save and reopen |
 | 2026-12-12 | Align with main at `a13d6261`, retaining header matching, kept pivot caches and active chart tabs alongside declared sources and save limits |
 | 2026-11-10 | Align with main at `a36e4987`, keeping legacy formula export and PivotTable cache-limit errors on the named XLSX save path |
 | 2026-10-28 | Align with v0.13.0 main; retain extracted cache/grouping and sheet-writing helpers, propagating save errors without changing either cache limit |

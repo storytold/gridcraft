@@ -329,7 +329,17 @@ fn cache_fields(sh: &gridcraft_model::Sheet, origin: CellRef, last_col: u32) -> 
     fields
 }
 
-fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) {
+/// Refuse a save before adding a field the reader would drop on reopen.
+fn check_derived_field_slot(fields: &[CField]) -> Result<(), IoError> {
+    if fields.len() >= MAX_CACHE_FIELDS {
+        return Err(IoError::TooLarge(format!(
+            "PivotTable cache exceeds the {MAX_CACHE_FIELDS}-field limit including calculated and grouped fields"
+        )));
+    }
+    Ok(())
+}
+
+fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) -> Result<(), IoError> {
     let find = find_db_field;
     let groupable = |f: &CField| {
         let s = &f.stats;
@@ -376,6 +386,7 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
                 }
                 continue;
             }
+            check_derived_field_slot(fields)?;
             let new = fields.len();
             let caption = group_caption(*by);
             let mut n = caption.to_string();
@@ -400,6 +411,7 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
             prev = new;
         }
     }
+    Ok(())
 }
 
 /// Build fields from the declared origin and records from the used scan, within cache limits.
@@ -445,7 +457,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Opt
     // takes the finest grouping and coarser ones become extra (non-database) fields chained
     // through `par`, as Excel lays them out.
     let axis: Vec<&PivotField> = pt.rows.iter().chain(pt.columns.iter()).collect();
-    group_cache_fields(&mut fields, &axis, wb.date_system);
+    group_cache_fields(&mut fields, &axis, wb.date_system)?;
     let mut axis_map: Vec<Option<usize>> = Vec::with_capacity(axis.len());
     for pf in &axis {
         let Some(b) = find(&fields, &pf.source_col) else {
@@ -527,6 +539,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Opt
         if cf.name.trim().is_empty() || f.is_empty() || fields.iter().any(|x| same(&x.name, &cf.name)) {
             continue;
         }
+        check_derived_field_slot(&fields)?;
         fields.push(CField {
             name: cf.name.clone(),
             col: None,
