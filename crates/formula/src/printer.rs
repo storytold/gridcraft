@@ -206,15 +206,18 @@ fn write_struct_ref(s: &StructRef, at_shorthand: bool) -> String {
 
 pub(crate) fn number(n: f64) -> String {
     let text = number_to_text(n);
-    // 15 significant digits can round past f64::MAX, which no longer parses.
-    if text.parse::<f64>().is_ok_and(f64::is_finite) {
+    // Use the compact spelling only when reparsing preserves the value in the formula.
+    if !n.is_finite() || text.parse::<f64>().is_ok_and(|parsed| parsed == n) {
         return text;
     }
-    let exact = format!("{:E}", n);
-    match exact.split_once('E') {
-        Some((m, e)) if !e.starts_with('-') => format!("{m}E+{e}"),
-        _ => exact,
-    }
+    let scientific = format!("{n:E}");
+    let scientific = match scientific.split_once('E') {
+        Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}E+{exponent}"),
+        _ => scientific,
+    };
+    // Prefer the shorter exact spelling so scientific notation does not needlessly grow formulas.
+    let decimal = n.to_string();
+    if decimal.len() <= scientific.len() { decimal } else { scientific }
 }
 
 /// How a syntax spells what the printer writes. Every method defaults to Excel's A1 notation,
