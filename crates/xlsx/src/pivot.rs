@@ -17,9 +17,9 @@
 //!
 //! Filter selections: selected items missing from the current source are retained in the cache
 //! field's `<sharedItems>` so standard `<pageField item>` / `<item h="1">` filters preserve them
-//! in both GridCraft and Excel. When an explicit selection cannot be told apart from `(All)` by
-//! standard OOXML alone (every item visible, an empty selection, or a grouped field whose
-//! selection matches no group item), it is also recorded in a GridCraft `pivotField` extension
+//! in both GridCraft and Excel. When an explicit selection cannot be represented faithfully by
+//! standard OOXML alone (every item visible, an empty selection, or a grouped or capped field
+//! whose selection includes a missing item), it is recorded in a GridCraft `pivotField` extension
 //! ([`EXT_GC_FIELD`]) that is read back only when standard OOXML carries no filter on that field.
 //!
 //! Reading: the cache's source and field names plus the table's areas, functions, show-values-as,
@@ -48,7 +48,7 @@ use gridcraft_model::{
 use crate::IoError;
 use crate::read::Ctx;
 use crate::write::{NS_MAIN, NS_REL, Out, Rels, XML_DECL, abs_range};
-use crate::xml::{El, esc_attr};
+use crate::xml::{El, decode_xstring, encode_xstring, esc_attr};
 
 mod read;
 mod write;

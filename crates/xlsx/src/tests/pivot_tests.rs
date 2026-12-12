@@ -1253,3 +1253,57 @@ fn stale_gridcraft_filter_extension_yields_to_standard_ooxml_filter() {
     // Standard hidden item -> ignores stale extension.
     assert_eq!(read_sel(&page_with("", " h=\"1\"")), Some(vec!["x".into()]));
 }
+
+#[test]
+fn partly_missing_grouped_filter_and_control_char_labels_round_trip() {
+    // A date-grouped Years filter selecting both a missing year ("2020") and a present year
+    // ("2024") when another year ("2025") is also present must keep both selected labels via
+    // `EXT_GC_FIELD` rather than hiding "2025" and dropping "2020".
+    let mut wb = Workbook::new();
+    let data = wb.sheet_mut(0).unwrap();
+    data.name = "Data".into();
+    data.cells.set(at("A1"), Cell::value(Value::text("Date")));
+    data.cells.set(at("B1"), Cell::value(Value::text("Tag")));
+    data.cells.set(at("C1"), Cell::value(Value::text("Val")));
+    // 2024-06-15 (serial 45458) and 2025-06-15 (serial 45823) in the 1900 date system.
+    data.cells.set(at("A2"), Cell::value(Value::number(45458.0)));
+    data.cells.set(at("B2"), Cell::value(Value::text("A\0B")));
+    data.cells.set(at("C2"), Cell::value(Value::number(10.0)));
+    data.cells.set(at("A3"), Cell::value(Value::number(45823.0)));
+    data.cells.set(at("B3"), Cell::value(Value::text("C\u{001F}D_x0000_E")));
+    data.cells.set(at("C3"), Cell::value(Value::number(20.0)));
+
+    let mut date_field = field("Date");
+    date_field.date_group = PivotDateGroup::Years;
+    data.pivots.push(PivotTable {
+        id: 1,
+        source: "Data!$A$1:$C$3".into(),
+        anchor: at("E1"),
+        rows: vec![date_field, field("Tag")],
+        values: vec![PivotValue { source_col: "Val".into(), name: "Sum of Val".into(), ..PivotValue::default() }],
+        filters: vec![
+            PivotFilter { source_col: "Date".into(), selected: Some(vec!["2020".into(), "2024".into()]) },
+            PivotFilter { source_col: "Tag".into(), selected: Some(vec!["A\0B".into(), "C\u{001F}D_x0000_E".into()]) },
+        ],
+        last_range: Some(rr("E1:G4")),
+        ..PivotTable::default()
+    });
+
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = unzip(&bytes);
+    let t1 = String::from_utf8(parts["xl/pivotTables/pivotTable1.xml"].clone()).unwrap();
+    assert!(t1.contains("<gc:filter><gc:item v=\"2020\"/><gc:item v=\"2024\"/></gc:filter>"), "{t1}");
+    assert!(t1.contains("<gc:item v=\"A_x0000_B\"/>"), "{t1}");
+    assert!(t1.contains("<gc:item v=\"C_x001F_D_x005F_x0000_E\"/>"), "{t1}");
+
+    let (back, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.to_lowercase().contains("pivot")), "{:?}", report.warnings);
+    let filters = &back.sheet(0).unwrap().pivots[0].filters;
+    assert_eq!(
+        filters,
+        &vec![
+            PivotFilter { source_col: "Date".into(), selected: Some(vec!["2020".into(), "2024".into()]) },
+            PivotFilter { source_col: "Tag".into(), selected: Some(vec!["A\0B".into(), "C\u{001F}D_x0000_E".into()]) },
+        ]
+    );
+}

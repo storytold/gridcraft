@@ -934,9 +934,16 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         let is_page = axis == Some("axisPage");
         let selected = filter.and_then(|f| f.selected.as_deref());
         let page_single = is_page && selected.is_some_and(|sel| sel.len() == 1 && sel.first().is_some_and(|one| labels.iter().any(|l| same(l, one))));
+        // Use native hidden markers only when every selected label exists in the field; otherwise
+        // leave items unhidden so the extension carries the full selection without dropping missing
+        // labels (for example, a date-grouped selection that partly matches current items).
+        let native_exact = selected.is_none_or(|sel| {
+            let label_set: std::collections::HashSet<String> = labels.iter().map(|l| l.to_lowercase()).collect();
+            sel.iter().all(|s| label_set.contains(&s.to_lowercase()))
+        });
         // Hidden items; never hide every item (a field needs one visible item).
         let mut hide: Vec<bool> = match selected {
-            Some(sel) if !page_single => {
+            Some(sel) if !page_single && native_exact => {
                 let wanted: std::collections::HashSet<String> = sel.iter().map(|x| x.to_lowercase()).collect();
                 labels.iter().map(|l| !wanted.contains(&l.to_lowercase())).collect()
             }
@@ -1025,7 +1032,7 @@ fn write_gc_filter_ext(ext: &mut String, selected: &[String]) {
     } else {
         ext.push_str("<gc:filter>");
         for item in selected {
-            let _ = write!(ext, "<gc:item v=\"{}\"/>", esc_attr(item));
+            let _ = write!(ext, "<gc:item v=\"{}\"/>", esc_attr(&encode_xstring(item)));
         }
         ext.push_str("</gc:filter>");
     }
