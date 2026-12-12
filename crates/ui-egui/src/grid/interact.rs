@@ -677,9 +677,12 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
                 let _ = app.session.run("selection.set", json!({"range": range.a1()}));
             }
             app.grid.header_menu = Some((geo.mirror_pos(p), rows));
+            app.grid.context_menu_pivot = None;
+            app.grid.context_menu_sheet = None;
         } else {
             app.grid.context_menu = Some(geo.mirror_pos(p));
-            app.grid.context_menu_cell = clicked;
+            app.grid.context_menu_pivot = clicked.and_then(|cell| crate::pivot_pane::pivot_at(app, cell));
+            app.grid.context_menu_sheet = app.session.active().map(|d| d.wb.active_sheet());
             app.grid.context_menu_frame = input.ui.ctx().cumulative_frame_nr();
         }
     }

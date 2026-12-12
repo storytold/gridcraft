@@ -145,3 +145,49 @@ fn refresh_updates_the_clicked_pivot_when_the_selection_spans_two_reports() {
     assert_eq!(text(&h, "E9"), "150", "the clicked (second) report refreshed");
     assert_eq!(text(&h, "E4"), "100", "the first report is untouched");
 }
+
+#[test]
+fn refresh_is_not_retargeted_after_switching_sheets_with_the_menu_open() {
+    let mut h = harness();
+    // Sheet2 carries its own report at the same cells, from different source values.
+    h.state_mut().session.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+    h.state_mut().session.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 7], ["West", 3]]})).unwrap();
+    h.state_mut()
+        .session
+        .execute("insert.pivotTable", json!({"source": "Sheet2!A1:B3", "destination": "Sheet2!D3", "rows": ["Region"], "values": ["Sales"]}))
+        .unwrap();
+    h.state_mut().session.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(text(&h, "E4"), "100");
+
+    h.state_mut().session.execute("range.setValues", json!({"range": "B2", "values": [[150]]})).unwrap();
+    h.run_steps(2);
+    right_click(&mut h, "E4");
+    assert!(menu_item(&h, "Refresh").is_some(), "E4 offers Refresh on Sheet1");
+
+    h.state_mut().session.execute("sheet.next", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(menu_item(&h, "Refresh").is_none(), "after switching sheets the menu no longer offers Sheet1's Refresh");
+
+    h.state_mut().session.execute("sheet.previous", json!({})).unwrap();
+    h.run_steps(2);
+    menu_item(&h, "Refresh").unwrap().click();
+    h.run_steps(2);
+    assert_eq!(text(&h, "E4"), "150", "back on Sheet1, Refresh refreshes Sheet1's report");
+}
+
+#[test]
+fn a_non_cell_click_offers_no_refresh_for_the_active_pivot() {
+    let mut h = harness();
+    h.state_mut().session.execute("selection.set", json!({"cell": "E4"})).unwrap();
+    h.run_steps(2);
+    // Right-click the select-all corner: the pointer touches no report, so no Refresh.
+    let corner = h.state().grid.rect.unwrap().min + egui::vec2(2.0, 2.0);
+    h.input_mut().events.push(Event::PointerMoved(corner));
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos: corner, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert!(menu_item(&h, "Refresh").is_none(), "a non-cell click offers no Refresh");
+}
