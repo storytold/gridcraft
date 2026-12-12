@@ -135,6 +135,65 @@ fn list_validation_without_formula1_is_an_error() {
 }
 
 #[test]
+fn incomplete_list_source_leaves_new_and_existing_rules_untouched() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["Pine"], ["Birch"], ["Maple"]]})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Trees", "refersTo": "=Sheet1!$A$2:$A$4"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "LastTree", "refersTo": "=Sheet1!$A$4"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Target"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Target"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["Spruce"]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "D2", "input": "=SEQUENCE(2)"})).unwrap();
+    let rule = |range: &str, source: &str| json!({"range": range, "type": "list", "formula1": source});
+    let incomplete = "=Sheet1!$A$2:$A";
+    for source in [incomplete, "Sheet1!$A$2:$A", "=$A:$A$2", "=$A$2:$4"] {
+        let error = s.execute("data.validation", rule("F3", source)).unwrap_err();
+        assert!(error.to_string().contains("complete cell reference"), "{source}: {error}");
+    }
+    assert!(s.doc().unwrap().wb.active().unwrap().validations.is_empty());
+
+    s.execute("data.validation", rule("F4:F5", "=Sheet1!$A$2:$A$100")).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    assert!(s.execute("data.validation", rule("F4", incomplete)).is_err());
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().validations, before.active().unwrap().validations);
+
+    let controls = [
+        ("F6", "=$A$2:$A$100", "Spruce"),
+        ("F7", "=Trees", "Birch"),
+        ("F8", "=D2#", "2"),
+        ("F9", r#""$A$2:$A,Pine""#, "$A$2:$A"),
+        ("F10", "=OFFSET(Sheet1!$A$2,0,0,3,1)", "Pine"),
+        ("F11", "=Sheet1!$A$2:LastTree", "Maple"),
+    ];
+    for (cell, source, _) in controls {
+        s.execute("data.validation", rule(cell, source)).unwrap();
+    }
+    s.execute("data.validation", rule("F12", "=$A:$A")).unwrap();
+    let verify = |s: &mut Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let kept = sh.validations.iter().find(|dv| dv.ranges == [RangeRef::parse("F4:F5").unwrap()]).unwrap();
+        assert_eq!(kept.f1, "Sheet1!$A$2:$A$100");
+        let validate = |s: &mut Session, cell: &str, input: &str| {
+            s.execute("data.validate", json!({"cell": cell, "input": input})).unwrap()["ok"].as_bool().unwrap()
+        };
+        assert!(s.execute("data.validationList", json!({"cell": "F3"})).is_err());
+        for (cell, item) in [("F4", "Pine"), ("F5", "Pine")].into_iter().chain(controls.map(|(cell, _, item)| (cell, item))) {
+            assert!(validate(s, cell, item), "{cell} rejected {item}");
+            assert!(!validate(s, cell, "Cedar"), "{cell} accepted Cedar");
+        }
+        assert_eq!(s.execute("data.validationList", json!({"cell": "F12"})).unwrap()["items"], json!(["Spruce"]));
+    };
+    verify(&mut s);
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "list-source.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("sheet.activate", json!({"sheet": "Target"})).unwrap();
+    verify(&mut reopened);
+}
+
+#[test]
 fn partial_validation_edits_keep_the_rest_of_the_old_rule() {
     let mut s = Session::new();
     s.new_workbook();
