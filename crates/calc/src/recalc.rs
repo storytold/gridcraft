@@ -676,8 +676,11 @@ impl Calc {
                             self.circular.push(k);
                         }
                         if let (Some(expr), Some(array)) = (exprs.get(&k), spills.get(&k)) {
-                            let same_expr = self.self_spill_loops.get(&k).is_some_and(|f| std::sync::Arc::ptr_eq(&f.expr, expr));
-                            if !same_expr {
+                            let same_frozen = self
+                                .self_spill_loops
+                                .get(&k)
+                                .is_some_and(|f| std::sync::Arc::ptr_eq(&f.expr, expr) && std::sync::Arc::ptr_eq(&f.array, array));
+                            if !same_frozen {
                                 let value = wb.sheet(k.0).and_then(|s| s.cell(k.1)).map(|c| c.value.clone()).unwrap_or_default();
                                 self.self_spill_loops
                                     .insert(k, FrozenSelfSpill { expr: std::sync::Arc::clone(expr), value, array: std::sync::Arc::clone(array) });

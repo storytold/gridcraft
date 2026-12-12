@@ -4395,6 +4395,20 @@ fn self_spill_multi_step_undo_and_column_insert_keep_exact_frozen_arrays() {
     assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)));
     assert_eq!((v(&sess, "D1"), v(&sess, "D2"), v(&sess, "D3")), (Value::Number(11.0), Value::Number(12.0), Value::Number(13.0)));
     assert_eq!(sess.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1", "Sheet1!D1"]));
+
+    // 3. When a blocked frozen snapshot is rejected and a smaller self-spill array spills instead,
+    //    the rejected snapshot must be replaced so clearing the blocker + recalc stays consistent.
+    let mut sess = s();
+    sess.execute("cell.set", json!({"cell": "A1", "input": "3"})).unwrap();
+    sess.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(A1)+C2"})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)));
+    sess.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    sess.execute("cell.set", json!({"cell": "C3", "input": "99"})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(99.0)));
+    sess.execute("cell.set", json!({"cell": "C3", "input": ""})).unwrap();
+    sess.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Empty));
+    assert_eq!(sess.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1"]));
 }
 
 fn chart_data(s: &mut Session) {
