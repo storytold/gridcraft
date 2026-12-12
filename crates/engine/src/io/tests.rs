@@ -28,6 +28,54 @@ fn imported_indirect_convention_applies_after_xlsx_reopen() {
     assert_eq!(book.sheet(0).unwrap().value(b1), Value::Number(73.0));
 }
 
+#[test]
+fn bare_aggregate_rank_recalculates_after_xlsx_reopen() {
+    use gridcraft_core::{CellError, Value};
+    use gridcraft_model::{Cell, Formula};
+    use serde_json::json;
+
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for (at, n) in [("A1", 10.0), ("A2", 20.0), ("A3", 30.0), ("A4", 40.0), ("B1", 1.0), ("B2", 2.0)] {
+        sh.set_value(CellRef::parse(at).unwrap(), Value::Number(n));
+    }
+    let text = "AGGREGATE(14,6,A1:A4,B1:B2)";
+    for (column, dynamic) in [(3, false), (5, true)] {
+        for row in 0..3 {
+            let mut formula = Formula::new(text);
+            formula.dynamic = dynamic;
+            sh.cells.set(CellRef::new(row, column), Cell::formula(formula));
+        }
+    }
+
+    let expected = [Value::Number(40.0), Value::Number(30.0), Value::Error(CellError::Value)];
+    let assert_values = |session: &crate::Session, middle: f64| {
+        let sh = session.doc().unwrap().wb.sheet(0).unwrap();
+        for (column, dynamic) in [(3, false), (5, true)] {
+            for (row, original) in expected.iter().enumerate() {
+                let at = CellRef::new(row as u32, column);
+                let cell = sh.cell(at).unwrap();
+                let formula = cell.formula.as_ref().unwrap();
+                assert_eq!(formula.text, text);
+                assert_eq!(formula.dynamic, dynamic);
+                let value = if row == 1 { Value::Number(middle) } else { original.clone() };
+                assert_eq!(sh.value(at), value, "row {row}, dynamic {dynamic}");
+            }
+        }
+    };
+
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "ranks.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    assert_values(&session, 30.0);
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "ranks.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_values(&reopened, 30.0);
+    reopened.execute("cell.set", json!({"cell": "B2", "input": "3"})).unwrap();
+    assert_values(&reopened, 20.0);
+}
+
 fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlign)]) -> Workbook {
     let mut wb = Workbook::new();
     let ids: Vec<_> = cells.iter().map(|(_, _, h)| wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.align.h = *h)).collect();
