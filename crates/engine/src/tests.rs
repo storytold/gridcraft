@@ -686,6 +686,39 @@ fn csv_save_keeps_empty_trailing_fields_when_the_first_value_is_entered() {
 }
 
 #[test]
+fn raw_csv_export_keeps_imported_trailing_empty_fields() {
+    use crate::io::{base64_decode, base64_encode, csv_values_bytes};
+
+    for (source, min_columns, raw, displayed) in [
+        ("a,", 2, "a,\r\n", "a,\r\n"),
+        (
+            "Amount;Label;\r\n1.25;first;\r\n2.5;second;\r\n",
+            3,
+            "Amount;Label;\r\n1.25;first;\r\n2.5;second;\r\n",
+            "Amount;Label;\r\n1.25;first;\r\n2.50;second;\r\n",
+        ),
+    ] {
+        let mut session = s();
+        session.execute("file.open", json!({"name": "source.csv", "base64": base64_encode(source.as_bytes())})).unwrap();
+        if min_columns == 3 {
+            session.execute("home.numberFormat", json!({"range": "A2:A3", "code": "0.00"})).unwrap();
+        }
+        let raw_bytes = csv_values_bytes(&session.doc().unwrap().wb).unwrap();
+        let saved = session.execute("file.saveBytes", json!({"format": "csv"})).unwrap();
+        let displayed_bytes = base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+
+        for (bytes, expected) in [(raw_bytes, raw), (displayed_bytes, displayed)] {
+            assert_eq!(bytes, expected.as_bytes(), "export from {source:?}");
+            let mut reopened = s();
+            reopened.execute("file.open", json!({"name": "exported.csv", "base64": base64_encode(&bytes)})).unwrap();
+            let sheet = reopened.doc().unwrap().wb.active().unwrap();
+            assert_eq!(sheet.csv_min_columns, min_columns, "reopened {expected:?}");
+            assert_eq!(sheet.used_range().unwrap().end.col + 1, min_columns - 1, "the last field remains empty");
+        }
+    }
+}
+
+#[test]
 fn undo_redo() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
