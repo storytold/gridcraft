@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn stylesheet(path: &str, html_head: &str) -> Option<String> {
+pub(super) fn stylesheet(path: &str, html: &str) -> Option<String> {
     use std::io::Read as _;
 
     const MAX_STYLESHEET_BYTES: u64 = 256 * 1024;
-    if !crate::clip_html::links_excel_stylesheet(html_head) {
+    if !crate::clip_html::links_excel_stylesheet(html) {
         return None;
     }
     super::script_sandbox_check(path).ok()?;

@@ -111,6 +111,9 @@ fn excel_html_companion_preserves_error_literals_through_xlsx_reopen() {
     let outer = fixture.path().join("stylesheet.css");
     std::fs::rename(&stylesheet, &outer).unwrap();
     check(&open_file(), false);
+    std::fs::create_dir(&stylesheet).unwrap();
+    check(&open_file(), false);
+    std::fs::remove_dir(&stylesheet).unwrap();
     std::fs::write(&source, html.replace("href=stylesheet.css", "href=../stylesheet.css")).unwrap();
     check(&open_file(), false);
 
@@ -120,6 +123,28 @@ fn excel_html_companion_preserves_error_literals_through_xlsx_reopen() {
         std::os::unix::fs::symlink(&outer, &stylesheet).unwrap();
         check(&open_file(), false);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn excel_html_companion_uses_the_complete_decoded_head() {
+    use gridcraft_core::{CellError, Value};
+    use serde_json::json;
+
+    let fixture = save_fixture("excel-html-long-head");
+    let source = fixture.path().join("sheet001.htm");
+    let padding = "x".repeat(HTML_SNIFF_BYTES);
+    let html = format!(
+        "<html><head><!--{padding}--><meta name=ProgId content=Excel.Sheet><link rel=stylesheet href=stylesheet.css></head>\
+         <body><table><tr><td>#N/A</td><td class=xl65>#N/A</td></tr></table></body></html>"
+    );
+    std::fs::write(&source, html).unwrap();
+    std::fs::write(fixture.path().join("stylesheet.css"), r#".xl65 {mso-number-format:"\@";}"#).unwrap();
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"path": source})).unwrap();
+    let sheet = session.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sheet.value(CellRef::new(0, 0)), Value::Error(CellError::NA));
+    assert_eq!(sheet.value(CellRef::new(0, 1)), Value::text("#N/A"));
 }
 
 /// New saves inherit the process umask just like an ordinary newly created file.

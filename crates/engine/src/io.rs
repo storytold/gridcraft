@@ -483,7 +483,7 @@ fn read_html_table(
     }
     // Decoded as a CSV is (BOM, UTF-8, else Windows-1252/1256), so a legacy page keeps its letters.
     let text = gridcraft_xlsx::decode_text(bytes);
-    let stylesheet = source.filter(|_| matches!(kind, Some(FileKind::Html)) && !csv_as_text).and_then(|path| excel_html::stylesheet(path, &start));
+    let stylesheet = source.filter(|_| matches!(kind, Some(FileKind::Html)) && !csv_as_text).and_then(|path| excel_html::stylesheet(path, &text));
     let text_classes = stylesheet.as_deref().map(excel_html::text_classes).unwrap_or_default();
     let rows =
         crate::clip_html::table_cells_with_text_classes(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize, &text_classes);
