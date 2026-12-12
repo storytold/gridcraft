@@ -106,8 +106,8 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
         && let Some(d) = app.session.active().filter(|d| d.uid == ed.doc)
         && let Some(shown) = d.wb.sheet_index(&sh.name)
     {
-        for (start, end, r, first, idx) in crate::editor::formula_refs(&ed.text) {
-            let sheet = crate::editor::outline_reference_sheet(&ed.text[start..end], first);
+        for (start, end, r, first, idx) in crate::editor::formula_refs_with_locale(&ed.text, ed.locale) {
+            let sheet = crate::editor::outline_reference_sheet(&ed.text[start..end], first, ed.locale);
             if !crate::editor::reference_covers_sheet(&d.wb, &sheet, ed.sheet, shown) {
                 continue;
             }

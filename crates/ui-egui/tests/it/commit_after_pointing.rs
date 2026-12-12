@@ -168,6 +168,37 @@ fn reopened_formula_keeps_its_outlines_during_tab_browsing_and_enters_on_the_ori
 }
 
 #[test]
+fn a_reopened_formula_with_a_localized_error_keeps_its_reference_outline() {
+    // CodeRabbit #5388 reported that tab browsing accepted this Polish draft without painting its reference.
+    const STORED: &str = "=SUM(Sheet1!J16:J18,#VALUE!)";
+    for (language, draft) in [("en", STORED), ("pl", "=SUMA(Sheet1!J16:J18;#ARG!)")] {
+        let mut h = cross_sheet_book();
+        h.state_mut().session.execute("cell.set", json!({ "cell": "B2", "input": STORED })).unwrap();
+        h.state_mut().run("app.language.set", json!({ "language": language })).unwrap();
+        h.run_steps(3);
+        let before = history(&h);
+
+        key(&mut h, Key::F2);
+        let ed = h.state().editor.as_ref().unwrap();
+        assert_eq!(ed.text, draft);
+        assert!(!ed.can_point());
+        click_tab(&mut h, "Sheet1");
+        assert_eq!(active_sheet(&h), "Sheet1");
+        assert_eq!(h.state().editor.as_ref().unwrap().text, draft);
+        assert_outline(&h, "J16:J18", 0);
+        assert_eq!(history(&h), before);
+
+        key(&mut h, Key::Escape);
+        assert!(h.state().editor.is_none());
+        assert_eq!(active_sheet(&h), "Sheet1");
+        assert_eq!(history(&h), before);
+        let wb = &h.state().session.doc().unwrap().wb;
+        let origin = wb.sheet(wb.sheet_index("Sheet2").unwrap()).unwrap();
+        assert_eq!(origin.cell(CellRef::parse("B2").unwrap()).unwrap().input_text(), STORED);
+    }
+}
+
+#[test]
 fn unchanged_enter_from_a_referenced_tab_moves_on_the_origin_without_an_edit() {
     let mut h = cross_sheet_book();
     let before = history(&h);

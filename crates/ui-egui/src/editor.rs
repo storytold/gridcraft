@@ -2,7 +2,7 @@
 //! autocomplete and argument hints.
 
 use gridcraft_engine::core::{CellRef, RangeRef};
-use gridcraft_engine::formula::SheetSel;
+use gridcraft_engine::formula::{FormulaLocale, SheetSel};
 use gridcraft_engine::model::Workbook;
 
 /// How many distinct reference colours a formula cycles through (`Tokens::ref_colors`).
@@ -524,9 +524,13 @@ impl EditState {
 /// References in formula text with their byte spans and colour index (same reference text ⇒
 /// same colour), for colouring the editor and outlining ranges on the grid.
 pub fn formula_refs(text: &str) -> Vec<(usize, usize, RangeRef, Option<String>, usize)> {
+    formula_refs_with_locale(text, FormulaLocale::En)
+}
+
+pub(crate) fn formula_refs_with_locale(text: &str, locale: FormulaLocale) -> Vec<(usize, usize, RangeRef, Option<String>, usize)> {
     let body = text.strip_prefix('=').or_else(|| text.strip_prefix('+')).unwrap_or(text);
     let offset = text.len() - body.len();
-    let Ok(toks) = gridcraft_engine::formula::lexer::tokenize(body) else { return vec![] };
+    let Ok(toks) = gridcraft_engine::formula::lexer::tokenize_locale(body, locale) else { return vec![] };
     let mut out: Vec<(usize, usize, RangeRef, Option<String>, usize)> = Vec::new();
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut i = 0;
@@ -579,12 +583,12 @@ pub fn ref_is_on_sheet(ref_sheet: Option<&str>, origin: &str, shown: &str) -> bo
 
 /// Recover the trailing endpoint of a qualified reference without changing the editor's
 /// existing range and colour extraction.
-pub(crate) fn outline_reference_sheet(reference: &str, first: Option<String>) -> SheetSel {
-    use gridcraft_engine::formula::lexer::{Tok, tokenize};
+pub(crate) fn outline_reference_sheet(reference: &str, first: Option<String>, locale: FormulaLocale) -> SheetSel {
+    use gridcraft_engine::formula::lexer::{Tok, tokenize_locale};
 
     let Some(first) = first else { return SheetSel::Current };
     if reference.contains(':')
-        && let Ok(tokens) = tokenize(reference)
+        && let Ok(tokens) = tokenize_locale(reference, locale)
         && let Some(Tok::Sheet(_, Some(last))) = tokens.into_iter().next().map(|token| token.tok)
     {
         return SheetSel::Span(first, last);
