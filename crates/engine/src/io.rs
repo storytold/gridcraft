@@ -945,6 +945,13 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let _ = write!(out, "<col style=\"width:{}px\">", sh.col_width(col));
             }
             out.push_str("</colgroup>");
+        } else if cols_before.last().copied() != Some(r.width()) {
+            // Keep every logical column so hidden cells retain their values and merges keep their spans.
+            out.push_str("<colgroup>");
+            for col in r.start.col..=r.end.col {
+                out.push_str(if sh.is_col_hidden(col) { "<col style=\"visibility:collapse;width:0\">" } else { "<col>" });
+            }
+            out.push_str("</colgroup>");
         }
         for row in r.start.row..=r.end.row {
             if sh.is_row_hidden(row) {
