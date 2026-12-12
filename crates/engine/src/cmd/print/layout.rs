@@ -68,13 +68,29 @@ impl SheetLayout {
     }
 }
 
+/// Default print resolution for floating pictures (raster decode target and
+/// metafile re-rasterization): the long-standing ~150 dpi behaviour.
+pub const DEFAULT_PRINT_DPI: u32 = 150;
+/// Accepted range for the `dpi` print parameter (GC-EMF-006 §5).
+pub const MIN_PRINT_DPI: u32 = 36;
+pub const MAX_PRINT_DPI: u32 = 1200;
+
 /// Options shared by the print commands.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PrintOptions {
     pub all_sheets: bool,
     /// Areas of the active sheet to print instead of its print area, in order (Print Selection).
     pub ranges: Vec<RangeRef>,
     pub fit_to_page: Option<bool>,
+    /// Rasterization resolution for floating pictures in dots per inch, from the
+    /// placed physical size on the page (never from screen zoom).
+    pub dpi: u32,
+}
+
+impl Default for PrintOptions {
+    fn default() -> Self {
+        Self { all_sheets: false, ranges: Vec::new(), fit_to_page: None, dpi: DEFAULT_PRINT_DPI }
+    }
 }
 
 impl PrintOptions {
@@ -90,7 +106,17 @@ impl PrintOptions {
                 ranges.push(RangeRef::parse(split_sheet(part.trim()).1.trim()).ok_or_else(|| bad(cmd, format!("not a range: `{r}`")))?);
             }
         }
-        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage") })
+        let dpi = match p.get("dpi") {
+            None => DEFAULT_PRINT_DPI,
+            Some(v) => {
+                let dpi = v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad(cmd, "`dpi` must be an integer"))?;
+                if !(MIN_PRINT_DPI..=MAX_PRINT_DPI).contains(&dpi) {
+                    return Err(bad(cmd, format!("`dpi` must be between {MIN_PRINT_DPI} and {MAX_PRINT_DPI}")));
+                }
+                dpi
+            }
+        };
+        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), dpi })
     }
 }
 

@@ -51,6 +51,7 @@ pub mod keymap;
 pub mod keytips;
 pub mod macro_editor;
 pub mod macro_ui;
+pub mod metafile_fonts;
 pub mod objects;
 pub mod outline;
 pub mod panes;

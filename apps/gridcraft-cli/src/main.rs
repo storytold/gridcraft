@@ -35,7 +35,55 @@ mod check;
 mod sandbox_check;
 
 use gridcraft_engine::Session;
+use gridcraft_vector::{FaceId, FontRequest, FontResolver, ResolvedFace};
 use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// Bundled-only metafile font resolver for headless runs (GC-EMF-006 §6): the two
+/// epaint faces, no system font discovery, deterministic on every host. Fallback
+/// candidates are not glyph-checked here; layout's whole-grapheme coverage check
+/// accepts or rejects them within the shared budgets.
+struct BundledHeadless {
+    faces: Vec<(&'static str, ResolvedFace)>,
+}
+
+impl BundledHeadless {
+    fn new() -> Self {
+        let mut faces = Vec::new();
+        for (family, bytes, weight) in [("Ubuntu", epaint_default_fonts::UBUNTU_LIGHT, 300.0), ("Hack", epaint_default_fonts::HACK_REGULAR, 400.0)] {
+            let id = FaceId(faces.len() as u64 + 1);
+            if let Ok(face) = ResolvedFace::from_bytes(id, Arc::from(bytes), 0, Arc::default(), weight, false) {
+                faces.push((family, face));
+            }
+        }
+        Self { faces }
+    }
+}
+
+impl FontResolver for BundledHeadless {
+    fn resolve(&self, request: &FontRequest) -> Option<ResolvedFace> {
+        let family = request.family.trim();
+        let hit = self.faces.iter().find(|(name, _)| name.eq_ignore_ascii_case(family));
+        let (_, face) = hit.or_else(|| self.faces.first())?;
+        let mut face = face.clone();
+        face.substituted = hit.is_none();
+        Some(face)
+    }
+    fn fallback_for(&self, _ch: char, exclude: &[FaceId]) -> Option<ResolvedFace> {
+        self.faces.iter().map(|(_, f)| f).find(|f| !exclude.contains(&f.id)).cloned().map(|mut f| {
+            f.substituted = true;
+            f
+        })
+    }
+}
+
+/// A session with the headless bundled metafile resolver installed, so PDF
+/// export (convert/run --print) resolves text metafiles without a window.
+fn headless_session() -> Session {
+    let mut s = Session::new();
+    s.font_resolver = Some(Arc::new(BundledHeadless::new()));
+    s
+}
 
 const USAGE: &str = "usage:
   gridcraft-cli info <file> [--json]                      sheets, used ranges, tables, charts, names
@@ -204,13 +252,13 @@ fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
 }
 
 fn open(path: &str) -> Result<Session, String> {
-    let mut s = Session::new();
+    let mut s = headless_session();
     exec(&mut s, "file.open", json!({"path": path}))?;
     Ok(s)
 }
 
 fn blank() -> Session {
-    let mut s = Session::new();
+    let mut s = headless_session();
     s.new_workbook();
     s
 }
@@ -459,7 +507,7 @@ fn run(args: &[String]) -> Result<(), String> {
         (Some(_), Some(_)) => return Err("give --in or --sample, not both".into()),
         (Some(p), None) => open(p)?,
         (None, Some(name)) => {
-            let mut s = Session::new();
+            let mut s = headless_session();
             exec(&mut s, "file.new", json!({"sample": name}))?;
             s
         }
@@ -506,7 +554,7 @@ fn run(args: &[String]) -> Result<(), String> {
 fn commands(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args, &["search"], &["json"])?;
     let q = a.opt("search").or(a.positional.first().map(String::as_str)).map(str::to_ascii_lowercase);
-    let s = Session::new();
+    let s = headless_session();
     let list: Vec<_> = s
         .commands()
         .into_iter()
@@ -545,7 +593,7 @@ fn functions(args: &[String]) -> Result<(), String> {
     if let Some(c) = a.opt("category") {
         p["category"] = json!(c);
     }
-    let mut s = Session::new();
+    let mut s = headless_session();
     let v = exec(&mut s, "formulas.functions", p)?;
     if a.has("json") {
         outln!("{}", pretty(&v));
@@ -635,7 +683,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
                 Ok(match (a.opt("in"), a.opt("sample")) {
                     (Some(p), _) => open(p)?,
                     (None, Some(name)) => {
-                        let mut s = Session::new();
+                        let mut s = headless_session();
                         exec(&mut s, "file.new", json!({"sample": name}))?;
                         s
                     }

@@ -86,7 +86,7 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             p.rect_filled(rect, 2.0, t.grid_bg);
             p.rect_stroke(rect, 2.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
             if let Some(d) = app.session.active() {
-                paint_page(p, rect, w, page, &d.wb, &t);
+                paint_page(p, rect, w, page, &d.wb, d.uid, &t);
             }
             let sheet = page.get("sheet").and_then(Json::as_str).unwrap_or("");
             let range = page.get("range").and_then(Json::as_str).unwrap_or("");
@@ -117,7 +117,7 @@ const PREVIEW_COLS: u32 = 60;
 
 /// Draws one printed page in miniature: the cells' displayed text at the page's print scale,
 /// inside the sheet's margins. `paper_w` is the page width in points.
-fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gridcraft_engine::model::Workbook, t: &Tokens) {
+fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gridcraft_engine::model::Workbook, doc: u64, t: &Tokens) {
     let Some(range) = page.get("range").and_then(Json::as_str).and_then(gridcraft_engine::core::RangeRef::parse) else { return };
     let Some(sheet_index) = page.get("sheet").and_then(Json::as_str).and_then(|name| wb.sheet_index(name)) else { return };
     let Some(sh) = wb.sheet(sheet_index) else { return };
@@ -198,5 +198,30 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
             x += w;
         }
         y += h;
+    }
+    // Floating pictures at their printed places, through the same screen texture
+    // path as the sheet (the preview is a screen miniature; only the PDF export
+    // re-rasterizes at print resolution, GC-EMF-006 §9).
+    let origin_x = sh.col_left(range.start.col);
+    let origin_y = sh.row_top(range.start.row);
+    for im in &sh.images {
+        let (sx, sy) =
+            (sh.col_left(im.anchor.cell.col) + im.anchor.dx as f64 - origin_x, sh.row_top(im.anchor.cell.row) + im.anchor.dy as f64 - origin_y);
+        let r = Rect::from_min_size(
+            pos2(body.left() + sx as f32 * per_px, body.top() + sy as f32 * per_px),
+            vec2(im.anchor.width.max(0.0) * per_px, im.anchor.height.max(0.0) * per_px),
+        );
+        if r.width() <= 0.0 || r.height() <= 0.0 || !r.intersects(body) {
+            continue;
+        }
+        let clip = p.with_clip_rect(r.intersect(body));
+        match crate::floating_pictures::texture(p.ctx(), doc, im, r) {
+            Some(tex) => {
+                clip.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+            None => {
+                clip.rect_filled(r, 0.0, t.sheet_track);
+            }
+        }
     }
 }

@@ -421,6 +421,48 @@ fn an_oversized_imported_object_keeps_its_size_when_moved_and_shrinks_only_by_a_
     assert_eq!(size(&s), (11_990.0, 10_000.0), "hostile sizes are capped: at the current width, and at 10,000 for a height the file kept within it");
 }
 
+/// GC-EMF-005 §9: an over-cells insert sniffs the payload — an EMF gets the EMF
+/// MIME (not the old JPEG default) and its frame size (both capped at 640 wide
+/// like rasters); a standard WMF's logical units scale at 96/inch; a metafile
+/// the parser cannot read is refused before anything is inserted.
+#[test]
+fn insert_picture_sniffs_metafile_format_and_size() {
+    const EMF: &[u8] = include_bytes!("../../../vector/tests/fixtures/vector_simple.emf");
+    const WMF: &[u8] = include_bytes!("../../../vector/tests/fixtures/gdi_rect.wmf");
+    let mut s = s();
+    let parsed = gridcraft_vector::parse(EMF, &gridcraft_vector::RenderLimits::DEFAULT).expect("fixture parses");
+    let (fw, fh) = parsed.frame_size().expect("EMF frame");
+    let scale = (640.0f32 / fw).min(1.0);
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(EMF), "at": "B2"})).unwrap();
+    let img = &sheet(&s, 0).images[0];
+    assert_eq!(img.mime, "image/x-emf", "format comes from the bytes, not a caller MIME");
+    assert!((img.anchor.width - fw * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.width, fw, scale);
+    assert!((img.anchor.height - fh * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.height, fh, scale);
+    assert_eq!(img.anchor.mode, AnchorMode::MoveOnly, "Excel inserts pictures move-only");
+
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(WMF), "at": "B2"})).unwrap();
+    let img = &sheet(&s, 0).images[1];
+    assert_eq!(img.mime, "image/x-wmf");
+    // Standard WMF frame is logical units (1000x800 here): at 72/96 → 750x600, capped to 640 wide.
+    let expect_w = 1000.0f32 * 0.75 * (640.0f32 / 750.0).min(1.0);
+    assert!((img.anchor.width - expect_w).abs() <= 1.0, "{} vs {expect_w}", img.anchor.width);
+
+    // Truncated EMF header (signature present, record size past the payload): refused, nothing inserted.
+    let mut broken = EMF[..60].to_vec();
+    broken[4..8].copy_from_slice(&88u32.to_le_bytes());
+    let before = sheet(&s, 0).images.len();
+    let err = s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&broken), "at": "B2"}));
+    assert!(err.is_err(), "malformed metafile is refused: {err:?}");
+    assert_eq!(sheet(&s, 0).images.len(), before);
+
+    // A container that parses but holds no drawing (damaged EMF+ comment):
+    // refused too, never inserted as a permanent placeholder (GC-EMF-008).
+    const DAMAGED: &[u8] = include_bytes!("../../../vector/tests/fixtures/emfplus_damaged_comment.emf");
+    let err = s.execute("insert.picture", json!({"base64": crate::io::base64_encode(DAMAGED), "at": "B2"}));
+    assert!(err.is_err(), "drawing-less metafile is refused: {err:?}");
+    assert_eq!(sheet(&s, 0).images.len(), before);
+}
+
 /// `chart.set` follows the same rule: the Format Chart pane's Size fields send the unchanged
 /// dimension back with the edited one, so a chart a file made 12,000 wide keeps that width when
 /// its height is edited, shrinks by what is asked and never grows further.

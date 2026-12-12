@@ -1,0 +1,27 @@
+[package]
+name = "gridcraft-vector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Toolkit-free EMF/WMF front end: format detection, bounded parsing and diagnostics"
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-metafile = { workspace = true }
+# Font shaping/outlines for text layout (004B). No `system` feature: discovery is the
+# caller's job behind the FontResolver trait, keeping this crate free of font scanning.
+craft-font-catalog = { workspace = true }
+harfrust = { workspace = true }
+kurbo = { workspace = true }
+thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
+vello_cpu = { workspace = true }
+
+[dev-dependencies]
+# Only the prototype comparison decodes PNG baselines; the library never encodes one.
+image = { workspace = true }
+# Deterministic bundled test font (Ubuntu Light) for text layout tests; never shipped.
+epaint_default_fonts = { workspace = true }
