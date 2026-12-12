@@ -3830,7 +3830,7 @@ fn removing_a_rules_top_left_cell_rewrites_its_formulas_for_the_new_one() {
     let dv = s.doc().unwrap().wb.active().unwrap().validations.iter().find(|d| d.ranges[0].a1() == "J2:J3").unwrap().f1.clone();
     assert_eq!(dv, "$B$1:$B$2");
 
-    // Conditional formats: Clear Rules on D2 drops the D2:D3 area, and D5:D6 keeps reading itself.
+    // Clearing the first area of each rule rebases the untouched second area.
     s.execute("range.setValues", json!({"range": "D2:D6", "values": [[1], [0], [0], [0], [1]]})).unwrap();
     s.execute("home.conditionalFormat", json!({"range": "D5:D6,D2:D3", "rule": {"type": "expression", "formula": "=D2>0", "preset": "greenFill"}}))
         .unwrap();
@@ -3841,7 +3841,7 @@ fn removing_a_rules_top_left_cell_rewrites_its_formulas_for_the_new_one() {
         json!({"range": "E5:E6,E2:E3", "rule": {"type": "cellIs", "operator": "greater", "value": "=G2", "preset": "lightRedFill"}}),
     )
     .unwrap();
-    s.execute("home.clearRules", json!({"range": "D2,E2"})).unwrap();
+    s.execute("home.clearRules", json!({"range": "D2:D3,E2:E3"})).unwrap();
     let rules: Vec<gridcraft_model::CfRule> = s.doc().unwrap().wb.active().unwrap().cond_formats.iter().map(|c| c.rule.clone()).collect();
     assert!(rules.iter().any(|r| matches!(r, gridcraft_model::CfRule::Expression { formula, .. } if formula == "D5>0")), "{rules:?}");
     assert!(rules.iter().any(|r| matches!(r, gridcraft_model::CfRule::CellIs { a, .. } if a == "G5")), "{rules:?}");
@@ -3849,6 +3849,62 @@ fn removing_a_rules_top_left_cell_rewrites_its_formulas_for_the_new_one() {
     let mut cache = crate::cf::CfCache::new();
     let mut styled = |c: &str| cache.look(&wb, 0, CellRef::parse(c).unwrap()).and_then(|l| l.style).is_some();
     assert_eq!([styled("D5"), styled("D6"), styled("E5"), styled("E6")], [false, true, false, true]);
+}
+
+#[test]
+fn clear_rules_from_selected_cells_keeps_and_reanchors_disconnected_areas() {
+    use gridcraft_core::RangeRef;
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 0], [2, 0], [3, 9], [4, 0], [5, 9], [6, 0], [7, 9], [8, 0], [9, 9], [10, 0]]}))
+        .unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "5"})).unwrap();
+    s.execute(
+        "home.conditionalFormat",
+        json!({"range": "H1:H2", "rule": {"type": "cellIs", "operator": "greaterThan", "value": 1, "preset": "redText"}}),
+    )
+    .unwrap();
+    s.execute("home.conditionalFormat", json!({"range": "A1:A10", "rule": {"type": "expression", "formula": "=$B1>$F$1", "preset": "greenFill"}}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:A2,A4:A6"})).unwrap();
+    let before = s.doc().unwrap().wb.sheet(0).unwrap().cond_formats.clone();
+    let undo_before = s.doc().unwrap().undo.len();
+    s.execute("home.clearRules", json!({})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let sheet = wb.sheet(0).unwrap();
+    assert_eq!(sheet.cond_formats.len(), 2);
+    assert_eq!(sheet.cond_formats[1], before[1]);
+    assert_eq!(sheet.value(CellRef::parse("A5").unwrap()), Value::Number(5.0));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_before + 1);
+
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(wb).unwrap()).unwrap();
+    for book in [wb.as_ref(), &reopened] {
+        let rule = &book.sheet(0).unwrap().cond_formats[0];
+        assert_eq!(rule.priority, before[0].priority);
+        assert_eq!(rule.ranges, [RangeRef::parse("A3").unwrap(), RangeRef::parse("A7:A10").unwrap()]);
+        assert!(matches!(&rule.rule, gridcraft_model::CfRule::Expression { formula, .. } if formula == "$B3>$F$1"));
+        let mut cache = crate::cf::CfCache::new();
+        let styled = ["A3", "A5", "A7", "A8", "A9", "A10"]
+            .map(|cell| cache.look(book, 0, CellRef::parse(cell).unwrap()).and_then(|look| look.style).is_some());
+        assert_eq!(styled, [true, false, true, false, true, false]);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats, before);
+}
+
+#[test]
+fn clear_rules_preserves_disjoint_rules_and_retains_entire_sheet_clear() {
+    let mut s = s();
+    for range in ["A1:A10", "C1:C10"] {
+        s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "cellIs", "operator": "greaterThan", "value": 5}})).unwrap();
+    }
+    let before = s.doc().unwrap().wb.sheet(0).unwrap().cond_formats.clone();
+    s.execute("home.clearRules", json!({"range": "B1:B10"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats, before);
+    s.execute("home.clearRules", json!({"range": "A1:A10"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats, [before[0].clone()]);
+    s.execute("home.clearRules", json!({"sheet": true})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats.is_empty());
 }
 
 #[test]
@@ -8643,7 +8699,7 @@ fn rules_moved_whole_or_left_in_place_keep_their_formulas() {
             .collect()
     };
     let rule = |s: &mut Session, range: &str, f: &str| {
-        s.execute("home.clearRules", json!({"whole": true})).unwrap();
+        s.execute("home.clearRules", json!({"sheet": true})).unwrap();
         s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "expression", "formula": f}, "style": {"fill": "#FFC7CE"}}))
             .unwrap();
     };
@@ -8699,7 +8755,7 @@ fn a_cut_moves_the_rules_its_cells_hold_at_paste() {
     s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "expression", "formula": "=A1>0"}, "style": {"fill": "#FFC7CE"}}))
         .unwrap();
     s.execute("edit.cut", json!({"range": "A1:A3"})).unwrap();
-    s.execute("home.clearRules", json!({"whole": true})).unwrap();
+    s.execute("home.clearRules", json!({"sheet": true})).unwrap();
     s.execute("data.validation", json!({"range": "A1:A3", "type": "custom", "formula1": "=A1>0"})).unwrap();
     s.execute("edit.paste", json!({"at": "D1"})).unwrap();
     let sh = &s.doc().unwrap().wb.sheets[0];
