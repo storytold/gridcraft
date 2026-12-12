@@ -284,6 +284,14 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
 }
 
 fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
+    // Excel scrolls a pane frozen one way only by the sheet view's `topLeftCell` the other way:
+    // the column with frozen rows alone, the row with frozen columns alone.
+    let view_top_left = match sheet.freeze {
+        None => sheet.view_top_left,
+        Some((rows, cols)) if rows > 0 && cols == 0 => CellRef::new(0, sheet.view_top_left.col),
+        Some((rows, cols)) if cols > 0 && rows == 0 => CellRef::new(sheet.view_top_left.row, 0),
+        Some(_) => CellRef::default(),
+    };
     let pane = match sheet.freeze {
         Some((rows, cols)) if rows > 0 || cols > 0 => {
             let pane_name = match (rows > 0, cols > 0) {
@@ -340,7 +348,7 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         zoom_scale_normal: saved_zoom(Normal),
         zoom_scale_page_layout_view: saved_zoom(PageLayout),
         zoom_scale_sheet_layout_view: saved_zoom(PageBreakPreview),
-        top_left_cell: (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
+        top_left_cell: (view_top_left != CellRef::default()).then(|| view_top_left.a1()),
         workbook_view_id: Some(0),
         pane,
         selections: vec![selection],
