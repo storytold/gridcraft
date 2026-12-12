@@ -30,6 +30,7 @@ image = { workspace = true }
 unicode-segmentation = "=1.13.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cap-fs-ext = { version = "4.0.3", default-features = false }
 cap-std = "4.0.3"
 getrandom = "0.4"
 
