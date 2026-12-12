@@ -1,7 +1,8 @@
 //! Opening Find and Replace puts the cursor in "Find what", so the user can type at once.
 
-use egui::{Event, Key, Modifiers};
-use gridcraft_ui_egui::SheetApp;
+use egui::{Event, Key, Modifiers, OutputCommand, PointerButton, Pos2};
+use gridcraft_engine::core::CellRef;
+use gridcraft_ui_egui::{SheetApp, formula_bar};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -57,4 +58,161 @@ fn find_all_with_a_range_selected_searches_only_the_range() {
         let count = d.result.as_ref().map(|r| r["count"].clone());
         assert_eq!(count, Some(json!(expected)), "{range} selected");
     }
+}
+
+fn click(h: &mut Harness, p: Pos2) {
+    h.input_mut().events.push(Event::PointerMoved(p));
+    h.input_mut().events.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.input_mut().events.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
+fn cell_center(h: &Harness, a1: &str) -> Pos2 {
+    let app = h.state();
+    let geo = app.grid.geo.as_ref().expect("grid geometry");
+    let sh = app.session.active().and_then(|d| d.wb.active()).expect("active sheet");
+    geo.screen_cell_rect(sh, CellRef::parse(a1).unwrap()).center()
+}
+
+fn copied_texts(h: &Harness) -> Vec<String> {
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Issue #5341: clicking a cell or navigating to a match while Find is open lets Cmd/Ctrl+C copy
+/// the selected cell without closing the dialog, while a modal message over Find still blocks copy.
+#[test]
+fn copy_reaches_the_sheet_while_find_dialog_is_open() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1", "values": [["alpha", ""], ["", "beta"]]})).unwrap();
+    h.run_steps(2);
+
+    // Open Find via Cmd/Ctrl+F.
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: true, repeat: false, modifiers: CTRL });
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: false, repeat: false, modifiers: CTRL });
+    h.run_steps(6);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("find"));
+
+    // Click cell B2 on the sheet while Find is open, then press Cmd/Ctrl+C.
+    let b2 = cell_center(&h, "B2");
+    click(&mut h, b2);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "B2");
+    assert!(!h.ctx.text_edit_focused(), "clicking a cell moves focus out of Find what");
+
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["beta\n"], "Cmd/Ctrl+C copies the clicked cell while Find is open");
+    assert!(h.state().session.clipboard.is_some(), "cell copy sets the workbook clipboard");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("find"), "Find dialog stays open");
+
+    // Search for "alpha" and click Find Next, then copy the matched cell while focus is on the button.
+    h.state_mut().dialog.as_mut().unwrap().values.insert("what".into(), json!("alpha"));
+    h.run_steps(2);
+    h.get_by_label("Find Next").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "A1");
+    assert!(!h.ctx.text_edit_focused());
+
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["alpha\n"], "Cmd/Ctrl+C copies the cell selected by Find Next");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("find"));
+
+    // A modal error message over Find must block workbook copy.
+    h.state_mut().dialog.as_mut().unwrap().values.insert("what".into(), json!(""));
+    h.run_steps(2);
+    h.get_by_label("Find Next").click();
+    h.run_steps(3);
+    assert!(h.state().message.is_some(), "empty Find Next opens a modal message");
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert!(copied_texts(&h).is_empty(), "modal message blocks workbook copy");
+
+    // Modal dialogs other than Find still block workbook copy.
+    h.state_mut().message = None;
+    h.state_mut().open_dialog("formatCells", json!({}));
+    h.run_steps(3);
+    click(&mut h, b2);
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert!(copied_texts(&h).is_empty(), "modal Format Cells dialog still blocks sheet copy");
+}
+
+/// Issue #5341: while focus is inside the Find input, Cmd/Ctrl+C copies from the text box and does
+/// not hijack the event to copy a grid cell.
+#[test]
+fn copy_inside_find_text_input_does_not_copy_grid_cell() {
+    let mut h = harness();
+    h.state_mut().session.execute("cell.set", json!({"cell": "A1", "input": "sheet_value"})).unwrap();
+    h.run_steps(2);
+
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: true, repeat: false, modifiers: CTRL });
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: false, repeat: false, modifiers: CTRL });
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("needle".into()));
+    h.run_steps(3);
+    assert!(h.ctx.text_edit_focused(), "Find what input has focus");
+
+    // Collapsed caret inside Find what: Copy must not fall through to the grid cell.
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert!(copied_texts(&h).is_empty(), "copy with empty text selection does not copy the grid cell");
+    assert!(h.state().session.clipboard.is_none());
+
+    // Select all inside Find what, then Copy: copies the input text, not the sheet cell.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["needle"], "Copy inside Find what copies the search text");
+    assert!(h.state().session.clipboard.is_none(), "sheet clipboard stays empty");
+}
+
+/// Issue #5341 (Note 2): clicking the formula bar while Find is open lets the user Cmd/Ctrl+A and
+/// Cmd/Ctrl+C the cell's formula/text, and Escape cancels the formula edit before closing Find.
+#[test]
+fn formula_bar_select_all_and_copy_work_while_find_dialog_is_open() {
+    let mut h = harness();
+    h.state_mut().session.execute("cell.set", json!({"cell": "A1", "input": "=SUM(1,2)"})).unwrap();
+    h.run_steps(2);
+
+    h.state_mut().open_dialog("find", json!({}));
+    h.run_steps(6);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("find"));
+
+    // Click into the formula bar while Find is open.
+    let bar = formula_bar::BarLayout::get(&h.ctx).field.center();
+    click(&mut h, bar);
+    h.run_steps(2);
+    assert!(h.state().editor.as_ref().is_some_and(|e| e.from_formula_bar), "clicking the formula bar starts editing");
+    assert!(h.ctx.text_edit_focused(), "formula bar receives focus while Find is open");
+
+    // Select All + Copy copies the formula bar text without hijacking into a cell copy.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["=SUM(1,2)"], "Cmd/Ctrl+A and Cmd/Ctrl+C copy from the formula bar");
+    assert!(h.state().session.clipboard.is_none(), "formula bar copy does not overwrite sheet clipboard");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("find"), "Find dialog stays open");
+
+    // First Escape cancels the formula bar edit; second Escape closes Find.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().editor.is_none(), "first Escape cancels the formula bar edit");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("find"), "Find stays open after cancelling edit");
+
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none(), "second Escape closes Find");
 }
