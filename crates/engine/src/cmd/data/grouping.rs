@@ -247,7 +247,9 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     for row in first..=r.end.row + 1 {
         let cur = sh.value(CellRef::new(row, group_col)).display();
         let prev = sh.value(CellRef::new(start, group_col)).display();
-        if row > r.end.row || cur != prev {
+        // Spaces before or after a label don't start a new group, as in Excel (#4266); spaces
+        // inside it still do.
+        if row > r.end.row || cur.trim_matches(' ') != prev.trim_matches(' ') {
             groups.push((start, row - 1, prev));
             start = row;
         }

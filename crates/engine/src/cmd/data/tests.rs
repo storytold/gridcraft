@@ -32,6 +32,20 @@ fn subtotal_honours_header_false() {
 }
 
 #[test]
+fn subtotal_groups_labels_that_differ_only_in_outer_spaces() {
+    // #4266: " Alpha " started a group of its own after "Alpha"; spaces inside a label still count.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["Alpha", 10], [" Alpha ", 20], ["A B", 1], ["AB", 2]]}))
+        .unwrap();
+    let r = s.execute("data.subtotal", json!({"range": "A1:B5", "groupBy": "A", "function": "sum", "columns": ["B"]})).unwrap();
+    assert_eq!(r["groups"], json!(3), "the two Alpha rows share a group; 'A B' and 'AB' don't");
+    let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+    assert_eq!(get(&mut s, "A3")["value"], json!(" Alpha "), "detail labels keep their text");
+    assert_eq!(get(&mut s, "B4")["value"], json!(30.0), "Alpha's subtotal counts both rows");
+}
+
+#[test]
 fn subtotal_puts_summary_rows_below_their_detail() {
     let mut s = Session::new();
     s.new_workbook();
