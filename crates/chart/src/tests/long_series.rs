@@ -142,10 +142,14 @@ fn thin_pie_slices_advance_the_next_visible_wedge() {
     values[count as usize + 1] = 0.01;
     let d = data(vec![series("P", &values, BLUE, ChartKind::Pie)]);
     let prims = draw(&plain(ChartKind::Pie), &d);
-    let next_angle = prims.iter().rev().find_map(|p| match p {
-        Prim::Wedge { a0, a1, .. } if a1 - a0 > 0.05 => Some(*a0),
-        _ => None,
-    }).expect("the final slice is visible");
+    let next_angle = prims
+        .iter()
+        .rev()
+        .find_map(|p| match p {
+            Prim::Wedge { a0, a1, .. } if a1 - a0 > 0.05 => Some(*a0),
+            _ => None,
+        })
+        .expect("the final slice is visible");
     let expected = 0.99 * std::f32::consts::TAU;
     assert!((next_angle - expected).abs() < 1e-5, "the final wedge starts at {next_angle}, expected {expected}");
 }
