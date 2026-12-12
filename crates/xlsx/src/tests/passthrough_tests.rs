@@ -2107,6 +2107,22 @@ fn a_kept_chart_naming_a_renamed_or_deleted_sheet_is_written_from_the_model() {
     assert_eq!(u.text(&written_chart(&u)), chart, "sheet names compare as Excel does, ignoring case");
 }
 
+/// A kept chart's formulas must name a worksheet exactly as it is written, as a kept chart sheet's
+/// must: a name longer than 31 units that shares its first 31 with a worksheet names no sheet in
+/// the output, so the chart is written from the model (#4454).
+#[test]
+fn a_kept_chart_naming_a_longer_name_than_a_worksheet_is_written_from_the_model() {
+    let n31 = "N".repeat(31);
+    for (named, kept) in [(format!("{n31}x"), false), (n31.clone(), true)] {
+        let chart = formatted_chart_xml().replace("Notes!$A$1", &format!("'{named}'!$A$1"));
+        let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+        wb.sheet_mut(1).unwrap().name = n31.clone();
+        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+        u.assert_valid();
+        assert_eq!(u.text(&written_chart(&u)) == chart, kept, "{named}");
+    }
+}
+
 #[test]
 fn damaged_or_oversized_kept_charts_fall_back_to_the_model() {
     let chart = formatted_chart_xml();
