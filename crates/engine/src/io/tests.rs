@@ -57,6 +57,71 @@ fn save_fixture(label: &str) -> tempfile::TempDir {
         .unwrap()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn excel_html_companion_preserves_error_literals_through_xlsx_reopen() {
+    use gridcraft_core::{CellError, Value};
+    use serde_json::json;
+
+    let fixture = save_fixture("excel-html-text");
+    let document_dir = fixture.path().join("workbook");
+    std::fs::create_dir(&document_dir).unwrap();
+    let source = document_dir.join("sheet001.htm");
+    let stylesheet = document_dir.join("stylesheet.css");
+    let html = r#"<html><head><meta name=ProgId content=Excel.Sheet><link rel=Stylesheet href=stylesheet.css></head><body><table>
+<tr><td>#DIV/0!</td><td class=xl65>#DIV/0!</td></tr>
+<tr><td>#N/A</td><td class=xl65>#N/A</td></tr>
+<tr><td>#VALUE!</td><td class=xl65>#VALUE!</td></tr>
+<tr><td>#NUM!</td><td class=xl65>#NUM!</td></tr>
+<tr><td>42</td><td>7</td></tr>
+</table></body></html>"#;
+    let css = r#"td {mso-number-format:General;} .xl65 { font-family:"Aptos Narrow", sans-serif; mso-number-format:"\@"; }"#;
+    std::fs::write(&source, html).unwrap();
+    std::fs::write(&stylesheet, css).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(Some(fixture.path()), None).unwrap();
+    let open_file = || {
+        let mut session = crate::Session::new();
+        crate::file_access::confine(roots.as_ref(), || session.execute("file.open", json!({"path": source}))).unwrap();
+        session
+    };
+    let check = |session: &crate::Session, text_cells: bool| {
+        let sh = session.doc().unwrap().wb.sheet(0).unwrap();
+        for (row, error) in [CellError::Div0, CellError::NA, CellError::Value, CellError::Num].into_iter().enumerate() {
+            let row = row as u32;
+            assert_eq!(sh.value(CellRef::new(row, 0)), Value::Error(error));
+            let expected = if text_cells { Value::text(error.as_str()) } else { Value::Error(error) };
+            assert_eq!(sh.value(CellRef::new(row, 1)), expected);
+        }
+        assert_eq!(sh.value(CellRef::new(4, 0)), Value::Number(42.0));
+        assert_eq!(sh.value(CellRef::new(4, 1)), Value::Number(7.0));
+    };
+
+    let mut opened = open_file();
+    check(&opened, true);
+    let saved = opened.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "sheet.xlsx", "base64": saved["base64"]})).unwrap();
+    check(&reopened, true);
+
+    // A byte import cannot read a companion, even if its supplied name is a real path.
+    let mut bytes = crate::Session::new();
+    bytes.execute("file.open", json!({"name": source, "base64": base64_encode(html.as_bytes())})).unwrap();
+    check(&bytes, false);
+
+    let outer = fixture.path().join("stylesheet.css");
+    std::fs::rename(&stylesheet, &outer).unwrap();
+    check(&open_file(), false);
+    std::fs::write(&source, html.replace("href=stylesheet.css", "href=../stylesheet.css")).unwrap();
+    check(&open_file(), false);
+
+    #[cfg(unix)]
+    {
+        std::fs::write(&source, html).unwrap();
+        std::os::unix::fs::symlink(&outer, &stylesheet).unwrap();
+        check(&open_file(), false);
+    }
+}
+
 /// New saves inherit the process umask just like an ordinary newly created file.
 #[cfg(all(not(target_arch = "wasm32"), unix))]
 #[test]

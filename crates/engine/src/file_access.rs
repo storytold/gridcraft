@@ -254,6 +254,30 @@ pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
     result.map_err(|e| format!("{path}: {e}"))
 }
 
+/// Open a companion file through the document's directory capability.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_read_sibling(document: &str, name: &str) -> Option<std::fs::File> {
+    let mut parts = Path::new(name).components();
+    if !matches!(parts.next(), Some(Component::Normal(leaf)) if leaf == std::ffi::OsStr::new(name)) || parts.next().is_some() {
+        return None;
+    }
+    let dir = match current() {
+        Some(roots) => {
+            let (root, relative) = roots.checked(document, Access::Read).ok()?;
+            parent_in(&root.dir, &relative).ok()?.0
+        }
+        None => {
+            let document = std::fs::canonicalize(document).ok()?;
+            cap_std::fs::Dir::open_ambient_dir(document.parent()?, cap_std::ambient_authority()).ok()?
+        }
+    };
+    if !dir.symlink_metadata(name).ok()?.is_file() {
+        return None;
+    }
+    let file = dir.open(name).ok()?;
+    file.metadata().ok()?.is_file().then(|| file.into_std())
+}
+
 /// Pin the save's parent directory before creating its temporary file. Both creation and
 /// rename are relative to this same handle, even if its ambient path is replaced meanwhile.
 #[cfg(not(target_arch = "wasm32"))]
