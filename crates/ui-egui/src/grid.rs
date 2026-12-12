@@ -39,6 +39,7 @@ mod quadrant;
 pub(crate) use quadrant::paint_checkbox;
 mod selection;
 mod show;
+mod small_text;
 mod tables;
 
 pub(crate) use cell_paint::paint_border;
