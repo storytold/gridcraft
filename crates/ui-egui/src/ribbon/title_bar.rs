@@ -347,7 +347,7 @@ mod title_bar_tests {
     /// Lay out a title in a real egui frame, checking baselines and returning (text, width, dot width).
     fn layout_title(title: &str, dirty: bool, max_w: f32) -> (String, f32, f32) {
         let ctx = egui::Context::default();
-        ctx.set_fonts(theme::font_definitions());
+        ctx.set_fonts(theme::font_definitions_with_scripts(crate::i18n::Language::En, &[], theme::FallbackScripts::of_text(title)));
         let mut out = (String::new(), 0.0, 0.0);
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
             let (galley, dot) = title_galleys(ui.painter(), title, dirty, max_w, Color32::WHITE);

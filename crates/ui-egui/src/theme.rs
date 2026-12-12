@@ -23,20 +23,22 @@ use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visua
 mod font_fallback;
 mod font_setup;
 
-pub use font_fallback::symbol_face_installed;
+pub use font_fallback::{FallbackScripts, symbol_face_installed};
 #[cfg(test)]
 use font_fallback::{
-    Indic, PREFERRED_ARABIC, arabic, cjk_han_japanese, cjk_han_simplified, cjk_hangul, fallback_faces, hebrew, indic, lao, load_faces,
-    preferred_file, symbols_more, thai,
+    Indic, PREFERRED_ARABIC, arabic, cjk_han_japanese, cjk_han_simplified, cjk_hangul, fallback_faces, fallback_faces_for, hebrew, indic, lao,
+    load_faces, preferred_file, symbols_more, thai,
 };
 #[cfg(all(test, unix, not(target_os = "macos")))]
 use font_fallback::{covers_arabic, fontconfig_arabic, parse_fc_match};
 use font_setup::pick;
 pub use font_setup::{
-    CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, SERVED_FONTS, ServedFace, UI,
-    UI_BOLD, available_text, cell_family, cell_text_width, chinese_font_loaded, craft_embedded_faces, craft_font_scripts, craft_fonts_cover,
-    craft_fonts_loaded, craft_fonts_required, font_definitions, font_definitions_for_language, font_definitions_with, pinned_font_definitions,
-    symbol_fallback, ui_bold, ui_font,
+    CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD,
+    MATH_ITALIC, MONO, SERIF, SERVED_FONTS, ServedFace, UI, UI_BOLD, available_text, cell_family,
+    cell_text_width, chinese_font_loaded, craft_embedded_faces, craft_font_scripts,
+    craft_fonts_cover, craft_fonts_loaded, craft_fonts_required, font_definitions,
+    font_definitions_for_language, font_definitions_with, font_definitions_with_scripts,
+    pinned_font_definitions, symbol_fallback, ui_bold, ui_font,
 };
 #[cfg(test)]
 use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};

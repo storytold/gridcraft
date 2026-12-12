@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::Blob;
-use super::font_fallback::{load_fallback, load_preferred_arabic};
+use super::font_fallback::{FallbackScripts, load_fallback, load_preferred_arabic};
 use super::{Arc, Color32, FontData, FontDefinitions, FontFamily, FontId};
 
 /// A font from the optional craft-fonts build input (`CRAFT_FONTS_DIR` at build time; see
@@ -494,18 +494,24 @@ pub fn font_definitions_for_language(language: crate::i18n::Language) -> FontDef
 /// machine see the same font set. Craft-fonts remains a pinned build input rather than a repository
 /// asset; without it only egui's bundled faces are available, which is the documented no-font mode.
 pub fn pinned_font_definitions() -> FontDefinitions {
-    font_definitions_impl(crate::i18n::Language::En, Vec::new(), false)
+    font_definitions_impl(crate::i18n::Language::En, Vec::new(), false, FallbackScripts::EMPTY)
 }
 
 /// [`font_definitions_for_language`] that also binds the workbook fonts in `used` that are
 /// installed, so cells set in them render with them; the rest fall back to the roles. The bound
 /// families are recorded in [`crate::fonts`] so [`cell_family`] only names a family egui has.
 pub fn font_definitions_with(language: crate::i18n::Language, used: &[String]) -> FontDefinitions {
+    font_definitions_with_scripts(language, used, FallbackScripts::of_language(language))
+}
+
+/// [`font_definitions_with`] loading only the system non-Latin script fallbacks in `scripts`
+/// (plus the UI symbol faces).
+pub fn font_definitions_with_scripts(language: crate::i18n::Language, used: &[String], scripts: FallbackScripts) -> FontDefinitions {
     let installed = crate::fonts::installed_among(used).into_iter().map(|family| {
         let faces = crate::fonts::faces_of(&family);
         (family, faces)
     });
-    font_definitions_impl(language, installed.collect(), true)
+    font_definitions_impl(language, installed.collect(), true, scripts)
 }
 
 /// Builds the role font chains, script fallbacks, installed workbook fonts and optional craft-font faces, drops unparseable data and records which families were bound.
@@ -513,6 +519,7 @@ pub(super) fn font_definitions_impl(
     language: crate::i18n::Language,
     installed: Vec<(String, Vec<crate::fonts::Face>)>,
     system: bool,
+    scripts: FallbackScripts,
 ) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let base_prop: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -521,8 +528,8 @@ pub(super) fn font_definitions_impl(
     // The non-Latin fallback faces have to sit at the end of each chain: a Latin font owns Latin,
     // and epaint picks the first face that has the glyph, so they only catch their own scripts.
     let fallback = if system {
-        let mut fallback = load_preferred_arabic(&mut fonts);
-        fallback.extend(load_fallback(&mut fonts, HanOrder::of(language)));
+        let mut fallback = if scripts.contains(FallbackScripts::ARABIC) { load_preferred_arabic(&mut fonts) } else { Vec::new() };
+        fallback.extend(load_fallback(&mut fonts, HanOrder::of(language), scripts));
         fallback
     } else {
         Vec::new()
