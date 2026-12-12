@@ -50,6 +50,41 @@ fn drop_copies_sheet(m: egui::Modifiers, mac: bool) -> bool {
     m.command || (mac && m.alt)
 }
 
+/// A primary tab click can inspect a completed draft's references without finishing the edit.
+fn browse_formula_reference(app: &mut SheetApp, i: usize) -> bool {
+    if !app.session.prefs.formula_bar || app.function_arguments_open() {
+        return false;
+    }
+    let Some(ed) = app.editor.as_mut().filter(|ed| ed.original.is_some() && ed.is_formula() && !ed.can_point()) else { return false };
+    let window = app.session.active_window();
+    let Ok(doc) = app.session.doc_mut() else { return false };
+    if ed.doc != doc.uid || ed.window != window || i == doc.wb.active_sheet() {
+        return false;
+    }
+    let Some(origin) = ed.sheet_in(&doc.wb) else { return false };
+    if doc.wb.sheet(origin).and_then(|sheet| sheet.cell(ed.cell)).is_none_or(|cell| cell.formula.is_none()) {
+        return false;
+    }
+    let Some(target) = doc.wb.sheet(i).filter(|sh| sh.visibility == Visibility::Visible) else { return false };
+    if i != origin
+        && !crate::editor::formula_refs(&ed.text)
+            .iter()
+            .any(|(_, _, _, sheet, _)| sheet.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&target.name)))
+    {
+        return false;
+    }
+    let known = |name: &str| doc.wb.name(name, origin).is_some() || doc.wb.table(name).is_some();
+    if gridcraft_engine::formula::parse_input(&ed.text, ed.locale, known).is_err() {
+        return false;
+    }
+    // Only the view changes here. The formula bar keeps the same draft editable off its origin sheet.
+    doc.wb_switch_sheet(i);
+    ed.from_formula_bar = true;
+    ed.request_focus = true;
+    ed.keep_selection = true;
+    true
+}
+
 /// `sheet.move` params for tab `i` dropped `steps` tabs away, or `None` when it lands where it started.
 fn tab_drop(i: usize, steps: i64, copy: bool) -> Option<serde_json::Value> {
     if steps == 0 {
@@ -283,7 +318,8 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     }
                                     // A right-click activates the tab too, as in Excel, so the menu's sheet commands (Protect
                                     // Sheet, Select All Sheets) act on the sheet that was clicked rather than the one that was active.
-                                    if resp.clicked() || (resp.secondary_clicked() && !active) {
+                                    let browsed = resp.clicked() && !resp.double_clicked() && browse_formula_reference(app, i);
+                                    if !browsed && (resp.clicked() || (resp.secondary_clicked() && !active)) {
                                         activate_sheet(app, i);
                                     }
                                     if resp.double_clicked() {
