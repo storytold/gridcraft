@@ -5,21 +5,40 @@ use gridcraft_engine::model::Visibility;
 use super::show::ok_cancel_with_button_priority;
 use super::{Dialog, Json, Key, SheetApp, json};
 
+/// Workbook shortcuts that reach the sheet while Find and Replace stays open: Undo, Redo and Copy.
+/// Inside a text field (Find/Replace inputs, Name Box, Formula Bar or a text box) they stay with
+/// that text field instead. A modal message or macro question blocks workbook shortcuts.
+fn find_sheet_shortcuts(app: &mut SheetApp, ui: &mut egui::Ui) {
+    if app.message.is_some() || app.macros.question.is_some() || app.editor.is_some() || app.text_box_editor.is_some() || ui.ctx().text_edit_focused()
+    {
+        return;
+    }
+    let (pressed, copy) = ui.input_mut(|i| {
+        let pressed = [(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z), (Modifiers::COMMAND, Key::Z), (Modifiers::COMMAND, Key::Y)]
+            .into_iter()
+            .find(|&(m, key)| i.consume_key(m, key));
+        let mut copy = false;
+        i.events.retain(|e| {
+            if matches!(e, egui::Event::Copy) {
+                copy = true;
+                false
+            } else {
+                true
+            }
+        });
+        (pressed, copy)
+    });
+    if let Some((m, key)) = pressed {
+        crate::ribbon::shortcut(app, key, m);
+    }
+    if copy {
+        app.copy_to_clipboard(ui.ctx(), "edit.copy");
+    }
+}
+
 /// Draws the Find/Replace form with case, whole-cell and workbook options, requests field focus once, and runs find/replace with the current parameters.
 pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
-    // The dialog stays open over the sheet, so Undo and Redo reach the workbook (a Replace All
-    // is undone without closing it first); inside a text box they edit the typed text instead.
-    // A modal message blocks workbook shortcuts; otherwise use the grid's own shortcut table.
-    if app.message.is_none() && !ui.ctx().text_edit_focused() {
-        let pressed = ui.input_mut(|i| {
-            [(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z), (Modifiers::COMMAND, Key::Z), (Modifiers::COMMAND, Key::Y)]
-                .into_iter()
-                .find(|&(m, key)| i.consume_key(m, key))
-        });
-        if let Some((m, key)) = pressed {
-            crate::ribbon::shortcut(app, key, m);
-        }
-    }
+    find_sheet_shortcuts(app, ui);
     ui.horizontal(|ui| {
         for tab in ["Find", "Replace"] {
             if ui.choice(d.tab == tab, tab).clicked() {
@@ -74,7 +93,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let base = json!({"what": what, "matchCase": case, "wholeCell": whole, "within": within});
     ui.horizontal(|ui| {
         if d.tab == "Replace" {
-            if ui.action("Replace All").clicked() {
+            if ui.action("Replace All").clicked() && app.commit_edit(0, 0, false, false) {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(true);
@@ -83,7 +102,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     Err(e) => app.message = Some(("Find and Replace".into(), crate::clean_error(&e))),
                 }
             }
-            if ui.action("Replace").clicked() {
+            if ui.action("Replace").clicked() && app.commit_edit(0, 0, false, false) {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(false);
@@ -91,12 +110,16 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 let _ = app.run("edit.find", base.clone());
             }
         }
-        if ui.action("Find All").clicked() {
+        if ui.action("Find All").clicked() && app.commit_edit(0, 0, false, false) {
             let mut p = base.clone();
             p["all"] = json!(true);
             d.result = app.run("edit.find", p).ok();
         }
-        if ui.action("Find Next").clicked() || (!crate::controls::any_popup_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Enter))) {
+        let enter = app.message.is_none()
+            && app.text_box_editor.is_none()
+            && !crate::controls::any_popup_open(ui.ctx())
+            && ui.input(|i| i.key_pressed(Key::Enter));
+        if (ui.action("Find Next").clicked() || enter) && app.commit_edit(0, 0, false, false) {
             if let Err(e) = app.run("edit.find", base.clone()) {
                 app.message = Some(("Find and Replace".into(), crate::clean_error(&e)));
             }
@@ -128,7 +151,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     // next/previous row before the next Tab or Shift+Tab press.
                     ui.scroll_to_rect(response.rect.expand2(egui::vec2(0.0, row_step)), None);
                 }
-                if response.clicked() {
+                if response.clicked() && app.commit_edit(0, 0, false, false) {
                     if let Some(s) = item["sheet"].as_str() {
                         let _ = app.run("sheet.activate", json!({"sheet": s}));
                     }
