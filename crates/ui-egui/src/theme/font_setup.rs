@@ -1,5 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::Blob;
+#[cfg(not(target_arch = "wasm32"))]
+use super::font_fallback::FALLBACK_KEYS;
 use super::font_fallback::{FallbackScripts, load_fallback, load_preferred_arabic};
 use super::{Arc, Color32, FontData, FontDefinitions, FontFamily, FontId};
 
@@ -130,17 +132,48 @@ pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
 pub fn cell_text_width(ctx: &egui::Context, text: &str, font: &gridcraft_engine::model::Font, exact: bool) -> f32 {
     let family = cell_family(&font.name, font.bold, font.italic);
     let id = FontId::new(font.size * 96.0 / 72.0, family);
-    ctx.fonts_mut(|f| {
-        f.families().contains(&id.family).then(|| {
-            if exact {
-                f.layout_no_wrap(text.to_owned(), id, Color32::PLACEHOLDER).size().x
-            } else {
-                // Half a point covers the galley's rounding of its width up to the pixel grid.
-                text.chars().map(|c| f.glyph_width(&id, c)).sum::<f32>() + 0.5
-            }
-        })
+    ctx.fonts_mut(|f| measure_in_fonts(f, text, id, exact))
+        .unwrap_or_else(|| gridcraft_engine::cmd::format::approx_text_width(text, font.size, font.bold))
+}
+
+/// Measures `text` in `f` with `id` using the same exact/quick rules as [`cell_text_width`].
+pub(crate) fn measure_in_fonts(f: &mut egui::epaint::text::FontsView<'_>, text: &str, id: FontId, exact: bool) -> Option<f32> {
+    f.families().contains(&id.family).then(|| {
+        if exact {
+            f.layout_no_wrap(text.to_owned(), id, Color32::PLACEHOLDER).size().x
+        } else {
+            // Half a point covers the galley's rounding of its width up to the pixel grid.
+            text.chars().map(|c| f.glyph_width(&id, c)).sum::<f32>() + 0.5
+        }
     })
-    .unwrap_or_else(|| gridcraft_engine::cmd::format::approx_text_width(text, font.size, font.bold))
+}
+
+/// Replaces the system fallback faces in `fonts` with those required for `scripts` (plus the UI
+/// symbol faces), preserving role/workbook/bundled faces ahead of them and `craft-*` faces behind
+/// them. Used when AutoFit measures an unloaded script mid-pass before egui can swap its active
+/// font set.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn add_fallback_scripts(fonts: &mut FontDefinitions, han: HanOrder, scripts: FallbackScripts) {
+    for key in FALLBACK_KEYS {
+        fonts.font_data.remove(*key);
+    }
+    for chain in fonts.families.values_mut() {
+        chain.retain(|k| !FALLBACK_KEYS.contains(&k.as_str()));
+    }
+    let mut fallback = if scripts.contains(FallbackScripts::ARABIC) { load_preferred_arabic(fonts) } else { Vec::new() };
+    fallback.extend(load_fallback(fonts, han, scripts));
+    if !fallback.is_empty() {
+        for chain in fonts.families.values_mut() {
+            let mut at = chain.iter().position(|k| k.starts_with("craft-")).unwrap_or(chain.len());
+            for key in &fallback {
+                if !chain.contains(key) {
+                    chain.insert(at, key.clone());
+                    at += 1;
+                }
+            }
+        }
+    }
+    drop_unparseable_fonts(fonts);
 }
 
 /// Whether epaint can open face `index` of this font file and it maps characters to glyphs.

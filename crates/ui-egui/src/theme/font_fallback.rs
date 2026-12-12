@@ -178,6 +178,31 @@ pub(super) fn load_preferred_arabic(_fonts: &mut FontDefinitions) -> Vec<String>
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const PREFERRED_ARABIC: &str = "sys-arabic-preferred";
 
+/// Every system fallback key managed by [`load_fallback`] and [`load_preferred_arabic`], including
+/// the UI symbol faces.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const FALLBACK_KEYS: &[&str] = &[
+    PREFERRED_ARABIC,
+    "sys-cjk-han-ja",
+    "sys-cjk-han-zh",
+    "sys-cjk-hangul",
+    "sys-thai",
+    "sys-lao",
+    "sys-hebrew",
+    "sys-arabic",
+    "sys-devanagari",
+    "sys-bengali",
+    "sys-gurmukhi",
+    "sys-gujarati",
+    "sys-odia",
+    "sys-tamil",
+    "sys-telugu",
+    "sys-kannada",
+    "sys-malayalam",
+    "sys-symbols",
+    "sys-symbols-2",
+];
+
 /// The face fontconfig prefers for Arabic, such as a Vazirmatn the user set as their Arabic font
 /// (#229), kept only when it has Arabic letters. Asked once per process.
 #[cfg(all(unix, not(target_os = "macos")))]
