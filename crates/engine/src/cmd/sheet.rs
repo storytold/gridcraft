@@ -357,7 +357,29 @@ fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
     Ok(merged.into_iter().rev().map(|(a, b)| (a, b - a + 1)).collect())
 }
 
+/// When a worksheet row deletion takes an entire table body between a surviving header and total,
+/// the first body row stays. Only the cells inside the table are cleared on that row.
+fn retained_table_body_rows(sh: &Sheet, areas: &[(u32, u32)]) -> Vec<RangeRef> {
+    let deletes = |row| areas.iter().any(|&(first, count)| row >= first && row - first < count);
+    sh.tables
+        .iter()
+        .filter_map(|t| {
+            let header = t.header_range()?;
+            let body = t.data_range()?;
+            let totals = t.totals_range()?;
+            if deletes(header.start.row) || deletes(totals.start.row) || !areas.contains(&(body.start.row, body.height())) {
+                return None;
+            }
+            Some(RangeRef::new(body.start, CellRef::new(body.start.row, body.end.col)))
+        })
+        .collect()
+}
+
 fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
+    delete_sheet_lines(s, p, axis, true)
+}
+
+fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body: bool) -> Result<Json> {
     let areas = delete_areas(s, p, axis)?;
     for &(at, count) in &areas {
         check_lines_protection(s, p, axis, at, count, false)?;
@@ -366,8 +388,27 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
+        let mut areas = areas;
         {
             let sh = cx.sheet_mut(sheet)?;
+            if axis == Axis::Rows && preserve_table_body {
+                let retained = retained_table_body_rows(sh, &areas);
+                areas.retain_mut(|(at, count)| {
+                    if retained.iter().any(|row| row.start.row == *at) {
+                        *at += 1;
+                        *count -= 1;
+                    }
+                    *count > 0
+                });
+                for row in retained {
+                    for (at, mut cell) in sh.take_cells(row) {
+                        cell.value = gridcraft_core::Value::Empty;
+                        cell.formula = None;
+                        cell.py = None;
+                        sh.cells.set(at, cell);
+                    }
+                }
+            }
             // Cells move once, past every deleted area above or left of them.
             let ascending: Vec<(u32, u32)> = areas.iter().rev().copied().collect();
             match axis {
@@ -697,9 +738,11 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
     }
     // Close the gap the moved lines left behind.
     let (removed, before_dest) = if rows {
-        s.execute(
-            "home.deleteRows",
-            json!({"rows": format!("{}:{}", source_lines.start.row as u64 + 1, source_lines.end.row as u64 + 1), "sheet": clip.sheet}),
+        delete_sheet_lines(
+            s,
+            &json!({"rows": format!("{}:{}", source_lines.start.row as u64 + 1, source_lines.end.row as u64 + 1), "sheet": clip.sheet}),
+            Axis::Rows,
+            false,
         )?;
         (source_lines.height(), clip.sheet == sheet && source_lines.start.row < inserted.start.row)
     } else {
