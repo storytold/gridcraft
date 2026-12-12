@@ -279,6 +279,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
                 ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
+                ("options.wheelRows", "Mouse wheel scrolling", "{rows?: 0–20 (0 = the wheel's usual speed)} → {rows}"),
                 (
                     "options.agents",
                     "Agents",
