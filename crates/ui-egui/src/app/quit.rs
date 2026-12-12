@@ -100,9 +100,9 @@ impl SheetApp {
         self.after_save = Some(after);
         match request {
             SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
-            SaveRequest::Download => {
-                if !self.hold_save(SaveRequest::Download) {
-                    self.download_workbook("xlsx");
+            SaveRequest::Download { save_as } => {
+                if !self.hold_save(SaveRequest::Download { save_as }) {
+                    self.download_workbook("xlsx", save_as);
                 }
             }
         }
@@ -142,7 +142,7 @@ impl SheetApp {
     pub(super) fn save_losses_to_ask(&self, request: &SaveRequest) -> SaveLosses {
         let losses = match request {
             SaveRequest::Command { id, params } => save_losses(&self.session, id, params),
-            SaveRequest::Download => xlsx_save_losses(&self.session),
+            SaveRequest::Download { .. } => xlsx_save_losses(&self.session),
         };
         let agreed = self.session.active().and_then(|d| self.accepted_losses.get(&d.uid));
         if agreed == Some(&losses) { SaveLosses::default() } else { losses }
@@ -181,7 +181,7 @@ impl SheetApp {
                     let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.json") } else { path };
                     self.save_then(SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) }, pending.after, ctx);
                 } else if self.services.download.is_some() {
-                    self.download_workbook("json");
+                    self.download_workbook("json", false);
                     if pending.after.close {
                         self.close_if_saved(pending.after.quit, ctx);
                     }
@@ -196,13 +196,14 @@ impl SheetApp {
     }
 
     /// Hands the workbook, encoded as `format`, to the browser.
-    pub(super) fn download_workbook(&mut self, format: &str) {
+    pub(super) fn download_workbook(&mut self, format: &str, save_as: bool) {
         match self.run("file.saveBytes", json!({"format": format})) {
             Ok(r) => {
-                if let Some(dl) = &self.services.download
+                let deliver = self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref());
+                if let Some(deliver) = deliver
                     && let Some(b) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode)
                 {
-                    dl(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
+                    deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
                 }
             }
             Err(e) => self.alert(e),
