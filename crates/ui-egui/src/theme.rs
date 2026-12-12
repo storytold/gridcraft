@@ -38,6 +38,8 @@ pub use font_setup::{
     font_definitions, font_definitions_for_language, font_definitions_with, font_definitions_with_scripts, pinned_font_definitions, symbol_fallback,
     ui_bold, ui_font,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use font_setup::{add_fallback_scripts, measure_in_fonts};
 #[cfg(test)]
 use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
 #[cfg(test)]

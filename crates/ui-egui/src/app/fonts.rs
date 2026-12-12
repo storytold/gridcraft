@@ -8,11 +8,23 @@ use gridcraft_engine::core::Value;
 /// lazy load of that script's system fallback face on the next frame.
 #[cfg(not(target_arch = "wasm32"))]
 mod script_watch {
-    use super::theme::FallbackScripts;
+    use super::theme::{FallbackScripts, HanOrder};
 
-    #[derive(Default)]
-    struct ScriptWatch {
-        seen: FallbackScripts,
+    pub(super) struct ScriptWatch {
+        pub(super) seen: FallbackScripts,
+        /// Scripts active in the context's current `FontDefinitions`.
+        pub(super) active: FallbackScripts,
+        /// Han order of the current `FontDefinitions`.
+        pub(super) han: HanOrder,
+        /// Ephemeral measurer used only when AutoFit measures an unloaded script before egui can
+        /// activate the rebuilt font set on the next pass. Dropped once the new set activates.
+        pub(super) measure_cache: Option<(FallbackScripts, egui::epaint::Fonts)>,
+    }
+
+    impl Default for ScriptWatch {
+        fn default() -> Self {
+            Self { seen: FallbackScripts::EMPTY, active: FallbackScripts::EMPTY, han: HanOrder::Chinese, measure_cache: None }
+        }
     }
 
     impl egui::Plugin for ScriptWatch {
@@ -67,13 +79,81 @@ mod script_watch {
         ctx.plugin_opt::<ScriptWatch>().map_or(FallbackScripts::EMPTY, |h| h.lock().seen)
     }
 
-    pub(super) fn record(ctx: &egui::Context, scripts: FallbackScripts) {
-        if !scripts.is_empty()
-            && let Some(h) = ctx.plugin_opt::<ScriptWatch>()
-        {
-            h.lock().seen |= scripts;
+    /// Records scripts and Han order queued for activation and clears any stale measure cache.
+    pub(super) fn prepare(ctx: &egui::Context, scripts: FallbackScripts, han: HanOrder) {
+        if let Some(h) = ctx.plugin_opt::<ScriptWatch>() {
+            let mut w = h.lock();
+            w.seen |= scripts;
+            w.han = han;
+            w.measure_cache = None;
         }
     }
+
+    /// Marks `scripts` and `han` as active in `ctx` and releases any ephemeral AutoFit measurer.
+    pub(super) fn mark_active(ctx: &egui::Context, scripts: FallbackScripts, han: HanOrder) {
+        if let Some(h) = ctx.plugin_opt::<ScriptWatch>() {
+            let mut w = h.lock();
+            w.seen |= scripts;
+            w.active = scripts;
+            w.han = han;
+            w.measure_cache = None;
+        }
+    }
+}
+
+/// Measures `text` for AutoFit. When `text` needs a system fallback script that is not yet active
+/// in `ctx` (for example, a cell beyond the bounded startup scan), loads that script into an
+/// ephemeral measurer so the very first AutoFit gets the real width (even mid-pass, when egui
+/// defers `set_fonts` until the next pass) and schedules the script for `ctx`'s next frame.
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_cell_text_width(ctx: &egui::Context, text: &str, font: &gridcraft_engine::model::Font, exact: bool) -> f32 {
+    let needed = theme::FallbackScripts::of_text(text);
+    if needed.is_empty() {
+        return theme::cell_text_width(ctx, text, font, exact);
+    }
+    let Some(handle) = ctx.plugin_opt::<script_watch::ScriptWatch>() else {
+        return theme::cell_text_width(ctx, text, font, exact);
+    };
+    let family = theme::cell_family(&font.name, font.bold, font.italic);
+    let id = egui::FontId::new(font.size * 96.0 / 72.0, family);
+    let ppp = ctx.pixels_per_point();
+    let (target, han, need_repaint) = {
+        let mut watch = handle.lock();
+        if watch.active.contains(needed) {
+            drop(watch);
+            return theme::cell_text_width(ctx, text, font, exact);
+        }
+        let next_seen = watch.seen | needed;
+        let need_repaint = next_seen != watch.seen;
+        watch.seen = next_seen;
+        if let Some((cached, ref mut fonts)) = watch.measure_cache
+            && cached.contains(needed)
+        {
+            let width = theme::measure_in_fonts(&mut fonts.with_pixels_per_point(ppp), text, id, exact);
+            drop(watch);
+            if need_repaint {
+                ctx.request_repaint();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            return width.unwrap_or_else(|| gridcraft_engine::cmd::format::approx_text_width(text, font.size, font.bold));
+        }
+        (watch.active | watch.seen, watch.han, need_repaint)
+    };
+    if need_repaint {
+        ctx.request_repaint();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+    let (options, mut defs) = ctx.fonts(|f| (*f.options(), f.definitions().clone()));
+    theme::add_fallback_scripts(&mut defs, han, target);
+    let mut fonts = egui::epaint::Fonts::new(options, defs);
+    let width = theme::measure_in_fonts(&mut fonts.with_pixels_per_point(ppp), text, id, exact);
+    {
+        let mut watch = handle.lock();
+        if !watch.active.contains(target) {
+            watch.measure_cache = Some((target, fonts));
+        }
+    }
+    width.unwrap_or_else(|| gridcraft_engine::cmd::format::approx_text_width(text, font.size, font.bold))
 }
 
 impl SheetApp {
@@ -193,7 +273,11 @@ impl SheetApp {
             return;
         }
         let ctx = ctx.clone();
-        self.session.text_width = Some(std::sync::Arc::new(move |text, font, exact| theme::cell_text_width(&ctx, text, font, exact)));
+        #[cfg(not(target_arch = "wasm32"))]
+        let measure = move |text: &str, font: &gridcraft_engine::model::Font, exact: bool| measure_cell_text_width(&ctx, text, font, exact);
+        #[cfg(target_arch = "wasm32")]
+        let measure = move |text: &str, font: &gridcraft_engine::model::Font, exact: bool| theme::cell_text_width(&ctx, text, font, exact);
+        self.session.text_width = Some(std::sync::Arc::new(measure));
     }
 
     /// Applies the font gates: a language Han-order change, startup/prepared fonts, lazy script
@@ -217,6 +301,10 @@ impl SheetApp {
             // A font-set change made last frame is active now.
             self.fonts_rebind = false;
             self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.prepared_fonts {
+                script_watch::mark_active(ctx, self.fonts_scripts, theme::HanOrder::of(self.ui.language));
+            }
         } else if !defer_font_change && !self.prepared_fonts {
             self.rebind_fonts(ctx);
         }
@@ -229,6 +317,10 @@ impl SheetApp {
             self.fonts_ready = true;
             // The new set is active now: chart text was measured with the old one.
             self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.prepared_fonts {
+                script_watch::mark_active(ctx, self.fonts_scripts, theme::HanOrder::of(self.ui.language));
+            }
             return;
         }
         if self.prepared_fonts {
@@ -240,7 +332,7 @@ impl SheetApp {
             theme::apply(ctx, self.ui.dark);
             self.fonts_scripts = scripts;
             #[cfg(not(target_arch = "wasm32"))]
-            script_watch::record(ctx, scripts);
+            script_watch::prepare(ctx, scripts, theme::HanOrder::of(self.ui.language));
         }
         self.fonts_set = true;
         // The rebuilt set has no workbook fonts yet: bind them again once it is active.
@@ -278,7 +370,7 @@ impl SheetApp {
         self.fonts_bound = used;
         self.fonts_scripts = scripts;
         #[cfg(not(target_arch = "wasm32"))]
-        script_watch::record(ctx, scripts);
+        script_watch::prepare(ctx, scripts, theme::HanOrder::of(self.ui.language));
         self.fonts_rebind = true;
         ctx.request_repaint();
     }
@@ -367,5 +459,89 @@ mod lazy_fallback_tests {
                 assert!(zh < ja, "Chinese UI must order sys-cjk-han-zh before sys-cjk-han-ja");
             }
         });
+    }
+
+    #[test]
+    /// AutoFit on cells past the 256-cell startup scan limit loads only the needed script fallback
+    /// before measuring, so the very first AutoFit (both out-of-pass and mid-pass) stores the exact
+    /// same width as a repeat AutoFit after the script activates in egui.
+    fn autofit_past_startup_scan_limit_loads_fallback_before_measuring() {
+        const THAI: &str = "ทดสอบความกว้างของคอลัมน์ภาษาไทยยาวมาก";
+        const HAN: &str = "测试超过启动扫描限制的中文列宽自动调整文本";
+
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut rows: Vec<Vec<&str>> = vec![vec!["x", "y"]; 300];
+        rows.push(vec![THAI, HAN]);
+        session.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+
+        // Startup stays lazy: row 301 is past the 256-cell scan limit, so no script fallbacks load.
+        run_frames(&ctx, &mut app, 3, |_| {});
+        assert_eq!(app.fonts_scripts, theme::FallbackScripts::EMPTY);
+
+        // First AutoFit on column A (Thai in A301), invoked directly.
+        app.run("home.autofitColumnWidth", json!({"cols": "A:A"})).unwrap();
+        let first_thai_width = app.session.active().unwrap().wb.active().unwrap().col_width(0);
+        assert_eq!(script_watch::seen(&ctx), theme::FallbackScripts::THAI);
+
+        // Next frames activate Thai in egui and drop the ephemeral measure cache.
+        run_frames(&ctx, &mut app, 3, |_| {});
+        assert_eq!(app.fonts_scripts, theme::FallbackScripts::THAI);
+        assert!(ctx.plugin_opt::<script_watch::ScriptWatch>().is_some_and(|h| h.lock().measure_cache.is_none()));
+
+        // A repeat AutoFit with Thai active in egui produces the exact same width.
+        app.run("home.autofitColumnWidth", json!({"cols": "A:A"})).unwrap();
+        let second_thai_width = app.session.active().unwrap().wb.active().unwrap().col_width(0);
+        assert_eq!(first_thai_width, second_thai_width, "first AutoFit must match post-activation AutoFit for Thai");
+
+        // Mid-pass AutoFit on column B (Han in B301), after `app.ui` has already laid out text in
+        // this pass (as header double-click and ribbon buttons do).
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+            app.run("home.autofitColumnWidth", json!({"cols": "B:B"})).unwrap();
+        });
+        out.textures_delta.clear();
+        let first_han_width = app.session.active().unwrap().wb.active().unwrap().col_width(1);
+        assert_eq!(script_watch::seen(&ctx), theme::FallbackScripts::THAI | theme::FallbackScripts::HAN);
+
+        // Next frames activate Han in egui; unrelated scripts stay unloaded.
+        run_frames(&ctx, &mut app, 3, |_| {});
+        assert_eq!(app.fonts_scripts, theme::FallbackScripts::THAI | theme::FallbackScripts::HAN);
+        assert!(ctx.plugin_opt::<script_watch::ScriptWatch>().is_some_and(|h| h.lock().measure_cache.is_none()));
+        ctx.fonts(|f| {
+            let data = &f.definitions().font_data;
+            for key in ["sys-cjk-hangul", "sys-hebrew", "sys-arabic", "sys-devanagari"] {
+                assert!(!data.contains_key(key), "AutoFit unexpectedly loaded {key}");
+            }
+        });
+
+        app.run("home.autofitColumnWidth", json!({"cols": "B:B"})).unwrap();
+        let second_han_width = app.session.active().unwrap().wb.active().unwrap().col_width(1);
+        assert_eq!(first_han_width, second_han_width, "mid-pass first AutoFit must match post-activation AutoFit for Han");
+
+        // When a Thai or Han fallback face is installed, the stored widths cover the drawn text + padding.
+        let (thai_id, han_id) = {
+            let doc = app.session.active().unwrap();
+            let sh = doc.wb.active().unwrap();
+            let font_a = &doc.wb.styles.get(sh.style_id(gridcraft_engine::core::CellRef::new(300, 0))).font;
+            let font_b = &doc.wb.styles.get(sh.style_id(gridcraft_engine::core::CellRef::new(300, 1))).font;
+            (
+                egui::FontId::new(font_a.size * 96.0 / 72.0, theme::cell_family(&font_a.name, font_a.bold, font_a.italic)),
+                egui::FontId::new(font_b.size * 96.0 / 72.0, theme::cell_family(&font_b.name, font_b.bold, font_b.italic)),
+            )
+        };
+        if ctx.fonts_mut(|f| THAI.chars().all(|c| f.has_glyph(&thai_id, c))) {
+            let drawn = ctx.fonts_mut(|f| f.layout_no_wrap(THAI.to_owned(), thai_id, egui::Color32::BLACK).size().x);
+            assert!(first_thai_width >= drawn + 6.0, "Thai AutoFit {first_thai_width} narrower than drawn {drawn} + 6");
+        }
+        if ctx.fonts_mut(|f| HAN.chars().all(|c| f.has_glyph(&han_id, c))) {
+            let drawn = ctx.fonts_mut(|f| f.layout_no_wrap(HAN.to_owned(), han_id, egui::Color32::BLACK).size().x);
+            assert!(first_han_width >= drawn + 6.0, "Han AutoFit {first_han_width} narrower than drawn {drawn} + 6");
+        }
     }
 }
