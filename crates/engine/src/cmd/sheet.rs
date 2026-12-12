@@ -152,6 +152,9 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
             lines.insert(n, v);
         }
     }
+    // Invalidate self-spill metadata on lines shifted or deleted by this structural edit so the
+    // following `recalc_all` recalculates moved formulas cleanly rather than reading stale coordinates.
+    sh.self_spill_circular.retain(|c, _| (if axis == Axis::Rows { c.row } else { c.col }) < at);
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
         let before = std::mem::take(&mut cf.ranges);
@@ -897,6 +900,7 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
 /// format, validation, table, filter and print-area ranges, notes, links and sparklines.
 pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     let map_cell = |c: CellRef| map_range(RangeRef::cell(c), e).map(|r| r.start);
+    sh.self_spill_circular.retain(|c, _| map_cell(*c) == Some(*c));
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m, e)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
         let before = std::mem::take(&mut cf.ranges);

@@ -150,7 +150,7 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
     dst.take_cells(block);
     dst.spill.retain(|c, _| !block.contains(*c));
     dst.spill_ranges.retain(|c, _| !block.contains(*c));
-    dst.self_spill_circular.retain(|c| !block.contains(*c));
+    dst.self_spill_circular.retain(|c, _| !block.contains(*c));
     dst.comments.retain(|c, _| !block.contains(*c));
     dst.hyperlinks.retain(|c, _| !block.contains(*c));
     super::super::data::remove_validation_cells(&mut dst.validations, &[block]);

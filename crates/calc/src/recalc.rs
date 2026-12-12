@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{CalcMode, Workbook};
+use gridcraft_model::{CalcMode, FrozenSelfSpill, Workbook};
 
 use crate::eval::{Evaluator, Host, precedents, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
@@ -37,16 +37,6 @@ use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
-
-/// A standing self-spill circular reference: a formula that read a cell of its own spilled
-/// array and kept its initial result (Excel calculates it once on entry with its own cells
-/// blank, then leaves its value and array frozen while the loop still stands).
-#[derive(Clone, Debug)]
-pub(super) struct FrozenSelfSpill {
-    pub(super) expr: std::sync::Arc<Expr>,
-    pub(super) value: Value,
-    pub(super) array: std::sync::Arc<Array>,
-}
 
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
@@ -282,36 +272,23 @@ impl Calc {
             }
         }
         self.graph.settle();
-        self.self_spill_loops.retain(|k, frozen| {
-            wb.sheet(k.0).is_some_and(|sh| {
-                sh.spill_ranges.contains_key(&k.1)
-                    && sh
-                        .cell(k.1)
-                        .and_then(|c| c.formula.as_ref())
-                        .and_then(|f| f.expr.as_ref())
-                        .is_some_and(|e| std::sync::Arc::ptr_eq(e, &frozen.expr))
-            })
-        });
+        // Rebuild frozen self-spill loops strictly from the workbook snapshot so undo/redo restores
+        // the snapshot's exact frozen array even when the same `Arc<Expr>` froze different values
+        // before and after the undone edits.
+        self.self_spill_loops.clear();
         if wb.calc.iterative {
-            self.self_spill_loops.clear();
             self.circular = Vec::new();
         } else {
-            // Reconstruct frozen self-spill metadata stored on restored workbook snapshots (e.g. undo/redo).
             for (si, sheet) in wb.sheets.iter().enumerate() {
-                for &c in &sheet.self_spill_circular {
-                    let k = (si, c);
-                    if self.self_spill_loops.contains_key(&k) {
-                        continue;
-                    }
-                    if let Some(&range) = sheet.spill_ranges.get(&c)
-                        && let Some(cell) = sheet.cell(c)
-                        && let Some(expr) = cell.formula.as_ref().and_then(|f| f.expr.as_ref())
-                        && let Some(array) = reconstruct_spill_array(sheet, c, range, &cell.value)
+                for (&c, frozen) in &sheet.self_spill_circular {
+                    if sheet.spill_ranges.contains_key(&c)
+                        && sheet
+                            .cell(c)
+                            .and_then(|cell| cell.formula.as_ref())
+                            .and_then(|f| f.expr.as_ref())
+                            .is_some_and(|e| std::sync::Arc::ptr_eq(e, &frozen.expr))
                     {
-                        self.self_spill_loops.insert(
-                            k,
-                            FrozenSelfSpill { expr: std::sync::Arc::clone(expr), value: cell.value.clone(), array: std::sync::Arc::new(array) },
-                        );
+                        self.self_spill_loops.insert((si, c), frozen.clone());
                     }
                 }
             }
@@ -419,7 +396,7 @@ impl Calc {
         for &k in changed {
             // An edited cell must recalculate fresh if it was a frozen self-spill loop.
             self.self_spill_loops.remove(&k);
-            if wb.sheet(k.0).is_some_and(|s| s.self_spill_circular.contains(&k.1))
+            if wb.sheet(k.0).is_some_and(|s| s.self_spill_circular.contains_key(&k.1))
                 && let Some(sh) = wb.sheet_mut(k.0)
             {
                 sh.self_spill_circular.remove(&k.1);
@@ -742,20 +719,22 @@ impl Calc {
         self.sync_self_spill_circular(wb);
     }
 
-    /// Keeps each sheet's `self_spill_circular` set in sync with `self.self_spill_loops` so
-    /// workbook snapshots (undo/redo/rollback) preserve standing self-spill circular references.
+    /// Keeps each sheet's `self_spill_circular` map in sync with `self.self_spill_loops` so
+    /// workbook snapshots (undo/redo/rollback) preserve standing self-spill circular references
+    /// and their frozen arrays.
     fn sync_self_spill_circular(&self, wb: &mut Workbook) {
         for si in 0..wb.sheets.len() {
-            let needs_prune = wb.sheet(si).is_some_and(|s| s.self_spill_circular.iter().any(|c| !self.self_spill_loops.contains_key(&(si, *c))));
+            let needs_prune = wb.sheet(si).is_some_and(|s| s.self_spill_circular.keys().any(|c| !self.self_spill_loops.contains_key(&(si, *c))));
             if needs_prune && let Some(sh) = wb.sheet_mut(si) {
-                sh.self_spill_circular.retain(|c| self.self_spill_loops.contains_key(&(si, *c)));
+                sh.self_spill_circular.retain(|c, _| self.self_spill_loops.contains_key(&(si, *c)));
             }
         }
-        for &(si, c) in self.self_spill_loops.keys() {
-            if wb.sheet(si).is_some_and(|s| !s.self_spill_circular.contains(&c))
-                && let Some(sh) = wb.sheet_mut(si)
-            {
-                sh.self_spill_circular.insert(c);
+        for (&(si, c), frozen) in &self.self_spill_loops {
+            let matches = wb.sheet(si).and_then(|s| s.self_spill_circular.get(&c)).is_some_and(|cur| {
+                std::sync::Arc::ptr_eq(&cur.expr, &frozen.expr) && cur.value == frozen.value && std::sync::Arc::ptr_eq(&cur.array, &frozen.array)
+            });
+            if !matches && let Some(sh) = wb.sheet_mut(si) {
+                sh.self_spill_circular.insert(c, frozen.clone());
             }
         }
     }
@@ -917,23 +896,6 @@ fn fill_spill(sheet: &mut gridcraft_model::Sheet, anchor: CellRef, range: RangeR
         }
     }
     sheet.spill_ranges.insert(anchor, range);
-}
-
-fn reconstruct_spill_array(sheet: &gridcraft_model::Sheet, anchor: CellRef, range: RangeRef, anchor_value: &Value) -> Option<Array> {
-    if range.start != anchor {
-        return None;
-    }
-    let rows = range.height() as usize;
-    let cols = range.width() as usize;
-    let mut data = Vec::with_capacity(rows.checked_mul(cols)?);
-    for cell in range.iter() {
-        if cell == anchor {
-            data.push(anchor_value.clone());
-        } else {
-            data.push(sheet.spill.get(&cell).cloned().unwrap_or_default());
-        }
-    }
-    Array::new(rows, cols, data)
 }
 
 /// Current date-time as a serial (1900 system), from the system clock (browser clock on wasm).

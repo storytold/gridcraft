@@ -4360,6 +4360,43 @@ fn error_checking_lists_self_spill_circular_references() {
     }
 }
 
+#[test]
+fn self_spill_multi_step_undo_and_column_insert_keep_exact_frozen_arrays() {
+    // 1. Multi-step undo to an earlier frozen occurrence of the same `Arc<Expr>` must restore the
+    //    earlier snapshot's frozen values rather than keeping the newer cache entry.
+    let mut sess = s();
+    sess.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    sess.execute("cell.set", json!({"cell": "D1", "input": "0"})).unwrap();
+    sess.execute("cell.set", json!({"cell": "C1", "input": "=IF(A1,SEQUENCE(3)+C2+D1,SEQUENCE(3))"})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)));
+    assert_eq!(sess.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1"]));
+
+    sess.execute("cell.set", json!({"cell": "A1", "input": "0"})).unwrap();
+    sess.execute("cell.set", json!({"cell": "D1", "input": "10"})).unwrap();
+    sess.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(11.0), Value::Number(12.0), Value::Number(13.0)));
+
+    sess.execute("edit.undo", json!({"steps": 3})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)));
+    assert_eq!(sess.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1"]));
+    sess.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)));
+    assert_eq!(sess.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1"]));
+
+    // 2. Inserting a column over adjacent self-spill loops must not mix a moved formula's anchor
+    //    with the pre-shift spill values that previously occupied that column.
+    let mut sess = s();
+    sess.execute("cell.set", json!({"cell": "B1", "input": "=SEQUENCE(3)+B2"})).unwrap();
+    sess.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(3)+C2+10"})).unwrap();
+    assert_eq!((v(&sess, "B1"), v(&sess, "B2"), v(&sess, "B3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)));
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(11.0), Value::Number(12.0), Value::Number(13.0)));
+
+    sess.execute("home.insertColumns", json!({"cols": "B:B"})).unwrap();
+    assert_eq!((v(&sess, "C1"), v(&sess, "C2"), v(&sess, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)));
+    assert_eq!((v(&sess, "D1"), v(&sess, "D2"), v(&sess, "D3")), (Value::Number(11.0), Value::Number(12.0), Value::Number(13.0)));
+    assert_eq!(sess.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1", "Sheet1!D1"]));
+}
+
 fn chart_data(s: &mut Session) {
     s.execute(
         "range.setValues",

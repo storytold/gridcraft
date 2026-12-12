@@ -1,11 +1,21 @@
 //! Worksheets.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{Array, CellRef, RangeRef, Value};
+use gridcraft_formula::Expr;
 use serde::{Deserialize, Serialize};
+
+/// Frozen initial result of a standing self-spill circular reference, stored on the sheet snapshot
+/// so undo/redo restores both the circular-reference listing and its frozen value/array.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrozenSelfSpill {
+    pub expr: Arc<Expr>,
+    pub value: Value,
+    pub array: Arc<Array>,
+}
 
 use crate::cell::{Cell, CellPicture};
 use crate::features::{
@@ -154,9 +164,10 @@ pub struct Sheet {
     /// Anchor → spill range.
     #[serde(skip)]
     pub spill_ranges: BTreeMap<CellRef, RangeRef>,
-    /// Anchors of standing self-spill circular references (maintained by calc).
+    /// Anchors of standing self-spill circular references and their frozen initial results
+    /// (maintained by calc).
     #[serde(skip)]
-    pub self_spill_circular: BTreeSet<CellRef>,
+    pub self_spill_circular: BTreeMap<CellRef, FrozenSelfSpill>,
     pub cols: BTreeMap<u32, LineInfo>,
     pub rows: BTreeMap<u32, LineInfo>,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
@@ -260,7 +271,7 @@ impl Sheet {
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
-            self_spill_circular: BTreeSet::new(),
+            self_spill_circular: BTreeMap::new(),
             cols: BTreeMap::new(),
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
