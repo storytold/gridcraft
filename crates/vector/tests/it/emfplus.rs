@@ -212,7 +212,14 @@ fn approximated_rop_is_not_accepted_as_exact() {
     let parsed = parse(&bytes, &limits()).unwrap();
     assert_eq!(parsed.diagnostics().unplayed_raster_ops, 0, "the parser plays (approximates) SRCINVERT without counting it");
     let err = parsed.ensure_complete().expect_err("approximated ROP must refuse");
-    assert!(err.to_string().contains("structurally unsound"), "reason reaches the user: {err}");
+    assert!(parsed.unsupported_rendering(), "approximated ROP is unsupported rendering, not damage");
+    // The re-roped stub is also extra classic drawing in an EMF+ Only file,
+    // so the structural reason legitimately takes priority here; a plain
+    // sheared/ROP-only file reports the unsupported reason (unit-tested).
+    assert!(
+        err.to_string().contains("cannot represent exactly") || err.to_string().contains("structurally unsound"),
+        "reason reaches the user: {err}"
+    );
     assert!(rasterize(&parsed, RasterSize::new(320, 256).unwrap(), &limits()).is_err());
 }
 

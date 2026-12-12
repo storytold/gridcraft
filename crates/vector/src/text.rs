@@ -637,7 +637,8 @@ impl FallbackCaches {
         let found = resolver.fallback_for(ch, &[primary_id]);
         // Bound faces held at once (entry cap + combined byte cap);
         // clearing only costs future resolver calls (budgeted), never
-        // correctness.
+        // correctness. Oversized faces are returned uncached — callers
+        // retain only (id, len) for them, never the bytes (GC-EMF-012 F1).
         if self.first.len() >= MAX_FALLBACK_CACHE_ENTRIES || self.combined_bytes().saturating_add(self.new_bytes(&found)) > limits.max_font_bytes {
             self.first.clear();
             self.first_allocs.clear();
@@ -678,6 +679,69 @@ impl FallbackCaches {
         }
         Ok(found)
     }
+}
+
+/// One-time segment-boundary precompute for `replace_missing` (CR-005 R1,
+/// GC-EMF-012 F1): `choice[k]` is (first-choice face id, byte length) for
+/// missing[k] — no face bytes retained; `seg_end_of[k]` is the last
+/// missing index of k's consecutive same-face run. Each examination is
+/// counted in `budget.segment_visits`.
+type SegmentBoundaries = (Vec<Option<(FaceId, usize)>>, Vec<usize>);
+
+struct SegmentScan<'a> {
+    text: &'a str,
+    ranges: &'a [(usize, usize)],
+    missing: &'a [usize],
+}
+
+fn segment_boundaries(
+    scan: SegmentScan,
+    caches: &mut FallbackCaches,
+    budget: &mut TextBudget,
+    limits: &TextLimits,
+    resolver: &dyn FontResolver,
+    primary_id: FaceId,
+) -> Result<SegmentBoundaries, TextError> {
+    let SegmentScan { text, ranges, missing } = scan;
+    // CR-005 R1: segment boundaries computed once. `choice[k]` is the
+    // first-choice fallback face id for missing[k] (resolver calls are
+    // cached per character, so this pass spends at most one attempt per
+    // distinct missing character); `seg_end_of[k]` is the last missing
+    // index of k's consecutive same-face run. Both passes examine each
+    // missing grapheme a constant number of times — counted in
+    // `budget.segment_visits` — instead of re-walking the remaining
+    // suffix after every failed candidate.
+    // GC-EMF-012 F1: choice stores (id, len) only — no face bytes are
+    // retained by the boundary pass. Oversized first choices are skipped
+    // by length in the main loop without a second charge; cacheable
+    // faces are re-obtained from the byte-capped cache there.
+    let mut choice: Vec<Option<(FaceId, usize)>> = Vec::with_capacity(missing.len());
+    for &gi in missing {
+        budget.segment_visits += 1;
+        let ch = text[ranges[gi].0..].chars().next().unwrap_or('\0');
+        choice.push(caches.first_choice(budget, limits, resolver, primary_id, ch)?.map(|f| (f.id, f.data.len())));
+    }
+    let mut seg_end_of: Vec<usize> = vec![0; missing.len()];
+    let mut seg_start = 0;
+    while seg_start < missing.len() {
+        let mut seg_end = seg_start + 1;
+        while seg_end < missing.len() {
+            budget.segment_visits += 1;
+            if missing[seg_end] == missing[seg_end - 1] + 1
+                && choice[seg_start].is_some()
+                && choice[seg_end].map(|e| e.0) == choice[seg_start].map(|e| e.0)
+            {
+                seg_end += 1;
+            } else {
+                break;
+            }
+        }
+        for slot in &mut seg_end_of[seg_start..seg_end] {
+            *slot = seg_end - 1;
+        }
+        seg_start = seg_end;
+    }
+    Ok((choice, seg_end_of))
 }
 
 /// Replaces whole grapheme clusters the primary face cannot draw with the same text
@@ -727,51 +791,25 @@ fn replace_missing(
     // shaping budget long before the character cap.
     let mut failed_first: HashSet<(FaceId, String)> = HashSet::new();
     let mut failed_full: HashSet<(FaceId, String)> = HashSet::new();
-    // CR-005 R1: segment boundaries computed once. `choice[k]` is the
-    // first-choice fallback face id for missing[k] (resolver calls are
-    // cached per character, so this pass spends at most one attempt per
-    // distinct missing character); `seg_end_of[k]` is the last missing
-    // index of k's consecutive same-face run. Both passes examine each
-    // missing grapheme a constant number of times — counted in
-    // `budget.segment_visits` — instead of re-walking the remaining
-    // suffix after every failed candidate.
-    let mut choice: Vec<Option<FaceId>> = Vec::with_capacity(missing.len());
-    for &gi in &missing {
-        budget.segment_visits += 1;
-        let ch = text[ranges[gi].0..].chars().next().unwrap_or('\0');
-        choice.push(caches.first_choice(budget, limits, resolver, primary.id, ch)?.map(|f| f.id));
-    }
-    let mut seg_end_of: Vec<usize> = vec![0; missing.len()];
-    let mut seg_start = 0;
-    while seg_start < missing.len() {
-        let mut seg_end = seg_start + 1;
-        while seg_end < missing.len() {
-            budget.segment_visits += 1;
-            if missing[seg_end] == missing[seg_end - 1] + 1 && choice[seg_start].is_some() && choice[seg_end] == choice[seg_start] {
-                seg_end += 1;
-            } else {
-                break;
-            }
-        }
-        for slot in &mut seg_end_of[seg_start..seg_end] {
-            *slot = seg_end - 1;
-        }
-        seg_start = seg_end;
+    let (choice, seg_end_of) =
+        segment_boundaries(SegmentScan { text, ranges: &ranges, missing: &missing }, &mut caches, budget, limits, resolver, primary.id)?;
+    enum Cand {
+        Face(ResolvedFace),
+        Oversized(FaceId),
     }
     let mut i = 0;
     while i < missing.len() {
         let first = missing[i];
         let first_char = text[ranges[first].0..].chars().next().unwrap_or('\0');
-        if choice[i].is_none() {
-            i += 1;
-            continue;
-        }
-        // Cache hit (the boundary precompute already resolved this char).
-        let Some(first_fb) = caches.first_choice(budget, limits, resolver, primary.id, first_char)? else {
+        // Reuse the boundary pass's decision (CR2 F1): oversized first
+        // choices skip by (id, len) with no bytes retained and no second
+        // charge; cacheable faces come from the byte-capped cache (free
+        // on a hit, one charged re-query after turnover).
+        let Some((first_id, first_len)) = choice[i] else {
             i += 1;
             continue;
         };
-        if first_fb.id == primary.id {
+        if first_id == primary.id {
             i += 1;
             continue;
         }
@@ -789,16 +827,41 @@ fn replace_missing(
         // oversized candidate is skipped rather than failing the run. Every try
         // spends from the shared fallback-attempt, resolver-call and shaping budgets.
         let mut tried: Vec<FaceId> = vec![primary.id];
-        let mut candidate = Some(first_fb);
         let mut accepted: Option<(usize, ResolvedFace, Vec<ShapedGlyph>)> = None;
         let mut trials = 0usize;
+        let mut candidate = if first_len > limits.max_font_bytes {
+            Some(Cand::Oversized(first_id))
+        } else {
+            caches.first_choice(budget, limits, resolver, primary.id, first_char)?.map(Cand::Face)
+        };
+        if candidate.is_none() {
+            i += 1;
+            continue;
+        }
         while accepted.is_none() {
-            let Some(fb) = candidate.take() else { break };
-            if tried.contains(&fb.id) {
+            let Some(cand) = candidate.take() else { break };
+            let cand_id = match &cand {
+                Cand::Face(f) => f.id,
+                Cand::Oversized(id) => *id,
+            };
+            if tried.contains(&cand_id) {
                 break;
             }
-            tried.push(fb.id);
+            tried.push(cand_id);
             trials += 1;
+            let fb = match cand {
+                Cand::Face(f) => f,
+                Cand::Oversized(_) => {
+                    // Oversized first choice: skipped by length alone, no
+                    // shaping and no retained bytes; move to the next
+                    // candidate (charged once, at that query).
+                    if trials >= MAX_FALLBACK_CANDIDATES {
+                        break;
+                    }
+                    candidate = caches.next_candidate(budget, limits, resolver, first_char, &tried)?.map(Cand::Face);
+                    continue;
+                }
+            };
             let new_face = !faces.iter().any(|f| f.id == fb.id);
             let at_face_cap = new_face && fallback_faces >= limits.max_fallback_faces;
             if fb.data.len() <= limits.max_font_bytes && !at_face_cap {
@@ -847,7 +910,7 @@ fn replace_missing(
             // are answered once per layout (CR-005), under the shared
             // cache byte budget (R1): repeating them per grapheme used
             // to burn the attempt/resolver budgets too.
-            candidate = caches.next_candidate(budget, limits, resolver, first_char, &tried)?;
+            candidate = caches.next_candidate(budget, limits, resolver, first_char, &tried)?.map(Cand::Face);
         }
         match accepted {
             Some((end, fb, glyphs)) => {

@@ -33,6 +33,11 @@ pub struct ParsedMetafile {
     /// unplayed for a reason other than the neutral stub above. Its presence
     /// blocks the stub exemption regardless of counts.
     emfplus_other_unplayed: bool,
+    /// A well-formed record whose placement the pinned parser can only
+    /// approximate (sheared DrawImagePoints, destination-dependent ROPs):
+    /// refusal is fail-closed but the reason is *unsupported rendering*,
+    /// not structural damage (GC-EMF-012 E3).
+    unsupported_rendering: bool,
 }
 
 impl ParsedMetafile {
@@ -91,6 +96,14 @@ impl ParsedMetafile {
         self.emfplus_other_unplayed
     }
 
+    /// Whether a well-formed record needs rendering the pinned parser can
+    /// only approximate (sheared placement, destination-dependent ROP):
+    /// refused fail-closed, but reported as unsupported rendering rather
+    /// than structural damage (GC-EMF-012 E3).
+    pub fn unsupported_rendering(&self) -> bool {
+        self.unsupported_rendering
+    }
+
     /// The strict contract for the first integration: refuse a picture with
     /// any reported loss instead of drawing it as if it were complete.
     ///
@@ -113,6 +126,7 @@ impl ParsedMetafile {
         // stay visible in `diagnostics`.
         let emfplus_stub = self.emfplus_scan_sound
             && !self.emfplus_other_unplayed
+            && !self.unsupported_rendering
             && self.has_emfplus
             && self.emfplus_stub_bitblts > 0
             && d.unplayed_raster_ops as usize == self.emfplus_stub_bitblts
@@ -125,10 +139,16 @@ impl ParsedMetafile {
         // when every counter happens to read zero. The WMF walk is sound
         // only when every record fits and the walk terminates.
         let walk_sound = self.emfplus_scan_sound;
-        if (d.is_complete() && walk_sound) || emfplus_stub {
+        if (d.is_complete() && walk_sound && !self.unsupported_rendering) || emfplus_stub {
             Ok(())
         } else {
-            let reason = if !walk_sound { "the record walk is structurally unsound" } else { "the reader reported losses" };
+            let reason = if !walk_sound {
+                "the record walk is structurally unsound"
+            } else if self.unsupported_rendering {
+                "the picture requires rendering the parser cannot represent exactly"
+            } else {
+                "the reader reported losses"
+            };
             Err(MetafileError::Incomplete(self.diagnostics, reason))
         }
     }
@@ -149,6 +169,7 @@ impl fmt::Debug for ParsedMetafile {
             .field("emfplus_stub_bitblts", &self.emfplus_stub_bitblts)
             .field("emfplus_scan_sound", &self.emfplus_scan_sound)
             .field("emfplus_other_unplayed", &self.emfplus_other_unplayed)
+            .field("unsupported_rendering", &self.unsupported_rendering)
             .finish()
     }
 }
@@ -167,7 +188,7 @@ pub fn parse(bytes: &[u8], limits: &RenderLimits) -> Result<ParsedMetafile, Meta
     let scan = if format == MetafileFormat::Emf {
         scan_emfplus(bytes)
     } else {
-        EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: scan_wmf(bytes), other_unplayed: false }
+        EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: scan_wmf(bytes), other_unplayed: false, unsupported: false }
     };
     Ok(ParsedMetafile {
         format,
@@ -177,6 +198,7 @@ pub fn parse(bytes: &[u8], limits: &RenderLimits) -> Result<ParsedMetafile, Meta
         emfplus_stub_bitblts: scan.played_stubs,
         emfplus_scan_sound: scan.sound,
         emfplus_other_unplayed: scan.other_unplayed,
+        unsupported_rendering: scan.unsupported,
     })
 }
 
@@ -189,6 +211,8 @@ struct EmfPlusScan {
     sound: bool,
     /// A played blit carried a non-neutral ROP the parser counts as unplayed.
     other_unplayed: bool,
+    /// A well-formed record needs rendering the parser can only approximate.
+    unsupported: bool,
 }
 
 /// The neutral stub ROP: ternary index 0xAA is the Boolean operation "D"
@@ -211,8 +235,8 @@ const EMF_PLUS_SIGNATURE: u32 = 0x2B46_4D45;
 /// Classic EMF record types that emit drawing items in the pinned parser
 /// (`emf.rs` record dispatch): paths, shapes, text and image blits. Used
 /// only for the EMF+ Only mitigation in [`scan_emfplus`].
-const CLASSIC_DRAWING_TYPES: [u32; 30] =
-    [2, 3, 4, 5, 6, 7, 8, 42, 43, 44, 45, 46, 62, 63, 64, 76, 77, 80, 81, 83, 84, 85, 86, 87, 88, 89, 90, 91, 108, 114];
+const CLASSIC_DRAWING_TYPES: [u32; 32] =
+    [2, 3, 4, 5, 6, 7, 8, 42, 43, 44, 45, 46, 47, 54, 62, 63, 64, 76, 77, 80, 81, 83, 84, 85, 86, 87, 88, 89, 90, 91, 108, 114];
 
 /// Whether a ternary ROP reads the source bitmap (its index byte must differ
 /// when the source bit flips) — the same test the pinned parser applies.
@@ -270,13 +294,13 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
     fn to_usize(v: u32) -> Option<usize> {
         usize::try_from(v).ok()
     }
-    let unsound = EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: false, other_unplayed: false };
+    let unsound = EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: false, other_unplayed: false, unsupported: false };
     let Some(header) = u32le(bytes, 4).and_then(to_usize) else { return unsound };
     let mut pos = header.max(88);
     if pos > bytes.len() {
         return unsound;
     }
-    let mut scan = EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: true, other_unplayed: false };
+    let mut scan = EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: true, other_unplayed: false, unsupported: false };
     let mut dual = false;
     let mut saw_plus_header = false;
     let mut gdi_window = false;
@@ -400,7 +424,7 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
                         };
                         match (pt(0), pt(1), pt(2)) {
                             (Some(p0), Some(p1), Some(p2)) if p1.1 == p0.1 && p2.0 == p0.0 => {}
-                            _ => scan.sound = false,
+                            _ => scan.unsupported = true,
                         }
                     }
                     _ => {}
@@ -446,8 +470,10 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
                     // Approximated destination-dependent ROPs are *played* by
                     // the parser, so no diagnostic counter records them: the
                     // zero-counter acceptance must not admit them (CR-001).
+                    // They are unsupported rendering, not structural damage
+                    // (GC-EMF-012 E3).
                     if ROP_APPROXIMATED.contains(&rop) {
-                        scan.sound = false;
+                        scan.unsupported = true;
                     }
                 }
                 _ => {}
@@ -472,6 +498,12 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
         }
     }
     if !reached_end {
+        scan.sound = false;
+    }
+    // GC-EMF-012 E2: a continued object still pending at EOF was never
+    // installed by the parser (its draw records reference a missing
+    // object and lose the image silently) — structural incompleteness.
+    if partial.is_some() {
         scan.sound = false;
     }
     scan
@@ -789,9 +821,10 @@ mod tests {
     }
 
     #[test]
-    fn draw_image_points_shear_is_unsound() {
-        // CR-011: axis-aligned placement kept, parallelogram refused.
-        fn scan_with(points: [(f32, f32); 3]) -> bool {
+    fn draw_image_points_shear_is_unsupported_not_structural() {
+        // CR-011 + GC-EMF-012 E3: axis-aligned placement kept; a sheared
+        // placement is well-formed but unsupported (the walk stays sound).
+        fn scan_with(points: [(f32, f32); 3]) -> EmfPlusScan {
             let mut data = vec![0u8; 52];
             for (i, (x, y)) in points.iter().enumerate() {
                 let at = 28 + i * 8;
@@ -800,10 +833,12 @@ mod tests {
             }
             let mut payload = plus_header(false);
             payload.extend_from_slice(&plus_rec(0x401B, 0, &data));
-            scan_emfplus(&emf_file(&[comment(&payload)])).sound
+            scan_emfplus(&emf_file(&[comment(&payload)]))
         }
-        assert!(scan_with([(10.0, 10.0), (30.0, 10.0), (10.0, 30.0)]), "axis-aligned placement is exact");
-        assert!(!scan_with([(10.0, 10.0), (30.0, 10.0), (20.0, 30.0)]), "sheared placement is approximated by the parser");
+        let axis = scan_with([(10.0, 10.0), (30.0, 10.0), (10.0, 30.0)]);
+        assert!(axis.sound && !axis.unsupported, "axis-aligned placement is exact");
+        let sheared = scan_with([(10.0, 10.0), (30.0, 10.0), (20.0, 30.0)]);
+        assert!(sheared.sound && sheared.unsupported, "shear is unsupported rendering, not structural damage: {sheared:?}");
     }
 
     #[test]
@@ -818,6 +853,35 @@ mod tests {
         assert!(scan_emfplus(&dual).sound, "skipped dual fallback is not played");
         let plain = emf_file(&[rect]);
         assert!(scan_emfplus(&plain).sound, "plain EMF classic drawing is the picture");
+        // GC-EMF-012 E1: LINETO (emits via line_chain) and ARC (47) are
+        // drawing records too — a MOVETOEX+LINETO or ARC outside GetDC in
+        // an EMF+ Only file is extra classic drawing.
+        for typ in [47u32, 54] {
+            let draw = rec(typ, &[0u8; 16]);
+            let file = emf_file(&[comment(&plus_header(false)), draw]);
+            assert!(!scan_emfplus(&file).sound, "classic record {typ} in an EMF+ Only file is extra drawing");
+            let dual_file = emf_file(&[comment(&plus_header(true)), rec(typ, &[0u8; 16])]);
+            assert!(scan_emfplus(&dual_file).sound, "skipped dual fallback record {typ} stays sound");
+        }
+    }
+
+    /// GC-EMF-012 E2: a continued image object whose final chunk never
+    /// arrives is structural incompleteness at EOF; the same object
+    /// completed by a second chunk is sound.
+    #[test]
+    fn unfinished_continued_object_at_eof_is_unsound() {
+        let cont = 0x8000 | (5 << 8) | 3;
+        let mut chunk1 = 16u32.to_le_bytes().to_vec();
+        chunk1.extend_from_slice(&[0u8; 4]); // version only
+        let mut payload = plus_header(false);
+        payload.extend_from_slice(&plus_rec(0x4008, cont, &chunk1));
+        let incomplete = emf_file(&[comment(&payload)]);
+        assert!(!scan_emfplus(&incomplete).sound, "pending continuation at EOF is structural incompleteness");
+        let mut chunk2 = 16u32.to_le_bytes().to_vec();
+        chunk2.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // bitmap type 1 + rest
+        payload.extend_from_slice(&plus_rec(0x4008, cont, &chunk2));
+        let complete = emf_file(&[comment(&payload)]);
+        assert!(scan_emfplus(&complete).sound, "completed split object stays sound");
     }
 
     #[test]

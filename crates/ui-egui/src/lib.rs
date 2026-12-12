@@ -254,9 +254,13 @@ pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::mo
 
 pub struct SheetApp {
     pub session: Session,
-    /// Repaint-registry slot for this app's egui context (CR-033 R1):
-    /// taken when the print resolver is first installed, forgotten on drop.
-    pub(crate) font_ctx_slot: Option<crate::metafile_fonts::ContextSlot>,
+    /// Owned repaint registration for this app's egui context (CR-033 R1,
+    /// GC-EMF-012 D): taken when the print resolver is first installed;
+    /// dropping this handle releases exactly this app's ownership.
+    /// Deliberately no `Drop` impl on `SheetApp` (GC-EMF-012A §2.1): the
+    /// field's own RAII drop is the whole lifecycle, so destroying one
+    /// app never force-releases a context another app still owns.
+    pub(crate) font_ctx_slot: Option<crate::metafile_fonts::Registration>,
     pub ui: UiState,
     /// The window chrome to draw (see [`Chrome`]).
     pub chrome: Chrome,
@@ -405,20 +409,6 @@ pub struct SheetApp {
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// Who GridCraft is to the framework's dialogs.
     framework_host: std::sync::Arc<craft_host::Host>,
-}
-
-/// Forgets this app's context in the font repaint registry (CR-033 R1), so
-/// its slot and the context itself can be freed once external owners of
-/// the context drop too.
-impl Drop for SheetApp {
-    fn drop(&mut self) {
-        // Clone the context out first: holding the slot guard across
-        // forget_context (which locks the same slot) would deadlock.
-        let ctx = self.font_ctx_slot.as_ref().and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
-        if let Some(ctx) = ctx {
-            crate::metafile_fonts::forget_context(&ctx);
-        }
-    }
 }
 
 /// Strips the engine's error prefixes for message boxes.

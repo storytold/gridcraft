@@ -467,6 +467,54 @@ fn insert_picture_sniffs_metafile_format_and_size() {
     assert_eq!(sheet(&s, 0).images.len(), before);
 }
 
+/// GC-EMF-012 G: a metafile over the 32 MiB screen cap still inserts with
+/// its bytes preserved (print/export profile accepts it), but the result
+/// and a UI message say explicitly that the screen will placeholder it.
+#[test]
+fn insert_picture_over_screen_limit_warns_but_preserves_bytes() {
+    const EMF: &[u8] = include_bytes!("../../../vector/tests/fixtures/vector_simple.emf");
+    // Pad with one large non-plus GDICOMMENT before EOF (parser skips it):
+    // total size lands just over the 32 MiB screen limit.
+    let eof_at = EMF.len() - 20;
+    let pad_len = 33 * 1024 * 1024 - EMF.len();
+    let mut comment = Vec::with_capacity(pad_len + 16);
+    comment.extend_from_slice(&70u32.to_le_bytes());
+    comment.extend_from_slice(&((pad_len + 16) as u32).to_le_bytes());
+    comment.extend_from_slice(&((pad_len + 8) as u32).to_le_bytes());
+    comment.extend_from_slice(&[0u8; 4]);
+    comment.resize(pad_len + 16, 0);
+    let mut big = Vec::new();
+    big.extend_from_slice(&EMF[..eof_at]);
+    big.extend_from_slice(&comment);
+    big.extend_from_slice(&EMF[eof_at..]);
+    let total = big.len() as u32;
+    big[48..52].copy_from_slice(&total.to_le_bytes());
+
+    let mut big_session = s();
+    let result = big_session
+        .execute("insert.picture", json!({"base64": crate::io::base64_encode(&big), "at": "B2"}))
+        .expect("over-screen-limit metafile still inserts");
+    let warnings = result.get("warnings").and_then(|w| w.as_array()).expect("warning surfaced in result");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().expect("text").contains("32 MiB screen rendering limit"), "{warnings:?}");
+    let img = &sheet(&big_session, 0).images[0];
+    assert_eq!(img.data.len(), big.len(), "bytes preserved for print/export");
+    let messages: Vec<String> = big_session
+        .take_ui_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            crate::UiRequest::Message(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert!(messages.iter().any(|m| m.contains("32 MiB screen rendering limit")), "UI message queued: {messages:?}");
+
+    // A normal metafile stays warning-free.
+    let mut small = s();
+    let ok = small.execute("insert.picture", json!({"base64": crate::io::base64_encode(EMF), "at": "B2"})).unwrap();
+    assert!(ok.get("warnings").is_none(), "small metafile has no warnings: {ok}");
+}
+
 /// `chart.set` follows the same rule: the Format Chart pane's Size fields send the unchanged
 /// dimension back with the edited one, so a chart a file made 12,000 wide keeps that width when
 /// its height is edited, shrinks by what is asked and never grows further.

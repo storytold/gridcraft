@@ -120,6 +120,17 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let id = d.wb.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let scale = (640.0 / w.max(1.0)).min(1.0);
+    // GC-EMF-012 G: the engine accepts metafiles up to 64 MiB (print/export
+    // profile), but the screen renderer caps encoded metafiles at 32 MiB
+    // (ui-egui `floating_pictures::metafile_limits` — keep in sync). A larger
+    // picture is preserved byte-for-byte and prints normally, but shows as a
+    // placeholder on screen: say so explicitly instead of a silent placeholder.
+    let screen_warning = (metafile.is_some() && data.len() > SCREEN_METAFILE_LIMIT).then(|| {
+        format!(
+            "metafile is {} bytes, over the 32 MiB screen rendering limit: it shows as a placeholder on screen but prints and exports normally",
+            data.len()
+        )
+    });
     let img = Image {
         id,
         anchor: Anchor {
@@ -136,11 +147,21 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         alt: str_param(p, "alt").unwrap_or("").into(),
     };
     let sheet = d.wb.active_sheet();
-    edit(s, |cx| {
+    let mut result = edit(s, |cx| {
         cx.sheet_mut(sheet)?.images.push(img);
         Ok(json!({"image": id}))
-    })
+    })?;
+    if let Some(warning) = &screen_warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
+        result["warnings"] = json!([warning]);
+    }
+    Ok(result)
 }
+
+/// Screen-profile encoded metafile cap mirrored from the UI renderer's
+/// `metafile_limits` (32 MiB): above it a metafile still inserts and prints,
+/// but the screen shows a placeholder (GC-EMF-012 G).
+const SCREEN_METAFILE_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Validate before mutating the workbook; header dimensions alone do not prove the pixels decode.
 fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {

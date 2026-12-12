@@ -225,16 +225,55 @@ fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
     (sh.col_left(a.cell.col) + a.dx as f64, sh.row_top(a.cell.row) + a.dy as f64, a.width.max(0.0) as f64, a.height.max(0.0) as f64)
 }
 
+/// The PDF backend's hard per-image pixel limit (`gridcraft-pdf`
+/// `MAX_IMAGE_PIXELS`): `Page::image_rgba` silently drops anything larger,
+/// so planner and decoder cap raster targets to it proportionally first
+/// (CR2-001 Major) instead of letting a successful export lose the picture.
+const PDF_BACKEND_MAX_PIXELS: u64 = 40_000_000;
+
+/// Proportional cap to the PDF backend pixel limit, checked arithmetic,
+/// aspect preserved, sides at least 1. Requests already within the limit
+/// pass through unchanged.
+///
+/// Invariant (GC-EMF-012A §4): both sides ≥ 1 and the product never
+/// exceeds the cap — including extreme aspects. Flooring can scale a
+/// very narrow side to 0 and the `max(1)` clamp then inflates it back
+/// to 1 while the long side still exceeds the cap on its own (e.g.
+/// 1×50M → 1×44.7M), so after clamping the larger side is shrunk to
+/// `cap / smaller` whenever the product still overflows. The smaller
+/// side after proportional scaling never exceeds √cap, so that
+/// quotient is always ≥ 1.
+pub(super) fn cap_backend_pixels(w: u32, h: u32) -> (u32, u32) {
+    let px = u64::from(w) * u64::from(h);
+    let (mut cw, mut ch) = if px <= PDF_BACKEND_MAX_PIXELS {
+        (w.max(1), h.max(1))
+    } else {
+        let scale = (PDF_BACKEND_MAX_PIXELS as f64 / px as f64).sqrt();
+        (((f64::from(w) * scale).floor() as u32).max(1), ((f64::from(h) * scale).floor() as u32).max(1))
+    };
+    while u64::from(cw) * u64::from(ch) > PDF_BACKEND_MAX_PIXELS {
+        if cw >= ch {
+            cw = ((PDF_BACKEND_MAX_PIXELS / u64::from(ch.max(1))) as u32).max(1);
+        } else {
+            ch = ((PDF_BACKEND_MAX_PIXELS / u64::from(cw.max(1))) as u32).max(1);
+        }
+    }
+    (cw, ch)
+}
+
 /// Decodes an embedded picture to RGBA, downscaled to at most `max_w`×`max_h` pixels, unless the
 /// PDF has no `room` left for it.
 fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decoded> {
     let (w, h) = crate::io::image_size(data)?;
-    let (fit_w, fit_h) = aspect_fit(w, h, max_w.max(1), max_h.max(1));
+    // CR2-001: cap the request itself so the decoded size always fits the
+    // backend limit even for unplanned pictures.
+    let (cap_w, cap_h) = cap_backend_pixels(max_w.max(1), max_h.max(1));
+    let (fit_w, fit_h) = aspect_fit(w, h, cap_w, cap_h);
     if w == 0 || h == 0 || w as u64 * h as u64 > 60_000_000 || !fits(room, fit_w, fit_h) {
         return None;
     }
     let img = image::load_from_memory(data).ok()?;
-    let img = if img.width() > max_w.max(1) || img.height() > max_h.max(1) { img.thumbnail(max_w.max(1), max_h.max(1)) } else { img };
+    let img = if img.width() > cap_w || img.height() > cap_h { img.thumbnail(cap_w, cap_h) } else { img };
     let rgba = img.to_rgba8();
     let (pw, ph) = (rgba.width(), rgba.height());
     Some((rgba.into_raw(), pw, ph))
@@ -251,10 +290,23 @@ pub(super) fn aspect_fit(sw: u32, sh: u32, tw: u32, th: u32) -> (u32, u32) {
     (((f64::from(sw) * scale).ceil() as u32).max(1), ((f64::from(sh) * scale).ceil() as u32).max(1))
 }
 
+/// A raster whose aspect-fit size exceeded the PDF backend cap (CR2-001):
+/// reported once per live picture after planning.
+struct RasterCapNote {
+    sheet: usize,
+    index: usize,
+    len: usize,
+    pre: (u32, u32),
+    post: (u32, u32),
+}
+
 /// One planned floating-picture raster target: the decoded size plus the
 /// planner's content key, so drawing never re-hashes the source per page
 /// (CR-042). Keyed in the planned map by (sheet, image, requested w/h) so
 /// each print layout's scale plans its own target (CR-039).
+/// Planned-map key: (sheet, image index, requested width, requested height).
+pub(super) type PlannedKey = (usize, usize, u32, u32);
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PlannedTarget {
     pub size: (u32, u32),
@@ -268,7 +320,7 @@ pub(super) struct PlannedTarget {
 pub(super) struct PrintMeta<'a> {
     pub resolver: Option<&'a dyn gridcraft_vector::FontResolver>,
     pub dpi: u32,
-    pub targets: &'a std::collections::HashMap<(usize, usize, u32, u32), PlannedTarget>,
+    pub targets: &'a std::collections::HashMap<PlannedKey, PlannedTarget>,
     pub warnings: &'a mut Vec<String>,
     /// (sheet, image) placements whose budget placeholder was already
     /// warned about this render (CR-041): drawn on every page, warned once.
@@ -372,7 +424,7 @@ fn cell_picture_pixels(
 /// per-page distinct accounting stays within the floating budget.
 fn restore_raster_placeholders(
     live: &[&PlannedPic],
-    planned: &mut std::collections::HashMap<(usize, usize, u32, u32), PlannedTarget>,
+    planned: &mut std::collections::HashMap<PlannedKey, PlannedTarget>,
     raster_placeholders: &[usize],
     floating_budget: u64,
 ) {
@@ -399,22 +451,38 @@ fn restore_raster_placeholders(
         }
     }
     let mut remaining = (floating_budget as f64 - spent).max(0.0);
+    // CR2-002: occurrences sharing one planned-map key are restored (or
+    // not) together — the committed target applies to every occurrence,
+    // so the aggregate cost over all their pages must fit before any of
+    // them is restored.
+    let mut groups: Vec<(PlannedKey, Vec<usize>)> = Vec::new();
     for &li in raster_placeholders {
-        let pic = live[li];
-        for cand in [pic.target, (1, 1)] {
+        let key = key_of(live[li]);
+        if let Some(group) = groups.iter_mut().find(|(k, _)| *k == key) {
+            group.1.push(li);
+        } else {
+            groups.push((key, vec![li]));
+        }
+    }
+    for (key, idxs) in &groups {
+        let first = live[idxs[0]];
+        for cand in [first.target, (1, 1)] {
             let mut cost = 0f64;
             let mut keys: Vec<(usize, u64, usize, u32, u32)> = Vec::new();
-            for page in &pic.pages {
-                let key = (*page, pic.hash, pic.len, cand.0, cand.1);
-                if !spent_keys.contains(&key) && !keys.contains(&key) {
-                    keys.push(key);
-                    cost += f64::from(cand.0) * f64::from(cand.1) * 4.0;
+            for &li in idxs {
+                let pic = live[li];
+                for page in &pic.pages {
+                    let key2 = (*page, pic.hash, pic.len, cand.0, cand.1);
+                    if !spent_keys.contains(&key2) && !keys.contains(&key2) {
+                        keys.push(key2);
+                        cost += f64::from(cand.0) * f64::from(cand.1) * 4.0;
+                    }
                 }
             }
             if cost <= remaining {
                 remaining -= cost;
                 spent_keys.extend(keys);
-                planned.insert(key_of(pic), PlannedTarget { size: cand, hash: pic.hash, len: pic.len });
+                planned.insert(*key, PlannedTarget { size: cand, hash: first.hash, len: first.len });
                 break;
             }
         }
@@ -452,8 +520,9 @@ pub(super) fn plan_print_targets(
     dpi: u32,
     budget: u64,
     warnings: &mut Vec<String>,
-) -> std::collections::HashMap<(usize, usize, u32, u32), PlannedTarget> {
+) -> std::collections::HashMap<PlannedKey, PlannedTarget> {
     let mut pics: Vec<PlannedPic> = Vec::new();
+    let mut raster_cap_notes: Vec<RasterCapNote> = Vec::new();
     let mut cell_reserve: u64 = 0;
     let mut page_no = 0usize;
     for lay in layouts {
@@ -475,7 +544,15 @@ pub(super) fn plan_print_targets(
             let target = if metafile {
                 cap_target(tw, th)
             } else if let Some((sw, shh)) = crate::io::image_size(&im.data) {
-                aspect_fit(sw, shh, tw, th)
+                // CR2-001: cap to the PDF backend pixel limit before
+                // budgeting/decoding, with a once-per-picture warning
+                // (emitted below for live pictures only).
+                let fit = aspect_fit(sw, shh, tw, th);
+                let capped = cap_backend_pixels(fit.0, fit.1);
+                if capped != fit {
+                    raster_cap_notes.push(RasterCapNote { sheet: lay.sheet, index: imi, len: im.data.len(), pre: fit, post: capped });
+                }
+                capped
             } else {
                 continue;
             };
@@ -557,6 +634,15 @@ pub(super) fn plan_print_targets(
             warnings.push(format!(
                 "floating picture ({} bytes): print raster capped at {}x{} (requested {}x{})",
                 pic.len, pic.target.0, pic.target.1, pic.req.0, pic.req.1
+            ));
+        }
+    }
+    // CR2-001: raster backend-cap notes, once per live picture.
+    for note in &raster_cap_notes {
+        if cap_warned.insert((note.sheet, note.index)) && live.iter().any(|p| p.sheet == note.sheet && p.index == note.index) {
+            warnings.push(format!(
+                "floating picture ({} bytes): print raster capped at {}x{} (requested {}x{})",
+                note.len, note.post.0, note.post.1, note.pre.0, note.pre.1
             ));
         }
     }
@@ -767,14 +853,20 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
             }
             None => {
-                // CR-040: content sniffing recognizes neither metafile nor
-                // raster, but the part declared a metafile MIME — never
-                // vanish silently; warn once and draw the placeholder.
-                if im.mime == "image/x-emf" || im.mime == "image/x-wmf" {
-                    pg.fill_rect(x, y, w, h, [0xDE, 0xDE, 0xDE]);
-                    if meta.placeholder_warned.insert((si, imi)) {
+                // CR-040/CR2-001: never vanish silently — a declared metafile
+                // whose content no longer sniffs as one, an oversized raster
+                // the decoder refuses, or a budget-room refusal all draw the
+                // placeholder and warn once per placement.
+                pg.fill_rect(x, y, w, h, [0xDE, 0xDE, 0xDE]);
+                if meta.placeholder_warned.insert((si, imi)) {
+                    if im.mime == "image/x-emf" || im.mime == "image/x-wmf" {
                         meta.warnings.push(format!(
                             "floating picture ({} bytes): declared metafile content is not a readable EMF/WMF — printed as a placeholder",
+                            im.data.len()
+                        ));
+                    } else {
+                        meta.warnings.push(format!(
+                            "floating picture ({} bytes): picture could not be decoded within resource limits — printed as a placeholder",
                             im.data.len()
                         ));
                     }

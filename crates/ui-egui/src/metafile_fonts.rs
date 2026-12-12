@@ -74,6 +74,10 @@ pub struct CatalogResolver {
     bundled: BundledResolver,
     // Keeps the background watcher thread alive; dropping it stops the watch.
     watch: Option<craft_font_catalog::Watch>,
+    /// Owned repaint registration (standalone watched resolvers only):
+    /// dropping the resolver releases exactly this ownership (GC-EMF-012 D2).
+    #[cfg(not(target_arch = "wasm32"))]
+    registration: Option<Registration>,
 }
 
 impl CatalogResolver {
@@ -82,35 +86,41 @@ impl CatalogResolver {
     pub fn new() -> Self {
         let catalog = Arc::clone(Catalog::global());
         catalog.scan_in_background();
-        Self { catalog, bundled: BundledResolver::embedded(), watch: None }
+        Self {
+            catalog,
+            bundled: BundledResolver::embedded(),
+            watch: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            registration: None,
+        }
     }
 
     /// Like `new`, plus the shared watcher: catalog changes and the first
-    /// scan landing repaint every registered context (CR-032/CR-033 R1).
-    /// The watch runs for this resolver's lifetime, polling every 2 seconds.
+    /// scan landing repaint every registered context. The returned resolver
+    /// owns its repaint registration (GC-EMF-012 D2): dropping it releases
+    /// exactly that ownership, never other owners' registrations for the
+    /// same context. The watcher runs for the resolver's lifetime.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_repaint_watch(ctx: egui::Context) -> Self {
-        let _ = register_context(&ctx);
-        Self::with_shared_watch()
+        let registration = register_context(&ctx);
+        let mut resolver = Self::with_shared_watch_inner();
+        resolver.registration = registration;
+        resolver
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn with_shared_watch() -> Self {
+        Self::with_shared_watch_inner()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_shared_watch_inner() -> Self {
         let mut resolver = Self::new();
         resolver.watch = Some(resolver.catalog.watch(Duration::from_secs(2), move |_| notify_contexts()));
-        // CR-032: wake idle windows as soon as the first scan lands,
-        // whenever that is; bounded so a never-ready catalog cannot spin
-        // a thread forever.
-        let catalog = Arc::clone(&resolver.catalog);
-        std::thread::spawn(move || {
-            for _ in 0..300 {
-                if catalog.is_ready() {
-                    notify_contexts();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        });
+        // GC-EMF-012A §2.2: the first-scan wake-up is the shared readiness
+        // coordinator's job, not a per-resolver thread: one worker at most,
+        // restarted by every registration while the catalog is not ready.
+        ensure_readiness_poll();
         resolver
     }
 
@@ -181,106 +191,287 @@ impl FontResolver for CatalogResolver {
     }
 }
 
-/// The one process-wide catalog resolver (CR-033 R1). Its watcher thread
-/// captures no `egui::Context` at all: repaints go through the registry
-/// below, so no Context → resolver → Watch → thread → Context cycle can
-/// form, destroyed contexts are released by [`forget_context`], and every
-/// still-registered context is notified.
+/// The one process-wide catalog resolver (created once, `Catalog::global`
+/// underneath). Its watcher thread captures no `egui::Context`: repaints go
+/// through the registration registry below (GC-EMF-012 D).
 #[cfg(not(target_arch = "wasm32"))]
 static SHARED_RESOLVER: OnceLock<Mutex<Option<Arc<CatalogResolver>>>> = OnceLock::new();
 
-/// A registered context's repaint slot: the `Context` lives here while
-/// registered and is dropped by [`forget_context`].
-pub(crate) type ContextSlot = Arc<std::sync::Mutex<Option<egui::Context>>>;
+/// Shared state behind every [`Registration`] handle for one context.
+/// The context clone is native-only: wasm registrations are always
+/// `None`, and nothing on wasm reads the slot (GC-EMF-012A).
+pub(crate) struct RegistrationInner {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) ctx: std::sync::Mutex<Option<egui::Context>>,
+    pub(crate) owners: std::sync::Mutex<usize>,
+}
+
+/// An owned repaint registration for one `egui::Context` (GC-EMF-012 D,
+/// lifecycle corrected in GC-EMF-012A §2.1).
+///
+/// Ownership model: the shared catalog/resolver instance is process-wide
+/// and immortal; the watcher thread belongs to it and captures nothing.
+/// Each *registration* is owned by handles: a `SheetApp`, a standalone
+/// watched `CatalogResolver`, or an explicit embedder handle. Cloning a
+/// handle adds an owner; dropping one releases exactly that ownership —
+/// never other owners'. When the last owner drops, the registration
+/// deregisters itself (registry entry, context temp-data entry, and the
+/// slot's strong `Context` clone are all released). The context's temp
+/// data holds only an `Arc` to the inner state for dedup lookup, not an
+/// owner count, so no Context → data → Registration → Context cycle can
+/// keep a destroyed context alive once its last handle drops. There is
+/// deliberately no force-release (`forget_context`): ordinary owner
+/// drops are the only lifecycle, so one app disappearing can never
+/// silence notifications for another app sharing its context.
+pub(crate) struct Registration {
+    pub(crate) inner: Arc<RegistrationInner>,
+}
+
+impl Clone for Registration {
+    fn clone(&self) -> Self {
+        *self.inner.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        Self { inner: Arc::clone(&self.inner) }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let last = {
+            let mut owners = self.inner.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *owners = owners.saturating_sub(1);
+            *owners == 0
+        };
+        if last {
+            release_registration(&self.inner);
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
-static CONTEXT_SLOTS: OnceLock<Mutex<Vec<ContextSlot>>> = OnceLock::new();
+static CONTEXT_SLOTS: OnceLock<Mutex<Vec<Arc<RegistrationInner>>>> = OnceLock::new();
 
 #[cfg(not(target_arch = "wasm32"))]
-fn context_slots() -> &'static Mutex<Vec<ContextSlot>> {
+fn context_slots() -> &'static Mutex<Vec<Arc<RegistrationInner>>> {
     CONTEXT_SLOTS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn slot_id() -> egui::Id {
     egui::Id::unique("gridcraft.metafile_fonts.ctx_slot")
 }
 
-/// Registers `ctx` for repaint notifications (idempotent per context;
-/// the slot is also stored in the context's own temp data so repeat
-/// registration finds it). Returns the context's slot.
-pub(crate) fn register_context(ctx: &egui::Context) -> Option<ContextSlot> {
+/// Registers `ctx` for repaint notifications and returns an owned handle
+/// (GC-EMF-012 D). Deduplicated per context via its temp data: repeat
+/// registrations share one inner state and each counts as an owner.
+/// Dropping the last handle releases the registration completely.
+/// Every registration also ensures the shared readiness poll is running
+/// while the catalog is not ready yet (GC-EMF-012A §2.2).
+pub(crate) fn register_context(ctx: &egui::Context) -> Option<Registration> {
     register_context_inner(ctx)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn register_context_inner(ctx: &egui::Context) -> Option<ContextSlot> {
-    let existing = ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<ContextSlot>>(slot_id()).clone());
-    if let Some(slot) = existing {
-        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ctx.clone());
-        return Some(slot);
+fn register_context_inner(ctx: &egui::Context) -> Option<Registration> {
+    let existing = ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<Arc<RegistrationInner>>>(slot_id()).clone());
+    if let Some(inner) = existing {
+        *inner.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ctx.clone());
+        let registration = Registration { inner };
+        *registration.inner.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        ensure_readiness_poll();
+        if Catalog::global().is_ready() {
+            ctx.request_repaint();
+        }
+        return Some(registration);
     }
-    let slot: ContextSlot = Arc::new(Mutex::new(Some(ctx.clone())));
-    ctx.data_mut(|data| data.insert_temp(slot_id(), Some(Arc::clone(&slot))));
-    let mut slots = context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    slots.retain(|s| s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
-    slots.push(Arc::clone(&slot));
-    Some(slot)
+    let inner = Arc::new(RegistrationInner { ctx: Mutex::new(Some(ctx.clone())), owners: Mutex::new(1) });
+    ctx.data_mut(|data| data.insert_temp(slot_id(), Some(Arc::clone(&inner))));
+    {
+        let mut slots = context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        slots.retain(|s| s.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
+        slots.push(Arc::clone(&inner));
+    }
+    // Late registrants on an already-ready catalog repaint immediately
+    // (the first-scan poll may already have fired): generation sync on
+    // the next paint would also cover it, this just wakes idle windows.
+    // While the catalog is not ready, the shared readiness poll (ensured
+    // here) owns the eventual wake-up, however long the scan takes.
+    ensure_readiness_poll();
+    if Catalog::global().is_ready() {
+        ctx.request_repaint();
+    }
+    Some(Registration { inner })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn register_context_inner(_ctx: &egui::Context) -> Option<ContextSlot> {
+fn register_context_inner(_ctx: &egui::Context) -> Option<Registration> {
     None
 }
 
-/// Deregisters `ctx`: drops its slot from the registry and from the
-/// context's temp data and clears the slot's context, so a context whose
-/// external owners drop afterwards is actually freed (CR-033 R1).
-/// Idempotent; called from `SheetApp`'s drop path and by embedders/tests
-/// that create short-lived contexts.
-pub(crate) fn forget_context(ctx: &egui::Context) {
-    forget_context_inner(ctx);
+/// Last-owner cleanup: clear the slot's context, drop the context's
+/// temp-data pointer and the registry entry. Idempotent.
+fn release_registration(inner: &Arc<RegistrationInner>) {
+    release_registration_inner(inner);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn forget_context_inner(ctx: &egui::Context) {
-    let taken = ctx.data_mut(|data| data.remove_temp::<Option<ContextSlot>>(slot_id()));
-    if let Some(Some(slot)) = taken {
-        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|s| !Arc::ptr_eq(s, &slot));
+fn release_registration_inner(inner: &Arc<RegistrationInner>) {
+    let ctx = inner.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(ctx) = ctx {
+        ctx.data_mut(|data| {
+            data.remove_temp::<Option<Arc<RegistrationInner>>>(slot_id());
+        });
     }
+    context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|s| !Arc::ptr_eq(s, inner));
 }
 
 #[cfg(target_arch = "wasm32")]
-fn forget_context_inner(_ctx: &egui::Context) {}
+fn release_registration_inner(_inner: &Arc<RegistrationInner>) {}
 
 /// Requests a repaint on every still-registered context, pruning slots
-/// whose context was already forgotten.
+/// whose context was already released.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn notify_contexts() {
     notify_contexts_inner();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn notify_contexts_inner() {
-    let slots: Vec<ContextSlot> = {
+    let slots: Vec<Arc<RegistrationInner>> = {
         let mut slots = context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots.retain(|s| s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
+        slots.retain(|s| s.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
         slots.clone()
     };
     for slot in slots {
-        if let Some(ctx) = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+        if let Some(ctx) = slot.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
             ctx.request_repaint();
         }
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn notify_contexts_inner() {}
+/// Whether any context is currently registered (first-scan poll exit).
+#[cfg(not(target_arch = "wasm32"))]
+fn any_context_registered() -> bool {
+    let mut slots = context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    slots.retain(|s| s.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
+    !slots.is_empty()
+}
 
-/// The shared native resolver for `ctx` (created once per process);
-/// registers the context for repaint notifications on the way.
+/// The one readiness worker for the catalog's first scan (GC-EMF-012A
+/// §2.2): wakes every registered context once the scan lands, however
+/// long it takes (no fixed cutoff), and stops when nobody is registered.
+/// Every registration re-ensures it while the catalog is not ready, so a
+/// late owner registering after an earlier poll already stopped (all
+/// previous owners gone before readiness) still gets its wake-up — the
+/// lost-wakeup race is closed by rechecking readiness/audience under
+/// the running lock after clearing it (see `worker`). At most one
+/// worker runs at a time; `ensure` is idempotent. Readiness, audience
+/// and the ready callback are injected so tests drive the exact
+/// stop-then-register-then-ready sequence deterministically.
+#[cfg(not(target_arch = "wasm32"))]
+struct ReadinessCoordinator {
+    running: Mutex<bool>,
+    workers_spawned: std::sync::atomic::AtomicUsize,
+    is_ready: Arc<dyn Fn() -> bool + Send + Sync>,
+    has_audience: Arc<dyn Fn() -> bool + Send + Sync>,
+    on_ready: Arc<dyn Fn() + Send + Sync>,
+    interval: Duration,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReadinessCoordinator {
+    fn new(
+        is_ready: Arc<dyn Fn() -> bool + Send + Sync>,
+        has_audience: Arc<dyn Fn() -> bool + Send + Sync>,
+        on_ready: Arc<dyn Fn() + Send + Sync>,
+        interval: Duration,
+    ) -> Self {
+        Self { running: Mutex::new(false), workers_spawned: std::sync::atomic::AtomicUsize::new(0), is_ready, has_audience, on_ready, interval }
+    }
+
+    #[cfg(test)]
+    fn is_running(&self) -> bool {
+        *self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn workers_spawned(&self) -> usize {
+        self.workers_spawned.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Starts the worker unless one is already running or the catalog is
+    /// already ready (registrants repaint immediately in that case).
+    fn ensure(self: &Arc<Self>) {
+        {
+            let mut running = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *running || (self.is_ready)() {
+                return;
+            }
+            *running = true;
+        }
+        self.workers_spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let this = Arc::clone(self);
+        std::thread::spawn(move || this.worker());
+    }
+
+    fn worker(self: &Arc<Self>) {
+        loop {
+            if (self.is_ready)() {
+                *self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+                (self.on_ready)();
+                return;
+            }
+            if !(self.has_audience)() {
+                let mut running = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                *running = false;
+                // Lost-wakeup guard: a registration landing between the
+                // audience check above and clearing `running` saw
+                // running=true and spawned nothing. Recheck under the
+                // lock and keep working as the same single worker.
+                if (self.is_ready)() || (self.has_audience)() {
+                    *running = true;
+                    drop(running);
+                    continue;
+                }
+                return;
+            }
+            std::thread::sleep(self.interval);
+        }
+    }
+}
+
+/// The process-wide readiness coordinator over the real catalog/registry.
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_readiness_coordinator() -> Arc<ReadinessCoordinator> {
+    static COORDINATOR: OnceLock<Arc<ReadinessCoordinator>> = OnceLock::new();
+    COORDINATOR
+        .get_or_init(|| {
+            Arc::new(ReadinessCoordinator::new(
+                Arc::new(|| Catalog::global().is_ready()),
+                Arc::new(any_context_registered),
+                Arc::new(notify_contexts),
+                Duration::from_millis(200),
+            ))
+        })
+        .clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_readiness_poll() {
+    shared_readiness_coordinator().ensure();
+}
+
+/// The shared native resolver for `ctx` (created once per process).
+///
+/// The floating-picture path *borrows* the caller's registration
+/// (GC-EMF-012A §2.1): it registers `ctx` so dedup/repaint-if-ready and
+/// the readiness poll are engaged, then drops its handle immediately —
+/// ownership stays with the `SheetApp` (or standalone watched resolver)
+/// that registered the context for real. Nothing is retained globally
+/// until a forced forget, and no destroyed context can be kept alive by
+/// this path: with no other owner the registration releases at once.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn shared_catalog_resolver(ctx: &egui::Context) -> Arc<CatalogResolver> {
-    let _ = register_context(ctx);
+    drop(register_context(ctx));
     let shared = SHARED_RESOLVER.get_or_init(|| Mutex::new(None));
     let mut guard = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.get_or_insert_with(|| Arc::new(CatalogResolver::with_shared_watch())).clone()
@@ -478,6 +669,79 @@ mod tests {
             assert!(resolver.resolve(&FontRequest { family: "Arial", weight: 400, italic: false, charset: 1 }).is_some());
             drop(resolver);
         }
+    }
+
+    /// GC-EMF-012 D2: a standalone watched resolver owns its registration;
+    /// dropping it releases the registration allocation completely (no
+    /// strong Context left in the global registry), without needing any
+    /// manual forget call.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn standalone_watched_resolver_releases_registration_on_drop() {
+        let ctx = egui::Context::default();
+        let resolver = CatalogResolver::with_repaint_watch(ctx.clone());
+        let weak = resolver.registration.as_ref().map(|r| std::sync::Arc::downgrade(&r.inner)).expect("watched resolver owns a registration");
+        assert!(weak.upgrade().is_some(), "registration alive while the resolver lives");
+        drop(resolver);
+        assert!(weak.upgrade().is_none(), "dropping the resolver released its registration");
+        drop(ctx);
+    }
+
+    /// GC-EMF-012A §2.2: the shared readiness worker stops when the last
+    /// owner disappears before the catalog is ready, and a later
+    /// registration restarts it (exactly one worker at a time, no fixed
+    /// cutoff), so the late owner still gets its wake-up when the scan
+    /// lands. Readiness/audience are injected atomics — deterministic,
+    /// no dependence on the real catalog state.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn readiness_poll_restarts_for_a_late_owner() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let ready = Arc::new(AtomicBool::new(false));
+        let audience = Arc::new(AtomicBool::new(true));
+        let notified = Arc::new(AtomicUsize::new(0));
+        let coordinator = Arc::new(ReadinessCoordinator::new(
+            {
+                let ready = Arc::clone(&ready);
+                Arc::new(move || ready.load(Ordering::SeqCst))
+            },
+            {
+                let audience = Arc::clone(&audience);
+                Arc::new(move || audience.load(Ordering::SeqCst))
+            },
+            {
+                let notified = Arc::clone(&notified);
+                Arc::new(move || {
+                    notified.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+            Duration::from_millis(10),
+        ));
+        let wait_until = |cond: &dyn Fn() -> bool, what: &str| {
+            let deadline = crate::monotonic_ms() + 5_000.0;
+            while !cond() {
+                assert!(crate::monotonic_ms() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // First owner: poll starts; a second ensure spawns nothing more.
+        coordinator.ensure();
+        assert!(coordinator.is_running(), "worker running for the first owner");
+        coordinator.ensure();
+        assert_eq!(coordinator.workers_spawned(), 1, "at most one shared worker");
+        // All owners gone before readiness: the poll stops on its own.
+        audience.store(false, Ordering::SeqCst);
+        wait_until(&|| !coordinator.is_running(), "worker to stop without an audience");
+        assert_eq!(notified.load(Ordering::SeqCst), 0, "no wake-up fired before readiness");
+        // A new owner registers before the scan lands: registration
+        // re-ensures the poll (production path: register_context).
+        audience.store(true, Ordering::SeqCst);
+        coordinator.ensure();
+        assert!(coordinator.is_running(), "worker restarted for the late owner");
+        assert_eq!(coordinator.workers_spawned(), 2, "exactly one restarted worker");
+        // The scan lands: the late owner is notified and the worker stops.
+        ready.store(true, Ordering::SeqCst);
+        wait_until(&|| notified.load(Ordering::SeqCst) >= 1 && !coordinator.is_running(), "late owner wake-up");
     }
 
     #[test]

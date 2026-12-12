@@ -115,13 +115,18 @@ const PREVIEW_ROWS: u32 = 200;
 
 const PREVIEW_COLS: u32 = 60;
 
-/// Shared preview geometry (CR-028/029/030): the printed block's origin
-/// inside the margins including centerH/centerV offsets, the printed
-/// range rectangle, and RTL mirroring across the page (the engine's
-/// `Block::text_x` rule applied to positions only).
+/// Shared preview geometry (CR-028/029/030, GC-EMF-012 B1/B2): the printed
+/// block's origin inside the margins including centerH/centerV offsets, the
+/// printed range rectangle, and RTL mirroring across the page (the engine's
+/// `Block::text_x` rule applied to positions only). Extents always come
+/// from the *full* print band via the axis indexes — the cell-painting cap
+/// must never shrink the geometry (B1) — and clipping uses the mirrored
+/// body on RTL sheets (B2), while iteration keeps the original bounds.
 struct PreviewLayout {
     origin: egui::Pos2,
     range_rect: Rect,
+    /// Printable body after RTL mirroring (== body on LTR sheets).
+    body_clip: Rect,
     rtl: bool,
     page_rect: Rect,
 }
@@ -129,6 +134,13 @@ struct PreviewLayout {
 impl PreviewLayout {
     fn mirror_x(&self, x: f32, w: f32) -> f32 {
         if self.rtl { self.page_rect.left() + self.page_rect.right() - x - w } else { x }
+    }
+
+    /// Left edge of a text-overflow span starting at a (mirrored) cell:
+    /// on RTL sheets the span flows from the cell's mirrored right edge
+    /// into the following logical neighbours, i.e. leftwards (CR2 B3).
+    fn span_x(&self, cell_x: f32, w: f32, span: f32) -> f32 {
+        if self.rtl { cell_x - (span - w) } else { cell_x }
     }
 }
 
@@ -138,18 +150,22 @@ fn preview_layout(
     page_rect: Rect,
     per_px: f32,
     range: &gridcraft_engine::core::RangeRef,
-    last_row: u32,
-    last_col: u32,
+    col_index: &gridcraft_engine::model::LineIndex,
+    row_index: &gridcraft_engine::model::LineIndex,
 ) -> PreviewLayout {
-    let range_w: f32 = (range.start.col..=last_col).map(|c| sh.col_width(c) * per_px).sum();
-    let range_h: f32 = (range.start.row..=last_row).map(|r| sh.row_height(r) * per_px).sum();
+    // Full print band extent from sheet coordinates (B1): two O(log n)
+    // index lookups per axis, independent of the painted-cell cap and of
+    // how many cells the band contains.
+    let range_w = (col_index.start(range.end.col.saturating_add(1)) - col_index.start(range.start.col)) as f32 * per_px;
+    let range_h = (row_index.start(range.end.row.saturating_add(1)) - row_index.start(range.start.row)) as f32 * per_px;
     let off_x = if sh.print.center_h { ((body.width() - range_w) / 2.0).max(0.0) } else { 0.0 };
     let off_y = if sh.print.center_v { ((body.height() - range_h) / 2.0).max(0.0) } else { 0.0 };
     let origin = pos2(body.left() + off_x, body.top() + off_y);
     let rtl = sh.right_to_left;
-    let layout = PreviewLayout { origin, range_rect: Rect::from_min_size(origin, vec2(range_w, range_h)), rtl, page_rect };
-    let range_rect = Rect::from_min_size(pos2(layout.mirror_x(origin.x, range_w), origin.y), vec2(range_w, range_h));
-    PreviewLayout { range_rect, ..layout }
+    let mut layout = PreviewLayout { origin, range_rect: Rect::from_min_size(origin, vec2(range_w, range_h)), body_clip: body, rtl, page_rect };
+    layout.range_rect = Rect::from_min_size(pos2(layout.mirror_x(origin.x, range_w), origin.y), vec2(range_w, range_h));
+    layout.body_clip = Rect::from_min_size(pos2(layout.mirror_x(body.left(), body.width()), body.top()), body.size());
+    layout
 }
 
 /// Draws one printed page in miniature: the cells' displayed text at the page's print scale,
@@ -180,7 +196,11 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
     // floating pictures share it so the miniature cannot disagree with
     // itself; text alignment inside RTL cells remains the preview's
     // existing approximation.
-    let layout = preview_layout(sh, body, rect, per_px, &range, last_row, last_col);
+    // CR2 B4: one index build per axis per page replaces per-picture
+    // override rescans (1000 pictures × 100k row overrides → one sweep).
+    let col_index = gridcraft_engine::model::LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_engine::core::MAX_COLS);
+    let row_index = gridcraft_engine::model::LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_engine::core::MAX_ROWS);
+    let layout = preview_layout(sh, body, rect, per_px, &range, &col_index, &row_index);
     let origin_x = layout.origin.x;
     let origin_y = layout.origin.y;
     let rtl = layout.rtl;
@@ -219,12 +239,12 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
             {
                 let cell_rect = Rect::from_min_size(pos2(cell_x, y), vec2(w, h));
                 let size = (13.2 * per_px).min(w).min(h);
-                crate::grid::paint_checkbox(&p.with_clip_rect(cell_rect.intersect(body)), cell_rect, size, on);
+                crate::grid::paint_checkbox(&p.with_clip_rect(cell_rect.intersect(layout.body_clip)), cell_rect, size, on);
             } else if !text.is_empty() {
                 let numeric = value.as_f64().is_some();
                 // Text runs on over empty neighbours, as on the sheet; numbers stay in their cell.
                 let mut span = w;
-                if !numeric && !rtl {
+                if !numeric {
                     let mut next = col.saturating_add(1);
                     while next <= last_col && x + span < body.right() {
                         let neighbour = gridcraft_engine::core::CellRef::new(row, next);
@@ -238,11 +258,15 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
                         next = next.saturating_add(1);
                     }
                 }
-                let clip = Rect::from_min_size(pos2(cell_x, y), vec2(span, h)).intersect(body);
-                let (anchor, at) = if numeric {
+                // CR2 B3: span computed over logical neighbours before
+                // mirroring; on RTL it flows leftwards from the mirrored
+                // cell and the label anchors at its right (leading) edge.
+                let span_x = layout.span_x(cell_x, w, span);
+                let clip = Rect::from_min_size(pos2(span_x, y), vec2(span, h)).intersect(layout.body_clip).intersect(range_rect);
+                let (anchor, at) = if numeric || rtl {
                     (Align2::RIGHT_CENTER, pos2(cell_x + w - 1.0, y + h / 2.0))
                 } else {
-                    (Align2::LEFT_CENTER, pos2(cell_x + 1.0, y + h / 2.0))
+                    (Align2::LEFT_CENTER, pos2(span_x + 1.0, y + h / 2.0))
                 };
                 p.with_clip_rect(clip).text(at, anchor, text, font.clone(), t.cell_text);
             }
@@ -253,23 +277,23 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
     // Floating pictures at their printed places, through the same screen texture
     // path as the sheet (the preview is a screen miniature; only the PDF export
     // re-rasterizes at print resolution, GC-EMF-006 §9).
-    let sheet_origin_x = sh.col_left(range.start.col);
-    let sheet_origin_y = sh.row_top(range.start.row);
+    let sheet_origin_x = col_index.start(range.start.col);
+    let sheet_origin_y = row_index.start(range.start.row);
     for im in &sh.images {
         let (sx, sy) = (
-            sh.col_left(im.anchor.cell.col) + im.anchor.dx as f64 - sheet_origin_x,
-            sh.row_top(im.anchor.cell.row) + im.anchor.dy as f64 - sheet_origin_y,
+            col_index.start(im.anchor.cell.col) + im.anchor.dx as f64 - sheet_origin_x,
+            row_index.start(im.anchor.cell.row) + im.anchor.dy as f64 - sheet_origin_y,
         );
         let pw = im.anchor.width.max(0.0) * per_px;
         let ph = im.anchor.height.max(0.0) * per_px;
         let ltr_x = origin_x + sx as f32 * per_px;
         let r = Rect::from_min_size(pos2(mirror_x(ltr_x, pw), origin_y + sy as f32 * per_px), vec2(pw, ph));
-        if r.width() <= 0.0 || r.height() <= 0.0 || !r.intersects(body) || !r.intersects(range_rect) {
+        if r.width() <= 0.0 || r.height() <= 0.0 || !r.intersects(layout.body_clip) || !r.intersects(range_rect) {
             continue;
         }
         // CR-030: clip to the printed range as well as the printable body;
         // the PDF excludes pictures outside the printed block.
-        let clip = p.with_clip_rect(r.intersect(body).intersect(range_rect));
+        let clip = p.with_clip_rect(r.intersect(layout.body_clip).intersect(range_rect));
         match crate::floating_pictures::texture(p.ctx(), doc, im, r) {
             Some(tex) => {
                 clip.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
@@ -294,30 +318,58 @@ mod tests {
         sh.clone()
     }
 
-    /// CR-028/029/030: centering offsets the origin inside the body, RTL
-    /// mirrors positions across the page, and the range rect is the
-    /// printed block both pictures and cells must stay inside.
+    fn layout_of(sh: &gridcraft_engine::model::Sheet, range: &gridcraft_engine::core::RangeRef) -> PreviewLayout {
+        let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(360.0, 270.0));
+        let page = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+        let col_index = gridcraft_engine::model::LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_engine::core::MAX_COLS);
+        let row_index = gridcraft_engine::model::LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_engine::core::MAX_ROWS);
+        preview_layout(sh, body, page, 1.0, range, &col_index, &row_index)
+    }
+
+    /// CR-028/029/030 + GC-EMF-012 B1/B2/B3: centering offsets the origin
+    /// inside the body, RTL mirrors positions and the printable clip
+    /// across the page, the range rect uses the full print band, and an
+    /// RTL overflow span flows leftwards from the mirrored cell.
     #[test]
     fn preview_layout_centers_mirrors_and_bounds_the_range() {
-        let page = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
-        let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(360.0, 270.0));
         let range = gridcraft_engine::core::RangeRef::parse("A1:B2").unwrap();
+        let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(360.0, 270.0));
 
-        let plain = preview_layout(&sheet_with(false, false), body, page, 1.0, &range, 1, 1);
+        let plain_sheet = sheet_with(false, false);
+        let plain = layout_of(&plain_sheet, &range);
         assert_eq!(plain.origin, pos2(40.0, 30.0), "no centering: origin at the body corner");
         assert_eq!(plain.mirror_x(40.0, 10.0), 40.0, "LTR positions pass through");
-        let w = (0..=1).map(|c| sheet_with(false, false).col_width(c)).sum::<f32>();
+        assert_eq!(plain.body_clip, body, "LTR clip is the body itself");
+        let w = (0..=1).map(|c| plain_sheet.col_width(c)).sum::<f32>();
         assert!((plain.range_rect.width() - w).abs() <= 0.01, "range rect spans the printed cols");
+        assert_eq!(plain.span_x(100.0, 20.0, 50.0), 100.0, "LTR span starts at the cell");
 
-        let centered = preview_layout(&sheet_with(true, false), body, page, 1.0, &range, 1, 1);
+        let centered = layout_of(&sheet_with(true, false), &range);
         assert!(centered.origin.x > body.left(), "centerH moves the origin right of the margin: {:?}", centered.origin);
         assert!(centered.origin.y > body.top(), "centerV moves the origin down: {:?}", centered.origin);
         let expect_x = body.left() + ((body.width() - w) / 2.0).max(0.0);
         assert!((centered.origin.x - expect_x).abs() <= 0.01, "centered origin {} vs {expect_x}", centered.origin.x);
 
-        let rtl = preview_layout(&sheet_with(false, true), body, page, 1.0, &range, 1, 1);
+        let rtl = layout_of(&sheet_with(false, true), &range);
         assert_eq!(rtl.mirror_x(40.0, 10.0), 400.0 - 40.0 - 10.0, "RTL mirrors across the page width");
         assert_eq!(rtl.range_rect.right(), 400.0 - 40.0, "mirrored range ends where the LTR range began");
         assert_eq!(rtl.range_rect.left(), 400.0 - (40.0 + w), "mirrored range rect position");
+        // B2 asymmetric margins (body 40..360 on a 400 page): mirrored clip shifts right.
+        assert_eq!(rtl.body_clip.left(), 400.0 - 40.0 - 320.0, "mirrored body clip");
+        assert_eq!(rtl.body_clip.right(), 400.0 - 40.0, "mirrored body clip right edge");
+        // B3: overflow span flows left of the mirrored cell.
+        assert_eq!(rtl.span_x(340.0, 20.0, 50.0), 340.0 - 30.0, "RTL span extends into logical neighbours");
+
+        // B1: the full band A1:BJ1 (62 cols) drives the geometry, not the
+        // 60-cell painting sample ending at BI.
+        let wide = gridcraft_engine::core::RangeRef::parse("A1:BJ1").unwrap();
+        let wide_layout = layout_of(&plain_sheet, &wide);
+        let full_w = plain_sheet.col_left(62) as f32 - plain_sheet.col_left(0) as f32;
+        assert!(
+            (wide_layout.range_rect.width() - full_w).abs() <= 0.01,
+            "range rect covers the full band: {} vs {full_w}",
+            wide_layout.range_rect.width()
+        );
+        assert!(wide_layout.range_rect.width() > 61.0 * plain_sheet.col_width(0), "band extends past the painting cap");
     }
 }

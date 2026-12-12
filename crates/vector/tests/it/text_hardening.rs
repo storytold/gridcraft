@@ -664,6 +664,88 @@ fn fallback_caches_stay_within_combined_byte_cap() {
     layout_text_budgeted(&run("B"), &shared, &limits, &mut budget).expect("same allocation again is free");
 }
 
+/// GC-EMF-012 F1: with only two fallback attempts, an oversized first
+/// candidate (deliberately uncached) must be charged once — the boundary
+/// pass's decision is reused, leaving the second attempt for Ubuntu.
+#[test]
+fn oversized_first_candidate_charged_once() {
+    let ubuntu_f = ubuntu();
+    let ub = ubuntu_f.data.len();
+    let mut oversized = with_id(&hack(), 50);
+    oversized.data = Arc::from(vec![0u8; ub + 1].into_boxed_slice());
+    let limits = TextLimits { max_font_bytes: ub, max_fallback_attempts: 2, ..TextLimits::default() };
+    let resolver = Chain::new(hack(), vec![oversized, ubuntu_f]);
+    let lay = layout_text(&run("a\u{307}"), &resolver, &limits).expect("Ubuntu reached within two attempts");
+    assert_eq!(lay.missing_glyphs, 0);
+    assert_eq!(lay.fallback_faces, 1);
+}
+
+/// GC-EMF-012 F2: retained candidate bytes are directly observed via Weak
+/// tracking — peak live distinct fresh allocations during layout stays
+/// within the combined cache cap plus the one in-flight candidate, and
+/// nothing fresh survives the layout call.
+#[test]
+fn fallback_cache_peak_retained_bytes_bounded() {
+    use std::sync::Weak;
+    struct TrackingFresh {
+        template: ResolvedFace,
+        next: AtomicUsize,
+        handed_out: Mutex<Vec<(Weak<[u8]>, usize)>>,
+        peak: AtomicUsize,
+    }
+    impl TrackingFresh {
+        fn peak(&self) -> usize {
+            self.peak.load(Ordering::SeqCst)
+        }
+        fn live_fresh_bytes(&self) -> usize {
+            let mut seen: Vec<usize> = Vec::new();
+            let mut total = 0usize;
+            let mut handed = self.handed_out.lock().unwrap();
+            handed.retain(|(w, _)| w.upgrade().is_some());
+            for (w, len) in handed.iter() {
+                if let Some(arc) = w.upgrade() {
+                    let ptr = arc.as_ptr() as usize;
+                    if !seen.contains(&ptr) && ptr != self.template.data.as_ptr() as usize {
+                        seen.push(ptr);
+                        total += len;
+                    }
+                }
+            }
+            total
+        }
+    }
+    impl FontResolver for TrackingFresh {
+        fn resolve(&self, _request: &FontRequest) -> Option<ResolvedFace> {
+            Some(self.template.clone())
+        }
+        fn fallback_for(&self, _ch: char, exclude: &[FaceId]) -> Option<ResolvedFace> {
+            let id = self.next.fetch_add(1, Ordering::Relaxed) as u64 + 500;
+            if exclude.contains(&FaceId(id)) {
+                return None;
+            }
+            let mut f = self.template.clone();
+            f.id = FaceId(id);
+            f.data = Arc::from(&self.template.data[..]);
+            self.handed_out.lock().unwrap().push((Arc::downgrade(&f.data), f.data.len()));
+            let live = self.live_fresh_bytes();
+            self.peak.fetch_max(live, Ordering::SeqCst);
+            Some(f)
+        }
+    }
+    let template = ubuntu();
+    let len = template.data.len();
+    let limits = TextLimits { max_font_bytes: len, ..TextLimits::default() };
+    let resolver = TrackingFresh { template, next: AtomicUsize::new(0), handed_out: Mutex::new(Vec::new()), peak: AtomicUsize::new(0) };
+    let distinct: Vec<char> = (0..40).map(|i| char::from_u32(0x1F600 + i).expect("scalar")).collect();
+    let text: String = distinct.iter().collect();
+    let lay = layout_text(&run(&text), &resolver, &limits).expect("completes under the cap");
+    assert_eq!(lay.missing_glyphs, 40);
+    // Bound: combined caches hold ≤ cap (one fresh allocation here), plus
+    // the candidate currently being tried and the one just handed out.
+    assert!(resolver.peak() <= 3 * len, "peak retained fresh bytes {} exceeds combined cache cap ({len}) + in-flight candidates", resolver.peak());
+    assert_eq!(resolver.live_fresh_bytes(), 0, "no fresh candidate allocation survives the layout call");
+}
+
 /// CR-018: a face carrying variation settings shapes through the selected
 /// instance. On a static face (no fvar axes) the instance must be a no-op:
 /// same advances and glyphs as the same face without settings — the

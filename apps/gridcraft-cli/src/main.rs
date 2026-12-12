@@ -250,7 +250,7 @@ impl Args {
 /// save losses plus PDF render warnings for export/print, whose picture
 /// placeholders would otherwise be silent in the CLI.
 fn warning_lines(id: &str, value: &Value) -> Vec<String> {
-    if !matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveBytes" | "file.exportPdf" | "file.print") {
+    if !matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveBytes" | "file.exportPdf" | "file.print" | "insert.picture") {
         return Vec::new();
     }
     value
@@ -898,6 +898,7 @@ mod tests {
         let value = json!({"warnings": ["picture rejected", 7, "budget"]});
         assert_eq!(warning_lines("file.exportPdf", &value), ["picture rejected", "budget"]);
         assert_eq!(warning_lines("file.print", &value), ["picture rejected", "budget"]);
+        assert_eq!(warning_lines("insert.picture", &value), ["picture rejected", "budget"]);
         assert_eq!(warning_lines("file.saveAs", &value), ["picture rejected", "budget"]);
         assert!(warning_lines("sheet.read", &value).is_empty(), "unrelated commands do not echo a warnings field");
         assert!(warning_lines("file.exportPdf", &json!({})).is_empty());

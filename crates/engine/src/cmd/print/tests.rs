@@ -2232,3 +2232,82 @@ fn export_queues_one_combined_warning_message() {
     assert_eq!(messages.len(), 1, "exactly one combined UI message: {messages:?}");
     assert!(messages[0].contains("declared metafile"), "combined message carries the picture warning: {}", messages[0]);
 }
+
+// ---------------------------------------------------------------- GC-EMF-012 package A
+
+/// CR2-001 (Major): raster targets are proportionally capped to the PDF
+/// backend's 40M-pixel limit before budgeting/decoding, aspect preserved,
+/// checked arithmetic at the boundaries.
+#[test]
+fn backend_pixel_cap_boundaries() {
+    let cap = super::objects::cap_backend_pixels;
+    assert_eq!(cap(7000, 7000), (6324, 6324), "49M px capped proportionally");
+    assert_eq!(cap(6324, 6324), (6324, 6324), "just below the cap is unchanged");
+    let (w, h) = cap(6325, 6325);
+    assert!(u64::from(w) * u64::from(h) <= 40_000_000 && w < 6325, "just above the cap shrinks inside it: {w}x{h}");
+    let (w, h) = cap(20000, 3000);
+    assert!(u64::from(w) * u64::from(h) <= 40_000_000 && w > h, "wide aspect preserved under the cap: {w}x{h}");
+    assert!(u64::from(w) * u64::from(h) > 35_000_000, "cap uses most of the allowance: {w}x{h}");
+    let (w, h) = cap(3000, 20000);
+    assert!(u64::from(w) * u64::from(h) <= 40_000_000 && h > w, "tall aspect preserved under the cap: {w}x{h}");
+    assert_eq!(cap(1, 1), (1, 1));
+    assert_eq!(cap(0, 5), (1, 5), "zero side clamped to one without overflow");
+    // GC-EMF-012A §4: extreme aspects — the max(1) clamp after flooring
+    // must not leave the product over the cap.
+    assert_eq!(cap(1, 50_000_000), (1, 40_000_000), "1px-wide: long side capped, not 44.7M");
+    assert_eq!(cap(50_000_000, 1), (40_000_000, 1), "1px-tall: long side capped");
+    assert_eq!(cap(1, u32::MAX), (1, 40_000_000), "maximally tall: capped at the limit");
+    assert_eq!(cap(u32::MAX, 1), (40_000_000, 1), "maximally wide: capped at the limit");
+    assert_eq!(cap(0, 50_000_000), (1, 40_000_000), "zero side clamped first, cap still enforced");
+    assert_eq!(cap(0, 0), (1, 1));
+    // Invariant sweep: both sides ≥ 1, product ≤ cap, and ordinary
+    // within-limit requests (both sides ≥ 1) pass through unchanged.
+    let sides = [1u32, 2, 3, 7, 63, 320, 1000, 6324, 6325, 7000, 100_000, 10_000_000, 40_000_000, 50_000_000, u32::MAX];
+    for &w in &sides {
+        for &h in &sides {
+            let (cw, ch) = cap(w, h);
+            assert!(cw >= 1 && ch >= 1, "sides at least 1 for {w}x{h}: {cw}x{ch}");
+            assert!(u64::from(cw) * u64::from(ch) <= 40_000_000, "product within cap for {w}x{h}: {cw}x{ch}");
+            if u64::from(w) * u64::from(h) <= 40_000_000 {
+                assert_eq!((cw, ch), (w, h), "within-limit request unchanged: {w}x{h}");
+            }
+        }
+    }
+}
+
+/// CR2-001: a 7000x7000 PNG at 1200 dpi actually reaches the PDF (its
+/// XObject is drawn) instead of being silently dropped by the backend
+/// 40M-pixel limit, and the reduction is warned about.
+#[test]
+fn oversized_raster_is_capped_and_present_in_pdf() {
+    let wb = book_with_pictures(vec![(1, 1, 560.0, 560.0, std::sync::Arc::new(png_bytes(7000, 7000)), "image/png")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 2_000_000_000, None, 1200).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "capped picture is drawn, not silently dropped: warnings={:?}", pdf.warnings);
+    assert!(
+        pdf.warnings.iter().any(|w| w.contains("print raster capped at 6324x6324 (requested 7000x7000)")),
+        "the cap is diagnosed against the true request: {:?}",
+        pdf.warnings
+    );
+}
+
+/// CR2-002: restoration aggregates every occurrence sharing a planned
+/// target key. Two layout occurrences of a 1x8 raster (one page each)
+/// with a 32-byte allowance must restore the 1x1 floor (8 bytes total
+/// accounting), never the 1x8 full target charged only once (64 bytes).
+#[test]
+fn restoration_charges_all_occurrences_of_a_shared_key() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let wb = book_with_pictures(vec![
+        (1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"),
+        (8, 1, 16.0, 16.0, std::sync::Arc::new(png_bytes(1, 8)), "image/png"),
+    ]);
+    let one = layouts(&wb, &PrintOptions::default());
+    let lays = vec![one[0].clone(), one[0].clone()];
+    let mut warnings = Vec::new();
+    // 32-byte floating budget: everything scales to placeholders first,
+    // then restoration runs against the full 32 bytes across both copies.
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 32, &mut warnings);
+    let size = planned[&(0, 1, 25, 25)].size;
+    assert_eq!(size, (1, 1), "two occurrences x (1,8) = 64B must not fit a 32B allowance; 1x1 floor does: {planned:?}");
+}

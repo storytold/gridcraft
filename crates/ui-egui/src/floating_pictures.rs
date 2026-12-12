@@ -11,7 +11,7 @@
 //! the budget cannot see. Transient parse/raster peaks stay bounded by the `gridcraft-vector`
 //! limits, not by this cache.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -100,12 +100,25 @@ struct Cache {
     /// the queue forever, and an age stamp so a front key that stays
     /// off-screen expires (it re-queues when it next appears).
     deferred_queue: VecDeque<DeferredKey>,
+    /// Requests made in `request_frame`: (payload key, raster target)
+    /// for every `texture`/`admit` call. When the frame advances, this
+    /// completed set decides obsolete-target retirement (GC-EMF-012A
+    /// §3): a queued target retires only if its payload was drawn in
+    /// the completed frame at *other* targets and this target was not
+    /// requested — never mid-frame, so paint order within a frame
+    /// cannot cancel a target a later placement still needs.
+    request_frame: u64,
+    frame_requests: HashSet<(Key, (u32, u32))>,
 }
 
-/// One queued deferred payload (CR-034 R1).
+/// One queued deferred payload at one requested raster target
+/// (CR-034 R1, target-aware since GC-EMF-012 C2): the same payload can
+/// legitimately wait at several sizes, and a size nobody requests any
+/// more (zoomed back out) must not block the queue.
 struct DeferredKey {
     key: Key,
     source: Weak<Vec<u8>>,
+    target: (u32, u32),
     last_frame: u64,
 }
 
@@ -312,6 +325,7 @@ impl Cache {
         let side = texture_side(longest, ctx.input(|i| i.max_texture_side));
         let scale = f32::from(u16::try_from(side).unwrap_or(u16::MAX)) / longest as f32;
         let target = (((want.0 as f32 * scale).round() as u32).max(1).min(side), ((want.1 as f32 * scale).round() as u32).max(1).min(side));
+        self.note_request(frame, key, target);
         // Variants already decoded for this payload. A covering variant is a hit. Otherwise
         // remember the closest real texture as `previous`: while a re-rasterization waits for
         // its frame's budget turn it may keep drawing, but only within the aspect tolerance —
@@ -340,6 +354,11 @@ impl Cache {
             }
             if let Some(hit_texture) = hit {
                 self.stats.hits += 1;
+                // GC-EMF-012A §3: a hit must NOT retire other targets of
+                // this payload mid-frame — a later placement this frame
+                // may still request them. Retirement happens at the
+                // frame boundary in `note_request`, over the completed
+                // frame's request set.
                 return hit_texture;
             }
             if let Some((i, _)) = best {
@@ -354,7 +373,7 @@ impl Cache {
         let is_metafile = raster_format.is_none() && gridcraft_vector::detect_format(data).is_ok();
         if is_metafile {
             let pixels = u64::from(target.0).saturating_mul(u64::from(target.1));
-            if !self.admit_metafile_work(ctx, key, source, frame, pixels) {
+            if !self.admit_metafile_work(ctx, key, source, target, frame, pixels) {
                 // Another frame will get its turn; do not cache a placeholder as a failure,
                 // and keep every retained variant until then.
                 return previous.filter(|(_, size)| aspect_compatible(*size, target)).map(|(tex, _)| tex);
@@ -429,11 +448,16 @@ impl Cache {
         if self.variant_count() >= MAX_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
             // CR-034: completed but uncacheable — rotate to the back of
             // the queue so already-waiting pictures are served before this
-            // one rasterizes again.
-            if is_metafile && self.deferred_queue.len() < MAX_DEFERRED_KEYS {
+            // one rasterizes again. CR2 C1: rotating an *existing* entry
+            // is allowed even at capacity (remove-then-push never grows
+            // the queue); only genuinely new entries respect the cap.
+            if is_metafile {
                 let source_weak = Arc::downgrade(source);
-                self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak)));
-                self.deferred_queue.push_back(DeferredKey { key, source: source_weak, last_frame: frame });
+                let existing = self.deferred_queue.iter().any(|e| e.key == key && e.source.ptr_eq(&source_weak) && e.target == target);
+                if existing || self.deferred_queue.len() < MAX_DEFERRED_KEYS {
+                    self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
+                    self.deferred_queue.push_back(DeferredKey { key, source: source_weak, target, last_frame: frame });
+                }
             }
             return texture;
         }
@@ -462,9 +486,10 @@ impl Cache {
             used: frame,
             source: Arc::downgrade(source),
         });
-        // Retained entries leave the deferred queue (CR-034).
+        // Retained entries leave the deferred queue (CR-034) — only the
+        // served target; other sizes of the same payload stay queued.
         let source_weak = Arc::downgrade(source);
-        self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak)));
+        self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
         texture
     }
 
@@ -511,21 +536,50 @@ impl Cache {
     /// instead of re-rasterizing it first again); the front or an unqueued
     /// key goes through the per-frame pixel budget, queueing on denial.
     /// Returns whether this call may rasterize now.
-    fn admit_metafile_work(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, frame: u64, pixels: u64) -> bool {
+    /// Records one placement's request for `frame` and, on the first
+    /// request of a new frame, retires queued targets made obsolete by
+    /// the just-completed frame (see `frame_requests`).
+    fn note_request(&mut self, frame: u64, key: Key, target: (u32, u32)) {
+        if frame != self.request_frame {
+            self.retire_obsolete_targets();
+            self.frame_requests.clear();
+            self.request_frame = frame;
+        }
+        self.frame_requests.insert((key, target));
+    }
+
+    /// A queued (payload, target) retires iff the completed frame drew
+    /// the payload at some target but not this one (e.g. zoomed back
+    /// out): payloads not drawn at all keep their place until the
+    /// staleness prune, and targets requested in the completed frame
+    /// are never touched — regardless of paint order within the frame.
+    fn retire_obsolete_targets(&mut self) {
+        if self.frame_requests.is_empty() {
+            return;
+        }
+        let drawn: HashSet<Key> = self.frame_requests.iter().map(|(key, _)| *key).collect();
+        let done = &self.frame_requests;
+        self.deferred_queue.retain(|e| !(drawn.contains(&e.key) && !done.contains(&(e.key, e.target))));
+    }
+
+    fn admit_metafile_work(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, target: (u32, u32), frame: u64, pixels: u64) -> bool {
+        self.note_request(frame, key, target);
         let source_weak = Arc::downgrade(source);
-        let matches = |e: &DeferredKey| e.key == key && e.source.ptr_eq(&source_weak);
+        let matches = |e: &DeferredKey| e.key == key && e.source.ptr_eq(&source_weak) && e.target == target;
         // Prune dead payloads (removed/replaced pictures) and keys unseen
         // for too long (scrolled off, inactive sheet): neither may block
         // the queue front forever (CR-034 R1).
         self.deferred_queue.retain(|e| e.source.upgrade().is_some() && frame.saturating_sub(e.last_frame) <= DEFERRED_STALE_FRAMES);
+        // CR2 C3: observing a live waiter refreshes its age even when it
+        // must yield this frame — visible waiters never expire.
+        if let Some(entry) = self.deferred_queue.iter_mut().find(|e| matches(e)) {
+            entry.last_frame = frame;
+        }
         let at_front = self.deferred_queue.front().is_some_and(matches);
         if self.deferred_queue.iter().any(matches) && !at_front {
             self.stats.deferred += 1;
             ctx.request_repaint();
             return false;
-        }
-        if let Some(entry) = self.deferred_queue.iter_mut().find(|e| matches(e)) {
-            entry.last_frame = frame;
         }
         if !self.admit_work(frame, pixels) {
             // Queue front bypass (once per frame): newcomers painted
@@ -539,7 +593,7 @@ impl Cache {
                 return true;
             }
             if !self.deferred_queue.iter().any(matches) && self.deferred_queue.len() < MAX_DEFERRED_KEYS {
-                self.deferred_queue.push_back(DeferredKey { key, source: source_weak, last_frame: frame });
+                self.deferred_queue.push_back(DeferredKey { key, source: source_weak, target, last_frame: frame });
             }
             self.stats.deferred += 1;
             ctx.request_repaint();
@@ -1157,6 +1211,180 @@ mod tests {
         assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_some(), "B served in turn despite the stream");
     }
 
+    /// GC-EMF-012 C1: rotating the front entry at capacity must not be
+    /// rejected as a new admission — the queue stays at the cap and the
+    /// served front moves to the back.
+    #[test]
+    fn queue_rotation_works_at_capacity() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let datas: Vec<Arc<Vec<u8>>> = (0..(MAX_DEFERRED_KEYS + 8)).map(|_| Arc::new(EMF.to_vec())).collect();
+        for (i, data) in datas.iter().enumerate() {
+            let _ = tex(&mut cache, &ctx, 1, i as u32 + 1, data, 2048);
+        }
+        assert_eq!(cache.deferred_queue.len(), MAX_DEFERRED_KEYS, "queue filled to the cap");
+        let front_key = cache.deferred_queue.front().expect("front").key;
+        frame(&ctx);
+        // Front rasterizes again (uncacheable, full cache): rotation moves
+        // it to the back without growing past the cap.
+        assert!(tex(&mut cache, &ctx, 1, 1, &datas[0], 2048).is_some(), "front served at capacity");
+        assert_eq!(cache.deferred_queue.len(), MAX_DEFERRED_KEYS, "rotation does not grow the queue");
+        assert_eq!(cache.deferred_queue.back().expect("back").key, front_key, "served front rotated to the back");
+        assert_ne!(cache.deferred_queue.front().expect("front").key, front_key, "front advanced");
+    }
+
+    /// GC-EMF-012 C2, retirement timing corrected in GC-EMF-012A §3:
+    /// zooming back out hits the small cached texture; the queued
+    /// large-target request retires only once the frame completes
+    /// without requesting it (never mid-frame at the hit), freeing the
+    /// waiter behind it from the next frame on.
+    #[test]
+    fn zoom_out_hit_retires_the_large_queued_target() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        let a = Arc::new(EMF.to_vec());
+        let b = Arc::new(EMF.to_vec());
+        // Small texture retained for A.
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small A retained");
+        cache.bytes = MAX_CACHE_BYTES; // cache now full: nothing new is retained
+        frame(&ctx);
+        // Zoom in: large A target deferred (uncacheable here), B behind it.
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_some(), "large A rasterizes uncached and queues");
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "B waits behind large A");
+        let a_key = key(1, 1, &a);
+        let large_target = cache.deferred_queue.iter().find(|e| e.key == a_key).expect("large A queued").target;
+        frame(&ctx);
+        // Zoom back out: small A hits the retained texture. Mid-frame
+        // the large request is still queued (a later placement this
+        // frame could still need it), so B still yields this frame.
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small A cache hit");
+        assert!(cache.deferred_queue.iter().any(|e| e.key == a_key && e.target == large_target), "large target not retired mid-frame");
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "B still waits within the zoom-out frame");
+        frame(&ctx);
+        // The completed frame requested A only at the small target:
+        // retirement at the boundary frees B.
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_some(), "B served once the dead large target retired at the frame boundary");
+        assert!(!cache.deferred_queue.iter().any(|e| e.key == a_key && e.target == large_target), "large target retired");
+    }
+
+    /// GC-EMF-012A §3: one payload drawn at two targets in the same
+    /// frame keeps both queued requests regardless of paint order
+    /// (small-hit-first must not cancel the large target a later
+    /// placement still needs), over repeated frames, until a completed
+    /// frame stops requesting the large target.
+    #[test]
+    fn both_targets_stay_queued_regardless_of_paint_order() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        let a = Arc::new(EMF.to_vec());
+        let b = Arc::new(EMF.to_vec());
+        let a_key = key(1, 1, &a);
+        let b_key = key(1, 2, &b);
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small A retained");
+        cache.bytes = MAX_CACHE_BYTES; // full: large target can never be retained
+        frame(&ctx);
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_some(), "large A rasterizes uncached and queues");
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "B queued behind large A");
+        let large_target = cache.deferred_queue.iter().find(|e| e.key == a_key).expect("large A queued").target;
+        let has_large = |cache: &Cache| cache.deferred_queue.iter().any(|e| e.key == a_key && e.target == large_target);
+        let has_b = |cache: &Cache| cache.deferred_queue.iter().any(|e| e.key == b_key);
+        for round in 0..3 {
+            frame(&ctx);
+            if round % 2 == 0 {
+                // Small hit first, large second: the hit must not retire large.
+                assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "round {round}: small hit");
+                assert!(has_large(&cache), "round {round}: hit did not retire the large target mid-frame");
+                let _ = tex(&mut cache, &ctx, 1, 1, &a, 2048);
+            } else {
+                // Large first (yields or serves by turn), small second.
+                let _ = tex(&mut cache, &ctx, 1, 1, &a, 2048);
+                assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "round {round}: small hit after large");
+            }
+            assert!(has_large(&cache), "round {round}: large target still queued while requested every frame");
+            assert!(has_b(&cache), "round {round}: waiter B kept its queue place");
+        }
+        // The need for the large target actually disappears: a completed
+        // frame drawing A only at the small target retires it, and B is
+        // served from the next frame.
+        frame(&ctx);
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small-only frame");
+        frame(&ctx);
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_some(), "B served after the large target retired");
+        assert!(!has_large(&cache), "large target retired after a completed small-only frame");
+    }
+
+    /// GC-EMF-012A §3: at a full cache and a full queue, frame-boundary
+    /// retirement removes only the obsolete target of a drawn payload —
+    /// undrawn payloads keep their places, and a newcomer admitted
+    /// after a slot frees queues at the back within the same cap.
+    #[test]
+    fn frame_retirement_at_full_queue_keeps_other_waiters() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        let a = Arc::new(EMF.to_vec());
+        let a_key = key(1, 1, &a);
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small A retained");
+        // Fill the queue: A-large at the front, then distinct waiters
+        // (kept alive by this Vec) to the cap.
+        let filler: Vec<Arc<Vec<u8>>> = (0..(MAX_DEFERRED_KEYS - 1)).map(|_| Arc::new(EMF.to_vec())).collect();
+        let front = DeferredKey { key: a_key, source: Arc::downgrade(&a), target: (2048, 2048), last_frame: 1 };
+        cache.deferred_queue.push_back(front);
+        for (i, data) in filler.iter().enumerate() {
+            cache.deferred_queue.push_back(DeferredKey {
+                key: key(1, i as u32 + 2, data),
+                source: Arc::downgrade(data),
+                target: (2048, 2048),
+                last_frame: 1,
+            });
+        }
+        assert_eq!(cache.deferred_queue.len(), MAX_DEFERRED_KEYS, "queue full");
+        let second_key = cache.deferred_queue[1].key;
+        frame(&ctx);
+        // Completed frame: A drawn small only (large not requested).
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small A hit at full queue");
+        frame(&ctx);
+        // The next request crosses the boundary: only A-large retires.
+        let newcomer = Arc::new(EMF.to_vec());
+        let newcomer_key = key(1, 9999, &newcomer);
+        let px = 2048u64 * 2048;
+        // Newcomer denied by budget (spent legitimately first) queues
+        // behind everyone into the one freed slot.
+        let now = ctx.cumulative_frame_nr();
+        assert!(cache.admit_work(now, MAX_METAFILE_PIXELS_PER_FRAME), "frame budget spent by an earlier newcomer");
+        assert!(!cache.admit_metafile_work(&ctx, newcomer_key, &newcomer, (2048, 2048), now, px), "newcomer yields behind the full queue");
+        assert_eq!(cache.deferred_queue.len(), MAX_DEFERRED_KEYS, "retirement freed exactly one slot, refilled at the back");
+        assert!(!cache.deferred_queue.iter().any(|e| e.key == a_key && e.target == (2048, 2048)), "obsolete A-large retired");
+        assert_eq!(cache.deferred_queue.front().expect("front").key, second_key, "undrawn waiters kept their places");
+        assert_eq!(cache.deferred_queue.back().expect("back").key, newcomer_key, "newcomer queued at the back");
+    }
+
+    /// GC-EMF-012 C3: a visible waiter that must yield still refreshes its
+    /// last-seen frame, so it never expires while being painted; the
+    /// never-observed front expires on schedule instead.
+    #[test]
+    fn visible_waiter_refreshes_its_age_when_yielding() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let a = Arc::new(EMF.to_vec());
+        let b = Arc::new(EMF.to_vec());
+        let a_key = key(1, 1, &a);
+        let b_key = key(1, 2, &b);
+        let px = 2048 * 2048;
+        assert!(cache.admit_metafile_work(&ctx, a_key, &a, (2048, 2048), 1, px), "A admitted first");
+        // Mirror texture_inner's uncacheable-completion rotation: A queues at the front.
+        cache.deferred_queue.push_back(DeferredKey { key: a_key, source: Arc::downgrade(&a), target: (2048, 2048), last_frame: 1 });
+        assert!(!cache.admit_metafile_work(&ctx, b_key, &b, (2048, 2048), 1, px), "B queued behind A");
+        // Both observed periodically: A at frame 100, B every step — B's
+        // age refreshes on yield, so at frame 200 B is still queued behind
+        // (refreshed) A rather than pruned as stale.
+        assert!(cache.admit_metafile_work(&ctx, a_key, &a, (2048, 2048), 100, px), "A refreshes at the front");
+        assert!(!cache.admit_metafile_work(&ctx, b_key, &b, (2048, 2048), 100, px), "B yields at frame 100");
+        let admitted = cache.admit_metafile_work(&ctx, b_key, &b, (2048, 2048), 200, px);
+        assert!(!admitted, "B still yields behind the live front at frame 200");
+        let entry = cache.deferred_queue.iter().find(|e| e.key == b_key).expect("B still queued");
+        assert_eq!(entry.last_frame, 200, "observing the waiter refreshed its age");
+    }
+
     /// GC-EMF-011B CR-033: the native resolver is one shared instance for
     /// the process (one watcher thread, no Context→resolver→Watch cycle);
     /// fresh contexts still start with no resolver of their own.
@@ -1170,28 +1398,30 @@ mod tests {
         assert!(peek_font_resolver(&ctx2).is_some(), "the creating context peeks it");
         let ctx3 = egui::Context::default();
         assert!(peek_font_resolver(&ctx3).is_none(), "a fresh context has none until one is requested");
-        crate::metafile_fonts::forget_context(&ctx1);
-        crate::metafile_fonts::forget_context(&ctx2);
+        // GC-EMF-012A §2.1: the shared path retains no registration
+        // handle (borrowed registration, dropped immediately), so there
+        // is nothing to forget here; dropping the contexts is enough.
     }
 
-    /// GC-EMF-011B R1 (CR-033): notification reaches every registered
-    /// context, and forgetting a context actually releases its slot
-    /// (the registry entry and the temp-data entry), so a destroyed
+    fn repaint_delay(ctx: &egui::Context) -> std::time::Duration {
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(std::time::Duration::MAX);
+        out.textures_delta.clear();
+        delay
+    }
+
+    /// GC-EMF-011B R1 (CR-033), lifecycle corrected in GC-EMF-012A
+    /// §2.1: notification reaches every registered context, and
+    /// dropping the last handle releases its slot (registry entry and
+    /// temp-data entry) with no force-release call, so a destroyed
     /// context is not retained by the resolver machinery.
     #[test]
-    fn notify_reaches_all_contexts_and_forget_releases_the_slot() {
-        fn repaint_delay(ctx: &egui::Context) -> std::time::Duration {
-            let mut out = ctx.run_ui(Default::default(), |_| {});
-            let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(std::time::Duration::MAX);
-            out.textures_delta.clear();
-            delay
-        }
+    fn notify_reaches_all_contexts_and_last_drop_releases_the_slot() {
         let ctx1 = egui::Context::default();
         let ctx2 = egui::Context::default();
         let slot1 = crate::metafile_fonts::register_context(&ctx1).expect("native registration");
-        let weak1 = Arc::downgrade(&slot1);
-        drop(slot1);
-        let _slot2 = crate::metafile_fonts::register_context(&ctx2).expect("native registration");
+        let weak1 = Arc::downgrade(&slot1.inner);
+        let slot2 = crate::metafile_fonts::register_context(&ctx2).expect("native registration");
         // Settle both contexts, then notify: both must want an immediate repaint.
         let _ = repaint_delay(&ctx1);
         let _ = repaint_delay(&ctx2);
@@ -1200,10 +1430,30 @@ mod tests {
         assert_eq!(repaint_delay(&ctx2), std::time::Duration::ZERO, "second context repaint requested");
         // The slot stays alive while registered (registry + context data)...
         assert!(weak1.upgrade().is_some(), "registered slot is held by the registry");
-        // ...and is released by forget, even though ctx1 itself still lives here.
-        crate::metafile_fonts::forget_context(&ctx1);
-        assert!(weak1.upgrade().is_none(), "forget releases the slot allocation");
-        crate::metafile_fonts::forget_context(&ctx2);
+        // ...and is released by the last owner's drop alone, even
+        // though ctx1 itself still lives here.
+        drop(slot1);
+        assert!(weak1.upgrade().is_none(), "last-owner drop releases the slot allocation");
+        drop(slot2);
+    }
+
+    /// GC-EMF-012 D1: two owners of the same context share one inner
+    /// registration; dropping one owner keeps notifications flowing to
+    /// the context, dropping the last releases it completely.
+    #[test]
+    fn two_owners_share_one_context_registration() {
+        let ctx = egui::Context::default();
+        let first = crate::metafile_fonts::register_context(&ctx).expect("native registration");
+        let second = crate::metafile_fonts::register_context(&ctx).expect("native registration");
+        assert!(Arc::ptr_eq(&first.inner, &second.inner), "one inner registration per context");
+        let weak = Arc::downgrade(&second.inner);
+        let _ = repaint_delay(&ctx); // settle
+        drop(first);
+        crate::metafile_fonts::notify_contexts();
+        assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "remaining owner keeps notifications alive");
+        assert!(weak.upgrade().is_some(), "inner still held by the second owner + registry");
+        drop(second);
+        assert!(weak.upgrade().is_none(), "last owner releases the registration allocation");
     }
 
     /// Drawing objects that share one payload allocation (the XLSX reader shares one `Arc` per
