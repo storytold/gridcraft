@@ -316,6 +316,32 @@ pub fn gallery() -> Vec<String> {
     v
 }
 
+/// Rewrite stored custom totals, leaving literal labels and unchanged sheets alone.
+pub(crate) fn rewrite_custom_totals(wb: &mut Workbook, rewrite: impl Fn(usize, RangeRef, &str) -> Option<String>) {
+    for (si, sheet) in wb.sheets.iter_mut().enumerate() {
+        let mut changes = Vec::new();
+        for (ti, table) in sheet.tables.iter().enumerate() {
+            for (ci, column) in table.columns.iter().enumerate() {
+                let Some(text) = column.totals_label.as_deref().filter(|_| column.totals == TotalsFn::Custom) else { continue };
+                if let Some(new) = rewrite(si, table.range, text)
+                    && new != text
+                {
+                    changes.push((ti, ci, new));
+                }
+            }
+        }
+        if changes.is_empty() {
+            continue;
+        }
+        let sheet = std::sync::Arc::make_mut(sheet);
+        for (ti, ci, new) in changes {
+            if let Some(column) = sheet.tables.get_mut(ti).and_then(|t| t.columns.get_mut(ci)) {
+                column.totals_label = Some(new);
+            }
+        }
+    }
+}
+
 /// Editing a table's header row renames the column, as in Excel: an empty or repeated header
 /// gets a unique name written back into the cell, and structured references follow the rename.
 pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
@@ -416,6 +442,26 @@ pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
             }
         }
     }
+    rewrite_custom_totals(&mut cx.wb, |i, owner, text| {
+        let e = gridcraft_formula::parse(text).ok()?;
+        let mut hit = false;
+        let expr = e.map(&mut |x| match x {
+            gridcraft_formula::Expr::Struct(mut st) => {
+                for (si, table, range, old, name) in &renames {
+                    let this = if st.table.is_empty() { i == *si && *range == owner } else { st.table.eq_ignore_ascii_case(table) };
+                    for end in [&mut st.col_start, &mut st.col_end].into_iter().flatten().filter(|_| this) {
+                        if end.eq_ignore_ascii_case(old) {
+                            *end = name.clone();
+                            hit = true;
+                        }
+                    }
+                }
+                gridcraft_formula::Expr::Struct(st)
+            }
+            other => other,
+        });
+        hit.then(|| gridcraft_formula::print(&expr))
+    });
     cx.structural = true;
 }
 
@@ -738,6 +784,96 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// Imported custom totals obey LET/LAMBDA scope through table rename, XLSX readback and undo/redo.
+    #[test]
+    fn table_rename_updates_unshadowed_bare_custom_totals() {
+        for (formula, expected) in [
+            ("SUM(Prices)", "SUM(PriceList)"),
+            ("SUM(prices)", "SUM(PriceList)"),
+            ("LET(Prices,2,Prices+SUM(Prices[Price]))", "LET(Prices,2,Prices+SUM(PriceList[Price]))"),
+            ("LET(Prices,SUM(Prices),Prices)", "LET(Prices,SUM(PriceList),Prices)"),
+            ("LET(x,SUM(Prices),Prices,2,x+Prices)", "LET(x,SUM(PriceList),Prices,2,x+Prices)"),
+            ("LAMBDA(Prices,Prices+SUM(Prices[Price]))(2)", "LAMBDA(Prices,Prices+SUM(PriceList[Price]))(2)"),
+            ("SUM(Prices)+LAMBDA(Prices,Prices)(2)+SUM(Prices)", "SUM(PriceList)+LAMBDA(Prices,Prices)(2)+SUM(PriceList)"),
+            ("LET(x,LET(Prices,2,Prices),SUM(Prices))", "LET(x,LET(Prices,2,Prices),SUM(PriceList))"),
+            ("LET(PriceList,2,SUM(Prices))", "LET(PriceList,2,SUM(PriceList[]))"),
+            ("LAMBDA(PriceList,SUM(Prices))(2)", "LAMBDA(PriceList,SUM(PriceList[]))(2)"),
+            ("LET(pricelist,2,SUM(Prices))", "LET(pricelist,2,SUM(PriceList[]))"),
+            ("LET(PriceList,SUM(Prices),PriceList)", "LET(PriceList,SUM(PriceList),PriceList)"),
+            ("LET(x,LAMBDA(PriceList,SUM(Prices))(2),SUM(Prices))", "LET(x,LAMBDA(PriceList,SUM(PriceList[]))(2),SUM(PriceList))"),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            for (range, name) in [("A1:B4", "Prices"), ("D1:E4", "Orders")] {
+                s.execute("range.setValues", json!({"range": range, "values": [["Sku", "Price"], [101, 5], [102, 7], ["", ""]]})).unwrap();
+                s.execute("insert.table", json!({"range": range, "header": true, "name": name})).unwrap();
+            }
+            for table in &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables {
+                table.totals_row = true;
+                table.columns[0].totals_label = Some(formula.into());
+                table.columns[1].totals = gridcraft_model::TotalsFn::Custom;
+                table.columns[1].totals_label = Some(formula.into());
+            }
+            let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+            s.doc_mut().unwrap().wb = std::sync::Arc::new(gridcraft_xlsx::read_xlsx(&bytes).unwrap().0);
+            let before = s.doc().unwrap().wb.clone();
+            s.execute("table.rename", json!({"table": "Prices", "name": "PriceList"})).unwrap();
+            let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+            let (back, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+            for table in &back.sheet(0).unwrap().tables {
+                assert_eq!(table.columns[1].totals_label.as_deref(), Some(expected), "{formula}");
+                assert_eq!(table.columns[0].totals_label.as_deref(), Some(formula));
+            }
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().wb, before);
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables[1].columns[1].totals_label.as_deref(), Some(expected));
+        }
+    }
+
+    /// Custom totals share the structured references in #3389, but are not calculated columns.
+    #[test]
+    fn renames_update_custom_totals_without_changing_labels() {
+        for rename_table in [false, true] {
+            let mut s = Session::new();
+            s.new_workbook();
+            for (range, name) in [("A1:B4", "Prices"), ("D1:E4", "Orders")] {
+                s.execute("range.setValues", json!({"range": range, "values": [["Sku", "Price"], [101, 5], [102, 7], ["", ""]]})).unwrap();
+                s.execute("insert.table", json!({"range": range, "header": true, "name": name})).unwrap();
+            }
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            for table in &mut wb.sheet_mut(0).unwrap().tables {
+                table.totals_row = true;
+                table.columns[0].totals_label = Some("SUM(Prices[Price])".into());
+                table.columns[1].totals = gridcraft_model::TotalsFn::Custom;
+                table.columns[1].totals_label = Some("SUM(Prices[Price])".into());
+            }
+            wb.sheet_mut(0).unwrap().tables[0].columns[1].totals_label = Some("SUM([Price])".into());
+            // Generate and reopen our own XLSX so this covers imported totals formulas.
+            let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+            s.doc_mut().unwrap().wb = std::sync::Arc::new(gridcraft_xlsx::read_xlsx(&bytes).unwrap().0);
+            let before = s.doc().unwrap().wb.clone();
+            let expected = if rename_table {
+                s.execute("table.rename", json!({"table": "Prices", "name": "PriceList"})).unwrap();
+                "SUM(PriceList[Price])"
+            } else {
+                s.execute("cell.set", json!({"cell": "B1", "input": "Amount"})).unwrap();
+                "SUM(Prices[Amount])"
+            };
+            let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+            let (back, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+            for (i, table) in back.sheet(0).unwrap().tables.iter().enumerate() {
+                let want = if i == 0 { if rename_table { "SUM([Price])" } else { "SUM([Amount])" } } else { expected };
+                assert_eq!(table.columns[1].totals_label.as_deref(), Some(want));
+                assert_eq!(table.columns[0].totals_label.as_deref(), Some("SUM(Prices[Price])"), "plain labels are not formulas");
+            }
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().wb, before, "undo restores the imported workbook");
+            s.execute("edit.redo", json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables[1].columns[1].totals_label.as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn editing_a_header_renames_the_column() {
