@@ -327,6 +327,9 @@ SPDX-License-Identifier: Unicode-3.0
 The Polish formula function names in crates/formula/src/input/pl.rs (the English-to-Polish
 name table) are taken from PhpSpreadsheet's locale/pl/functions table, under the MIT License.
 Source: https://github.com/PHPOffice/PhpSpreadsheet/blob/master/src/PhpSpreadsheet/Calculation/locale/pl/functions
+The French formula function names in crates/formula/src/input/fr.rs (the English-to-French
+name table) are taken from PhpSpreadsheet's locale/fr/functions table, under the same MIT License.
+Source: https://github.com/PHPOffice/PhpSpreadsheet/blob/master/src/PhpSpreadsheet/Calculation/locale/fr/functions
 The following text is reproduced verbatim from PhpSpreadsheet's LICENSE:
 
 MIT License

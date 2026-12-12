@@ -186,11 +186,16 @@ impl Language {
         }
     }
 
+    /// The formula language this interface language enters and shows. Japanese, Chinese and
+    /// Korean Excel use English function names. A language added to the interface enters English
+    /// formulas until it gets a table.
     pub fn formula_locale(self) -> gridcraft_engine::formula::FormulaLocale {
+        use gridcraft_engine::formula::FormulaLocale;
         match self {
-            Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
-            Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
-            _ => gridcraft_engine::formula::FormulaLocale::En,
+            Self::Es => FormulaLocale::Es,
+            Self::Fr => FormulaLocale::Fr,
+            Self::Pl => FormulaLocale::Pl,
+            _ => FormulaLocale::En,
         }
     }
 

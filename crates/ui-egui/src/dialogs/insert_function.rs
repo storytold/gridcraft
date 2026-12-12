@@ -69,7 +69,12 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     } else {
         let id = lib::category_id(&category);
         // The catalog is fixed (some 500 functions), so All lists every one.
-        lib::all().iter().filter(|f| id.is_none_or(|id| f.category == id) && matches(f)).collect()
+        let mut all: Vec<&lib::FnEntry> = lib::all().iter().filter(|f| id.is_none_or(|id| f.category == id) && matches(f)).collect();
+        if locale != gridcraft_engine::formula::FormulaLocale::En {
+            // The catalog is sorted by English name; list it by the name shown.
+            all.sort_by_cached_key(|f| locale.function_name(&f.name));
+        }
+        all
     };
     let t = crate::theme::Tokens::get(ui.ctx());
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -110,11 +115,14 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);
     // The function counts as recently used once the formula is entered (the engine notes it).
+    // The list stays in the interface language. An open formula edit keeps the syntax it
+    // started in, so the name written into it uses that syntax; a new edit uses the interface.
     if *confirm && let Some(f) = hits.get(d.list_index) {
+        let insert_locale = app.editor.as_ref().filter(|e| !e.python).map(|e| e.locale).unwrap_or(locale);
         let n = app
             .session
             .active()
-            .map(|doc| crate::formula_locale::completion_name(&f.name, locale, &doc.wb, doc.wb.active_sheet()))
+            .map(|doc| crate::formula_locale::completion_name(&f.name, insert_locale, &doc.wb, doc.wb.active_sheet()))
             .unwrap_or(&f.name);
         let n = n.to_string();
         app.open_dialog("functionArguments", json!({"name": n}));

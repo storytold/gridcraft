@@ -180,6 +180,8 @@ fn reference_on_grid(r: &Reference) -> bool {
     }
 }
 
+/// Parses a formula (`=` optional) written in `locale`'s syntax: its separators, decimal mark,
+/// array separators and local booleans. Function names are left as written for the caller.
 pub(crate) fn parse_syntax(src: &str, locale: crate::FormulaLocale) -> Result<Expr, ParseError> {
     parse_top(src, locale, false)
 }
@@ -580,6 +582,8 @@ impl Parser {
         Ok(Expr::Name(w.to_string()))
     }
 
+    /// An array constant after its `{`: numbers, strings, booleans and errors, with the locale's
+    /// column and row separators.
     fn array(&mut self) -> Result<Expr, ParseError> {
         let mut rows = vec![Vec::new()];
         loop {
@@ -595,7 +599,9 @@ impl Parser {
                 },
                 Tok::Text(s) => Expr::Text(Arc::from(s)),
                 Tok::Bool(b) => Expr::Bool(b),
-                Tok::Word(w) if self.locale != crate::FormulaLocale::En => crate::input::boolean_alias(&w, self.locale)
+                Tok::Word(w) => self
+                    .locale
+                    .boolean(&w)
                     .map(Expr::Bool)
                     .ok_or_else(|| self.err(format!("array constants may only contain constants, found {}", describe(&Tok::Word(w)))))?,
                 Tok::Error(e) => Expr::Error(e),
