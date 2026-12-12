@@ -1950,3 +1950,124 @@ fn save_model_counts_areas_outside_quoted_sheet_names() {
         assert!(e.contains("one range"), "{name}: {e}");
     }
 }
+
+#[test]
+fn simplex_infeasible_with_redundant_large_bound() {
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1",
+                "constraints": ["B1 >= 2", "B1 <= 1", "B1 <= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // Same contradiction with maximization and a large bound on a separate variable.
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1"), ("C1", "=A2")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 2", "B1 <= 1", "C1 <= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // Sub-unit contradiction beside an unrelated large bound.
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1"), ("C1", "=A2")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 1.00001", "B1 <= 1", "C1 <= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // Large-RHS unit contradiction.
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1",
+                "constraints": ["B1 >= 5000002", "B1 <= 5000001"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+}
+
+#[test]
+fn simplex_near_boundary_feasible_models() {
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1"), ("B2", "=3*A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1",
+                "constraints": ["B1 <= 0.33333333", "B2 >= 1"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((n(&s, "A1") - 1.0 / 3.0).abs() < 1e-6, "{r}");
+
+    set(&mut s, &[("A1", "0"), ("B1", "=A1"), ("B2", "=3*A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1",
+                "constraints": ["B1 = 0.33333333", "B2 = 1"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((n(&s, "A1") - 1.0 / 3.0).abs() < 1e-6, "{r}");
+
+    // Linearization rounding control.
+    set(&mut s, &[("A1", "10000"), ("A2", "10000"), ("B1", "=A1*0.1+A2*0.7"), ("B2", "=A1*0.3+A2*2.1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 0.8", "B2 = 2.4"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((n(&s, "B1") - 0.8).abs() < 1e-6, "{r}");
+    assert!((n(&s, "B2") - 2.4).abs() < 1e-6, "{r}");
+}
