@@ -74,6 +74,9 @@ impl SheetApp {
             fonts_seen: (0, 0),
             fonts_rebind: false,
             fonts_han: None,
+            fonts_scripts: theme::FallbackScripts::EMPTY,
+            #[cfg(not(target_arch = "wasm32"))]
+            fonts_scripts_seen: (0, 0),
             effective_dark: false,
             desktop_theme: desktop_theme::DesktopTheme::default(),
             desktop_dark: None,
