@@ -1333,6 +1333,7 @@ fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
         let values: Vec<_> = (0..n).map(|j| if j % 997 == 500 { None } else { Some((j as f64 * 6.0 / n as f64).sin() * 5.0 + 1.5) }).collect();
         let merged = render_sparkline(kind, &values, color, false, w, h);
         let reference = per_bar(kind, &values);
+        assert_eq!(render_sparkline_vector(kind, &values, color, false, w, h), reference, "vector output preserves each bar in paint order");
         if n == 10 {
             assert_eq!(merged, reference, "bars wider than a pixel are drawn one by one");
             continue;

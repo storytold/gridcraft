@@ -327,6 +327,33 @@ fn rtl_sheet_sparkline_reflects_with_cell_geometry() {
 }
 
 #[test]
+fn pdf_keeps_dense_sparkline_bars_separate() {
+    const BARS: u32 = 512;
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for row in 0..BARS {
+        sh.set_value(CellRef::new(row, 0), Value::Number(f64::from(1 + row % 2)));
+    }
+    sh.sparklines.push(Sparkline {
+        cell: CellRef::new(0, 1),
+        source: format!("A1:A{BARS}"),
+        kind: SparklineKind::Column,
+        color: Color::rgb(255, 0, 255),
+        markers: false,
+    });
+
+    let options = PrintOptions { ranges: RangeRef::parse("B1").into_iter().collect(), ..PrintOptions::default() };
+    let pdf = render_pdf(&wb, &layouts(&wb, &options), "", "").unwrap().bytes;
+
+    let commands = String::from_utf8_lossy(&pdf);
+    let (_, sparkline) = commands.split_once("1 0 1 rg\n").unwrap();
+    let rectangles: Vec<_> = sparkline.lines().take_while(|line| line.ends_with(" re f")).collect();
+    assert_eq!(rectangles.len(), BARS as usize, "one vector rectangle per bar");
+    let height = |rect: &str| rect.split_whitespace().nth(3).unwrap().parse::<f32>().unwrap();
+    assert!(height(rectangles[0]) < height(rectangles[1]), "the first short bar stays shorter than its neighbor");
+}
+
+#[test]
 fn explicit_left_and_right_keep_their_side_on_a_right_to_left_sheet() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["LEFT"], ["RIGHT"]]})).unwrap();

@@ -9,6 +9,15 @@ use crate::{Prim, Rgba};
 /// Draws a sparkline into a `w`×`h` box at the origin. Gaps (`None`) break lines; column and
 /// win/loss sparklines draw negatives in our "down" red.
 pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba, markers: bool, w: f32, h: f32) -> Vec<Prim> {
+    render(kind, values, color, markers, w, h, true)
+}
+
+/// Draws a sparkline for vector output, keeping each column or win/loss bar's geometry when zoomed.
+pub fn render_sparkline_vector(kind: SparklineKind, values: &[Option<f64>], color: Rgba, markers: bool, w: f32, h: f32) -> Vec<Prim> {
+    render(kind, values, color, markers, w, h, false)
+}
+
+fn render(kind: SparklineKind, values: &[Option<f64>], color: Rgba, markers: bool, w: f32, h: f32, merge_dense_bars: bool) -> Vec<Prim> {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e6 || h > 1e6 {
         return vec![];
     }
@@ -123,9 +132,9 @@ pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba
             });
             let rect =
                 |neg: bool, [x, y, w, h]: [f32; 4]| Prim::Rect { x, y, w, h, fill: Some(if neg { DOWN } else { color }), stroke: None, radius: 0.0 };
-            // Overlapping translucent bars build up opacity when painted separately. Bars further
-            // apart than the minimum width leave a hole between them, so each is drawn on its own.
-            if slot > MIN_BAR_W || color[3] < 255 {
+            // Keep each bar in vector output, preserve translucent compositing, and leave gaps
+            // between bars spaced farther apart than the minimum width
+            if !merge_dense_bars || slot > MIN_BAR_W || color[3] < 255 {
                 out.extend(bars.map(|(neg, b)| rect(neg, b)));
             } else {
                 // Neighbouring bars touch or overlap: draw the bars of one sign that start in the
