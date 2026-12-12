@@ -334,7 +334,9 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         2 => DOWN,
         _ => s.color,
     };
-    // Bars closer than a pixel are merged per pixel column, each colour (total, up, down) apart.
+    // At subpixel spacing, merge each colour (total, up, down) per pixel column.
+    // The merged extents approximate the source bars. Down can paint over Up
+    // where the extents overlap within a column, regardless of source order.
     let mut runs = PixelRuns::<3>::new(cw < 1.0);
     let draw = |ctx: &mut Ctx, kind: usize, r: &Run| r.rect(ctx, bw, false, color(kind), None);
     for (j, (b, t, kind)) in bars.iter().enumerate() {
