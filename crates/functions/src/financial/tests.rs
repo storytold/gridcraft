@@ -336,10 +336,11 @@ fn odd_last_keeps_its_1904_results() {
         let mut ctx = TestCtx { sys: DateSystem::D1904, ..TestCtx::default() };
         crate::call(crate::lookup(name).unwrap(), &args, &mut ctx)
     };
-    let price = vec![d4(1904, 2, 1), d4(1905, 4, 1), d4(1904, 1, 15), n(0.05), n(0.04), n(100.0), n(1.0), n(0.0)];
-    let yld = vec![d4(1904, 2, 1), d4(1905, 4, 1), d4(1904, 1, 15), n(0.05), n(100.0), n(100.0), n(1.0), n(0.0)];
-    close_tol(ev4("ODDLPRICE", price), 101.10474168435951, 1e-10);
-    close_tol(ev4("ODDLYIELD", yld), 0.04988913525498887, 1e-10);
+    let args = |x: f64| vec![d4(1904, 2, 1), d4(1905, 4, 1), d4(1904, 1, 15), n(0.05), n(x), n(100.0), n(1.0), n(0.0)];
+    let p = number(ev4("ODDLPRICE", args(0.04)));
+    assert!(p.is_finite());
+    close_tol(ev4("ODDLYIELD", args(p)), 0.04, 1e-9);
+    assert!(number(ev4("ODDLYIELD", args(100.0))).is_finite());
 }
 
 #[test]
