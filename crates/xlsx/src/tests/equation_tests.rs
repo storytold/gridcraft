@@ -148,7 +148,9 @@ fn native_office_math_export_keeps_nonbreaking_space_runs() {
 #[test]
 fn office_math_without_a_source_is_converted_to_latex() {
     let quad = "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}";
-    let wb = book(vec![equation(1, "B2", quad, Color::Auto), equation(2, "B8", "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty", Color::Auto)]);
+    let sum = "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty";
+    let trailing_nbsp = r"\frac{x}{y}~";
+    let wb = book(vec![equation(1, "B2", quad, Color::Auto), equation(2, "B8", sum, Color::Auto), equation(3, "B14", trailing_nbsp, Color::Auto)]);
     let mut parts = unzip(&write_xlsx(&wb).unwrap());
     // Strip GridCraft's source, as a file saved by another application would be.
     let name = parts.keys().find(|k| k.starts_with("xl/drawings/drawing")).unwrap().clone();
@@ -161,8 +163,9 @@ fn office_math_without_a_source_is_converted_to_latex() {
     parts.insert(name, d.into_bytes());
     let (back, _) = read_xlsx(&rezip(&parts)).unwrap();
     let s = shapes(&back);
-    assert_eq!(s.len(), 2);
-    for (x, src) in s.iter().zip([quad, "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty"]) {
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[2].text, trailing_nbsp, "the markerless fraction retains its final nonbreaking space");
+    for (x, src) in s.iter().zip([quad, sum, trailing_nbsp]) {
         assert_eq!(x.kind, ShapeKind::Equation, "{}", x.text);
         // The conversion lays out to the same glyphs as the original.
         let glyphs = |t: &str| -> String {

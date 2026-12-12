@@ -17,11 +17,33 @@ pub fn to_latex(e: &El) -> Option<String> {
     let mut xml = String::new();
     write_el(e, &mut xml);
     let math = craft_math::omml::read_str(&xml)?;
-    // The shared emitter uses \nbsp for U+00A0 in math runs. RaTeX uses ~ for that space.
-    // Normal-text runs emit literal characters and never produce this command.
-    let out = craft_math::math_latex::to_latex(&math.nodes).replace("\\nbsp ", "~");
+    let out = normalize_nonbreaking_spaces(&craft_math::math_latex::to_latex(&math.nodes));
     let out = out.trim().to_string();
     (!out.is_empty() && gridcraft_math::check(&out).is_ok()).then_some(out)
+}
+
+// The pinned emitter uses \nbsp plus a delimiter in math runs, then trims the output.
+// RaTeX accepts ~ instead. Match the emitted control word, including at end of input.
+fn normalize_nonbreaking_spaces(latex: &str) -> String {
+    let mut out = String::with_capacity(latex.len());
+    let mut copied = 0;
+    for (start, command) in latex.match_indices(r"\nbsp") {
+        let end = start + command.len();
+        let rest = &latex[end..];
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            continue;
+        }
+        // A preceding backslash pair is a control symbol, leaving a new control word.
+        let preceding = latex.as_bytes()[..start].iter().rev().take_while(|&&c| c == b'\\').count();
+        if !preceding.is_multiple_of(2) {
+            continue;
+        }
+        out.push_str(&latex[copied..start]);
+        out.push('~');
+        copied = end + usize::from(rest.starts_with(' '));
+    }
+    out.push_str(&latex[copied..]);
+    out
 }
 
 // The shared reader is tolerant; this importer must fall back instead of losing
@@ -299,6 +321,29 @@ mod tests {
 
     fn latex(xml: &str) -> Option<String> {
         to_latex(&el(xml))
+    }
+
+    #[test]
+    fn nonbreaking_space_compatibility_matches_only_the_pinned_control_word() {
+        for (before, after) in [
+            (r"x\nbsp y\nbsp", "x~y~"),
+            (r"{x\nbsp }", "{x~}"),
+            (r"x\nbsp  y", "x~ y"),
+            (r"x\\nbsp y\\nbsp", r"x\\nbsp y\\nbsp"),
+            (r"x\\\nbsp y", r"x\\~y"),
+            (r"x\nbspSuffix y\nbsp@name", r"x\nbspSuffix y\nbsp@name"),
+            ("x y ", "x y "),
+        ] {
+            assert_eq!(normalize_nonbreaking_spaces(before), after);
+        }
+    }
+
+    #[test]
+    fn office_math_keeps_a_nonbreaking_space_inside_or_at_the_end_of_a_run() {
+        assert_eq!(latex("<m:r><m:t>x\u{a0}+y</m:t></m:r>").as_deref(), Some("x~+y"));
+        assert_eq!(latex("<m:r><m:t xml:space=\"preserve\">x\u{a0}</m:t></m:r>").as_deref(), Some("x~"));
+        assert_eq!(latex("<m:r><m:t>x</m:t></m:r><m:r><m:t xml:space=\"preserve\">\u{a0}</m:t></m:r>").as_deref(), Some("x~"));
+        assert_eq!(latex("<m:r><m:t xml:space=\"preserve\">x </m:t></m:r>").as_deref(), Some("x"));
     }
 
     #[test]
