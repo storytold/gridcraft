@@ -1092,7 +1092,7 @@ fn chartsheet_package_with(edits: &[(&str, &str, &str)]) -> Vec<u8> {
         let mut f = z.by_index(i).unwrap();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
-        let name = f.name().to_string();
+        let name = f.name().unwrap().to_string();
         for (part, from, to) in edits.iter().filter(|e| e.0 == name) {
             let text = String::from_utf8(data).unwrap();
             assert!(text.contains(from), "{part} has no {from}");
