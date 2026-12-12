@@ -908,37 +908,51 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
 }
 
 fn cycle_anchor(ed: &mut crate::editor::EditState) {
+    use gridcraft_engine::formula::lexer::{Tok, tokenize_locale};
+
     let caret_b = ed.text.char_indices().nth(ed.caret).map(|(i, _)| i).unwrap_or(ed.text.len());
-    for (a, b, ..) in formula_refs_with_locale(&ed.text, ed.locale) {
-        if a <= caret_b && caret_b <= b {
-            let Some(r) = ed.text.get(a..b) else { return };
-            let cycled: String = r
-                .split(':')
-                .map(|part| {
-                    let p = part.split('!').next_back().unwrap_or(part);
-                    let prefix = &part[..part.len() - p.len()];
-                    let bare = p.replace('$', "");
-                    let letters: String = bare.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-                    let digits = &bare[letters.len()..];
-                    let state = (p.starts_with('$'), p[letters.len().min(p.len())..].contains('$') || p.trim_start_matches('$').contains('$'));
-                    let next = match state {
-                        (false, false) => format!("${letters}${digits}"),
-                        (true, true) => format!("{letters}${digits}"),
-                        (false, true) => format!("${letters}{digits}"),
-                        (true, false) => format!("{letters}{digits}"),
-                    };
-                    format!("{prefix}{next}")
-                })
-                .collect::<Vec<_>>()
-                .join(":");
-            let (Some(x), Some(y)) = (ed.text.get(..a), ed.text.get(b..)) else { return };
-            ed.text = format!("{x}{cycled}{y}");
-            ed.caret = ed.text.get(..a + cycled.len()).map(|s| s.chars().count()).unwrap_or(ed.caret);
-            ed.caret_to_end = false;
-            ed.request_focus = true;
-            ed.sync_caret = true;
-            return;
+    let Some((start, end, ..)) =
+        formula_refs_with_locale(&ed.text, ed.locale).into_iter().find(|(start, end, ..)| (*start..=*end).contains(&caret_b))
+    else {
+        return;
+    };
+    let Some(reference) = ed.text.get(start..end) else { return };
+    let Ok(tokens) = tokenize_locale(reference, ed.locale) else { return };
+    let mut cycled = String::with_capacity(reference.len());
+    let mut copied = 0;
+    // The reference extractor has already validated the range. Only its endpoint tokens change.
+    // Copy the sheet qualifier and any range punctuation from the original draft as written.
+    for token in tokens {
+        if matches!(token.tok, Tok::Word(_) | Tok::Number(_)) {
+            cycled.push_str(&reference[copied..token.start]);
+            cycled.push_str(&cycle_address_anchor(&reference[token.start..token.end]));
+            copied = token.end;
         }
+    }
+    cycled.push_str(&reference[copied..]);
+    ed.text.replace_range(start..end, &cycled);
+    ed.caret = ed.text.get(..start + cycled.len()).map(|s| s.chars().count()).unwrap_or(ed.caret);
+    ed.caret_to_end = false;
+    ed.request_focus = true;
+    ed.sync_caret = true;
+}
+
+fn cycle_address_anchor(address: &str) -> String {
+    let col_abs = address.starts_with('$');
+    let address = address.strip_prefix('$').unwrap_or(address);
+    let split = address.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let (col, row) = address.split_at(split);
+    if col.is_empty() || row.is_empty() {
+        // A whole row or column has only one anchor.
+        let anchor = if col_abs { "" } else { "$" };
+        return format!("{anchor}{address}");
+    }
+    if let Some(row) = row.strip_prefix('$') {
+        if col_abs { format!("{col}${row}") } else { format!("${col}{row}") }
+    } else if col_abs {
+        format!("{col}{row}")
+    } else {
+        format!("${col}${row}")
     }
 }
 

@@ -199,6 +199,61 @@ fn a_reopened_formula_with_a_localized_error_keeps_its_reference_outline() {
 }
 
 #[test]
+fn f4_cycles_reference_anchors_without_changing_sheet_qualifiers() {
+    // CodeRabbit #5388 reported that F4 could turn the first sheet name into a cell address.
+    let cases = [
+        ("en", "=SUM(Sheet1:Sheet3!A1)", "=SUM(Sheet1:Sheet3!A1)", "=SUM(Sheet1:Sheet3!$A$1)", ")", true),
+        ("pl", "=SUM(Sheet1:Sheet3!A1,#VALUE!)", "=SUMA(Sheet1:Sheet3!A1;#ARG!)", "=SUMA(Sheet1:Sheet3!$A$1;#ARG!)", ";#ARG!)", true),
+        (
+            "en",
+            "=SUM('Łącze! O''Brien, East:Week 2'!$A1:B$2)",
+            "=SUM('Łącze! O''Brien, East:Week 2'!$A1:B$2)",
+            "=SUM('Łącze! O''Brien, East:Week 2'!A1:$B2)",
+            ")",
+            false,
+        ),
+        ("en", "=SUM(A1:B2,C3)", "=SUM(A1:B2,C3)", "=SUM($A$1:$B$2,C3)", ",C3)", false),
+        ("en", "=SUM($C:D)", "=SUM($C:D)", "=SUM(C:$D)", ")", false),
+    ];
+    for (language, stored, draft, cycled, tail, browse) in cases {
+        let mut session = crate::support::blank_session();
+        for name in ["Sheet2", "Sheet3", "Łącze! O'Brien, East", "Week 2", "Origin"] {
+            session.execute("home.insertSheet", json!({ "name": name })).unwrap();
+        }
+        session.execute("sheet.activate", json!({ "sheet": "Origin" })).unwrap();
+        session.execute("cell.set", json!({ "cell": "F8", "input": stored })).unwrap();
+        session.execute("selection.set", json!({ "range": "F8" })).unwrap();
+        let mut h = crate::support::stepped_harness(session);
+        h.state_mut().run("app.language.set", json!({ "language": language })).unwrap();
+        let before = history(&h);
+
+        key(&mut h, Key::F2);
+        assert_eq!(h.state().editor.as_ref().unwrap().text, draft);
+        if browse {
+            click_tab(&mut h, "Sheet1");
+            assert_eq!(active_sheet(&h), "Sheet1");
+        }
+        for _ in tail.chars() {
+            key(&mut h, Key::ArrowLeft);
+        }
+        let ed = h.state().editor.as_ref().unwrap();
+        assert_eq!(ed.caret, draft.strip_suffix(tail).unwrap().chars().count());
+
+        key(&mut h, Key::F4);
+        let ed = h.state().editor.as_ref().unwrap();
+        assert_eq!(ed.text, cycled);
+        assert_eq!(ed.caret, cycled.strip_suffix(tail).unwrap().chars().count());
+        key(&mut h, Key::Escape);
+        assert!(h.state().editor.is_none());
+        assert_eq!(active_sheet(&h), if browse { "Sheet1" } else { "Origin" });
+        assert_eq!(history(&h), before);
+        let wb = &h.state().session.doc().unwrap().wb;
+        let origin = wb.sheet(wb.sheet_index("Origin").unwrap()).unwrap();
+        assert_eq!(origin.cell(CellRef::parse("F8").unwrap()).unwrap().input_text(), stored);
+    }
+}
+
+#[test]
 fn unchanged_enter_from_a_referenced_tab_moves_on_the_origin_without_an_edit() {
     let mut h = cross_sheet_book();
     let before = history(&h);
