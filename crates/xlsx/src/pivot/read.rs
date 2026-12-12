@@ -1,7 +1,8 @@
 use super::{
     CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_GC_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
     MAX_FIELDS, MAX_ITEMS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort,
-    PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, decode_xstring, func_caption, func_from, number_to_text, quote_sheet,
+    serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -309,7 +310,7 @@ fn x14_ext<'a>(e: &'a El, uri: &str) -> Option<&'a El> {
 fn gc_filter_selected(e: &El) -> Option<Vec<String>> {
     let ext = e.child("extLst")?.kids("ext").find(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(EXT_GC_FIELD)))?;
     let filter = ext.child("filter")?;
-    Some(filter.kids("item").take(MAX_ITEMS).filter_map(|it| it.attr("v").map(str::to_string)).collect())
+    Some(filter.kids("item").take(MAX_ITEMS).filter_map(|it| it.attr("v").map(decode_xstring)).collect())
 }
 
 /// A pivot field's sort by value, from its `<autoSortScope>`: the data field (dataFields
