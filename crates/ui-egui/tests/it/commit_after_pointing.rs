@@ -168,6 +168,61 @@ fn reopened_formula_keeps_its_outlines_during_tab_browsing_and_enters_on_the_ori
 }
 
 #[test]
+fn unchanged_enter_from_a_referenced_tab_moves_on_the_origin_without_an_edit() {
+    let mut h = cross_sheet_book();
+    let before = history(&h);
+    let workbook = h.state().session.doc().unwrap().wb.clone();
+    key(&mut h, Key::F2);
+    click_tab(&mut h, "Sheet1");
+    assert_eq!(active_sheet(&h), "Sheet1");
+    assert_eq!(h.state().editor.as_ref().unwrap().text, FORMULA);
+    let target_selection = h.state().session.doc().unwrap().selection.clone();
+
+    key(&mut h, Key::Enter);
+    assert!(h.state().editor.is_none());
+    assert_eq!(active_sheet(&h), "Sheet2");
+    assert_eq!(history(&h), (before.0, before.1, before.2, before.3 + 1));
+    let session = &h.state().session;
+    let doc = session.doc().unwrap();
+    assert_eq!(session.journal[before.3].0, "selection.move");
+    assert!(std::sync::Arc::ptr_eq(&doc.wb, &workbook));
+    assert_eq!(doc.selection.a1(), "B3");
+    assert_eq!(doc.wb.active().unwrap().cell(CellRef::parse("B2").unwrap()).unwrap().input_text(), FORMULA);
+
+    click_tab(&mut h, "Sheet1");
+    assert_eq!(h.state().session.doc().unwrap().selection, target_selection);
+}
+
+#[test]
+fn a_reversed_sheet_span_can_be_browsed_and_outlined_in_workbook_order() {
+    let mut session = crate::support::blank_session();
+    for name in ["Zulu", "Aardvark", "Middle", "Origin"] {
+        session.execute("home.insertSheet", json!({"name": name})).unwrap();
+    }
+    let text = "=SUM(Middle:Zulu!J16:J18)";
+    session.execute("cell.set", json!({"cell": "B2", "input": text})).unwrap();
+    session.execute("selection.set", json!({"range": "B2"})).unwrap();
+    let mut h = crate::support::stepped_harness(session);
+    let before = history(&h);
+    key(&mut h, Key::F2);
+    for name in ["Zulu", "Aardvark", "Middle"] {
+        click_tab(&mut h, name);
+        assert_eq!(active_sheet(&h), name);
+        assert_eq!(h.state().editor.as_ref().unwrap().text, text);
+        assert_outline(&h, "J16:J18", 0);
+    }
+    assert_eq!(history(&h), before);
+
+    click_tab(&mut h, "Sheet1");
+    assert_eq!(active_sheet(&h), "Sheet1");
+    assert!(h.state().editor.is_none());
+    let doc = h.state().session.doc().unwrap();
+    let origin = doc.wb.sheet(doc.wb.sheet_index("Origin").unwrap()).unwrap();
+    assert_eq!(origin.cell(CellRef::parse("B2").unwrap()).unwrap().input_text(), text);
+    assert_eq!(doc.undo.len(), before.1);
+}
+
+#[test]
 fn escape_on_a_referenced_sheet_discards_the_same_draft() {
     let mut h = cross_sheet_book();
     let before = history(&h);

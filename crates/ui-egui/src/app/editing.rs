@@ -169,6 +169,11 @@ impl SheetApp {
         };
         // F2 then Enter (or a file command) on an untouched draft: nothing to write.
         if !fill_selection && !array && ed.original.as_ref() == Some(&text) {
+            // Reference browsing can leave another sheet visible. Restore the origin's selection
+            // before moving, using the view switch rather than a recorded activation command.
+            if let Some(doc) = self.session.active_mut() {
+                doc.wb_switch_sheet(ed.sheet);
+            }
             if dr != 0 || dc != 0 {
                 self.move_after_enter(dr, dc);
             }

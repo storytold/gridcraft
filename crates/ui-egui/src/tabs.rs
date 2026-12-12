@@ -65,17 +65,23 @@ fn browse_formula_reference(app: &mut SheetApp, i: usize) -> bool {
     if doc.wb.sheet(origin).and_then(|sheet| sheet.cell(ed.cell)).is_none_or(|cell| cell.formula.is_none()) {
         return false;
     }
-    let Some(target) = doc.wb.sheet(i).filter(|sh| sh.visibility == Visibility::Visible) else { return false };
-    if i != origin
-        && !crate::editor::formula_refs(&ed.text)
-            .iter()
-            .any(|(_, _, _, sheet, _)| sheet.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&target.name)))
-    {
+    if doc.wb.sheet(i).is_none_or(|sh| sh.visibility != Visibility::Visible) {
         return false;
     }
     let known = |name: &str| doc.wb.name(name, origin).is_some() || doc.wb.table(name).is_some();
-    if gridcraft_engine::formula::parse_input(&ed.text, ed.locale, known).is_err() {
-        return false;
+    let Ok(formula) = gridcraft_engine::formula::parse_input(&ed.text, ed.locale, known) else { return false };
+    if i != origin {
+        use gridcraft_engine::formula::Expr;
+
+        let mut referenced = false;
+        formula.walk(&mut |expr| {
+            if !referenced && let Expr::Ref(reference) = expr {
+                referenced = crate::editor::reference_covers_sheet(&doc.wb, &reference.sheet, origin, i);
+            }
+        });
+        if !referenced {
+            return false;
+        }
     }
     // Only the view changes here. The formula bar keeps the same draft editable off its origin sheet.
     doc.wb_switch_sheet(i);
