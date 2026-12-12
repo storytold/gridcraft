@@ -357,9 +357,9 @@ fn solver_reports_and_optional_solution_and_model_share_one_undo() {
 #[test]
 fn solver_reports_keep_row_autofit_on_the_model_sheet() {
     let mut s = s();
-    set(&mut s, &[("A1", "1"), ("B1", "=2*A1")]);
-    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
-    s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+    set(&mut s, &[("A1", "1"), ("B1", "=2*A1"), ("C1", r#"=IF(A1>1,"long wrapped text","a")"#)]);
+    s.execute("home.columnWidth", json!({"cols": "C:C", "width": 30})).unwrap();
+    s.execute("home.wrapText", json!({"range": "C1", "on": true})).unwrap();
     let before = s.doc().unwrap().wb.active().unwrap().row_height(0);
     s.execute(
         "data.solver",
@@ -369,7 +369,8 @@ fn solver_reports_keep_row_autofit_on_the_model_sheet() {
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!(sh.name, "Sheet1");
     assert_eq!(sh.value(CellRef::new(0, 0)), Value::number(1_000_000.0));
-    assert!(sh.row_height(0) > before, "the solved wrapped number must re-fit its row after the report shifts its sheet");
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::text("long wrapped text"));
+    assert!(sh.row_height(0) > before, "the wrapped result must re-fit its row after the report shifts its sheet");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(0), before);
 }

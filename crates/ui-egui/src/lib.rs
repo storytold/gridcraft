@@ -15,11 +15,17 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     ..craft_update::suite::GRIDCRAFT
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod backstage;
 mod border_preview;
+mod capture;
 mod cell_pictures;
+pub mod channel;
+mod chartcache;
 pub mod chartview;
 pub mod code_editor;
+mod combo_menu;
 pub mod control;
 pub mod control_ui;
 mod craft_fonts_policy;
@@ -35,6 +41,8 @@ pub mod fonts;
 pub mod form_controls;
 pub mod formula_bar;
 mod formula_locale;
+pub mod frame;
+pub mod framework;
 pub mod function_library;
 pub mod grid;
 pub mod i18n;
@@ -49,6 +57,7 @@ pub mod panes;
 pub mod paper_view;
 pub mod pivot_pane;
 pub mod printing;
+pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
 pub mod tabs;
@@ -57,8 +66,11 @@ mod text_direction;
 pub mod theme;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates_ui;
+#[cfg(not(target_arch = "wasm32"))]
+mod viewports;
 pub mod widgets;
 mod window_ui;
+pub mod wordart;
 
 pub use window_ui::WindowUi;
 
@@ -78,8 +90,22 @@ mod state;
 
 pub use clock::{monotonic_ms, now_ms};
 pub use services::{Chrome, Inbox, Services};
-pub use state::{NoticeKind, OpenWindow, SaveAnswer, SheetView};
+pub use state::{NoticeKind, OpenWindow, SaveAnswer, SaveLossAnswer, SheetView};
 pub mod desktop_theme;
+
+fn parse_resize_direction(value: &str) -> Option<egui::ResizeDirection> {
+    match value {
+        "north" => Some(egui::ResizeDirection::North),
+        "south" => Some(egui::ResizeDirection::South),
+        "east" => Some(egui::ResizeDirection::East),
+        "west" => Some(egui::ResizeDirection::West),
+        "northeast" => Some(egui::ResizeDirection::NorthEast),
+        "northwest" => Some(egui::ResizeDirection::NorthWest),
+        "southeast" => Some(egui::ResizeDirection::SouthEast),
+        "southwest" => Some(egui::ResizeDirection::SouthWest),
+        _ => None,
+    }
+}
 
 /// Persisted UI preferences.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,6 +244,13 @@ pub struct Perf {
     last: f64,
 }
 
+/// The folders an agent's requests may use (`gridcraft_engine::file_access`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
+/// Each open workbook by document uid, to tell later which ones changed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
@@ -240,6 +273,8 @@ pub struct SheetApp {
     print_feedback_seen: Option<printing::Feedback>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
+    /// The current wheel touch has seen Ctrl/Cmd (see `grid::end_stuck_ctrl_wheel`).
+    ctrl_wheel: bool,
     /// The front synthetic batch was injected into `RawInput` but no `ui` pass has applied it
     /// yet. eframe retains that unconsumed input across hidden logic-only ticks; the flag makes
     /// the hook offer it once and asks for a hidden paint until a UI pass applies it.
@@ -249,6 +284,31 @@ pub struct SheetApp {
     /// without reaching input handling, so the hook must offer the same step again.
     pub(crate) synthetic_injected_at_pass: Option<u64>,
     pub control_rx: Option<std::sync::mpsc::Receiver<ControlRequest>>,
+    /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
+    /// folder, in a nightly and in tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: Option<agents::Agents>,
+    /// The agent folders while input an agent queued (`ui.key`, `ui.click`, …) is still being
+    /// applied: the app's passes run confined to them until that input is gone
+    /// (`control::poll_agents`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_input: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Workbooks an agent changed since they were last saved, with that agent's folders: AutoSave
+    /// writes them only inside those folders (`autosave`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Each workbook as it was when the agent's queued input last started a frame, to see what
+    /// that input changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_seen: WorkbookSnapshot,
+    /// A cell draft an agent's input opened or typed into, with that agent's folders and the
+    /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_draft: Option<(AgentRoots, WorkbookSnapshot)>,
+    /// The cell draft's text when the agent's queued input last started a frame (`None`: no draft),
+    /// so only a draft that input opens or changes becomes the agent's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_seen_draft: Option<String>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,
@@ -287,6 +347,8 @@ pub struct SheetApp {
     pub(crate) capture_geometry_from_raw: bool,
     /// The floating object selected on the sheet (chart, picture, shape, equation or slicer).
     pub selected_object: Option<gridcraft_engine::model::ObjRef>,
+    /// Rendered charts kept between frames ([`chartcache`]).
+    pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
     /// The system clipboard's text when GridCraft last copied without publishing to it (a
     /// control-channel or MCP `edit.copy`/`edit.cut`). While the system clipboard still holds this
     /// text, GridCraft's copy is the newer one and Paste uses it.
@@ -295,6 +357,12 @@ pub struct SheetApp {
     /// text noted for an unpublished cut); `None` after a copy, or once the clipboard is seen
     /// holding other text. Once the cut has been pasted, Paste leaves this text alone.
     cut_text: Option<String>,
+    /// Save losses the user said yes to, per document uid: saving asks again only about others.
+    accepted_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
+    /// The losses AutoSave last held back for, per document uid, so it says so once.
+    held_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
+    /// What follows the save being run, until a question holds that save back and takes it along.
+    after_save: Option<state::AfterSave>,
     /// A run of Tabs: (doc uid, sheet, column it started in, cell the last Tab landed on).
     /// Enter on that cell goes to the next row in the starting column, as in Excel (#911).
     tab_run: Option<(u64, usize, u32, CellRef)>,
@@ -304,6 +372,10 @@ pub struct SheetApp {
     /// Every unsaved workbook has been answered for quitting (or `app.quit` asked): the next
     /// window close goes through.
     pub allow_close: bool,
+    /// Linux/BSD: the window has no system frame; the title bar draws minimize, maximize and
+    /// close, and the window resizes from its edges (`ribbon::window_frame`).
+    pub window_controls: bool,
+    viewport_commands: Vec<egui::ViewportCommand>,
     /// A quit question is waiting in the active window: [`doc_windows`] brings its native window
     /// to the front, also when the app is hidden or the window minimized (a Dock quit).
     pub bring_forward: bool,
@@ -324,6 +396,11 @@ pub struct SheetApp {
     /// The update check, the startup prompt and a running self-update (desktop only).
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
+    /// The framework dialogs GridCraft keeps as values (the update dialogs), run once per frame
+    /// after GridCraft's own UI in the root window's pass.
+    pub framework_dialogs: craft_ui::dialog::DialogHost,
+    /// Who GridCraft is to the framework's dialogs.
+    framework_host: std::sync::Arc<craft_host::Host>,
 }
 
 /// Strips the engine's error prefixes for message boxes.
@@ -336,4 +413,33 @@ pub fn clean_error(e: &str) -> String {
 
 pub fn cell(r: u32, c: u32) -> CellRef {
     CellRef::new(r, c)
+}
+
+#[cfg(test)]
+mod viewport_command_tests {
+    use super::parse_resize_direction;
+
+    #[test]
+    fn resize_direction_parser_accepts_all_edges_and_rejects_unknown_values() {
+        for name in ["north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"] {
+            assert!(parse_resize_direction(name).is_some(), "{name}");
+        }
+        assert!(parse_resize_direction("middle").is_none());
+    }
+
+    #[test]
+    fn window_commands_queue_viewport_commands_without_a_workbook() {
+        use egui::ViewportCommand;
+        let mut a = crate::SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
+        for (id, params, expected) in [
+            ("ui.window.minimize", serde_json::json!({}), ViewportCommand::Minimized(true)),
+            ("ui.window.maximize", serde_json::json!({"on": true}), ViewportCommand::Maximized(true)),
+            ("ui.window.close", serde_json::json!({}), ViewportCommand::Close),
+            ("ui.window.beginResize", serde_json::json!({"direction": "east"}), ViewportCommand::BeginResize(egui::ResizeDirection::East)),
+        ] {
+            assert!(a.run(id, params).is_ok(), "{id} should route without a workbook");
+            assert!(a.viewport_commands.contains(&expected), "{id} queues {expected:?}");
+        }
+        assert!(a.run("ui.window.beginResize", serde_json::json!({"direction": "diagonal"})).is_err());
+    }
 }
