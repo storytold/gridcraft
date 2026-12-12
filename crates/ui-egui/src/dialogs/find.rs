@@ -34,6 +34,23 @@ fn find_sheet_shortcuts(app: &mut SheetApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Commits any open cell draft before a Find/Replace action, keeping the viewed sheet active if
+/// point mode had switched away from the draft's origin sheet.
+fn commit_edit_for_find(app: &mut SheetApp) -> bool {
+    let active_sheet = app.session.active().map(|d| d.wb.active_sheet());
+    if !app.commit_edit(0, 0, false, false) {
+        return false;
+    }
+    if let Some(sheet) = active_sheet
+        && app.session.active().is_some_and(|d| d.wb.active_sheet() != sheet)
+        && let Err(e) = app.run("sheet.activate", json!({"sheet": sheet}))
+    {
+        app.message = Some(("Find and Replace".into(), crate::clean_error(&e)));
+        return false;
+    }
+    true
+}
+
 /// Draws the Find/Replace form with case, whole-cell and workbook options, requests field focus once, and runs find/replace with the current parameters.
 pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     find_sheet_shortcuts(app, ui);
@@ -91,7 +108,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let base = json!({"what": what, "matchCase": case, "wholeCell": whole, "within": within});
     ui.horizontal(|ui| {
         if d.tab == "Replace" {
-            if ui.button("Replace All").clicked() && app.commit_edit(0, 0, false, false) {
+            if ui.button("Replace All").clicked() && commit_edit_for_find(app) {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(true);
@@ -100,7 +117,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     Err(e) => app.message = Some(("Find and Replace".into(), crate::clean_error(&e))),
                 }
             }
-            if ui.button("Replace").clicked() && app.commit_edit(0, 0, false, false) {
+            if ui.button("Replace").clicked() && commit_edit_for_find(app) {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(false);
@@ -108,13 +125,13 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 let _ = app.run("edit.find", base.clone());
             }
         }
-        if ui.button("Find All").clicked() && app.commit_edit(0, 0, false, false) {
+        if ui.button("Find All").clicked() && commit_edit_for_find(app) {
             let mut p = base.clone();
             p["all"] = json!(true);
             d.result = app.run("edit.find", p).ok();
         }
         let enter = app.message.is_none() && app.text_box_editor.is_none() && ui.input(|i| i.key_pressed(Key::Enter));
-        if (ui.button("Find Next").clicked() || enter) && app.commit_edit(0, 0, false, false) {
+        if (ui.button("Find Next").clicked() || enter) && commit_edit_for_find(app) {
             if let Err(e) = app.run("edit.find", base.clone()) {
                 app.message = Some(("Find and Replace".into(), crate::clean_error(&e)));
             }

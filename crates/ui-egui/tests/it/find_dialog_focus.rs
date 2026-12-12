@@ -216,3 +216,59 @@ fn formula_bar_select_all_and_copy_work_while_find_dialog_is_open() {
     h.run_steps(3);
     assert!(h.state().dialog.is_none(), "second Escape closes Find");
 }
+
+/// Committing a cross-sheet formula draft when clicking Replace All in sheet scope must keep the
+/// sheet the user was viewing active so replacements run on that sheet instead of the draft's origin sheet.
+#[test]
+fn replace_all_after_cross_sheet_point_mode_runs_on_viewed_sheet() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    {
+        let s = &mut h.state_mut().session;
+        s.execute("cell.set", json!({"cell": "A1", "input": "foo"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "foo"})).unwrap();
+        s.execute("cell.set", json!({"cell": "C1", "input": "42"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+    }
+    h.run_steps(2);
+
+    // Open Find & Replace on the Replace tab with sheet scope.
+    h.input_mut().events.push(Event::Key { key: Key::H, physical_key: Some(Key::H), pressed: true, repeat: false, modifiers: CTRL });
+    h.input_mut().events.push(Event::Key { key: Key::H, physical_key: Some(Key::H), pressed: false, repeat: false, modifiers: CTRL });
+    h.run_steps(6);
+    {
+        let d = h.state_mut().dialog.as_mut().expect("find dialog is open");
+        assert_eq!(d.tab, "Replace");
+        d.values.insert("what".into(), json!("foo"));
+        d.values.insert("with".into(), json!("bar"));
+    }
+    h.run_steps(2);
+
+    // Start a formula edit on Sheet1!B1, switch to Sheet2 in point mode, and point at Sheet2!C1.
+    h.state_mut().begin_edit(Some("=".into()), false);
+    h.run_steps(2);
+    h.state_mut().session.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().wb.active_sheet(), 1, "Sheet2 is active in point mode");
+    let c1 = cell_center(&h, "C1");
+    click(&mut h, c1);
+    h.run_steps(2);
+    assert_eq!(h.state().editor.as_ref().map(|e| e.text.as_str()), Some("=Sheet2!C1"));
+
+    // Click Replace All while viewing Sheet2.
+    h.get_by_label("Replace All").click();
+    h.run_steps(4);
+
+    let app = h.state();
+    assert!(app.editor.is_none(), "formula draft was committed");
+    let wb = &app.session.active().unwrap().wb;
+    assert_eq!(wb.active_sheet(), 1, "Sheet2 remains active after committing the Sheet1 draft");
+    let sheet1 = wb.sheet(0).unwrap();
+    let sheet2 = wb.sheet(1).unwrap();
+    assert_eq!(sheet1.cell(CellRef::parse("B1").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()), Some("Sheet2!C1"));
+    assert_eq!(sheet1.value(CellRef::parse("B1").unwrap()).display(), "42");
+    assert_eq!(sheet2.value(CellRef::parse("A1").unwrap()).display(), "bar", "Sheet2 cell was replaced");
+    assert_eq!(sheet1.value(CellRef::parse("A1").unwrap()).display(), "foo", "Sheet1 cell was not replaced");
+}
