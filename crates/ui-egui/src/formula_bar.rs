@@ -527,9 +527,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let chars_before = ed.text.chars().count();
-    // A dialog opened over the edit (Paste Name) takes the keyboard until it closes, and the
-    // editor takes it back afterwards.
-    let dialog_open = app.dialog.is_some();
+    // A modal dialog opened over the edit (Paste Name, Insert Function) takes the keyboard until
+    // it closes, and the editor takes it back afterwards. Find and Replace is modeless.
+    let dialog_open = dialog_blocks_editor(app);
     if dialog_open && mine {
         ed.request_focus = true;
         ed.keep_selection = true;
@@ -661,6 +661,12 @@ struct EditorKeyOutcome {
     to_python: bool,
 }
 
+/// Whether an open dialog takes keyboard input from the cell or formula-bar editor.
+/// Find and Replace stays open over the sheet, so the formula bar remains usable while it is shown.
+fn dialog_blocks_editor(app: &SheetApp) -> bool {
+    app.dialog.as_ref().is_some_and(|d| d.name != "find")
+}
+
 fn editor_shortcuts(
     app: &mut SheetApp,
     ui: &mut egui::Ui,
@@ -670,8 +676,8 @@ fn editor_shortcuts(
     has_focus: bool,
 ) -> EditorKeyOutcome {
     let mut outcome = EditorKeyOutcome { action: None, arrow: false, cancel: false, to_python: false };
-    // A message or dialog owns Enter and Escape until it closes.
-    if !has_focus || !mine || app.message.is_some() || app.dialog.is_some() {
+    // A message or modal dialog owns Enter and Escape until it closes.
+    if !has_focus || !mine || app.message.is_some() || dialog_blocks_editor(app) {
         return outcome;
     }
     // Ctrl+Alt+Shift+P turns the edit into Python code.
@@ -862,9 +868,9 @@ fn editor_other_shortcuts(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, e
 /// Ctrl+Alt+Shift+P leaves Python mode.
 fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32, max_height: f32) -> EditorInfo {
     let Some(mut ed) = app.editor.take() else { return EditorInfo::default() };
-    // A message box (the code was refused) or a dialog over the edit has the keyboard; the
+    // A message box (the code was refused) or a modal dialog over the edit has the keyboard; the
     // editor takes it back when it closes.
-    let blocked = app.message.is_some() || app.dialog.is_some();
+    let blocked = app.message.is_some() || dialog_blocks_editor(app);
     let mut caret = None;
     if blocked {
         ed.request_focus = true;
