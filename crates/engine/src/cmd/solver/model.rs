@@ -2,7 +2,7 @@ use gridcraft_core::split_areas;
 
 use super::{
     CMD, CellRef, DEFAULT_EVALS, DefinedName, EngineError, Json, MAX_CONSTRAINTS, MAX_EVALS, MAX_POPULATION, MAX_VARS, MIN_POPULATION, RangeRef,
-    Result, Session, Workbook, bad, bool_param, f64_param, json, split_sheet, str_param,
+    Result, Session, Sheet, SpillReplacement, Workbook, bad, bool_param, check_spill_targets, f64_param, json, split_sheet, str_param,
 };
 
 // ---------------------------------------------------------------- model
@@ -134,6 +134,18 @@ pub(super) struct Model {
     pub(super) max_evals: u64,
     /// Integer Optimality, as a fraction.
     pub(super) gap: f64,
+}
+
+impl Model {
+    /// Trial runs assign values to decision cells. Model save/load only reference them.
+    pub(super) fn check_trial_variables(&self, sh: &Sheet) -> Result<()> {
+        if sh.spill_ranges.is_empty() {
+            return Ok(());
+        }
+        let mut targets: Vec<RangeRef> = self.vars.iter().copied().map(RangeRef::cell).collect();
+        targets.sort_unstable_by_key(|r| r.start.row);
+        check_spill_targets(sh, &targets, SpillReplacement::Whole)
+    }
 }
 
 /// Cells of `"B2:B4,D1"` on one sheet (row-major per area, in order), at most `cap`.
