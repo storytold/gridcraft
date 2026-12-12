@@ -100,6 +100,45 @@ fn subtotal_shifts_only_columns_at_or_after_range_start() {
 }
 
 #[test]
+fn subtotal_clamps_bold_endpoint_at_last_column_and_keeps_overflow_refusal() {
+    for range in ["A1:XFD4", "1:4"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+        s.execute("data.subtotal", json!({"range": range, "groupBy": "A", "columns": ["A"], "function": "count"})).unwrap();
+        let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+        assert_eq!(get(&mut s, "A4")["text"], json!("A Count"), "{range}");
+        assert_eq!(get(&mut s, "A6")["text"], json!("B Count"), "{range}");
+        assert_eq!(get(&mut s, "A7")["text"], json!("Grand Count"), "{range}");
+        assert_eq!(get(&mut s, "B1")["value"], json!("Group"), "{range}");
+        assert_eq!(get(&mut s, "C2")["value"], json!(10.0), "{range}");
+        assert_eq!(get(&mut s, "B4")["formula"], json!("=SUBTOTAL(3,B2:B3)"), "{range}");
+        assert_eq!(get(&mut s, "B4")["value"], json!(2.0), "{range}");
+        assert_eq!(get(&mut s, "B6")["value"], json!(1.0), "{range}");
+        assert_eq!(get(&mut s, "B7")["value"], json!(3.0), "{range}");
+        let wb = &s.doc().unwrap().wb;
+        let sh = wb.active().unwrap();
+        for cell in ["A4", "B4", "A6", "B6"] {
+            let at = CellRef::parse(cell).unwrap();
+            assert!(wb.styles.get(sh.style_id(at)).font.bold, "{range}: {cell} should be bold");
+        }
+    }
+
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "XFD1", "input": "edge"})).unwrap();
+    let undo_before = s.doc().unwrap().undo.len();
+    let err = s.execute("data.subtotal", json!({"range": "A1:XFD4", "groupBy": "A", "columns": ["A"], "function": "count"})).unwrap_err();
+    assert!(err.to_string().contains("shift nonblank cells off of the worksheet"), "{err}");
+    let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+    assert_eq!(get(&mut s, "A1")["value"], json!("Group"));
+    assert_eq!(get(&mut s, "B1")["value"], json!("Amount"));
+    assert_eq!(get(&mut s, "XFD1")["value"], json!("edge"));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_before);
+}
+
+#[test]
 fn subtotal_puts_summary_rows_below_their_detail() {
     let mut s = Session::new();
     s.new_workbook();
