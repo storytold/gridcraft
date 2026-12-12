@@ -118,3 +118,30 @@ fn refresh_can_be_activated_from_the_keyboard() {
 
     assert_eq!(text(&h, "E4"), "150");
 }
+
+#[test]
+fn refresh_updates_the_clicked_pivot_when_the_selection_spans_two_reports() {
+    let mut h = harness();
+    // A second report on the same source below the first: D8 header, D9 East, E9 its sum.
+    h.state_mut()
+        .session
+        .execute("insert.pivotTable", json!({"source": "Sheet1!A1:B3", "destination": "Sheet1!D8", "rows": ["Region"], "values": ["Sales"]}))
+        .unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "D3:E11", "active": "D3"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(text(&h, "E4"), "100");
+    assert_eq!(text(&h, "E9"), "100");
+
+    // A gap cell inside the spanning selection is in no report: no Refresh.
+    right_click(&mut h, "D7");
+    assert!(menu_item(&h, "Refresh").is_none(), "a gap cell in no report offers no Refresh");
+    escape(&mut h);
+
+    h.state_mut().session.execute("range.setValues", json!({"range": "B2", "values": [[150]]})).unwrap();
+    h.run_steps(2);
+    right_click(&mut h, "E9");
+    menu_item(&h, "Refresh").unwrap().click();
+    h.run_steps(2);
+    assert_eq!(text(&h, "E9"), "150", "the clicked (second) report refreshed");
+    assert_eq!(text(&h, "E4"), "100", "the first report is untouched");
+}

@@ -342,6 +342,10 @@ pub struct GridState {
     pub filter_search: String,
     pub filter_buttons: Vec<egui::Id>,
     pub context_menu: Option<Pos2>,
+    /// The cell a right-click opened `context_menu` on (cells area only); the menu resolves its pivot
+    /// from this cell, not the preserved active cell of a spanning selection. Set when the menu opens
+    /// and cleared when it closes.
+    pub context_menu_cell: Option<CellRef>,
     /// The frame a right-click opened `context_menu` in: that click's own press doesn't close it.
     pub context_menu_frame: u64,
     /// After a right-drag of the fill handle: the source, the dragged range and where to open the menu.

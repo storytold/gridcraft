@@ -166,7 +166,13 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     [("Edit Hyperlink…", "ui:insertLink"), ("Open Hyperlink", "ui:openLink"), ("Remove Hyperlink", "edit.clearHyperlinks")],
                 );
             }
-            let pivot = crate::pivot_pane::active_pivot(app);
+            // The menu acts on the report under the right-clicked cell; the selection's active cell is
+            // preserved when a spanning selection already contains the click, so it can name a different
+            // report. Fall back to the active cell only when no clicked cell was recorded.
+            let pivot = match app.grid.context_menu_cell {
+                Some(cell) => crate::pivot_pane::pivot_at(app, cell),
+                None => crate::pivot_pane::active_pivot(app),
+            };
             if pivot.is_some()
                 && let Some(i) = items.iter().position(|(_, id)| *id == "edit.clearContents")
             {
@@ -251,6 +257,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
     {
         app.grid.context_menu = None;
+        app.grid.context_menu_cell = None;
     }
 }
 

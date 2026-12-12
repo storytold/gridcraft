@@ -5,16 +5,22 @@
 use egui::{Ui, vec2};
 use serde_json::{Value as Json, json};
 
+use gridcraft_engine::core::CellRef;
+
 use crate::SheetApp;
 use crate::i18n;
 use crate::theme::{self, Tokens};
 
+/// The PivotTable report containing `at` (its last shown range, or its anchor cell), if any.
+pub fn pivot_at(app: &SheetApp, at: CellRef) -> Option<String> {
+    let sh = app.session.active()?.wb.active()?;
+    sh.pivots.iter().find(|p| p.last_range.is_some_and(|r| r.contains(at)) || p.anchor == at).map(|p| p.name.clone())
+}
+
 /// Whether the active cell is inside a pivot report (so the pane should show).
 pub fn active_pivot(app: &SheetApp) -> Option<String> {
-    let d = app.session.active()?;
-    let sh = d.wb.active()?;
-    let a = d.selection.active;
-    sh.pivots.iter().find(|p| p.last_range.is_some_and(|r| r.contains(a)) || p.anchor == a).map(|p| p.name.clone())
+    let a = app.session.active()?.selection.active;
+    pivot_at(app, a)
 }
 
 /// Draws the PivotTable Fields pane: add/remove fields, move them between areas, sort/group/value settings, refresh, calculated field and report layout.

@@ -394,7 +394,10 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
         Shortcut::Edit => app.begin_edit(None, false),
         Shortcut::PythonMode => app.toggle_python_mode(),
         Shortcut::QuickAnalysis => crate::ribbon::quick_analysis(app),
-        Shortcut::ContextMenu => app.grid.context_menu = Some(geo.cell_rect(sh, active).center()),
+        Shortcut::ContextMenu => {
+            app.grid.context_menu = Some(geo.cell_rect(sh, active).center());
+            app.grid.context_menu_cell = Some(active);
+        }
         Shortcut::DropDown => {
             if sh.validations.iter().any(|d| d.in_cell_dropdown && d.ranges.iter().any(|r| r.contains(active))) {
                 app.grid.list_picker = Some(active);
