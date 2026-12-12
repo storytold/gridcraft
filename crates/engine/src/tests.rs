@@ -2640,6 +2640,83 @@ fn tables_and_structured_refs() {
 }
 
 #[test]
+fn deleting_all_table_data_keeps_a_blank_body_through_undo_and_xlsx() {
+    let mut s = s();
+    // Synthetic workbook with distinct cells on both sides of the deleted row boundary.
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Amount"], ["a", 10], ["b", 20], ["c", 30]]})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "C2", "values": [["SIDE2", "FAR2"], ["SIDE3", "FAR3"], ["SIDE4", "FAR4"], ["SIDE5", "FAR5"], ["SIDE6", "FAR6"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true, "name": "Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "Orders", "on": true})).unwrap();
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Amount", "function": "sum"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A6", "input": "BELOW6"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A2", "color": "#FF0000"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Report"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["=SUM(Orders[Amount])"], ["=ROWS(Orders[Amount])"], ["=Orders[[#Totals],[Amount]]"]]}),
+    )
+    .unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+
+    let report = |session: &Session| {
+        let sh = session.doc().unwrap().wb.sheet(1).unwrap();
+        std::array::from_fn::<_, 3, _>(|row| sh.value(CellRef::new(row as u32, 0)))
+    };
+    let assert_empty_body = |session: &Session| {
+        let wb = &session.doc().unwrap().wb;
+        let sh = wb.sheet(0).unwrap();
+        let table = &sh.tables[0];
+        assert_eq!(sh.tables.len(), 1);
+        assert_eq!(table.name, "Orders");
+        assert_eq!(table.range.a1(), "A1:B3");
+        assert_eq!(table.data_range().unwrap().a1(), "A2:B2");
+        assert!(table.filter_button && table.totals_row);
+        let value = |cell| sh.value(CellRef::parse(cell).unwrap());
+        for cell in ["A2", "B2", "A5", "A6", "C5", "C6", "D5", "D6"] {
+            assert!(value(cell).is_empty(), "{cell}");
+        }
+        for (cell, expected) in
+            [("A3", "Total"), ("A4", "BELOW6"), ("C2", "SIDE2"), ("C3", "SIDE5"), ("C4", "SIDE6"), ("D2", "FAR2"), ("D3", "FAR5"), ("D4", "FAR6")]
+        {
+            assert_eq!(value(cell), Value::text(expected), "{cell}");
+        }
+        assert_eq!(wb.styles.get(sh.style_id(CellRef::new(1, 0))).fill, gridcraft_model::Fill::solid(gridcraft_model::Color::Rgb(0xFF0000)));
+        assert_eq!(sh.input_text(CellRef::new(2, 1)), "=SUBTOTAL(109,Orders[Amount])");
+        assert_eq!(value("B3"), Value::Number(0.0));
+        assert_eq!(report(session), [0.0, 1.0, 0.0].map(Value::Number));
+    };
+
+    assert_eq!(report(&s), [60.0, 3.0, 60.0].map(Value::Number));
+    s.execute("home.deleteRows", json!({"rows": "2:4"})).unwrap();
+    assert_empty_body(&s);
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "orders.xlsx").unwrap();
+    let mut xml = String::new();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    std::io::Read::read_to_string(&mut zip.by_name("xl/tables/table1.xml").unwrap(), &mut xml).unwrap();
+    assert!(xml.contains(r#"<autoFilter ref="A1:B2""#), "{xml}");
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "orders.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_empty_body(&reopened);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(report(&s), [60.0, 3.0, 60.0].map(Value::Number));
+    assert_eq!(v(&s, "C3"), Value::text("SIDE3"));
+    assert_eq!(v(&s, "A6"), Value::text("BELOW6"));
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables[0].range.a1(), "A1:B5");
+    s.execute("home.deleteRows", json!({"rows": "3:3"})).unwrap();
+    assert_eq!(report(&s), [40.0, 2.0, 40.0].map(Value::Number));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("home.deleteRows", json!({"rows": "1:5"})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().tables.is_empty());
+    assert_eq!(v(&s, "A1"), Value::text("BELOW6"));
+    assert_eq!(report(&s), std::array::from_fn(|_| Value::Error(gridcraft_core::CellError::Ref)));
+}
+
+#[test]
 fn structured_refs_to_columns_with_edge_spaces() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Qty "], ["a", 2], ["b", 3]]})).unwrap();
