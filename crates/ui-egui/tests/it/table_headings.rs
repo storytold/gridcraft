@@ -221,6 +221,50 @@ fn a_table_header_edge_yields_to_the_active_validation_arrow() {
 }
 
 #[test]
+fn a_table_header_edge_selects_its_column_only_when_visible_in_its_pane() {
+    // FredApps's #5208 review: a visible sliver of a clipped header is a cell target.
+    for (frozen_rows, clipped) in [(0, false), (0, true), (1, false), (1, true), (3, false)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:D8", &["Region", "Units"]);
+        if frozen_rows > 0 {
+            s.execute("view.freezePanes", json!({ "cell": format!("A{}", frozen_rows + 1) })).unwrap();
+        }
+        s.execute("selection.set", json!({ "cell": "F6" })).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        let sh = sheet(&h.state().session);
+        let cell = CellRef::parse("C3").unwrap();
+        let geo = h.state().grid.geo.clone().unwrap();
+        assert_eq!(geo.fr, frozen_rows);
+        let in_frozen_rows = cell.row < geo.fr;
+        let scroll = if in_frozen_rows { 10.0 } else { geo.scroll_top_of(&sh, cell.row) + if clipped { 0.5 } else { -0.5 } };
+        h.state_mut().view_mut().unwrap().scroll.y = scroll;
+        h.run_steps(2);
+
+        let geo = h.state().grid.geo.clone().unwrap();
+        let rect = geo.cell_rect(&sh, cell);
+        let divider = geo.cells.top() + geo.frozen_h;
+        let pane_top = if in_frozen_rows { geo.cells.top() } else { divider };
+        assert_eq!(rect.top() < pane_top, clipped, "frozen_rows={frozen_rows}");
+        let point = pos2(rect.center().x, rect.top() + geo.z);
+        assert!(geo.in_cells(point) && point.y >= pane_top, "frozen_rows={frozen_rows}, clipped={clipped}");
+        assert_eq!(geo.cell_at(&sh, point), cell);
+        if in_frozen_rows {
+            assert!(point.y < divider);
+        }
+
+        h.input_mut().events.push(Event::PointerMoved(point));
+        h.run_steps(2);
+        let cursor = if clipped { CursorIcon::Cell } else { CursorIcon::None };
+        assert_eq!(h.output().platform_output.cursor_icon, cursor, "frozen_rows={frozen_rows}, clipped={clipped}");
+        click(&mut h, point);
+        let selection = &h.state().session.active().unwrap().selection;
+        let expected = if clipped { "C3" } else { "C4:C8" };
+        assert_eq!(selection.a1(), expected, "frozen_rows={frozen_rows}, clipped={clipped}");
+    }
+}
+
+#[test]
 fn table_header_edge_selects_data_then_the_whole_table_column() {
     for (totals, whole) in [(false, "C3:C8"), (true, "C3:C9")] {
         let mut s = Session::new();

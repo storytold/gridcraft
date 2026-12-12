@@ -88,8 +88,9 @@ pub(super) fn column_selection_edge(app: &SheetApp, ctx: &egui::Context, geo: &G
     }
     let cell = geo.cell_at(sh, p);
     let rect = geo.cell_rect(sh, cell);
+    let pane_top = geo.cells.top() + if cell.row < geo.fr { 0.0 } else { geo.frozen_h };
     let edge_height = (4.0 * geo.z).min(rect.height() * 0.25);
-    if p.y < rect.top() || p.y >= rect.top() + edge_height || is_filter_button(sh, geo, p) {
+    if rect.top() < pane_top || p.y < rect.top() || p.y >= rect.top() + edge_height || is_filter_button(sh, geo, p) {
         return None;
     }
     if ctx.input(|i| i.modifiers.any() || i.any_touches() || i.events.iter().any(|event| matches!(event, egui::Event::Touch { .. }))) {
