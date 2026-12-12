@@ -173,7 +173,9 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 Ubuntu-Light.ttf is provided by epaint_default_fonts and is egui's default proportional face. It
-is distributed under the Ubuntu Font Licence, Version 1.0.
+is also part of the production metafile text fallback: the `BundledResolver` in
+`crates/ui-egui/src/metafile_fonts.rs` (WASM and headless last-resort resolution) serves it
+unmodified from the dependency. It is distributed under the Ubuntu Font Licence, Version 1.0.
 Source: https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts
 Upstream: https://design.ubuntu.com/font
 The following text is reproduced verbatim from UFL.txt:
@@ -383,3 +385,17 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Metafile rendering dependencies (the `gridcraft-vector` crate; versions are
+pinned in Cargo.lock):
+
+vello_cpu — Apache-2.0 OR MIT — https://github.com/linebender/vello
+kurbo — Apache-2.0 OR MIT — https://github.com/linebender/kurbo
+harfrust — MIT — https://github.com/harfbuzz/harfrust
+unicode-segmentation — MIT OR Apache-2.0 —
+https://github.com/unicode-rs/unicode-segmentation
+
+Each keeps its own licence text as shipped with the crate. The adapted
+WordCraft-derived renderer and text-layout code in `crates/vector` is MIT
+OR Apache-2.0 with provenance in ATTRIBUTION.md and
+`crates/vector/PROVENANCE.md`.

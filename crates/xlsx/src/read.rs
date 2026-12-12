@@ -66,6 +66,10 @@ pub struct Ctx<'a> {
     pub chart_parts: Vec<(u32, String)>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
+    /// Media parts already read, by part name: pictures referencing the same part share one
+    /// allocation instead of reading (and keeping) the same bytes once per drawing object.
+    /// The map only holds clones of what the pictures already hold, so it adds no copies.
+    pub media: HashMap<String, Arc<Vec<u8>>>,
 }
 
 /// The most worksheets read from one workbook (as the XLS reader allows).
@@ -442,6 +446,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,
+        media: HashMap::new(),
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());

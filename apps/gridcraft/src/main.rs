@@ -268,7 +268,7 @@ fn services() -> Services {
         })),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new()
-                .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
+                .add_filter("Pictures (PNG, JPEG, EMF, WMF)", &["png", "jpg", "jpeg", "emf", "wmf"])
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
         })),

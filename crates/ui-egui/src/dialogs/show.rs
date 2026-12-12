@@ -281,10 +281,18 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     let arrived = d.picture_inbox.as_ref().and_then(|inbox| {
                         inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop()
                     });
+                    let cell_placement = d.values.get("placement").and_then(Json::as_str) == Some("cell");
                     if let Some((name, bytes)) = arrived {
                         d.picture_inbox = None;
-                        if bytes.len() > 16 * 1024 * 1024 {
-                            app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MB.".into()));
+                        // The engine's own limits: 16 MiB in-cell (PNG/JPEG only),
+                        // 64 MiB over cells (any sniffable format incl. EMF/WMF).
+                        let (limit, what) = if cell_placement {
+                            (16 * 1024 * 1024, "Choose a PNG or JPEG no larger than 16 MB.")
+                        } else {
+                            (64 * 1024 * 1024, "Choose a picture no larger than 64 MB.")
+                        };
+                        if bytes.len() > limit {
+                            app.message = Some((d.title.clone(), what.into()));
                         } else {
                             d.values.remove("path");
                             d.values.insert("alt".into(), json!(name));
@@ -295,7 +303,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         let name = d.values.get("alt").and_then(Json::as_str).unwrap_or("No picture selected");
                         ui.label(name);
                     } else {
-                        ui.label("Picture file path (PNG or JPEG):");
+                        ui.label(if cell_placement {
+                            "Picture file path (PNG or JPEG):"
+                        } else {
+                            "Picture file path (PNG, JPEG, EMF or WMF):"
+                        });
                         let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
                         if ui.text_edit_singleline(&mut path).changed() {
                             d.values.remove("base64");

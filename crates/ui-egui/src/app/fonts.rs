@@ -49,6 +49,16 @@ impl SheetApp {
         self.session.text_width = Some(std::sync::Arc::new(move |text, font, exact| theme::cell_text_width(&ctx, text, font, exact)));
     }
 
+    /// Installs the lazy print-time metafile font resolver once, on the first
+    /// frame (GC-EMF-006 §6): the proxy itself starts no font discovery — the
+    /// per-context catalog/bundled resolver is created only when a print
+    /// actually resolves a text metafile, exactly like screen painting.
+    pub(super) fn ensure_print_resolver(&mut self, ctx: &egui::Context) {
+        if self.session.font_resolver.is_none() {
+            self.session.font_resolver = Some(std::sync::Arc::new(crate::metafile_fonts::LazyPrintResolver::new(ctx.clone())));
+        }
+    }
+
     /// Applies the font gates: a language Han-order change, startup/prepared fonts and workbook
     /// font binding. Every branch keeps its one-frame paint gate.
     pub(super) fn apply_font_state(&mut self, ctx: &egui::Context) {

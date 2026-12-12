@@ -208,6 +208,12 @@ pub(super) fn craft_font_faces() -> Vec<(String, &'static CraftFont)> {
         .collect()
 }
 
+/// The embedded craft-fonts faces as (family, style, bytes) for non-egui consumers
+/// (the metafile text resolver, GC-EMF-004C). Same barred/web filtering as the egui path.
+pub(crate) fn embedded_font_bytes() -> Vec<(&'static str, &'static str, &'static [u8])> {
+    craft_font_faces().into_iter().map(|(_, f)| (f.family, f.style, f.bytes)).collect()
+}
+
 /// Adds the optional craft-fonts faces to `fonts` and returns their keys.
 fn add_craft_fonts(fonts: &mut FontDefinitions) -> Vec<String> {
     let mut keys = Vec::new();

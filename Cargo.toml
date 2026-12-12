@@ -24,6 +24,7 @@ gridcraft-xlsx = { path = "crates/xlsx" }
 gridcraft-chart = { path = "crates/chart" }
 gridcraft-engine = { path = "crates/engine" }
 gridcraft-ui-egui = { path = "crates/ui-egui" }
+gridcraft-vector = { path = "crates/vector" }
 gridcraft-mcp = { path = "crates/mcp" }
 gridcraft-pdf = { path = "crates/pdf" }
 gridcraft-math = { path = "crates/math" }
@@ -50,6 +51,10 @@ craft-gridcraft-format = { git = "https://github.com/storytold/craft-libs", rev 
 # Excel 97-2003 (.xls, BIFF8) workbooks; `crates/xlsx/src/xls.rs` maps them onto the model.
 # SpreadsheetML worksheet/drawing/string/package XML; workbook model mapping stays in gridcraft-xlsx.
 craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
+# EMF/WMF/EMF+ reader with the neutral drawing model; the rasterizer stays in gridcraft-vector.
+craft-metafile = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
+# Shared font catalog (discovery off in gridcraft-vector: default-features = false there).
+craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0", default-features = false }
 craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
 craft-xls = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
 craft-drawingml = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
@@ -77,6 +82,14 @@ sha2 = { version = "0.11", default-features = false }
 # Verifying SHA-1 iterated protection hashes (`crates/model/src/password.rs`).
 sha1 = { version = "0.11", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# CPU vector rasterizer and geometry for gridcraft-vector. vello_cpu is already in
+# epaint's graph at this version; only the features the library uses are requested.
+vello_cpu = { version = "=0.2.0", default-features = false, features = ["std", "u8_pipeline"] }
+kurbo = "=0.13.1"
+harfrust = "0.13"
+unicode-segmentation = "1.13"
+# Same skrifa craft-font-catalog uses, so its metric types unify with the catalog's.
+skrifa47 = { package = "skrifa", version = "0.47", default-features = false, features = ["std"] }
 
 # equations: RaTeX (MIT) lays LaTeX out as positioned glyphs, rules and paths. Exact pins: it is
 # young (0.1.x), and the gate recorded in docs/decisions.md vetted this release.

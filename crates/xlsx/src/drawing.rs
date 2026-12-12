@@ -7,6 +7,7 @@
 //! Office Math in the subset `omml` reads is converted back to LaTeX.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
@@ -123,6 +124,50 @@ pub fn dml_color(e: &El) -> Option<Color> {
     None
 }
 
+/// The format sniffed from the payload bytes themselves (GC-EMF-005 §3): content
+/// wins over the part name's extension, which producers occasionally get wrong
+/// (EMF bytes in a `.png` part must stay an EMF picture, with an EMF MIME type,
+/// or the next save would write them back under a PNG name and Content-Type).
+/// Conservative by design: only signatures are trusted.
+fn sniff_mime(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if is_emf(data) {
+        Some("image/x-emf")
+    } else if is_wmf(data) {
+        Some("image/x-wmf")
+    } else {
+        None
+    }
+}
+
+/// EMR_HEADER (record type 1) whose signature field reads " EMF" (0x464D4520).
+fn is_emf(data: &[u8]) -> bool {
+    data.len() >= 44 && u32::from_le_bytes([data[0], data[1], data[2], data[3]]) == 1 && &data[40..44] == b" EMF"
+}
+
+/// Placeable key (0x9AC6CDD7), or a standard 9-word header whose declared size
+/// matches the payload (type 1/2, header size 9 words, version 0x0300).
+fn is_wmf(data: &[u8]) -> bool {
+    if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) {
+        return true;
+    }
+    if data.len() < 18 {
+        return false;
+    }
+    let ty = u16::from_le_bytes([data[0], data[1]]);
+    let header_words = u16::from_le_bytes([data[2], data[3]]);
+    let version = u16::from_le_bytes([data[4], data[5]]);
+    let size_words = u32::from_le_bytes([data[6], data[7], data[8], data[9]]) as usize;
+    matches!(ty, 1 | 2) && header_words == 9 && version == 0x0300 && size_words.saturating_mul(2).abs_diff(data.len()) <= 2
+}
+
 fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -137,6 +182,37 @@ fn mime_for(name: &str) -> &'static str {
         "webp" => "image/webp",
         _ => "application/octet-stream",
     }
+}
+
+/// One embedded picture object (`xdr:pic`) into the sheet. Returns whether a
+/// picture was added; unembeddable pictures warn and skip, as before.
+fn read_picture(cx: &mut Ctx<'_>, sheet: &mut Sheet, rels: &[crate::package::Rel], obj: &El, anchor: Anchor) -> Result<bool, IoError> {
+    let Some(rid) = obj.path(&["blipFill", "blip"]).and_then(|b| b.attr("embed")) else { return Ok(false) };
+    let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external) else {
+        cx.warn("a linked (not embedded) picture was skipped");
+        return Ok(false);
+    };
+    let target = rel.target.clone();
+    // One allocation per media part per workbook (GC-EMF-003D): drawing
+    // objects referencing the same part share it, so the picture cache can
+    // share their texture instead of decoding the same bytes repeatedly.
+    let data: Arc<Vec<u8>> = if let Some(shared) = cx.media.get(&target).cloned() {
+        shared
+    } else if let Some(bytes) = cx.pkg.read(&target)? {
+        let shared = Arc::new(bytes);
+        cx.media.insert(target.clone(), Arc::clone(&shared));
+        shared
+    } else {
+        cx.warn(format!("missing picture {target}"));
+        return Ok(false);
+    };
+    let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
+    let id = cx.next_object_id();
+    // Content wins over the extension (GC-EMF-005 §3): a part named
+    // `.png` holding EMF bytes keeps its bytes and gets the EMF MIME.
+    let mime = sniff_mime(&data).unwrap_or_else(|| mime_for(&target));
+    sheet.images.push(Image { id, anchor, data, mime: mime.to_string(), alt });
+    Ok(true)
 }
 
 pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
@@ -190,19 +266,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         for obj in objs {
             match obj.name.as_str() {
                 "pic" => {
-                    let Some(rid) = obj.path(&["blipFill", "blip"]).and_then(|b| b.attr("embed")) else { continue };
-                    let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external) else {
-                        cx.warn("a linked (not embedded) picture was skipped");
-                        continue;
-                    };
-                    let target = rel.target.clone();
-                    let Some(data) = cx.pkg.read(&target)? else {
-                        cx.warn(format!("missing picture {target}"));
-                        continue;
-                    };
-                    let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
-                    let id = cx.next_object_id();
-                    sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt });
+                    read_picture(cx, sheet, &rels, obj, anchor)?;
                 }
                 "graphicFrame" => {
                     let Some(gd) = obj.path(&["graphic", "graphicData"]) else { continue };
@@ -837,17 +901,14 @@ pub fn image_ext(mime: &str, data: &[u8]) -> &'static str {
         "image/x-emf" => "emf",
         "image/x-wmf" => "wmf",
         "image/webp" => "webp",
-        _ => {
-            if data.starts_with(b"\x89PNG") {
-                "png"
-            } else if data.starts_with(&[0xFF, 0xD8]) {
-                "jpeg"
-            } else if data.starts_with(b"GIF8") {
-                "gif"
-            } else {
-                "png"
-            }
-        }
+        _ => match sniff_mime(data) {
+            Some("image/x-emf") => "emf",
+            Some("image/x-wmf") => "wmf",
+            Some("image/jpeg") => "jpeg",
+            Some("image/gif") => "gif",
+            Some("image/webp") => "webp",
+            _ => "png",
+        },
     }
 }
 

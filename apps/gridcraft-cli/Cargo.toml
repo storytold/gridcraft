@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 gridcraft-sandbox = { workspace = true }
+gridcraft-vector = { workspace = true }
+epaint_default_fonts = { workspace = true }
 gridcraft-engine = { workspace = true }
 gridcraft-mcp = { workspace = true }
 # `mcp`: the closed-app choice and starting the desktop app beside the CLI.

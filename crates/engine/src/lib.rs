@@ -577,6 +577,12 @@ pub struct Session {
     /// Measures cell text for AutoFit Column Width. Without it (CLI, MCP) AutoFit uses
     /// [`cmd::format::approx_text_width`].
     pub text_width: Option<TextWidth>,
+    /// Resolves fonts for metafile text when printing/exporting PDF, installed by the
+    /// front end (the UI installs a lazy proxy to its catalog/bundled resolver; the
+    /// headless CLI installs a bundled-only one). Without it, text-bearing metafiles
+    /// print as placeholders with a warning (GC-EMF-006 §6); textless metafiles and
+    /// raster pictures never consult it, so no font discovery happens for them.
+    pub font_resolver: Option<std::sync::Arc<dyn gridcraft_vector::FontResolver>>,
 }
 
 impl Session {

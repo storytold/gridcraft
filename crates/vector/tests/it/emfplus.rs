@@ -1,0 +1,179 @@
+//! GC-EMF-007: real GDI+ EMF+ Only/Dual fixtures through the pinned parser.
+//! The parser plays EMF+ records (and skips the classic fallback in dual
+//! files); these tests pin the integration contract: EMF+ Only files are not
+//! rejected for GDI+'s trailing classic BITBLT stub, dual files render from
+//! their EMF+ records, and text needs the resolver like any metafile text.
+
+use std::sync::Arc;
+
+use gridcraft_vector::{
+    FaceId, FontRequest, FontResolver, RasterSize, RenderLimits, ResolvedFace, TextLimits, parse, rasterize, rasterize_with_fonts,
+};
+
+const ONLY: &[u8] = include_bytes!("../fixtures/emfplus_shapes_only.emf");
+const DUAL: &[u8] = include_bytes!("../fixtures/emfplus_shapes_dual.emf");
+const TEXT_ONLY: &[u8] = include_bytes!("../fixtures/emfplus_text_only.emf");
+const CLASSIC: &[u8] = include_bytes!("../fixtures/vector_simple.emf");
+
+fn limits() -> RenderLimits {
+    RenderLimits::DEFAULT
+}
+
+#[test]
+fn emfplus_only_rasterizes_despite_the_gdiplus_stub_bitblt() {
+    let parsed = parse(ONLY, &limits()).expect("parses");
+    assert!(parsed.has_emfplus());
+    assert_eq!(parsed.item_count(), 4, "the EMF+ shapes were played");
+    let diag = parsed.diagnostics();
+    assert_eq!(diag.unplayed_raster_ops, 1, "the classic stub BITBLT is counted, visibly: {diag}");
+    assert_eq!(diag.skipped_records, 0);
+    parsed.ensure_complete().expect("the stub alone does not refuse the picture");
+    let raster = rasterize(&parsed, RasterSize::new(320, 256).unwrap(), &limits()).expect("rasterizes");
+    assert!(raster.rgba().iter().any(|&b| b != 0), "something was drawn");
+}
+
+#[test]
+fn emfplus_dual_rasterizes_from_its_plus_records() {
+    let (only, dual) = (parse(ONLY, &limits()).unwrap(), parse(DUAL, &limits()).unwrap());
+    assert!(dual.has_emfplus());
+    assert_eq!(dual.diagnostics().unplayed_raster_ops, 0, "classic fallback records are skipped, not counted");
+    assert_eq!(dual.item_count(), only.item_count(), "same picture from the EMF+ records");
+    let a = rasterize(&only, RasterSize::new(320, 256).unwrap(), &limits()).unwrap();
+    let b = rasterize(&dual, RasterSize::new(320, 256).unwrap(), &limits()).unwrap();
+    assert_eq!(a.rgba(), b.rgba(), "Only and Dual render identically through the EMF+ records");
+}
+
+#[test]
+fn classic_emf_reports_no_emfplus() {
+    let parsed = parse(CLASSIC, &limits()).unwrap();
+    assert!(!parsed.has_emfplus());
+    parsed.ensure_complete().unwrap();
+}
+
+struct OneFace(ResolvedFace);
+
+impl FontResolver for OneFace {
+    fn resolve(&self, _r: &FontRequest) -> Option<ResolvedFace> {
+        Some(self.0.clone())
+    }
+}
+
+/// GC-F008: the stub exemption is accounted — every counted unplayed raster op
+/// must be a proven GDI+ stub BITBLT (ROP 0x00AA0029 after the first EMF+
+/// comment). A genuine unsupported ROP, a merely injected EMF+ comment, a
+/// signature outside its own record, or a damaged EMF+ stream must not pass.
+#[test]
+fn stub_exemption_is_accounted_not_blanket() {
+    const DSTINVERT_INJECTED: &[u8] = include_bytes!("../fixtures/emfplus_dstinvert_injected.emf");
+    const STUB_TWICE: &[u8] = include_bytes!("../fixtures/emfplus_stub_twice.emf");
+    const COMMENT_INJECTED: &[u8] = include_bytes!("../fixtures/emfplus_comment_injected_classic.emf");
+    const SIG_OUTSIDE: &[u8] = include_bytes!("../fixtures/emfplus_sig_outside.emf");
+    const DAMAGED: &[u8] = include_bytes!("../fixtures/emfplus_damaged_comment.emf");
+    const CLASSIC_ROP: &[u8] = include_bytes!("../fixtures/emfplus_classic_rop.emf");
+
+    // Genuine Only file: one stub, one unplayed op — accounted, renders.
+    let only = parse(ONLY, &limits()).unwrap();
+    assert_eq!(only.emfplus_stub_bitblts(), 1);
+    assert_eq!(only.diagnostics().unplayed_raster_ops, 1);
+    only.ensure_complete().unwrap();
+
+    // Two stubs, two unplayed ops — still fully accounted, renders.
+    let twice = parse(STUB_TWICE, &limits()).unwrap();
+    assert_eq!(twice.emfplus_stub_bitblts(), 2);
+    assert_eq!(twice.diagnostics().unplayed_raster_ops, 2);
+    twice.ensure_complete().expect("both unplayed ops are proven stubs");
+    rasterize(&twice, RasterSize::new(320, 256).unwrap(), &limits()).expect("renders");
+
+    // Stub + one genuine DSTINVERT: the second op is unaccounted — refused.
+    let injected = parse(DSTINVERT_INJECTED, &limits()).unwrap();
+    assert!(injected.has_emfplus());
+    assert_eq!(injected.emfplus_stub_bitblts(), 1);
+    assert_eq!(injected.diagnostics().unplayed_raster_ops, 2, "stub + genuine DSTINVERT");
+    assert!(injected.ensure_complete().is_err(), "a genuine unsupported ROP is not exempted");
+    assert!(rasterize(&injected, RasterSize::new(320, 256).unwrap(), &limits()).is_err());
+
+    // An EMF+ comment injected into a classic file does not launder its DSTINVERT.
+    let classic = parse(COMMENT_INJECTED, &limits()).unwrap();
+    assert!(classic.has_emfplus());
+    assert_eq!(classic.emfplus_stub_bitblts(), 0, "no stub records in a classic file");
+    assert!(classic.ensure_complete().is_err());
+
+    // The plain classic ROP file (DSTINVERT, no EMF+ at all) refuses as before.
+    let rop = parse(CLASSIC_ROP, &limits()).unwrap();
+    assert!(!rop.has_emfplus());
+    assert!(rop.ensure_complete().is_err());
+
+    // Signature bytes outside the comment record's own bounds do not count.
+    let outside = parse(SIG_OUTSIDE, &limits()).unwrap();
+    assert!(!outside.has_emfplus(), "the identifier must lie inside its record");
+
+    // Damaged EMF+ stream: content is lost and the picture must not read as a
+    // successful render (zero placed items is an error, never a blank success).
+    let damaged = parse(DAMAGED, &limits()).unwrap();
+    assert_eq!(damaged.item_count(), 0, "the drawing comment was destroyed: {damaged:?}");
+    assert!(rasterize(&damaged, RasterSize::new(320, 256).unwrap(), &limits()).is_err());
+}
+
+/// GC-EMF-008-R1 (GC-F008): the exemption is positional and cbData-checked.
+/// A stub in a skipped dual fallback cannot account for a genuine ROP played
+/// in a GetDC window; cbData that is too small, beyond its record, or short
+/// with nonzero padding unsounds the scan; a truncated stub counts nothing;
+/// an extreme record size unsounds the walk even when counters read zero.
+#[test]
+fn stub_scan_is_positional_and_cbdata_checked() {
+    const DUAL_GETDC: &[u8] = include_bytes!("../fixtures/emfplus_dual_getdc_dstinvert.emf");
+    const CB_BELOW: &[u8] = include_bytes!("../fixtures/emfplus_cbdata_below_signature.emf");
+    const CB_BEYOND: &[u8] = include_bytes!("../fixtures/emfplus_cbdata_beyond_record.emf");
+    const CB_PADDING: &[u8] = include_bytes!("../fixtures/emfplus_cbdata_padding.emf");
+    const SHORT_STUB: &[u8] = include_bytes!("../fixtures/emfplus_short_bitblt_plus_dstinvert.emf");
+    const HUGE_STUB: &[u8] = include_bytes!("../fixtures/emfplus_stub_huge_size.emf");
+    const FALSE_COMMENT: &[u8] = include_bytes!("../fixtures/emfplus_false_comment_cbdata.emf");
+
+    // Dual + GetDC DSTINVERT: the trailing stub is in the skipped fallback.
+    let dual = parse(DUAL_GETDC, &limits()).unwrap();
+    assert_eq!(dual.diagnostics().unplayed_raster_ops, 1, "the GetDC DSTINVERT is played and counted");
+    assert_eq!(dual.emfplus_stub_bitblts(), 0, "the fallback stub was never played");
+    assert!(dual.emfplus_other_unplayed());
+    assert!(dual.ensure_complete().is_err(), "a skipped stub cannot launder a played DSTINVERT");
+    assert!(rasterize(&dual, RasterSize::new(320, 256).unwrap(), &limits()).is_err());
+
+    // Only with a truncated (40-byte, ROP-less) stub plus a genuine DSTINVERT.
+    let short = parse(SHORT_STUB, &limits()).unwrap();
+    assert_eq!(short.diagnostics().unplayed_raster_ops, 1);
+    assert_eq!(short.emfplus_stub_bitblts(), 0, "a BITBLT without its ROP field is not a stub");
+    assert!(short.ensure_complete().is_err());
+
+    // Genuine stub present but the scan is unsound: exemption denied.
+    for (name, bytes) in [("cbData below signature", CB_BELOW), ("cbData beyond record", CB_BEYOND), ("cbData nonzero padding", CB_PADDING)] {
+        let parsed = parse(bytes, &limits()).unwrap();
+        assert!(!parsed.emfplus_scan_sound(), "{name}: scan must be unsound: {parsed:?}");
+        assert_eq!(parsed.emfplus_stub_bitblts(), 1, "{name}: the played stub is still counted");
+        assert!(parsed.ensure_complete().is_err(), "{name}: exemption denied");
+        assert!(rasterize(&parsed, RasterSize::new(320, 256).unwrap(), &limits()).is_err(), "{name}");
+    }
+
+    // Extreme record size: parser stops at the stub, counters read zero, but
+    // the walk never reached the rest of the file.
+    let huge = parse(HUGE_STUB, &limits()).unwrap();
+    assert!(huge.diagnostics().is_complete(), "no counter sees the truncation: {:?}", huge.diagnostics());
+    assert!(!huge.emfplus_scan_sound());
+    assert!(huge.ensure_complete().is_err(), "an unsound walk refuses even with zero counters");
+
+    // A sole EMF+ comment whose cbData does not cover the identifier is not
+    // an EMF+ comment at all.
+    let false_comment = parse(FALSE_COMMENT, &limits()).unwrap();
+    assert!(!false_comment.has_emfplus());
+    assert!(!false_comment.emfplus_scan_sound());
+    assert!(false_comment.ensure_complete().is_err());
+}
+
+#[test]
+fn emfplus_text_needs_and_uses_the_resolver() {
+    let parsed = parse(TEXT_ONLY, &limits()).unwrap();
+    assert!(parsed.has_text());
+    let plain = rasterize(&parsed, RasterSize::new(320, 256).unwrap(), &limits());
+    assert!(plain.is_err(), "text still refused without a resolver: {plain:?}");
+    let face = ResolvedFace::from_bytes(FaceId(1), Arc::from(epaint_default_fonts::UBUNTU_LIGHT), 0, Arc::default(), 300.0, false).unwrap();
+    let with_fonts = rasterize_with_fonts(&parsed, RasterSize::new(320, 256).unwrap(), &limits(), &OneFace(face), &TextLimits::default());
+    assert!(with_fonts.is_ok(), "text EMF+ Only renders with a resolver: {with_fonts:?}");
+}
