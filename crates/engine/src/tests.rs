@@ -5537,6 +5537,51 @@ fn editing_a_note_or_a_comment_keeps_its_thread() {
     assert!(!replaced.threaded && replaced.replies.is_empty());
 }
 
+/// A protected sheet locks its drawing objects, notes and comments included: adding, editing,
+/// replying, resolving, deleting or toggling visibility on a protected sheet is refused without
+/// changing the workbook or undo stack, while unprotected sheets remain editable.
+#[test]
+fn notes_respect_sheet_protection() {
+    let mut s = s();
+    s.execute("review.newNote", json!({"cell": "B1", "text": "Original", "author": "QA"})).unwrap();
+    s.execute("review.newComment", json!({"cell": "C1", "text": "Thread", "author": "QA"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Open"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let undo_len = s.doc().unwrap().undo.len();
+    assert!(s.execute("review.newNote", json!({"cell": "A1", "text": "New note", "author": "QA"})).is_err());
+    assert!(s.execute("review.newNote", json!({"cell": "B1", "text": "Updated", "author": "QA"})).is_err());
+    assert!(s.execute("review.newComment", json!({"cell": "A1", "text": "New comment"})).is_err());
+    assert!(s.execute("review.newComment", json!({"cell": "C1", "text": "Edited"})).is_err());
+    assert!(s.execute("review.replyComment", json!({"cell": "C1", "text": "Reply", "author": "QA"})).is_err());
+    assert!(s.execute("review.resolveComment", json!({"cell": "C1", "resolved": true})).is_err());
+    assert!(s.execute("review.deleteComment", json!({"cell": "B1"})).is_err());
+    assert!(s.execute("review.deleteComment", json!({"cell": "C1"})).is_err());
+    assert!(s.execute("review.showNote", json!({"cell": "B1"})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_len);
+    let comments = &s.doc().unwrap().wb.active().unwrap().comments;
+    assert_eq!(comments.len(), 2);
+    let b1 = &comments[&CellRef::parse("B1").unwrap()];
+    assert_eq!(b1.text, "Original");
+    assert!(!b1.visible);
+    let c1 = &comments[&CellRef::parse("C1").unwrap()];
+    assert_eq!(c1.text, "Thread");
+    assert!(c1.replies.is_empty());
+    assert!(!c1.resolved);
+
+    // Cross-sheet targeting of an unprotected sheet still works while sheet 0 is protected.
+    s.execute("review.newNote", json!({"sheet": "Open", "cell": "A1", "text": "Allowed"})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(1).unwrap().comments.contains_key(&CellRef::parse("A1").unwrap()));
+
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.showNote", json!({"cell": "B1"})).unwrap();
+    s.execute("review.replyComment", json!({"cell": "C1", "text": "Reply", "author": "QA"})).unwrap();
+    s.execute("review.resolveComment", json!({"cell": "C1", "resolved": true})).unwrap();
+    s.execute("review.deleteComment", json!({"cell": "B1"})).unwrap();
+}
+
 /// A cut moves the block's notes, hyperlinks and merged areas with it. The source's cells and
 /// pictures were removed but the block's merges and notes were not, so one merged block became
 /// two (an empty one left at the old place) and a note ended up on both the old and the new
