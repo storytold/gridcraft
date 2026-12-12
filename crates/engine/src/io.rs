@@ -399,7 +399,13 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
                 sh.csv_min_columns = report.fields;
             }
             rename_first_sheet(&mut wb, name);
-            Ok((wb, report.warnings))
+            let mut warnings = report.warnings;
+            // Text under an Excel package name is a truncated, unsynced or misnamed file far more
+            // often than a CSV; it still opens as text, but says so (#3975).
+            if kind == Some(FileKind::Xlsx) {
+                warnings.insert(0, format!("'{name}' isn't a valid .xlsx package (it is not a ZIP file), so it was read as plain text."));
+            }
+            Ok((wb, warnings))
         }
     }
 }
@@ -972,14 +978,12 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let css = html_cell_css(wb, sh, c, dir);
                 let span = merge
                     .map(|m| {
-                        if fixed {
-                            // Spans count the table's visible lines: the merge is clipped to the table.
-                            let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
-                            let cols = visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col));
-                            format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
-                        } else {
-                            format!(" rowspan=\"{}\" colspan=\"{}\"", m.height(), m.width())
-                        }
+                        // Spans count the table's visible lines: the merge is clipped to the table,
+                        // and a hidden row takes no line. The ordinary table keeps hidden columns,
+                        // so its colspan is the merge's width.
+                        let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
+                        let cols = if fixed { visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col)) } else { m.width() };
+                        format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
                     })
                     .unwrap_or_default();
                 // The text is escaped only as far as the page still has room for it.
