@@ -14,6 +14,7 @@ pub mod password;
 pub mod preserved;
 pub mod python;
 pub mod sheet;
+pub mod shift;
 pub mod store;
 pub mod style;
 pub mod workbook;
@@ -34,6 +35,8 @@ pub use workbook::{
     CalcMode, CalcSettings, DefinedName, DocProps, EQUATION_BUDGET_MESSAGE, IndirectReferenceSyntax, MAX_EQUATION_LAYOUT_BYTES, PhoneticProps,
     PhoneticRun, PhoneticString, RefHost, ScriptDefault, ShowObjects, TextDefaults, Workbook, WorkbookView, WriteReservation,
 };
+
+pub use shift::{RewriteError, range_after};
 
 /// Font used for new workbooks. Only a name: renderers substitute an available open font
 /// (e.g. the metric-compatible Carlito) when it isn't installed.
