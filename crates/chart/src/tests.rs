@@ -1510,9 +1510,59 @@ fn union_series_references() {
     assert_eq!(d.series[0].values, vec![Some(1.0), Some(2.0), Some(4.0)]);
     assert_eq!(d.series[0].name, "Sum of X");
     assert_eq!(d.categories, vec!["a", "b", "d"]);
+    wb.names = vec![
+        gridcraft_model::DefinedName {
+            name: "Amounts".into(),
+            scope: None,
+            formula: "Sheet1!$B$1:$B$2,Sheet1!$B$4".into(),
+            comment: String::new(),
+            hidden: false,
+        },
+        gridcraft_model::DefinedName {
+            name: "Labels".into(),
+            scope: None,
+            formula: "Sheet1!$A$1:$A$2,Sheet1!$A$4".into(),
+            comment: String::new(),
+            hidden: false,
+        },
+    ];
+    c.series[0].categories = Some("Labels".into());
+    c.series[0].values = "Amounts".into();
+    assert_eq!(resolve(&wb, 0, &c), d, "a named union plots the same areas in the same order");
     // Deeply nested parentheses from a file are bounded, not a crash.
     c.series[0].values = format!("{}Sheet1!$B$1,Sheet1!$B$2{}", "(".repeat(5000), ")".repeat(5000));
     let _ = resolve(&wb, 0, &c);
+}
+
+#[test]
+fn named_category_blocks_keep_their_levels_and_scope() {
+    let mut wb = Workbook::new();
+    let mut data = gridcraft_model::Sheet::new(" Sales ");
+    for (r, (outer, inner, value)) in [("North", "a", 1.0), ("South", "b", 2.0)].iter().enumerate() {
+        data.set_value(CellRef::new(r as u32, 0), Value::from(*outer));
+        data.set_value(CellRef::new(r as u32, 1), Value::from(*inner));
+        data.set_value(CellRef::new(r as u32, 2), Value::Number(*value));
+    }
+    wb.sheets.push(Arc::new(data));
+    wb.names = vec![
+        gridcraft_model::DefinedName { name: "Groups".into(), scope: Some(1), formula: "$A$1:$B$2".into(), comment: String::new(), hidden: false },
+        gridcraft_model::DefinedName { name: "Amounts".into(), scope: Some(1), formula: "$C$1:$C$2".into(), comment: String::new(), hidden: false },
+    ];
+    for innermost in [false, true] {
+        let mut direct = chart(ChartKind::ColumnClustered);
+        direct.series = vec![Series {
+            name: Some("\"Sales\"".into()),
+            categories: Some("' Sales '!$A$1:$B$2".into()),
+            values: "' Sales '!$C$1:$C$2".into(),
+            innermost_categories: innermost,
+            ..Series::default()
+        }];
+        let expected = resolve(&wb, 0, &direct);
+        let mut named = direct;
+        named.series[0].categories = Some("' Sales '!Groups".into());
+        named.series[0].values = "' Sales '!Amounts".into();
+        assert_eq!(resolve(&wb, 0, &named), expected);
+    }
 }
 
 #[test]
@@ -1938,6 +1988,31 @@ fn box_whisker_draws_each_series_quartile_method() {
     assert!((heights[0] / heights[1] - 1.4).abs() < 0.001);
 }
 
+#[test]
+fn parenthesized_name_titles_follow_cells_while_literal_titles_stay_literal() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("Before"));
+    wb.names.push(gridcraft_model::DefinedName { name: "Title".into(), scope: None, formula: "$A$1".into(), comment: String::new(), hidden: false });
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.series = vec![Series { values: "{1}".into(), ..Series::default() }];
+    for (title, expected) in [
+        ("(Title)", "Before"),
+        ("((Title))", "Before"),
+        ("\"(Title)\"", "(Title)"),
+        ("(Missing)", "(Missing)"),
+        ("A1", "A1"),
+        ("\"Title\"", "Title"),
+        ("=\"(Title)\"", "(Title)"),
+    ] {
+        c.series[0].name = Some(title.into());
+        assert_eq!(resolve(&wb, 0, &c).series[0].name, expected, "{title}");
+    }
+    c.series[0].name = Some("(Title)".into());
+    let before = resolve(&wb, 0, &c);
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("After"));
+    assert_ne!(resolve(&wb, 0, &c).series[0].name, before.series[0].name);
+}
+
 /// Defined-name series titles on sheets with apostrophes resolve properly.
 #[test]
 fn a_series_named_by_a_name_on_a_sheet_with_an_apostrophe_resolves() {
@@ -2111,6 +2186,14 @@ fn volatile_defined_names_are_followed() {
     wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Other")));
     assert!(!has_volatile_series(&wb, 1, &with("=Dice")));
     assert!(has_volatile_series(&wb, 1, &with("=FreshClock")));
+    wb.names.push(name("FreshClock", Some(1), "42"));
+    assert!(!has_volatile_series(&wb, 1, &with("=FreshClock")));
+    assert!(has_volatile_series(&wb, 1, &with("=[0]!FreshClock")));
+    wb.names.push(name("Tick", None, "42"));
+    wb.names.push(name("Tick?", None, "NOW()"));
+    wb.names.push(name("Tick?", Some(1), "42"));
+    assert!(!has_volatile_series(&wb, 1, &with("=Tick?")));
+    assert!(has_volatile_series(&wb, 1, &with("=[0]!Tick?")));
 }
 
 /// Explicit Excel chart styles should affect default series colours,

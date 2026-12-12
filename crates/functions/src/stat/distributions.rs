@@ -415,6 +415,11 @@ pub(super) fn t_inv_2t(a: &[Arg], _: C) -> R<Value> {
     if !(p > 0.0 && p <= 1.0) {
         return Err(CellError::Num);
     }
+    if v == 2.0 && p >= 0.5 {
+        // For two degrees of freedom the central mass is t / sqrt(2 + t²).
+        // Invert it with 1 - p directly, before the beta argument can round to one.
+        return num_val(std::f64::consts::SQRT_2 * (1.0 - p) / (p * (2.0 - p)).sqrt());
+    }
     num_val(t_inv_upper(p / 2.0, v))
 }
 

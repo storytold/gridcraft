@@ -3,7 +3,7 @@
 use std::io::Read;
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Comment, NoteBox, NoteCorner, Workbook};
+use gridcraft_model::{Comment, NoteBox, NoteCorner, NotePrintMode, Orientation, Workbook};
 
 use super::minimal;
 use crate::{read_xlsx, write_xlsx};
@@ -59,6 +59,54 @@ fn an_unedited_notes_box_is_saved_where_and_as_big_as_it_was() {
     // and once more through GridCraft's own output
     let (wb2, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     assert_eq!(wb2.sheets[0].comments[&b2()].note_box, wb.sheets[0].comments[&b2()].note_box);
+}
+
+#[test]
+fn legacy_note_print_modes_survive_xlsx_save_and_reopen() {
+    let visible = CellRef::new(3, 2);
+    let thread = CellRef::new(4, 4);
+    for (mode, expected) in [
+        (Some("none"), Some(NotePrintMode::None)),
+        (Some("asDisplayed"), Some(NotePrintMode::AsDisplayed)),
+        (Some("atEnd"), Some(NotePrintMode::AtEnd)),
+        (None, None),
+        (Some("unsupported"), None),
+    ] {
+        let attribute = mode.map_or_else(String::new, |mode| format!(r#" cellComments="{mode}""#));
+        let body = format!(
+            r#"<sheetData><row r="2"><c r="B2"><v>1</v></c></row></sheetData><pageSetup paperSize="9" orientation="landscape" scale="93"{attribute}/><legacyDrawing r:id="rId2"/>"#,
+        );
+        let raw = minimal(
+            &body,
+            &[("xl/worksheets/_rels/sheet1.xml.rels", RELS), ("xl/comments1.xml", COMMENTS), ("xl/drawings/vmlDrawing1.vml", VML)],
+            "",
+            "",
+        );
+        let (mut wb, _) = read_xlsx(&raw).unwrap();
+        let sheet = wb.sheet_mut(0).unwrap();
+        assert_eq!(sheet.print.note_print_mode, expected);
+        let hidden = sheet.comments[&b2()].clone();
+        assert!(!hidden.visible);
+        sheet.comments.insert(visible, Comment { text: "visible note".into(), visible: true, ..hidden.clone() });
+        sheet.comments.insert(thread, Comment { text: "modern comment".into(), threaded: true, note_box: None, ..hidden.clone() });
+
+        let saved = write_xlsx(&wb).unwrap();
+        let mut package = crate::package::Package::open(&saved).unwrap();
+        let xml = String::from_utf8(package.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
+        assert_eq!(xml.contains("cellComments="), expected.is_some(), "{xml}");
+        if let Some(mode) = mode.filter(|_| expected.is_some()) {
+            assert!(xml.contains(&format!(r#"cellComments="{mode}""#)), "{xml}");
+        }
+        let (reopened, _) = read_xlsx(&saved).unwrap();
+        let sheet = reopened.sheet(0).unwrap();
+        assert_eq!(sheet.print.note_print_mode, expected);
+        assert_eq!((sheet.print.paper.as_str(), sheet.print.orientation, sheet.print.scale), ("A4", Orientation::Landscape, 93));
+        assert_eq!(sheet.comments[&b2()], hidden);
+        assert!(sheet.comments[&visible].visible && !sheet.comments[&visible].threaded);
+        assert_eq!(sheet.comments[&visible].text, "visible note");
+        assert!(sheet.comments[&thread].threaded);
+        assert_eq!(sheet.comments[&thread].text, "modern comment");
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use super::{
-    Cell, Color, Comment, EngineError, Hyperlink, Json, RangeRef, Result, Session, Underline, Workbook, bool_param, cell_param_on, edit, json, ok,
-    split_sheet, str_param, target_ranges, target_sheet,
+    Cell, Color, Comment, EngineError, Hyperlink, Json, PROTECTED, RangeRef, Result, Session, Underline, Workbook, bool_param, cell_param_on, edit,
+    json, ok, split_sheet, str_param, target_ranges, target_sheet,
 };
 
 #[cfg(test)]
@@ -93,12 +93,22 @@ fn links_outside(wb: &Workbook, sheet: usize, target: &str) -> bool {
     !(on_sheet && RangeRef::parse(body).is_some())
 }
 
+/// Sheet protection locks drawing objects, notes and comments included (there is no
+/// `edit_objects` allowance on `SheetProtection` yet).
+fn check_notes_unlocked(s: &Session, sheet: usize) -> Result<()> {
+    if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
+    Ok(())
+}
+
 pub(super) fn comment(s: &mut Session, p: &Json, threaded: bool) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
     let text = str_param(p, "text").unwrap_or("").to_string();
     let named = str_param(p, "author").map(str::to_string);
     let author = named.clone().unwrap_or_else(|| s.prefs.user_name.clone());
+    check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
         let comments = &mut cx.sheet_mut(sheet)?.comments;
         // Writing a note on a cell that has one edits it, as Excel's Edit Note does: the box, the
@@ -132,6 +142,7 @@ pub(super) fn reply_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
     let text = str_param(p, "text").unwrap_or("").to_string();
     let author = str_param(p, "author").map(str::to_string).unwrap_or_else(|| s.prefs.user_name.clone());
+    check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
         let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).ok_or_else(|| EngineError::Other("There's no comment in this cell.".into()))?;
         c.replies.push((author.clone(), text.clone()));
@@ -143,6 +154,7 @@ pub(super) fn resolve_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
     let v = bool_param(p, "resolved").unwrap_or(true);
+    check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
         if let Some(c) = cx.sheet_mut(sheet)?.comments.get_mut(&at) {
             c.resolved = v;
@@ -154,6 +166,7 @@ pub(super) fn resolve_comment(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn delete_comment(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
+    check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.comments.retain(|c, _| !ranges.iter().any(|r| r.contains(*c)));
         Ok(Json::Null)
@@ -163,6 +176,7 @@ pub(super) fn delete_comment(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn show_note(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
+    check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
         if let Some(c) = cx.sheet_mut(sheet)?.comments.get_mut(&at) {
             c.visible = !c.visible;
