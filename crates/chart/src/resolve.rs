@@ -66,19 +66,11 @@ pub fn default_palette(theme: &Theme, n: usize) -> Vec<Rgba> {
     (0..n.min(4096)).map(|i| series_color(theme, i)).collect()
 }
 
-/// Splits `Sheet!A1:B2` / `'My Sheet'!$A$1` / `A1:B2` into a sheet index and range.
+/// The sheet and range of a single-area reference or reference-valued name.
 fn parse_ref(wb: &Workbook, sheet: usize, formula: &str) -> Option<(usize, RangeRef)> {
-    let f = formula.trim().trim_start_matches('=').trim();
-    let (sh, addr) = match f.rfind('!') {
-        Some(i) => {
-            let name = f.get(..i)?.trim();
-            let name = gridcraft_core::unquote_sheet(name);
-            (wb.sheet_index(&name)?, f.get(i + 1..)?)
-        }
-        None => (sheet, f),
-    };
-    let r = RangeRef::parse(addr)?;
-    Some((sh, r))
+    let areas = wb.reference_areas(sheet, formula)?;
+    let [area] = areas.as_slice() else { return None };
+    Some(*area)
 }
 
 /// The parts of a union reference `(Sheet1!$A$1:$A$3,Sheet1!$A$5)`, or `None`.
@@ -157,6 +149,17 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
     if f.is_empty() {
         return vec![];
     }
+    if let Some(areas) = wb.reference_areas(sheet, f) {
+        let mut out = Vec::new();
+        for (at, range) in areas {
+            let rest = limit.saturating_sub(out.len());
+            if rest == 0 {
+                break;
+            }
+            out.extend(eval_values(wb, at, &range.to_string(), rest));
+        }
+        return out;
+    }
     if depth < 4
         && let Some(parts) = union_parts(f)
     {
@@ -170,6 +173,11 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
         }
         return out;
     }
+    eval_values(wb, sheet, f, limit)
+}
+
+/// Existing calculation and clipping rules, applied to each resolved reference area.
+fn eval_values(wb: &Workbook, sheet: usize, f: &str, limit: usize) -> Vec<Value> {
     let clipped = clipped_reference(wb, sheet, f, limit);
     match evaluate(wb, sheet, CellRef::default(), clipped.as_deref().unwrap_or(f)) {
         Value::Array(a) => a.iter().take(limit).cloned().collect(),
@@ -235,7 +243,7 @@ fn calls_volatile(f: &str) -> bool {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '.' || c == '\\'
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?')
 }
 
 /// End of the identifier starting at byte `from` of `f`.
@@ -271,6 +279,9 @@ fn name_tokens(f: &str) -> Vec<&str> {
                 continue;
             }
             '\'' => quoted_end(f, i, '\'').unwrap_or(f.len()),
+            '[' if f[start..].starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX) => {
+                ident_end(f, start + gridcraft_formula::WORKBOOK_NAME_PREFIX.len())
+            }
             c if is_ident_char(c) => ident_end(f, i),
             c => {
                 i += c.len_utf8();
@@ -294,6 +305,10 @@ fn name_tokens(f: &str) -> Vec<&str> {
 /// The defined name `t` (`Name` or `Sheet1!Name`) seen from `sheet`, and the sheet its own
 /// formula is read on.
 fn defined_name<'a>(wb: &'a Workbook, sheet: usize, t: &str) -> Option<(&'a gridcraft_model::DefinedName, usize)> {
+    if t.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+        let (_, _, definition) = wb.parsed_name_reference(sheet, t)?;
+        return Some((definition?, sheet));
+    }
     // `'Bob''s'!Name`: the sheet is unquoted as everywhere else (#2012).
     let (at, bare) = match gridcraft_core::split_sheet(t) {
         (Some(s), bare) => (wb.sheet_index(&s)?, bare),
@@ -404,14 +419,13 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
                 CellRef::new(r.start.row.max(end.row.saturating_sub(outer)), r.start.col)
             };
             let r = RangeRef::new(start, end);
-            let prefix = formula.rfind('!').and_then(|i| formula.get(..=i)).unwrap_or("");
             let cap = (r.width() as usize).saturating_mul(r.height() as usize);
-            (Some((sh, r)), Some((format!("{prefix}{r}"), cap)))
+            (Some((sh, r)), Some((sh, r.to_string(), cap)))
         }
         (c, _) => (c, None),
     };
     let vals = match &read {
-        Some((f, cap)) => eval_list_in(wb, sheet, f, *cap, 0),
+        Some((sh, f, cap)) => eval_list_in(wb, *sh, f, *cap, 0),
         None => eval_list_in(wb, sheet, formula, limit, 0),
     };
     let src = cells.and_then(|(sh, r)| wb.sheet(sh).map(|s| (s, r)));
@@ -461,7 +475,7 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
 /// Whether `t` names a defined name seen from `sheet` (`Name`, or `Sheet1!Name` looked up on
 /// that sheet), the way the evaluator looks names up.
 fn is_defined_name(wb: &Workbook, sheet: usize, t: &str) -> bool {
-    defined_name(wb, sheet, t).is_some()
+    wb.name_reference(sheet, t).is_some_and(|(_, _, definition)| definition.is_some())
 }
 
 /// A series name: a reference/formula or a defined name (`[0]!Title` in a file) is evaluated,

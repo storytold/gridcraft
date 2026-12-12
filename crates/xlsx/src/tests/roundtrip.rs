@@ -20,7 +20,15 @@ fn rr(a: &str) -> RangeRef {
 fn sample() -> Workbook {
     let mut wb = Workbook::new();
     wb.date_system = DateSystem::D1904;
-    wb.calc = CalcSettings { mode: CalcMode::Manual, iterative: true, max_iterations: 42, max_change: 0.5, precision_as_displayed: true, r1c1: true };
+    wb.calc = CalcSettings {
+        mode: CalcMode::Manual,
+        iterative: true,
+        max_iterations: 42,
+        max_change: 0.5,
+        precision_as_displayed: true,
+        r1c1: true,
+        indirect_reference_syntax: None,
+    };
     wb.protected_structure = true;
     wb.structure_password = Some(gridcraft_model::PasswordHash::new_sha512("s3cret", b"0123456789abcdef"));
     wb.write_reservation = Some(gridcraft_model::WriteReservation {
@@ -319,6 +327,7 @@ fn sample() -> Workbook {
         page_order: PageOrder::OverThenDown,
         excluded: false,
         first_page_number: Some(7),
+        note_print_mode: None,
     };
     s.sparklines.push(Sparkline { cell: at("J2"), source: "B2:B3".into(), kind: SparklineKind::WinLoss, color: Color::Rgb(0x112233), markers: true });
     s.tables.push(Table {
@@ -773,6 +782,34 @@ fn iterative_calculation_settings_roundtrip() {
         let calc = read_xlsx(&bytes).unwrap().0.calc;
         assert!(calc.iterative, "{attrs}");
         assert_eq!((calc.max_iterations, calc.max_change), (count, change), "{attrs}");
+    }
+}
+
+#[test]
+fn xlsx_import_warns_when_iteration_limits_change() {
+    let cases: [(&str, u32, f64, &[&str]); 5] = [
+        (r#"iterateCount="1" iterateDelta="0""#, 1, 0.0, &[]),
+        (r#"iterateCount="32767" iterateDelta="0.25""#, CalcSettings::MAX_ITERATIONS, 0.25, &[]),
+        (
+            r#"iterateCount="0" iterateDelta="-2""#,
+            1,
+            2.0,
+            &["Maximum Iterations changed from 0 to 1 on import.", "Maximum Change changed from -2 to 2 on import."],
+        ),
+        (
+            r#"iterateCount="32768" iterateDelta="NaN""#,
+            CalcSettings::MAX_ITERATIONS,
+            CalcSettings::DEFAULT_CHANGE,
+            &["Maximum Iterations changed from 32768 to 32767 on import."],
+        ),
+        (r#"iterateCount="true" iterateDelta="oops""#, CalcSettings::DEFAULT_ITERATIONS, CalcSettings::DEFAULT_CHANGE, &[]),
+    ];
+    for (attrs, iterations, change, warnings) in cases {
+        let bytes = super::minimal("<sheetData/>", &[], "", &format!("<calcPr {attrs}/>"));
+        let (wb, report) = read_xlsx(&bytes).unwrap();
+        assert_eq!((wb.calc.max_iterations, wb.calc.max_change), (iterations, change), "{attrs}");
+        let actual: Vec<_> = report.warnings.iter().map(String::as_str).filter(|w| w.starts_with("Maximum ")).collect();
+        assert_eq!(actual.as_slice(), warnings, "{attrs}");
     }
 }
 
@@ -1554,6 +1591,76 @@ fn scroll_position_round_trips_with_and_without_frozen_panes() {
     wb.sheet_mut(0).unwrap().view_top_left = at("A1");
     let (xml, _) = sheet1_xml(&write_xlsx(&wb).unwrap());
     assert!(xml.contains(r#"topLeftCell="A2""#), "{xml}");
+}
+
+#[test]
+fn unfrozen_split_panes_survive_xlsx_save() {
+    for state in [r#" state="split""#, ""] {
+        let input = super::minimal(
+            &format!(
+                r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="2400" ySplit="1800" topLeftCell="D7" activePane="bottomRight"{state}/><selection pane="bottomRight" activeCell="E8" sqref="E8"/></sheetView></sheetViews><sheetData/>"#
+            ),
+            &[],
+            "",
+            "",
+        );
+        let (mut wb, _) = read_xlsx(&input).unwrap();
+        let sheet = wb.sheet_mut(0).unwrap();
+        assert_eq!(sheet.freeze, None);
+        assert_eq!(sheet.view_active, at("E8"));
+        sheet.set_value(at("A1"), Value::Number(42.0));
+
+        let output = write_xlsx(&wb).unwrap();
+        let mut package = Package::open(&output).unwrap();
+        let root = package.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+        let view = root.child("sheetViews").unwrap().child("sheetView").unwrap();
+        let pane = view.child("pane").expect("the imported split pane must survive save");
+        assert_eq!(pane.attr("state"), Some("split"));
+        assert_eq!(pane.attr_f64("xSplit"), Some(2400.0));
+        assert_eq!(pane.attr_f64("ySplit"), Some(1800.0));
+        assert_eq!(pane.attr("topLeftCell"), Some("D7"));
+        assert_eq!(pane.attr("activePane"), Some("bottomRight"));
+        let selection = view.child("selection").unwrap();
+        assert_eq!(selection.attr("pane"), Some("bottomRight"));
+        assert_eq!(selection.attr("activeCell"), Some("E8"));
+
+        let (mut reopened, _) = read_xlsx(&output).unwrap();
+        let sheet = reopened.sheet_mut(0).unwrap();
+        assert_eq!(sheet.cell(at("A1")).unwrap().value, Value::Number(42.0));
+        sheet.set_frozen_panes(Some((1, 0)));
+        let (frozen, _) = sheet1_xml(&write_xlsx(&reopened).unwrap());
+        assert!(frozen.contains(r#"state="frozen""#), "{frozen}");
+        reopened.sheet_mut(0).unwrap().set_frozen_panes(None);
+        let (unfrozen, _) = sheet1_xml(&write_xlsx(&reopened).unwrap());
+        assert!(!unfrozen.contains("<pane "), "{unfrozen}");
+    }
+}
+
+#[test]
+fn split_pane_uses_the_top_left_selection_when_pane_names_are_omitted() {
+    let named_pane = r#" activePane="topLeft""#;
+    let named_selection = r#"<selection pane="topLeft" activeCell="A2" sqref="A2"/>"#;
+    let unnamed_selection = r#"<selection activeCell="A2" sqref="A2"/>"#;
+    for (active_pane, top_left_selection, expected_cell) in [("", named_selection, "A2"), (named_pane, unnamed_selection, "A2"), ("", "", "A1")] {
+        let input = super::minimal(
+            &format!(
+                r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="2400" ySplit="1800"{active_pane}/>{top_left_selection}<selection pane="bottomRight" activeCell="E8" sqref="E8"/></sheetView></sheetViews><sheetData/>"#
+            ),
+            &[],
+            "",
+            "",
+        );
+        let (wb, _) = read_xlsx(&input).unwrap();
+        assert_eq!(wb.sheet(0).unwrap().view_active, at(expected_cell));
+
+        let output = write_xlsx(&wb).unwrap();
+        let mut package = Package::open(&output).unwrap();
+        let root = package.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+        let view = root.child("sheetViews").unwrap().child("sheetView").unwrap();
+        let selection = view.child("selection").unwrap();
+        assert_eq!(selection.attr("pane").unwrap_or("topLeft"), "topLeft");
+        assert_eq!(selection.attr("activeCell"), Some(expected_cell));
+    }
 }
 
 /// Excel stores LET/LAMBDA parameters as `_xlpm.name`; the model shows bare names.
