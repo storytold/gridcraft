@@ -296,6 +296,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             let hidden_before = super::rows_hidden_by_filters(cx.before, sheet);
             cx.filter_resorts.push((sheet, body, hidden_before));
         }
+        shm.self_spill_circular.retain(|c, _| !body.contains(*c));
         for (c, _) in moved {
             cx.changed.push((sheet, c));
         }
