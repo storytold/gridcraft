@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use gridcraft_model::{
+    Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapePresetGeometry, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme,
+};
 
 use crate::IoError;
 use crate::read::Ctx;
@@ -250,7 +252,14 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 "sp" | "cxnSp" => {
                     if let Some(s) = read_shape(obj, anchor) {
                         let id = cx.next_object_id();
-                        sheet.shapes.push(Shape { id, ..s });
+                        let mut shape = Shape { id, ..s };
+                        if obj.name == "sp"
+                            && matches!(shape.kind, ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Ellipse | ShapeKind::Triangle)
+                            && let Some(properties) = obj.child("spPr")
+                        {
+                            shape.format.preset_geometry = read_preset_geometry(cx, properties, plain_shape_preset(shape.kind).0);
+                        }
+                        sheet.shapes.push(shape);
                     }
                 }
                 "grpSp" => cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})")),
@@ -372,6 +381,37 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
         });
     }
     f
+}
+
+fn read_preset_geometry(cx: &mut Ctx<'_>, properties: &El, default_preset: &str) -> Option<ShapePresetGeometry> {
+    let Some(preset) = properties.child("prstGeom") else {
+        if properties.child("custGeom").is_some() {
+            cx.warn("custom geometry on a worksheet shape was not preserved");
+        }
+        return None;
+    };
+    let Some(name) = preset.attr("prst").filter(|name| craft_drawingml::preset::info(name).is_some()) else {
+        cx.warn("unrecognized preset geometry on a worksheet shape was not preserved");
+        return None;
+    };
+
+    let mut adjustments = Vec::new();
+    let mut skipped = false;
+    for guide in preset.kids("avLst").flat_map(|list| &list.children) {
+        if guide.name == "gd"
+            && let (Some(name), Some(formula)) = (guide.attr("name"), guide.attr("fmla"))
+            && !name.is_empty()
+            && !formula.is_empty()
+        {
+            adjustments.push((name.to_owned(), formula.to_owned()));
+        } else {
+            skipped = true;
+        }
+    }
+    if skipped {
+        cx.warn("an unreadable adjustment on a worksheet shape was not preserved");
+    }
+    (name != default_preset || !adjustments.is_empty()).then(|| ShapePresetGeometry { name: name.to_owned(), adjustments })
 }
 
 /// The `descr` prefix that carries an equation's LaTeX source, as
@@ -710,8 +750,8 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     String::from_utf8_lossy(&dr.to_xml()).into_owned()
 }
 
-fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
-    let (prst, tx) = match sh.kind {
+fn plain_shape_preset(kind: ShapeKind) -> (&'static str, bool) {
+    match kind {
         ShapeKind::Rectangle => ("rect", false),
         ShapeKind::RoundedRectangle => ("roundRect", false),
         ShapeKind::Ellipse => ("ellipse", false),
@@ -720,14 +760,30 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         // Equations are written by `write_equation`; this arm keeps the match whole.
         ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation => ("rect", true),
         ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
-    };
+    }
+}
+
+fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
+    let (default_preset, tx) = plain_shape_preset(sh.kind);
+    let preset = sh.format.preset_geometry.as_ref();
+    let prst = esc_attr(preset.map_or(default_preset, |p| p.name.as_str()));
     let _ = write!(
         s,
-        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
+        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\">",
         id - 1,
         if tx { " txBox=\"1\"" } else { "" },
         xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
     );
+    if let Some(preset) = preset.filter(|p| !p.adjustments.is_empty()) {
+        s.push_str("<a:avLst>");
+        for (name, formula) in &preset.adjustments {
+            let _ = write!(s, "<a:gd name=\"{}\" fmla=\"{}\"/>", esc_attr(name), esc_attr(formula));
+        }
+        s.push_str("</a:avLst>");
+    } else {
+        s.push_str("<a:avLst/>");
+    }
+    s.push_str("</a:prstGeom>");
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
     }

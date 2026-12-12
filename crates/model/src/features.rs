@@ -1275,7 +1275,7 @@ pub enum ShapeTextAnchor {
     Bottom,
 }
 
-/// How a shape's outline and text look. The text properties apply to the whole text (the first
+/// A shape's presentation properties. The text properties apply to the whole text (the first
 /// paragraph's and first run's properties when a file has several).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1300,6 +1300,16 @@ pub struct ShapeFormat {
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,
+    /// The imported DrawingML preset when the shape kind cannot reconstruct its geometry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_geometry: Option<ShapePresetGeometry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShapePresetGeometry {
+    pub name: String,
+    /// Ordered DrawingML guide names and formulas from `a:avLst`.
+    pub adjustments: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

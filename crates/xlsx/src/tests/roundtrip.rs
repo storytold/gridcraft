@@ -2622,6 +2622,87 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
 }
 
 #[test]
+fn imported_shape_presets_and_adjustments_survive_xlsx_reopen() {
+    use std::fmt::Write as _;
+
+    let names = ["ellipse", "hexagon", "cloud", "can", "flowChartDocument", "wedgeRectCallout"];
+    let mut drawing = String::from(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
+    );
+    for (index, preset) in names.into_iter().enumerate() {
+        let (id, start, end) = (index + 2, index * 5 + 2, index * 5 + 4);
+        let adjustments = match preset {
+            "hexagon" => r#"<a:gd name="adj" fmla="val 18000"/>"#,
+            "wedgeRectCallout" => r#"<a:gd name="adj1" fmla="val -24500"/><a:gd name="adj2" fmla="val 52000"/>"#,
+            _ => "",
+        };
+        write!(
+            drawing,
+            r#"<xdr:twoCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{start}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>76200</xdr:colOff><xdr:row>{end}</xdr:row><xdr:rowOff>19050</xdr:rowOff></xdr:to><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{preset}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="{preset}"><a:avLst>{adjustments}</a:avLst></a:prstGeom></xdr:spPr></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>"#,
+        )
+        .unwrap();
+    }
+    drawing.push_str("</xdr:wsDr>");
+    let input = |drawing: &str| {
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+        super::minimal(
+            r#"<sheetData/><drawing r:id="rId1"/>"#,
+            &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/drawings/drawing1.xml", drawing)],
+            "",
+            "",
+        )
+    };
+    let snapshot = |drawing: &[u8]| {
+        let root = crate::xml::parse(drawing).unwrap();
+        root.kids("twoCellAnchor")
+            .map(|node| {
+                let anchors = [node.child("from").unwrap().clone(), node.child("to").unwrap().clone()];
+                let geometry = node.path(&["sp", "spPr", "prstGeom"]).unwrap().clone();
+                (anchors, geometry)
+            })
+            .collect::<Vec<_>>()
+    };
+    let snapshot_xlsx = |bytes: &[u8]| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut drawing = Vec::new();
+        zip.by_name("xl/drawings/drawing1.xml").unwrap().read_to_end(&mut drawing).unwrap();
+        snapshot(&drawing)
+    };
+
+    let original = snapshot(drawing.as_bytes());
+    let (mut wb, report) = read_xlsx(&input(&drawing)).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let sheet = wb.sheet_mut(0).unwrap();
+    assert_eq!(sheet.shapes.len(), names.len());
+    assert_eq!(sheet.shapes[0].kind, ShapeKind::Ellipse);
+    assert!(sheet.shapes[1..].iter().all(|shape| shape.kind == ShapeKind::Rectangle));
+    sheet.shapes.push(Shape {
+        id: 100,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor { cell: at("F2"), width: 80.0, height: 40.0, mode: AnchorMode::MoveAndSize, ..Default::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: String::new(),
+        format: ShapeFormat::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    });
+
+    let saved = write_xlsx(&wb).unwrap();
+    let first = snapshot_xlsx(&saved);
+    assert_eq!(first.len(), original.len() + 1);
+    assert_eq!(&first[..original.len()], original.as_slice());
+    assert_eq!(first.last().unwrap().1.attr("prst"), Some("rect"));
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(snapshot_xlsx(&write_xlsx(&reopened).unwrap()), first);
+
+    let invalid = drawing.replace(r#"prst="cloud""#, r#"prst="invalidPreset""#);
+    let (fallback, report) = read_xlsx(&input(&invalid)).unwrap();
+    assert!(report.warnings.iter().any(|warning| warning.contains("unrecognized preset geometry")));
+    assert_eq!(snapshot_xlsx(&write_xlsx(&fallback).unwrap())[2].1.attr("prst"), Some("rect"));
+}
+
+#[test]
 fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     const NS_MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
