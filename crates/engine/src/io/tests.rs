@@ -412,6 +412,39 @@ fn html_export_of_latin_ltr_sheet_is_unchanged() {
 }
 
 #[test]
+fn html_export_collapses_hidden_columns_and_keeps_the_table_slots() {
+    use gridcraft_core::Value;
+    use gridcraft_model::{HAlign, LineInfo};
+
+    let mut wb = book(
+        false,
+        &[
+            ("A1", Value::text("Left"), HAlign::General),
+            ("B1", Value::text("Hidden column value"), HAlign::General),
+            ("C1", Value::text("Right"), HAlign::General),
+            ("A2", Value::text("Omitted row"), HAlign::General),
+            ("A3", Value::text("Across A and B"), HAlign::General),
+            ("C3", Value::text("After merge"), HAlign::General),
+        ],
+    );
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.rows.insert(1, LineInfo { hidden: true, ..Default::default() });
+    sh.merges.push(RangeRef::parse("A3:B3").unwrap());
+    let visible = to_html(&wb, 0).unwrap();
+
+    wb.sheet_mut(0).unwrap().cols.insert(1, LineInfo { hidden: true, ..Default::default() });
+    let hidden = to_html(&wb, 0).unwrap();
+    let columns = "<colgroup><col><col style=\"visibility:collapse;width:0\"><col></colgroup>";
+    assert!(hidden.contains(&format!("<table>{columns}<tr>")), "{hidden}");
+    assert_eq!(hidden.replacen(columns, "", 1), visible);
+    assert_eq!(hidden.matches("<tr>").count(), 2);
+    let cells: Vec<_> = hidden.split("<td ").skip(1).map(|cell| cell.split_once("</td>").unwrap().0.split_once('>').unwrap()).collect();
+    let values: Vec<_> = cells.iter().map(|&(_, text)| text).collect();
+    assert_eq!(values, ["Left", "Hidden column value", "Right", "Across A and B", "After merge"]);
+    assert!(cells[3].0.contains("colspan=\"2\""), "{hidden}");
+}
+
+#[test]
 fn html_export_fails_instead_of_dropping_cells_past_the_row_limit() {
     let mut wb = Workbook::new();
     let sh = wb.sheet_mut(0).unwrap();
