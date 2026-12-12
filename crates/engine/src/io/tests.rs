@@ -1237,6 +1237,61 @@ fn assert_sylk_sheet_and_bracket_cases(wb: &Workbook, sh: &Sheet) {
     }
 }
 
+#[test]
+fn sylk_escape_n_matches_craft_csv_code_points_and_preserves_unknowns() {
+    let slk = b"ID;PWXL;N;E\r\n\
+        P;P0\x1bN$\r\n\
+        P;P0\x1bN`\r\n\
+        P;P\"\x1bN\x1bNHo\"0.00\r\n\
+        F;P0;Y1;X1\r\n\
+        C;Y1;X1;K\"a\x1bN$b\";E\"a\x1bN$b\"\r\n\
+        C;Y2;X1;K\"c\x1bN b\";E\"c\x1bN b\"\r\n\
+        C;Y3;X1;K\"d\x1bN\x7fe\";E\"d\x1bN\x7fe\"\r\n\
+        C;Y4;X1;K\"\x1bNH\x1bNBq\";E\"\x1bNH\x1bNBq\"\r\n\
+        F;P1;Y5;X1\r\n\
+        C;Y5;X1;K\"\x1bN`\";E\"\x1bN`\"\r\n\
+        C;Y6;X1;K\"\x1bNFE\";E\"\x1bNFE\"\r\n\
+        C;Y7;X1;K\"\x1bNBG\x1bNAN\";E\"\x1bNBG\x1bNAN\"\r\n\
+        C;Y8;X1;K\"\x1bNA \";E\"\x1bNA \"\r\n\
+        F;P2;Y9;X1\r\n\
+        C;Y9;X1;K\"\x1bN\x1bNHo\";E\"\x1bN\x1bNHo\"\r\n\
+        C;Y10;X1;K\"\x1bNH\x1bNHo\";E\"\x1bNH\x1bNHo\"\r\n\
+        C;Y11;X1;K0;E\"a\x1bN\x1bN\"\"\r\n\
+        E\r\n";
+    let (wb, warnings) = open_bytes("parity.slk", slk).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let sh = wb.sheet(0).unwrap();
+    let code_points = |s: &str| s.chars().map(u32::from).collect::<Vec<_>>();
+    let text_of = |a: &str| match sh.value(CellRef::parse(a).unwrap()) {
+        gridcraft_core::Value::Text(s) => s.to_string(),
+        other => panic!("{a}: expected text, got {other:?}"),
+    };
+    let formula_of = |a: &str| sh.cell(CellRef::parse(a).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()).unwrap();
+    let fmt_of = |a: &str| wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).num_fmt.0.to_string();
+
+    for (cell, expected) in [
+        ("A1", "a\x1bN$b"),
+        ("A2", "c\x1bN b"),
+        ("A3", "d\x1bN\x7fe"),
+        ("A4", "\x1bNHq\u{0301}"),
+        ("A5", "\u{03A9}"),
+        ("A6", "\u{0114}"),
+        ("A7", "\u{01F4}\u{01F8}"),
+        ("A8", " \u{0300}"),
+        ("A9", "\x1bN\u{00F6}"),
+        ("A10", "\x1bNH\u{00F6}"),
+    ] {
+        let text = text_of(cell);
+        let literal = formula_of(cell).strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap();
+        assert_eq!(code_points(&text), code_points(expected), "{cell} text: {text:?}");
+        assert_eq!(code_points(literal), code_points(&text), "{cell} formula vs text");
+    }
+    assert_eq!(code_points(&fmt_of("A1")), code_points("0\x1bN$"));
+    assert_eq!(code_points(&fmt_of("A5")), code_points("0\u{03A9}"));
+    assert_eq!(code_points(&fmt_of("A9")), code_points("\"\x1bN\u{00F6}\"0.00"));
+    assert_eq!(code_points(formula_of("A11")), code_points("\"a\x1bN¢\""));
+}
+
 /// A FIFO with no writer would block an open forever: it is refused before it is opened.
 #[cfg(unix)]
 #[test]
