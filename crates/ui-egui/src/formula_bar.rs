@@ -923,11 +923,15 @@ fn cycle_anchor(ed: &mut crate::editor::EditState) {
     // The reference extractor has already validated the range. Only its endpoint tokens change.
     // Copy the sheet qualifier and any range punctuation from the original draft as written.
     for token in tokens {
-        if matches!(token.tok, Tok::Word(_) | Tok::Number(_)) {
-            cycled.push_str(&reference[copied..token.start]);
-            cycled.push_str(&cycle_address_anchor(&reference[token.start..token.end]));
-            copied = token.end;
-        }
+        let endpoint = match token.tok {
+            Tok::Word(_) => cycle_address_anchor(&reference[token.start..token.end]),
+            // The parser accepts integral numbers as row endpoints, including decimal spellings.
+            Tok::Number(row) => cycle_address_anchor(&format!("{row}")),
+            _ => continue,
+        };
+        cycled.push_str(&reference[copied..token.start]);
+        cycled.push_str(&endpoint);
+        copied = token.end;
     }
     cycled.push_str(&reference[copied..]);
     ed.text.replace_range(start..end, &cycled);

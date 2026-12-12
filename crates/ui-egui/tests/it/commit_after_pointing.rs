@@ -254,6 +254,39 @@ fn f4_cycles_reference_anchors_without_changing_sheet_qualifiers() {
 }
 
 #[test]
+fn f4_normalizes_a_numeric_row_endpoint_before_anchoring_it() {
+    for row in ["5", "5,0"] {
+        let mut h = cross_sheet_book();
+        h.state_mut().run("app.language.set", json!({"language": "pl"})).unwrap();
+        let before = history(&h);
+        h.state_mut().begin_edit(Some("=".into()), true);
+        h.run_steps(3);
+        type_text(&mut h, &format!("SUMA(3:{row};#ARG!)"));
+        for _ in ";#ARG!)".chars() {
+            key(&mut h, Key::ArrowLeft);
+        }
+        let ed = h.state().editor.as_ref().unwrap();
+        assert_eq!(ed.text, format!("=SUMA(3:{row};#ARG!)"));
+        assert_eq!(ed.caret, "=SUMA(3:".len() + row.len());
+
+        key(&mut h, Key::F4);
+        let ed = h.state().editor.as_ref().unwrap();
+        assert_eq!(ed.text, "=SUMA($3:$5;#ARG!)");
+        assert_eq!(ed.caret, "=SUMA($3:$5".len());
+        key(&mut h, Key::Enter);
+        assert!(h.state().editor.is_none());
+        let at = CellRef::parse("B2").unwrap();
+        let doc = h.state().session.doc().unwrap();
+        assert_eq!(doc.wb.active().unwrap().cell(at).unwrap().input_text(), "=SUM($3:$5,#VALUE!)");
+        assert_eq!(doc.undo.len(), before.1 + 1);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let doc = h.state().session.doc().unwrap();
+        assert_eq!(doc.wb.active().unwrap().cell(at).unwrap().input_text(), FORMULA);
+    }
+}
+
+#[test]
 fn unchanged_enter_from_a_referenced_tab_moves_on_the_origin_without_an_edit() {
     let mut h = cross_sheet_book();
     let before = history(&h);
