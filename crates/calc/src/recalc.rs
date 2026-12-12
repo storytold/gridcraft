@@ -38,6 +38,16 @@ pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
 
+/// A standing self-spill circular reference: a formula that read a cell of its own spilled
+/// array and kept its initial result (Excel calculates it once on entry with its own cells
+/// blank, then leaves its value and array frozen while the loop still stands).
+#[derive(Clone, Debug)]
+pub(super) struct FrozenSelfSpill {
+    pub(super) expr: std::sync::Arc<Expr>,
+    pub(super) value: Value,
+    pub(super) array: std::sync::Arc<Array>,
+}
+
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
 pub struct Calc {
@@ -47,6 +57,9 @@ pub struct Calc {
     pub fixed_now: Option<f64>,
     /// Cells whose formulas have errors from cycles.
     pub circular: Vec<Key>,
+    /// Standing self-spill loops whose initial value and spilled array stay frozen while the loop
+    /// still stands (cleared when the formula is edited, blocked, shrinks away, or iterates).
+    self_spill_loops: HashMap<Key, FrozenSelfSpill>,
     pub last_recalc_cells: usize,
     /// Which anchors held a spill when the current calculation started (see [`Standing`]).
     standing: Standing,
@@ -160,6 +173,7 @@ impl Default for Calc {
             rng: 0x9E37_79B9_7F4A_7C15,
             fixed_now: None,
             circular: vec![],
+            self_spill_loops: HashMap::default(),
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
@@ -268,7 +282,25 @@ impl Calc {
             }
         }
         self.graph.settle();
-        self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
+        self.self_spill_loops.retain(|k, frozen| {
+            wb.sheet(k.0).is_some_and(|sh| {
+                sh.spill_ranges.contains_key(&k.1)
+                    && sh
+                        .cell(k.1)
+                        .and_then(|c| c.formula.as_ref())
+                        .and_then(|f| f.expr.as_ref())
+                        .is_some_and(|e| std::sync::Arc::ptr_eq(e, &frozen.expr))
+            })
+        });
+        if wb.calc.iterative {
+            self.circular = Vec::new();
+        } else {
+            self.circular = self.loops_among(&circ);
+            let mut listed: HashSet<Key> = self.circular.iter().copied().collect();
+            let mut extras: Vec<Key> = self.self_spill_loops.keys().copied().filter(|k| listed.insert(*k)).collect();
+            extras.sort_by_key(|(s, c)| (*s, c.row, c.col));
+            self.circular.extend(extras);
+        }
     }
 
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
@@ -364,6 +396,8 @@ impl Calc {
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
         for &k in changed {
+            // An edited cell must recalculate fresh if it was a frozen self-spill loop.
+            self.self_spill_loops.remove(&k);
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
                 self.spill_errors.insert(k);
             } else {
@@ -594,10 +628,11 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
-            let (results, spills, cycles) = {
+            let (results, spills, cycles, self_spills) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
+                host.frozen_self_spills = (!wb.calc.iterative).then_some(&self.self_spill_loops);
                 for k in &dirty {
                     host.calculate(*k);
                 }
@@ -607,7 +642,7 @@ impl Calc {
                         eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
                     }
                 }
-                (host.results, host.spills, host.cycles)
+                (host.results, host.spills, host.cycles, host.self_spills)
             };
             self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
@@ -620,8 +655,36 @@ impl Calc {
                 let evaluated: HashSet<Key> = dirty.iter().copied().collect();
                 self.circular.retain(|k| !evaluated.contains(k));
             }
+            if !self.self_spill_loops.is_empty() {
+                for k in &dirty {
+                    if !self_spills.contains(k) {
+                        self.self_spill_loops.remove(k);
+                    }
+                }
+            }
             self.circular.extend(cycles);
             let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
+            if !self_spills.is_empty() {
+                let mut ordered: Vec<Key> = self_spills.into_iter().collect();
+                ordered.sort_by_key(|(s, c)| (*s, c.row, c.col));
+                for k in ordered {
+                    if wb.sheet(k.0).and_then(|s| s.spill_ranges.get(&k.1)).is_some() {
+                        if !self.circular.contains(&k) {
+                            self.circular.push(k);
+                        }
+                        if let (Some(expr), Some(array)) = (exprs.get(&k), spills.get(&k)) {
+                            let same_expr = self.self_spill_loops.get(&k).is_some_and(|f| std::sync::Arc::ptr_eq(&f.expr, expr));
+                            if !same_expr {
+                                let value = wb.sheet(k.0).and_then(|s| s.cell(k.1)).map(|c| c.value.clone()).unwrap_or_default();
+                                self.self_spill_loops
+                                    .insert(k, FrozenSelfSpill { expr: std::sync::Arc::clone(expr), value, array: std::sync::Arc::clone(array) });
+                            }
+                        }
+                    } else {
+                        self.self_spill_loops.remove(&k);
+                    }
+                }
+            }
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
@@ -645,8 +708,10 @@ impl Calc {
         // Iterative calculation reports none.
         if wb.calc.iterative {
             self.circular.clear();
+            self.self_spill_loops.clear();
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
+            self.self_spill_loops.retain(|k, _| self.graph.nodes.contains_key(k));
         }
     }
 
