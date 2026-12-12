@@ -11,7 +11,7 @@
 //! the budget cannot see. Transient parse/raster peaks stay bounded by the `gridcraft-vector`
 //! limits, not by this cache.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -80,6 +80,11 @@ struct Cache {
     /// The frame the metafile work below was counted in, and how many pixels it admitted.
     work_frame: u64,
     work_pixels: u64,
+    /// Frame in which the queue front already consumed its one budget
+    /// bypass (CR-034 R1 011C): a front key denied by earlier newcomers in
+    /// the same frame may still rasterize once, so a steady stream of new
+    /// uncacheable pictures cannot starve waiters forever.
+    bypass_frame: Option<u64>,
     /// Developer counters (GC-EMF-003D-R1 §5): plain increments and one clock read per
     /// picture call, so recording costs nothing next to a decode. This measures floating
     /// picture processing only, not the whole frame.
@@ -87,7 +92,30 @@ struct Cache {
     /// Font generation the retained text entries were rasterized with (GC-EMF-004D §4).
     /// A change evicts only text entries; raster and textless-metafile entries stay.
     fonts_generation: Option<u64>,
+    /// Metafile payloads deferred by the per-frame work budget or finished
+    /// without entering the cache, in turn order (CR-034): only the front
+    /// key may spend budget while others wait, so fixed paint order cannot
+    /// starve later pictures behind an uncacheable first one. Entries carry
+    /// a weak source so removed/replaced payloads prune instead of blocking
+    /// the queue forever, and an age stamp so a front key that stays
+    /// off-screen expires (it re-queues when it next appears).
+    deferred_queue: VecDeque<DeferredKey>,
 }
+
+/// One queued deferred payload (CR-034 R1).
+struct DeferredKey {
+    key: Key,
+    source: Weak<Vec<u8>>,
+    last_frame: u64,
+}
+
+/// Bound on queued deferred payloads; beyond it, new deferrals are simply
+/// not queued (they still get budget admission when their turn in paint
+/// order comes, and re-queue later if still uncacheable).
+const MAX_DEFERRED_KEYS: usize = 1024;
+/// Frames a queued key may go uncalled (off-screen, inactive sheet) before
+/// it stops blocking the queue front; it re-queues when next painted.
+const DEFERRED_STALE_FRAMES: u64 = 120;
 
 #[derive(Default)]
 struct CacheStats {
@@ -248,6 +276,7 @@ impl Cache {
             }
             keep
         });
+        self.deferred_queue.retain(|e| open.contains(&e.key.doc));
         self.docs = open.to_vec();
     }
 
@@ -325,11 +354,9 @@ impl Cache {
         let is_metafile = raster_format.is_none() && gridcraft_vector::detect_format(data).is_ok();
         if is_metafile {
             let pixels = u64::from(target.0).saturating_mul(u64::from(target.1));
-            if !self.admit_work(frame, pixels) {
+            if !self.admit_metafile_work(ctx, key, source, frame, pixels) {
                 // Another frame will get its turn; do not cache a placeholder as a failure,
                 // and keep every retained variant until then.
-                self.stats.deferred += 1;
-                ctx.request_repaint();
                 return previous.filter(|(_, size)| aspect_compatible(*size, target)).map(|(tex, _)| tex);
             }
         }
@@ -380,24 +407,7 @@ impl Cache {
             self.stats.raster_ms_total += crate::monotonic_ms() - decode_started;
         }
         let bytes = decoded.as_ref().map_or(0, |(image, _)| image.pixels.len().saturating_mul(4));
-        while self.variant_count() >= MAX_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
-            let oldest = self
-                .entries
-                .iter()
-                .flat_map(|(k, variants)| variants.iter().enumerate().map(move |(i, e)| (*k, i, e.used)))
-                .filter(|(_, _, used)| used.saturating_add(1) < frame)
-                .min_by_key(|(_, _, used)| *used)
-                .map(|(k, i, _)| (k, i));
-            let Some((oldest_key, oldest_index)) = oldest else { break };
-            let evicted = self.entries.get_mut(&oldest_key).map(|variants| variants.remove(oldest_index));
-            if let Some(entry) = evicted {
-                self.stats.evictions += 1;
-                self.bytes = self.bytes.saturating_sub(entry.bytes);
-            }
-            if self.entries.get(&oldest_key).is_some_and(|v| v.is_empty()) {
-                self.entries.remove(&oldest_key);
-            }
-        }
+        self.evict_for(frame, bytes);
         let (texture, entry_side, size) = match decoded {
             Some((image, complete)) => {
                 let size = (image.size[0] as u32, image.size[1] as u32);
@@ -417,6 +427,14 @@ impl Cache {
         // retaining it: the handle is dropped at the end of the frame and the GPU memory goes
         // with it, instead of the budget being outflanked (finding: cache admission).
         if self.variant_count() >= MAX_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
+            // CR-034: completed but uncacheable — rotate to the back of
+            // the queue so already-waiting pictures are served before this
+            // one rasterizes again.
+            if is_metafile && self.deferred_queue.len() < MAX_DEFERRED_KEYS {
+                let source_weak = Arc::downgrade(source);
+                self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak)));
+                self.deferred_queue.push_back(DeferredKey { key, source: source_weak, last_frame: frame });
+            }
             return texture;
         }
         // Per-payload variant cap: drop this payload's least recently used variant first.
@@ -444,6 +462,9 @@ impl Cache {
             used: frame,
             source: Arc::downgrade(source),
         });
+        // Retained entries leave the deferred queue (CR-034).
+        let source_weak = Arc::downgrade(source);
+        self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak)));
         texture
     }
 
@@ -459,6 +480,72 @@ impl Cache {
 
     fn variant_count(&self) -> usize {
         self.entries.values().map(Vec::len).sum()
+    }
+
+    /// Evicts least-recently-used variants (used before this frame) until
+    /// ytes more fits the cache budgets or nothing evictable remains.
+    fn evict_for(&mut self, frame: u64, bytes: usize) {
+        while self.variant_count() >= MAX_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
+            let oldest = self
+                .entries
+                .iter()
+                .flat_map(|(k, variants)| variants.iter().enumerate().map(move |(i, e)| (*k, i, e.used)))
+                .filter(|(_, _, used)| used.saturating_add(1) < frame)
+                .min_by_key(|(_, _, used)| *used)
+                .map(|(k, i, _)| (k, i));
+            let Some((oldest_key, oldest_index)) = oldest else { break };
+            let evicted = self.entries.get_mut(&oldest_key).map(|variants| variants.remove(oldest_index));
+            if let Some(entry) = evicted {
+                self.stats.evictions += 1;
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+            if self.entries.get(&oldest_key).is_some_and(|v| v.is_empty()) {
+                self.entries.remove(&oldest_key);
+            }
+        }
+    }
+
+    /// CR-034 admission with fairness: a queued key behind the front yields
+    /// without spending budget (an uncacheable picture re-queues at the
+    /// back on completion, so the next frame serves the waiting pictures
+    /// instead of re-rasterizing it first again); the front or an unqueued
+    /// key goes through the per-frame pixel budget, queueing on denial.
+    /// Returns whether this call may rasterize now.
+    fn admit_metafile_work(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, frame: u64, pixels: u64) -> bool {
+        let source_weak = Arc::downgrade(source);
+        let matches = |e: &DeferredKey| e.key == key && e.source.ptr_eq(&source_weak);
+        // Prune dead payloads (removed/replaced pictures) and keys unseen
+        // for too long (scrolled off, inactive sheet): neither may block
+        // the queue front forever (CR-034 R1).
+        self.deferred_queue.retain(|e| e.source.upgrade().is_some() && frame.saturating_sub(e.last_frame) <= DEFERRED_STALE_FRAMES);
+        let at_front = self.deferred_queue.front().is_some_and(matches);
+        if self.deferred_queue.iter().any(matches) && !at_front {
+            self.stats.deferred += 1;
+            ctx.request_repaint();
+            return false;
+        }
+        if let Some(entry) = self.deferred_queue.iter_mut().find(|e| matches(e)) {
+            entry.last_frame = frame;
+        }
+        if !self.admit_work(frame, pixels) {
+            // Queue front bypass (once per frame): newcomers painted
+            // earlier this frame may have spent the budget; without this,
+            // a steady stream of new uncacheable pictures painted first
+            // would starve the waiting front key indefinitely. The bypass
+            // is accounted into work_pixels like any admission.
+            if at_front && self.bypass_frame != Some(frame) {
+                self.bypass_frame = Some(frame);
+                self.work_pixels = self.work_pixels.saturating_add(pixels);
+                return true;
+            }
+            if !self.deferred_queue.iter().any(matches) && self.deferred_queue.len() < MAX_DEFERRED_KEYS {
+                self.deferred_queue.push_back(DeferredKey { key, source: source_weak, last_frame: frame });
+            }
+            self.stats.deferred += 1;
+            ctx.request_repaint();
+            return false;
+        }
+        true
     }
 
     /// Admits one frame's metafile raster work. A single picture larger than the
@@ -567,7 +654,9 @@ pub(crate) fn font_resolver(ctx: &egui::Context) -> Arc<dyn FontResolver> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            Arc::new(crate::metafile_fonts::CatalogResolver::with_repaint_watch(ctx.clone()))
+            // CR-033: one shared resolver/watcher for the process; this
+            // context's entry is the same Arc, so per-context peek stays.
+            crate::metafile_fonts::shared_catalog_resolver(ctx) as Arc<dyn FontResolver>
         }
     };
     store_font_resolver(ctx, Arc::clone(&resolver));
@@ -960,6 +1049,161 @@ mod tests {
         assert!(tex(&mut cache, &ctx, 1, 3, &data[2], 2048).is_none());
         frame(&ctx);
         assert!(tex(&mut cache, &ctx, 1, 2, &data[1], 2048).is_some(), "the next frame admits the next picture");
+    }
+
+    /// GC-EMF-011B CR-034: when the cache is full, a completed raster
+    /// cannot be retained — without fairness the first picture in paint
+    /// order would re-rasterize every frame and starve the rest. The
+    /// deferred queue rotates: each frame serves the front key, and the
+    /// uncacheable one waits behind it instead of repeating its work.
+    #[test]
+    fn uncacheable_metafile_does_not_starve_later_pictures() {
+        let ctx = egui::Context::default();
+        // Simulate a full cache: nothing can be retained this test.
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let first = Arc::new(EMF.to_vec());
+        let second = Arc::new(EMF.to_vec());
+        // Frame 1 (fixed paint order): first rasterizes (uncached), second
+        // is budget-deferred.
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "first draws uncached");
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second waits for budget");
+        frame(&ctx);
+        // Frame 2 (GC-EMF-011C bypass semantics): first (front) rasterizes
+        // within budget and rotates behind second; second is now front and
+        // spends the frame's one bypass, so both progress this frame.
+        // Frame 3 repeats the rotation — neither repeats forever alone.
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "front key is served");
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_some(), "new front spends the once-per-frame bypass");
+        frame(&ctx);
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "rotation serves first again next frame");
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_some(), "second again via the next frame's bypass");
+    }
+
+    /// GC-EMF-011B R1 (CR-034): a queued front key whose payload was
+    /// removed (or replaced) must not block the queue — its weak source
+    /// is dead, so the next waiting picture is served instead of yielding
+    /// forever behind a picture that no longer exists.
+    #[test]
+    fn removed_payload_unblocks_the_deferred_queue() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let first = Arc::new(EMF.to_vec());
+        let second = Arc::new(EMF.to_vec());
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "first rasterizes uncached and queues");
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second is budget-deferred behind it");
+        drop(first); // picture removed while queued at the front
+        frame(&ctx);
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_some(), "second is served once the dead front prunes");
+    }
+
+    /// GC-EMF-011B R1 (CR-034): a front key that stays off-screen (never
+    /// painted) expires after DEFERRED_STALE_FRAMES instead of blocking
+    /// waiters forever, and re-queues cleanly when it reappears.
+    #[test]
+    fn unseen_queue_front_expires_and_requeues() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let first = Arc::new(EMF.to_vec());
+        let second = Arc::new(EMF.to_vec());
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some());
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second queued behind first");
+        // First stays off-screen past the staleness window.
+        for _ in 0..(DEFERRED_STALE_FRAMES + 2) {
+            frame(&ctx);
+        }
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_some(), "stale front no longer blocks second");
+        frame(&ctx);
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "expired key re-enters as a newcomer");
+    }
+
+    /// GC-EMF-011B R1 (CR-034): the deferred queue is bounded — a flood of
+    /// distinct deferred payloads stops growing it at the cap.
+    #[test]
+    fn deferred_queue_is_bounded() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let datas: Vec<Arc<Vec<u8>>> = (0..(MAX_DEFERRED_KEYS + 8)).map(|_| Arc::new(EMF.to_vec())).collect();
+        for (i, data) in datas.iter().enumerate() {
+            let _ = tex(&mut cache, &ctx, 1, i as u32 + 1, data, 2048);
+        }
+        assert!(cache.deferred_queue.len() <= MAX_DEFERRED_KEYS, "queue capped: {}", cache.deferred_queue.len());
+    }
+
+    /// GC-EMF-011C (CR-034): a steady stream of newly arriving uncacheable
+    /// pictures painted before the waiters must not starve them — the
+    /// queue front gets one budget bypass per frame, so frame 2 already
+    /// serves the waiting front key behind the newcomer.
+    #[test]
+    fn waiting_front_is_served_despite_newcomer_stream() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let a = Arc::new(EMF.to_vec());
+        let b = Arc::new(EMF.to_vec());
+        // Frame 1: A rasterizes uncached (queue front), B waits behind it.
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_some());
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "B budget-deferred behind A");
+        frame(&ctx);
+        // Frame 2: newcomer C paints first and spends the frame budget;
+        // A (front) must still be served via the once-per-frame bypass,
+        // and B stays queued behind the used bypass.
+        let c = Arc::new(EMF.to_vec());
+        assert!(tex(&mut cache, &ctx, 1, 3, &c, 2048).is_some(), "newcomer admitted first");
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_some(), "waiting front bypasses the spent budget");
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "second waiter still waits this frame");
+        frame(&ctx);
+        // Frame 3: another newcomer first; B is front now and bypasses.
+        let d = Arc::new(EMF.to_vec());
+        assert!(tex(&mut cache, &ctx, 1, 4, &d, 2048).is_some(), "next newcomer admitted first");
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_some(), "B served in turn despite the stream");
+    }
+
+    /// GC-EMF-011B CR-033: the native resolver is one shared instance for
+    /// the process (one watcher thread, no Context→resolver→Watch cycle);
+    /// fresh contexts still start with no resolver of their own.
+    #[test]
+    fn shared_resolver_is_one_instance_for_all_contexts() {
+        let ctx1 = egui::Context::default();
+        let a = font_resolver(&ctx1);
+        let ctx2 = egui::Context::default();
+        let b = font_resolver(&ctx2);
+        assert!(Arc::ptr_eq(&a, &b), "one shared resolver serves every context");
+        assert!(peek_font_resolver(&ctx2).is_some(), "the creating context peeks it");
+        let ctx3 = egui::Context::default();
+        assert!(peek_font_resolver(&ctx3).is_none(), "a fresh context has none until one is requested");
+        crate::metafile_fonts::forget_context(&ctx1);
+        crate::metafile_fonts::forget_context(&ctx2);
+    }
+
+    /// GC-EMF-011B R1 (CR-033): notification reaches every registered
+    /// context, and forgetting a context actually releases its slot
+    /// (the registry entry and the temp-data entry), so a destroyed
+    /// context is not retained by the resolver machinery.
+    #[test]
+    fn notify_reaches_all_contexts_and_forget_releases_the_slot() {
+        fn repaint_delay(ctx: &egui::Context) -> std::time::Duration {
+            let mut out = ctx.run_ui(Default::default(), |_| {});
+            let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(std::time::Duration::MAX);
+            out.textures_delta.clear();
+            delay
+        }
+        let ctx1 = egui::Context::default();
+        let ctx2 = egui::Context::default();
+        let slot1 = crate::metafile_fonts::register_context(&ctx1).expect("native registration");
+        let weak1 = Arc::downgrade(&slot1);
+        drop(slot1);
+        let _slot2 = crate::metafile_fonts::register_context(&ctx2).expect("native registration");
+        // Settle both contexts, then notify: both must want an immediate repaint.
+        let _ = repaint_delay(&ctx1);
+        let _ = repaint_delay(&ctx2);
+        crate::metafile_fonts::notify_contexts();
+        assert_eq!(repaint_delay(&ctx1), std::time::Duration::ZERO, "first context repaint requested");
+        assert_eq!(repaint_delay(&ctx2), std::time::Duration::ZERO, "second context repaint requested");
+        // The slot stays alive while registered (registry + context data)...
+        assert!(weak1.upgrade().is_some(), "registered slot is held by the registry");
+        // ...and is released by forget, even though ctx1 itself still lives here.
+        crate::metafile_fonts::forget_context(&ctx1);
+        assert!(weak1.upgrade().is_none(), "forget releases the slot allocation");
+        crate::metafile_fonts::forget_context(&ctx2);
     }
 
     /// Drawing objects that share one payload allocation (the XLSX reader shares one `Arc` per

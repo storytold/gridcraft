@@ -266,11 +266,15 @@ fn services() -> Services {
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
         })),
-        pick_picture: Some(Box::new(|| {
-            rfd::FileDialog::new()
-                .add_filter("Pictures (PNG, JPEG, EMF, WMF)", &["png", "jpg", "jpeg", "emf", "wmf"])
-                .pick_file()
-                .and_then(|p| p.to_str().map(str::to_string))
+        pick_picture: Some(Box::new(|cell_placement: bool| {
+            // CR-027: in-cell placement accepts PNG/JPEG only (the engine
+            // refuses EMF/WMF there); over-cells keeps EMF/WMF.
+            let dialog = if cell_placement {
+                rfd::FileDialog::new().add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
+            } else {
+                rfd::FileDialog::new().add_filter("Pictures (PNG, JPEG, EMF, WMF)", &["png", "jpg", "jpeg", "emf", "wmf"])
+            };
+            dialog.pick_file().and_then(|p| p.to_str().map(str::to_string))
         })),
         pick_save: Some(Box::new(|suggested: &str| {
             let path = std::path::Path::new(suggested);

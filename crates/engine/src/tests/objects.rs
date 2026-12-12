@@ -423,8 +423,10 @@ fn an_oversized_imported_object_keeps_its_size_when_moved_and_shrinks_only_by_a_
 
 /// GC-EMF-005 §9: an over-cells insert sniffs the payload — an EMF gets the EMF
 /// MIME (not the old JPEG default) and its frame size (both capped at 640 wide
-/// like rasters); a standard WMF's logical units scale at 96/inch; a metafile
-/// the parser cannot read is refused before anything is inserted.
+/// like rasters); a standard WMF's logical units are pixels at the 96/inch
+/// default mapping; a metafile the parser cannot read is refused before
+/// anything is inserted. GC-EMF-011B CR-031: EMF/placeable frames are points
+/// converted to sheet pixels (×96/72) before the cap.
 #[test]
 fn insert_picture_sniffs_metafile_format_and_size() {
     const EMF: &[u8] = include_bytes!("../../../vector/tests/fixtures/vector_simple.emf");
@@ -432,19 +434,21 @@ fn insert_picture_sniffs_metafile_format_and_size() {
     let mut s = s();
     let parsed = gridcraft_vector::parse(EMF, &gridcraft_vector::RenderLimits::DEFAULT).expect("fixture parses");
     let (fw, fh) = parsed.frame_size().expect("EMF frame");
-    let scale = (640.0f32 / fw).min(1.0);
+    let (pw, ph) = (fw * 96.0 / 72.0, fh * 96.0 / 72.0);
+    let scale = (640.0f32 / pw).min(1.0);
     s.execute("insert.picture", json!({"base64": crate::io::base64_encode(EMF), "at": "B2"})).unwrap();
     let img = &sheet(&s, 0).images[0];
     assert_eq!(img.mime, "image/x-emf", "format comes from the bytes, not a caller MIME");
-    assert!((img.anchor.width - fw * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.width, fw, scale);
-    assert!((img.anchor.height - fh * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.height, fh, scale);
+    assert!((img.anchor.width - pw * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.width, pw, scale);
+    assert!((img.anchor.height - ph * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.height, ph, scale);
     assert_eq!(img.anchor.mode, AnchorMode::MoveOnly, "Excel inserts pictures move-only");
 
     s.execute("insert.picture", json!({"base64": crate::io::base64_encode(WMF), "at": "B2"})).unwrap();
     let img = &sheet(&s, 0).images[1];
     assert_eq!(img.mime, "image/x-wmf");
-    // Standard WMF frame is logical units (1000x800 here): at 72/96 → 750x600, capped to 640 wide.
-    let expect_w = 1000.0f32 * 0.75 * (640.0f32 / 750.0).min(1.0);
+    // Standard WMF frame is logical units (1000x800 here), already pixels at
+    // the default mapping: capped to 640 wide at the same aspect.
+    let expect_w = 1000.0f32 * (640.0f32 / 1000.0).min(1.0);
     assert!((img.anchor.width - expect_w).abs() <= 1.0, "{} vs {expect_w}", img.anchor.width);
 
     // Truncated EMF header (signature present, record size past the payload): refused, nothing inserted.

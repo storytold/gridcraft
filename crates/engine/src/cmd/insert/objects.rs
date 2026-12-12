@@ -85,10 +85,12 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         .map(str::to_string)
         .or_else(|| str_param(p, "mime").map(str::to_string))
         .unwrap_or_else(|| if data.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png".into() } else { "image/jpeg".into() });
-    // Initial size in points: raster pixels as before; a metafile's own frame
-    // (physical for EMF and placeable WMF). A standard WMF carries no physical
-    // size: its logical units are taken at the GDI default mapping (96 px/inch),
-    // the documented policy of GC-EMF-005 §5 — no DPI is invented beyond that.
+    // Initial size: raster pixels as before; a metafile's own frame converted
+    // to Anchor sheet pixels (96 dpi). `frame_size` is physical points for
+    // EMF and placeable WMF (×96/72 PR CR-031); a standard WMF carries no
+    // physical size — its logical units are already pixels at the GDI
+    // default mapping (96 px/inch, GC-EMF-005 §5 policy), so they pass
+    // through unchanged. The (320, 240) fallback is already in pixels.
     // A metafile the parser cannot read at all is refused here instead of being
     // inserted as a permanent placeholder.
     let (w, h): (f32, f32) = if let Some(format) = metafile {
@@ -99,9 +101,13 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
             // comment): refuse here instead of inserting a permanent placeholder.
             return Err(bad("insert.picture", "invalid metafile: no readable drawing records"));
         }
-        let (fw, fh) = parsed.frame_size().unwrap_or((320.0, 240.0));
-        let factor = if format == gridcraft_vector::MetafileFormat::WmfStandard { 72.0 / 96.0 } else { 1.0 };
-        (fw * factor, fh * factor)
+        match parsed.frame_size() {
+            Some((fw, fh)) => {
+                let factor = if format == gridcraft_vector::MetafileFormat::WmfStandard { 1.0 } else { 96.0 / 72.0 };
+                (fw * factor, fh * factor)
+            }
+            None => (320.0, 240.0),
+        }
     } else {
         let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
         (w as f32, h as f32)

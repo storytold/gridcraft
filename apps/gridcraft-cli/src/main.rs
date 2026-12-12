@@ -85,6 +85,14 @@ fn headless_session() -> Session {
     s
 }
 
+/// Installs the bundled resolver on an automatic-MCP fallback headless
+/// session (CR-007): `LiveBackend` creates those via `Headless::new()`
+/// (no resolver) unless `cfg.prepare` says otherwise.
+fn prepare_bundled(headless: &mut gridcraft_mcp::Headless) -> Result<(), String> {
+    headless.session.font_resolver = Some(Arc::new(BundledHeadless::new()));
+    Ok(())
+}
+
 const USAGE: &str = "usage:
   gridcraft-cli info <file> [--json]                      sheets, used ranges, tables, charts, names
   gridcraft-cli convert <in> <out> [--sheet NAME]         xlsx/csv/tsv/json/html/pdf by extension
@@ -238,13 +246,24 @@ impl Args {
 
 // ---------------------------------------------------------------- helpers
 
+/// Warnings a successful command result should surface on stderr (CR-008):
+/// save losses plus PDF render warnings for export/print, whose picture
+/// placeholders would otherwise be silent in the CLI.
+fn warning_lines(id: &str, value: &Value) -> Vec<String> {
+    if !matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveBytes" | "file.exportPdf" | "file.print") {
+        return Vec::new();
+    }
+    value
+        .get("warnings")
+        .and_then(Value::as_array)
+        .map(|warnings| warnings.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
     let r = s.execute_headless(id, params).map_err(|e| e.to_string());
-    if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveBytes")
-        && let Ok(value) = &r
-        && let Some(warnings) = value.get("warnings").and_then(Value::as_array)
-    {
-        for warning in warnings.iter().filter_map(Value::as_str) {
+    if let Ok(value) = &r {
+        for warning in warning_lines(id, value) {
             eprintln!("Warning: {warning}");
         }
     }
@@ -668,6 +687,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
             cfg.read_root = read_root.map(std::path::PathBuf::from);
             cfg.write_root = write_root.map(std::path::PathBuf::from);
             cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, gridcraft_mcp::agents::APP_EXE));
+            cfg.prepare = Some(Box::new(prepare_bundled));
             Box::new(LiveBackend::new(cfg))
         }
         (None, None) if !headless_only && a.opt("when-closed").is_some() => {
@@ -868,6 +888,59 @@ mod tests {
         let pdf = std::fs::read(&output).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.windows(b"/URI (https://example.org)".len()).any(|w| w == b"/URI (https://example.org)"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CR-008: PDF export/print results surface their warnings through the
+    /// same stderr channel as save losses; unrelated commands stay silent.
+    #[test]
+    fn pdf_export_warnings_are_reported() {
+        let value = json!({"warnings": ["picture rejected", 7, "budget"]});
+        assert_eq!(warning_lines("file.exportPdf", &value), ["picture rejected", "budget"]);
+        assert_eq!(warning_lines("file.print", &value), ["picture rejected", "budget"]);
+        assert_eq!(warning_lines("file.saveAs", &value), ["picture rejected", "budget"]);
+        assert!(warning_lines("sheet.read", &value).is_empty(), "unrelated commands do not echo a warnings field");
+        assert!(warning_lines("file.exportPdf", &json!({})).is_empty());
+    }
+
+    /// CR-007: an automatic-MCP fallback session (Headless::new plus the
+    /// prepare hook mcp() installs) exports a text metafile with the
+    /// bundled resolver instead of the no-resolver placeholder.
+    #[test]
+    fn automatic_mcp_headless_exports_text_metafile_with_bundled_resolver() {
+        const TEXT_EMF: &[u8] = include_bytes!("../../../crates/vector/tests/fixtures/text_latin.emf");
+        let dir = std::env::temp_dir().join(format!("gridcraft-cli-mcp-headless-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut headless = gridcraft_mcp::Headless::new();
+        assert!(headless.session.font_resolver.is_none(), "premise: fallback sessions start resolver-less");
+        prepare_bundled(&mut headless).unwrap();
+        assert!(headless.session.font_resolver.is_some(), "prepare installs the bundled resolver");
+        {
+            let wb = std::sync::Arc::make_mut(&mut headless.session.doc_mut().unwrap().wb);
+            let id = wb.next_object_id();
+            wb.sheet_mut(0).unwrap().images.push(gridcraft_engine::model::Image {
+                id,
+                anchor: gridcraft_engine::model::Anchor {
+                    cell: gridcraft_engine::core::CellRef::new(1, 1),
+                    dx: 0.0,
+                    dy: 0.0,
+                    width: 400.0,
+                    height: 300.0,
+                    mode: gridcraft_engine::model::AnchorMode::MoveOnly,
+                },
+                data: std::sync::Arc::new(TEXT_EMF.to_vec()),
+                mime: "image/x-emf".into(),
+                alt: String::new(),
+            });
+        }
+        let out = dir.join("text.pdf");
+        let result = headless.session.execute_headless("file.exportPdf", json!({"path": out.to_str().unwrap()})).expect("exports");
+        let warnings = result.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+        assert!(
+            !warnings.iter().filter_map(Value::as_str).any(|w| w.contains("no font resolver")),
+            "prepared session resolves text instead of placeholdering: {warnings:?}"
+        );
+        assert!(std::fs::read(&out).map(|b| b.starts_with(b"%PDF-")).unwrap_or(false), "PDF written");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

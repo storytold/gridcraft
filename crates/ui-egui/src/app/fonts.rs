@@ -54,6 +54,9 @@ impl SheetApp {
     /// per-context catalog/bundled resolver is created only when a print
     /// actually resolves a text metafile, exactly like screen painting.
     pub(super) fn ensure_print_resolver(&mut self, ctx: &egui::Context) {
+        if self.font_ctx_slot.is_none() {
+            self.font_ctx_slot = crate::metafile_fonts::register_context(ctx);
+        }
         if self.session.font_resolver.is_none() {
             self.session.font_resolver = Some(std::sync::Arc::new(crate::metafile_fonts::LazyPrintResolver::new(ctx.clone())));
         }

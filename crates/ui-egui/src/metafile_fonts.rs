@@ -10,6 +10,9 @@
 //!   no browser font APIs, no file-system access.
 
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use craft_font_catalog::{Catalog, FontOutline};
@@ -82,15 +85,32 @@ impl CatalogResolver {
         Self { catalog, bundled: BundledResolver::embedded(), watch: None }
     }
 
-    /// Like `new`, plus a watcher that repaints `ctx` whenever the catalog rescans
-    /// (fonts installed/removed) and one delayed repaint shortly after creation so
-    /// the initial scan landing also wakes an idle window (004D-R1 §F010). The watch
-    /// runs for this resolver's lifetime, polling every 2 seconds.
+    /// Like `new`, plus the shared watcher: catalog changes and the first
+    /// scan landing repaint every registered context (CR-032/CR-033 R1).
+    /// The watch runs for this resolver's lifetime, polling every 2 seconds.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_repaint_watch(ctx: egui::Context) -> Self {
+        let _ = register_context(&ctx);
+        Self::with_shared_watch()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn with_shared_watch() -> Self {
         let mut resolver = Self::new();
-        let repaint_ctx = ctx.clone();
-        resolver.watch = Some(resolver.catalog.watch(Duration::from_secs(2), move |_| repaint_ctx.request_repaint()));
-        ctx.request_repaint_after(Duration::from_millis(1200));
+        resolver.watch = Some(resolver.catalog.watch(Duration::from_secs(2), move |_| notify_contexts()));
+        // CR-032: wake idle windows as soon as the first scan lands,
+        // whenever that is; bounded so a never-ready catalog cannot spin
+        // a thread forever.
+        let catalog = Arc::clone(&resolver.catalog);
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if catalog.is_ready() {
+                    notify_contexts();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
         resolver
     }
 
@@ -159,6 +179,111 @@ impl FontResolver for CatalogResolver {
     fn generation(&self) -> u64 {
         self.catalog.generation()
     }
+}
+
+/// The one process-wide catalog resolver (CR-033 R1). Its watcher thread
+/// captures no `egui::Context` at all: repaints go through the registry
+/// below, so no Context → resolver → Watch → thread → Context cycle can
+/// form, destroyed contexts are released by [`forget_context`], and every
+/// still-registered context is notified.
+#[cfg(not(target_arch = "wasm32"))]
+static SHARED_RESOLVER: OnceLock<Mutex<Option<Arc<CatalogResolver>>>> = OnceLock::new();
+
+/// A registered context's repaint slot: the `Context` lives here while
+/// registered and is dropped by [`forget_context`].
+pub(crate) type ContextSlot = Arc<std::sync::Mutex<Option<egui::Context>>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+static CONTEXT_SLOTS: OnceLock<Mutex<Vec<ContextSlot>>> = OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn context_slots() -> &'static Mutex<Vec<ContextSlot>> {
+    CONTEXT_SLOTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn slot_id() -> egui::Id {
+    egui::Id::unique("gridcraft.metafile_fonts.ctx_slot")
+}
+
+/// Registers `ctx` for repaint notifications (idempotent per context;
+/// the slot is also stored in the context's own temp data so repeat
+/// registration finds it). Returns the context's slot.
+pub(crate) fn register_context(ctx: &egui::Context) -> Option<ContextSlot> {
+    register_context_inner(ctx)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn register_context_inner(ctx: &egui::Context) -> Option<ContextSlot> {
+    let existing = ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<ContextSlot>>(slot_id()).clone());
+    if let Some(slot) = existing {
+        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ctx.clone());
+        return Some(slot);
+    }
+    let slot: ContextSlot = Arc::new(Mutex::new(Some(ctx.clone())));
+    ctx.data_mut(|data| data.insert_temp(slot_id(), Some(Arc::clone(&slot))));
+    let mut slots = context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    slots.retain(|s| s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
+    slots.push(Arc::clone(&slot));
+    Some(slot)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn register_context_inner(_ctx: &egui::Context) -> Option<ContextSlot> {
+    None
+}
+
+/// Deregisters `ctx`: drops its slot from the registry and from the
+/// context's temp data and clears the slot's context, so a context whose
+/// external owners drop afterwards is actually freed (CR-033 R1).
+/// Idempotent; called from `SheetApp`'s drop path and by embedders/tests
+/// that create short-lived contexts.
+pub(crate) fn forget_context(ctx: &egui::Context) {
+    forget_context_inner(ctx);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn forget_context_inner(ctx: &egui::Context) {
+    let taken = ctx.data_mut(|data| data.remove_temp::<Option<ContextSlot>>(slot_id()));
+    if let Some(Some(slot)) = taken {
+        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|s| !Arc::ptr_eq(s, &slot));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn forget_context_inner(_ctx: &egui::Context) {}
+
+/// Requests a repaint on every still-registered context, pruning slots
+/// whose context was already forgotten.
+pub(crate) fn notify_contexts() {
+    notify_contexts_inner();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn notify_contexts_inner() {
+    let slots: Vec<ContextSlot> = {
+        let mut slots = context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        slots.retain(|s| s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
+        slots.clone()
+    };
+    for slot in slots {
+        if let Some(ctx) = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_contexts_inner() {}
+
+/// The shared native resolver for `ctx` (created once per process);
+/// registers the context for repaint notifications on the way.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn shared_catalog_resolver(ctx: &egui::Context) -> Arc<CatalogResolver> {
+    let _ = register_context(ctx);
+    let shared = SHARED_RESOLVER.get_or_init(|| Mutex::new(None));
+    let mut guard = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.get_or_insert_with(|| Arc::new(CatalogResolver::with_shared_watch())).clone()
 }
 
 /// Print-time proxy installed into the engine session at startup (GC-EMF-006 §6):

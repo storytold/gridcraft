@@ -79,7 +79,8 @@ impl ParsedMetafile {
     }
 
     /// Whether the EMF+ record scan was structurally sound (see the field
-    /// docs in this type). Always true for WMF, where the scan does not run.
+    /// docs in this type). For WMF this reports the record-boundary walk
+    /// (`scan_wmf`): every record fits the file and the walk terminates.
     pub fn emfplus_scan_sound(&self) -> bool {
         self.emfplus_scan_sound
     }
@@ -121,9 +122,15 @@ impl ParsedMetafile {
             && d.ignored_clips == 0;
         // For EMF the parser stops at the first malformed record size without
         // a diagnostic; a structurally unsound walk therefore refuses even
-        // when every counter happens to read zero.
-        let walk_sound = self.format != MetafileFormat::Emf || self.emfplus_scan_sound;
-        if (d.is_complete() && walk_sound) || emfplus_stub { Ok(()) } else { Err(MetafileError::Incomplete(self.diagnostics)) }
+        // when every counter happens to read zero. The WMF walk is sound
+        // only when every record fits and the walk terminates.
+        let walk_sound = self.emfplus_scan_sound;
+        if (d.is_complete() && walk_sound) || emfplus_stub {
+            Ok(())
+        } else {
+            let reason = if !walk_sound { "the record walk is structurally unsound" } else { "the reader reported losses" };
+            Err(MetafileError::Incomplete(self.diagnostics, reason))
+        }
     }
 
     pub(crate) fn picture(&self) -> &Picture {
@@ -160,7 +167,7 @@ pub fn parse(bytes: &[u8], limits: &RenderLimits) -> Result<ParsedMetafile, Meta
     let scan = if format == MetafileFormat::Emf {
         scan_emfplus(bytes)
     } else {
-        EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: true, other_unplayed: false }
+        EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: scan_wmf(bytes), other_unplayed: false }
     };
     Ok(ParsedMetafile {
         format,
@@ -191,10 +198,21 @@ struct EmfPlusScan {
 const ROP_NEUTRAL_D: u32 = 0x00AA_0029;
 /// Source-less ROPs the parser plays as fills (PATCOPY, BLACKNESS, WHITENESS).
 const ROP_PLAYED_FILLS: [u32; 3] = [0x00F0_0021, 0x0000_0042, 0x00FF_0062];
-/// Source ROPs the parser plays exactly (SRCCOPY, SRCAND, SRCPAINT, SRCINVERT).
-const ROP_PLAYED_COPIES: [u32; 4] = [0x00CC_0020, 0x0088_00C6, 0x00EE_0086, 0x0066_0046];
+/// The only source ROP the parser plays exactly: SRCCOPY.
+const ROP_PLAYED_COPIES: [u32; 1] = [0x00CC_0020];
+/// Destination-dependent ROPs the parser only approximates over white paper
+/// (SRCAND, SRCPAINT, SRCINVERT): the pinned parser clears white (SRCAND)
+/// or black (SRCPAINT/SRCINVERT) source pixels and draws the rest as a copy,
+/// which is not the ternary operation against the real destination. They
+/// are recorded as losses (CR-001) rather than accepted as exact copies.
+const ROP_APPROXIMATED: [u32; 3] = [0x0088_00C6, 0x00EE_0086, 0x0066_0046];
 /// "EMF+" identifier in a GDICOMMENT record.
 const EMF_PLUS_SIGNATURE: u32 = 0x2B46_4D45;
+/// Classic EMF record types that emit drawing items in the pinned parser
+/// (`emf.rs` record dispatch): paths, shapes, text and image blits. Used
+/// only for the EMF+ Only mitigation in [`scan_emfplus`].
+const CLASSIC_DRAWING_TYPES: [u32; 30] =
+    [2, 3, 4, 5, 6, 7, 8, 42, 43, 44, 45, 46, 62, 63, 64, 76, 77, 80, 81, 83, 84, 85, 86, 87, 88, 89, 90, 91, 108, 114];
 
 /// Whether a ternary ROP reads the source bitmap (its index byte must differ
 /// when the source bit flips) — the same test the pinned parser applies.
@@ -260,10 +278,11 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
     }
     let mut scan = EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: true, other_unplayed: false };
     let mut dual = false;
+    let mut saw_plus_header = false;
     let mut gdi_window = false;
     // The one continued EMF+ object the parser assembles at a time:
     // (object id, kind, declared total bytes).
-    let mut partial: Option<(u16, u16, u32, usize)> = None;
+    let mut partial: Option<PartialObject> = None;
     let mut reached_end = false;
     while pos < bytes.len() {
         let (Some(typ), Some(size32)) = (u32le(bytes, pos), pos.checked_add(4).and_then(|o| u32le(bytes, o))) else {
@@ -283,6 +302,13 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
             break;
         }
         if typ == 14 {
+            // EMR_EOF carries reserved1/reserved2/cbData after the record
+            // header: a bare 8-byte header is a truncated terminator, not a
+            // complete walk (CR-009).
+            if size < 20 {
+                scan.sound = false;
+                break;
+            }
             reached_end = true;
             break;
         }
@@ -342,10 +368,40 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
                 let pdata = &payload[p + 12..data_end];
                 gdi_window = false;
                 match ptyp {
-                    0x4001 => dual = pflags & 1 != 0,
+                    0x4001 => {
+                        saw_plus_header = true;
+                        dual = pflags & 1 != 0;
+                    }
                     0x4004 => gdi_window = true,
                     0x4008 => {
                         scan_object(&mut partial, pflags, pdata, &mut scan.sound);
+                    }
+                    0x401B => {
+                        // DrawImagePoints: the pinned parser draws the image
+                        // into the bounding rectangle of the destination
+                        // parallelogram (emfplus.rs draw_image_points), losing
+                        // any shear. Only an axis-aligned placement (right
+                        // corner level with the left, bottom-left corner
+                        // vertically below it) is represented exactly;
+                        // unreadable/non-finite points lose the image silently.
+                        let compressed = pflags & 0x4000 != 0;
+                        let pt = |i: usize| -> Option<(f64, f64)> {
+                            if compressed {
+                                let at = 28usize.checked_add(i.checked_mul(4)?)?;
+                                let x = i16::from_le_bytes(pdata.get(at..at + 2)?.try_into().ok()?);
+                                let y = i16::from_le_bytes(pdata.get(at + 2..at + 4)?.try_into().ok()?);
+                                Some((f64::from(x), f64::from(y)))
+                            } else {
+                                let at = 28usize.checked_add(i.checked_mul(8)?)?;
+                                let x = f32::from_le_bytes(pdata.get(at..at + 4)?.try_into().ok()?);
+                                let y = f32::from_le_bytes(pdata.get(at + 4..at + 8)?.try_into().ok()?);
+                                (x.is_finite() && y.is_finite()).then_some((f64::from(x), f64::from(y)))
+                            }
+                        };
+                        match (pt(0), pt(1), pt(2)) {
+                            (Some(p0), Some(p1), Some(p2)) if p1.1 == p0.1 && p2.0 == p0.0 => {}
+                            _ => scan.sound = false,
+                        }
                     }
                     _ => {}
                 }
@@ -371,11 +427,11 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
             // for 76/77, at 60 for 81): a bit-less record there draws
             // nothing and counts nothing. Source-less losses count at the
             // ROP field alone.
-            let classify_at = |rop_at: usize, bits_at: usize| -> Option<BlitClass> {
+            let classify_at = |rop_at: usize, bits_at: usize| -> Option<(u32, BlitClass)> {
                 let rop = u32le(record, rop_at)?;
                 match classify_rop(rop) {
                     BlitClass::OtherLoss if rop_uses_source(rop) && !u32le(record, bits_at).is_some_and(|n| n > 0) => None,
-                    class => Some(class),
+                    class => Some((rop, class)),
                 }
             };
             let class = match typ {
@@ -384,9 +440,30 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
                 _ => None,
             };
             match class {
-                Some(BlitClass::NeutralStub) => scan.played_stubs = scan.played_stubs.saturating_add(1),
-                Some(BlitClass::OtherLoss) => scan.other_unplayed = true,
+                Some((_, BlitClass::NeutralStub)) => scan.played_stubs = scan.played_stubs.saturating_add(1),
+                Some((rop, BlitClass::OtherLoss)) => {
+                    scan.other_unplayed = true;
+                    // Approximated destination-dependent ROPs are *played* by
+                    // the parser, so no diagnostic counter records them: the
+                    // zero-counter acceptance must not admit them (CR-001).
+                    if ROP_APPROXIMATED.contains(&rop) {
+                        scan.sound = false;
+                    }
+                }
                 _ => {}
+            }
+            // CR-013 local mitigation: in an EMF+ Only file the pinned
+            // parser plays classic drawing records outside GetDC windows
+            // (plays_gdi is !dual || gdi), adding content EMF+ playback
+            // must not draw. The scan cannot un-draw it, so such a file is
+            // unsound for completeness purposes; the proven neutral stub
+            // BITBLT is exempt. State/object-creation records are not
+            // drawing records and stay unflagged.
+            if saw_plus_header && !dual && !gdi_window && CLASSIC_DRAWING_TYPES.contains(&typ) {
+                let neutral_stub = matches!(class, Some((_, BlitClass::NeutralStub)));
+                if !neutral_stub {
+                    scan.sound = false;
+                }
             }
         }
         pos = end;
@@ -400,14 +477,79 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
     scan
 }
 
+/// Record-boundary walk for WMF (standard and placeable), mirroring the
+/// pinned parser's loop (`wmf::parse`): every record's declared word size
+/// must fit the file. The parser stops silently at the first overrun
+/// without setting `truncated`, so a malformed tail would otherwise be
+/// accepted as a complete prefix (CR-012). Sound when the walk reaches
+/// the EOF record (func 0) or ends exactly at the last record boundary;
+/// trailing partial bytes, a zero/too-small size, or a record running
+/// past the end are unsound. All arithmetic is checked.
+fn scan_wmf(bytes: &[u8]) -> bool {
+    fn u16le(bytes: &[u8], at: usize) -> Option<u16> {
+        let end = at.checked_add(2)?;
+        bytes.get(at..end).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes)
+    }
+    fn u32le(bytes: &[u8], at: usize) -> Option<u32> {
+        let end = at.checked_add(4)?;
+        bytes.get(at..end).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+    }
+    let placeable = u32le(bytes, 0) == Some(0x9AC6_CDD7);
+    let hdr: usize = if placeable { 22 } else { 0 };
+    let Some(hsize) = u16le(bytes, hdr.saturating_add(2)).map(usize::from) else { return false };
+    if hsize < 9 {
+        return false;
+    }
+    let Some(mut pos) = hdr.checked_add(hsize.saturating_mul(2)) else { return false };
+    if pos > bytes.len() {
+        return false;
+    }
+    loop {
+        if pos == bytes.len() {
+            return true;
+        }
+        let Some(words) = u32le(bytes, pos).and_then(|w| usize::try_from(w).ok()) else { return false };
+        let Some(len) = words.checked_mul(2) else { return false };
+        if len < 6 {
+            return false;
+        }
+        let Some(end) = pos.checked_add(len) else { return false };
+        if end > bytes.len() {
+            return false;
+        }
+        let func = u16le(bytes, pos.saturating_add(4));
+        if func == Some(0) {
+            return true;
+        }
+        pos = end;
+    }
+}
+
+/// Longest object prefix [`judge_image_carrier`] can need: the innermost
+/// image-type field sits at body offset 44 (8 + 32 pattern matrix + 4), so
+/// 48 bytes judge every carrier (CR-010).
+const OBJECT_PREFIX_MAX: usize = 48;
+
 /// Judges one EMF+ Object record (0x4008) for nested-metafile images, whose
 /// losses the parser adds on draw (`add_losses`) from inside the object —
 /// invisible to the classic-record walk. `partial` tracks the parser's one
-/// continued-object assembly: only a first chunk (or a standalone object)
-/// carries the image-type fields; middle chunks were judged at assembly
-/// start. A positively nested metafile (image type 2, standalone or in a
-/// texture brush) or an unreadable first chunk marks the scan unsound.
-fn scan_object(partial: &mut Option<(u16, u16, u32, usize)>, flags: u16, data: &[u8], sound: &mut bool) {
+/// continued-object assembly as (id, kind, declared total, assembled
+/// length, bounded prefix, judged): chunks accumulate a prefix of at most
+/// [`OBJECT_PREFIX_MAX`] bytes and the object is judged once the fields
+/// needed are present or the object completes — a first chunk holding
+/// only the version no longer condemns a valid split object. A positively
+/// nested metafile (image type 2, standalone or in a texture brush) or an
+/// unreadable completed object marks the scan unsound.
+struct PartialObject {
+    id: u16,
+    kind: u16,
+    total: u32,
+    assembled: usize,
+    prefix: Vec<u8>,
+    judged: bool,
+}
+
+fn scan_object(partial: &mut Option<PartialObject>, flags: u16, data: &[u8], sound: &mut bool) {
     fn u32le(bytes: &[u8], at: usize) -> Option<u32> {
         let end = at.checked_add(4)?;
         bytes.get(at..end).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
@@ -423,30 +565,60 @@ fn scan_object(partial: &mut Option<(u16, u16, u32, usize)>, flags: u16, data: &
             }
             return;
         };
-        if partial.is_some_and(|(pid, pkind, ptotal, _)| (pid, pkind, ptotal) == (id, kind, total)) {
-            // Middle chunk: the type was judged at assembly start. Track
-            // the assembled length so completion clears the slot like the
-            // parser does.
-            if let Some((_, _, _, len)) = partial {
-                let assembled = len.saturating_add(data.len().saturating_sub(4));
-                if assembled >= total as usize {
-                    *partial = None;
-                } else if let Some(slot) = partial {
-                    slot.3 = assembled;
-                }
+        let chunk = data.get(4..).unwrap_or(&[]);
+        let total_usize = total as usize;
+        if partial.as_ref().is_some_and(|p| p.id == id && p.kind == kind && p.total == total) {
+            let Some(slot) = partial.as_mut() else { return };
+            let room = total_usize.saturating_sub(slot.assembled);
+            let take = chunk.len().min(room);
+            if !slot.judged && slot.prefix.len() < OBJECT_PREFIX_MAX {
+                let want = take.min(OBJECT_PREFIX_MAX - slot.prefix.len());
+                slot.prefix.extend_from_slice(&chunk[..want]);
+            }
+            slot.assembled = slot.assembled.saturating_add(take);
+            if carries_image && !slot.judged && (slot.assembled >= OBJECT_PREFIX_MAX || slot.assembled >= total_usize) {
+                let prefix = std::mem::take(&mut slot.prefix);
+                judge_image_carrier(kind, &prefix, sound);
+                slot.judged = true;
+            }
+            if slot.assembled >= total_usize {
+                *partial = None;
             }
             return;
         }
-        let assembled = data.len().saturating_sub(4);
-        *partial = (assembled < total as usize).then_some((id, kind, total, assembled));
-        if carries_image {
-            // Assembled object data starts after the total field.
-            judge_image_carrier(kind, &data[4.min(data.len())..], sound);
+        // First chunk of a new assembly (the parser likewise discards any
+        // mismatched partial). Assembled object data starts after the
+        // total field.
+        let assembled = chunk.len().min(total_usize);
+        let mut prefix: Vec<u8> = chunk[..assembled.min(OBJECT_PREFIX_MAX)].to_vec();
+        let mut judged = false;
+        if assembled >= total_usize {
+            if carries_image {
+                judge_image_carrier(kind, &prefix, sound);
+            }
+            *partial = None;
+            return;
+        }
+        if carries_image && assembled >= OBJECT_PREFIX_MAX {
+            judge_image_carrier(kind, &prefix, sound);
+            judged = true;
+            prefix.clear();
+        }
+        *partial = Some(PartialObject { id, kind, total, assembled, prefix, judged });
+    } else if partial.as_ref().is_some_and(|p| p.id == id && p.kind == kind) {
+        // Final piece of a continued object: complete the pending prefix
+        // with this record's bytes and judge now.
+        let slot = partial.take().unwrap_or(PartialObject { id, kind, total: 0, assembled: 0, prefix: Vec::new(), judged: true });
+        if carries_image && !slot.judged {
+            let room = (slot.total as usize).saturating_sub(slot.assembled);
+            let want = data.len().min(room).min(OBJECT_PREFIX_MAX.saturating_sub(slot.prefix.len()));
+            let mut prefix = slot.prefix;
+            prefix.extend_from_slice(&data[..want]);
+            judge_image_carrier(kind, &prefix, sound);
         }
     } else {
-        let is_final_piece = partial.is_some_and(|(pid, pkind, _, _)| pid == id && pkind == kind);
         *partial = None;
-        if !is_final_piece && carries_image {
+        if carries_image {
             judge_image_carrier(kind, data, sound);
         }
     }
@@ -536,5 +708,145 @@ mod tests {
         for cs in [255u8, 1, 0] {
             assert_eq!(texts(cs), ["Ïðèâåò, ìèð!", "Äèàìåòð 50"], "charset {cs} falls through to CP1252");
         }
+    }
+
+    // --- GC-EMF-011B package A regression tests (CR-009..CR-013) ---
+
+    fn rec(typ: u32, payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&typ.to_le_bytes());
+        v.extend_from_slice(&((8 + payload.len()) as u32).to_le_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    fn emf_file(records: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = vec![0u8; 108];
+        v[0..4].copy_from_slice(&1u32.to_le_bytes());
+        v[4..8].copy_from_slice(&108u32.to_le_bytes());
+        v[40..44].copy_from_slice(&0x464D_4520u32.to_le_bytes());
+        for r in records {
+            v.extend_from_slice(r);
+        }
+        v.extend_from_slice(&rec(14, &[0u8; 12]));
+        v
+    }
+
+    fn plus_rec(typ: u16, flags: u16, data: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&typ.to_le_bytes());
+        v.extend_from_slice(&flags.to_le_bytes());
+        v.extend_from_slice(&((12 + data.len()) as u32).to_le_bytes());
+        v.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        v.extend_from_slice(data);
+        v
+    }
+
+    fn comment(payload: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&((4 + payload.len()) as u32).to_le_bytes());
+        body.extend_from_slice(&EMF_PLUS_SIGNATURE.to_le_bytes());
+        body.extend_from_slice(payload);
+        rec(70, &body)
+    }
+
+    fn plus_header(dual: bool) -> Vec<u8> {
+        plus_rec(0x4001, u16::from(dual), &[0u8; 8])
+    }
+
+    #[test]
+    fn eof_record_requires_its_body() {
+        // CR-009: a bare 8-byte EMR_EOF header is a truncated terminator.
+        let full = emf_file(&[]);
+        assert!(scan_emfplus(&full).sound, "20-byte EOF terminator is complete");
+        let mut truncated = full.clone();
+        let at = truncated.len() - 20;
+        truncated[at + 4..at + 8].copy_from_slice(&8u32.to_le_bytes());
+        truncated.truncate(at + 8);
+        assert!(!scan_emfplus(&truncated).sound, "8-byte EOF header must not read as complete");
+    }
+
+    #[test]
+    fn continued_image_object_is_judged_on_completion() {
+        // CR-010: first chunk carries only the 4-byte object version.
+        fn run(image_type: u32) -> bool {
+            let mut partial = None;
+            let mut sound = true;
+            let flags = 0x8000 | (5 << 8) | 3; // continued image object id 3
+            let mut body = [0u8; 16];
+            body[4..8].copy_from_slice(&image_type.to_le_bytes());
+            let total = 16u32.to_le_bytes();
+            let mut chunk1 = total.to_vec();
+            chunk1.extend_from_slice(&body[..4]);
+            scan_object(&mut partial, flags, &chunk1, &mut sound);
+            let mut chunk2 = total.to_vec();
+            chunk2.extend_from_slice(&body[4..]);
+            scan_object(&mut partial, flags, &chunk2, &mut sound);
+            sound
+        }
+        assert!(run(1), "split bitmap object completes as a bitmap");
+        assert!(!run(2), "split nested-metafile object is caught on completion");
+    }
+
+    #[test]
+    fn draw_image_points_shear_is_unsound() {
+        // CR-011: axis-aligned placement kept, parallelogram refused.
+        fn scan_with(points: [(f32, f32); 3]) -> bool {
+            let mut data = vec![0u8; 52];
+            for (i, (x, y)) in points.iter().enumerate() {
+                let at = 28 + i * 8;
+                data[at..at + 4].copy_from_slice(&x.to_le_bytes());
+                data[at + 4..at + 8].copy_from_slice(&y.to_le_bytes());
+            }
+            let mut payload = plus_header(false);
+            payload.extend_from_slice(&plus_rec(0x401B, 0, &data));
+            scan_emfplus(&emf_file(&[comment(&payload)])).sound
+        }
+        assert!(scan_with([(10.0, 10.0), (30.0, 10.0), (10.0, 30.0)]), "axis-aligned placement is exact");
+        assert!(!scan_with([(10.0, 10.0), (30.0, 10.0), (20.0, 30.0)]), "sheared placement is approximated by the parser");
+    }
+
+    #[test]
+    fn emfplus_only_classic_drawing_is_unsound() {
+        // CR-013 mitigation: classic drawing outside GetDC in an EMF+ Only
+        // file (dual=false after a seen EMF+ header) cannot be trusted;
+        // dual fallback (skipped) and plain EMF are unaffected.
+        let rect = rec(43, &[0u8; 16]);
+        let only = emf_file(&[comment(&plus_header(false)), rect.clone()]);
+        assert!(!scan_emfplus(&only).sound, "extra classic rectangle in an EMF+ Only file");
+        let dual = emf_file(&[comment(&plus_header(true)), rect.clone()]);
+        assert!(scan_emfplus(&dual).sound, "skipped dual fallback is not played");
+        let plain = emf_file(&[rect]);
+        assert!(scan_emfplus(&plain).sound, "plain EMF classic drawing is the picture");
+    }
+
+    #[test]
+    fn wmf_walk_rejects_truncated_records() {
+        // CR-012: standard WMF header (9 words) + records.
+        fn wmf(records: &[u8]) -> Vec<u8> {
+            let mut v = vec![0u8; 18];
+            v[0..2].copy_from_slice(&1u16.to_le_bytes());
+            v[2..4].copy_from_slice(&9u16.to_le_bytes());
+            v[4..6].copy_from_slice(&0x0100u16.to_le_bytes());
+            v.extend_from_slice(records);
+            v
+        }
+        let eof = [3, 0, 0, 0, 0, 0];
+        assert!(scan_wmf(&wmf(&eof)), "EOF-terminated standard WMF");
+        let exact_end = [4, 0, 0, 0, 0x03, 0x01, 0, 0];
+        assert!(scan_wmf(&wmf(&exact_end)), "walk ending at the last record boundary");
+        let overrun = [100, 0, 0, 0, 0x03, 0x01];
+        assert!(!scan_wmf(&wmf(&overrun)), "record size past EOF is truncated, not a complete prefix");
+        let partial_tail = [1, 0];
+        assert!(!scan_wmf(&wmf(&partial_tail)), "trailing partial size field");
+        // Placeable: 22-byte header, record header size at offset 20.
+        let mut placeable = vec![0u8; 40];
+        placeable[0..4].copy_from_slice(&0x9AC6_CDD7u32.to_le_bytes());
+        placeable[24..26].copy_from_slice(&9u16.to_le_bytes());
+        placeable.extend_from_slice(&eof);
+        assert!(scan_wmf(&placeable), "EOF-terminated placeable WMF");
+        let mut placeable_bad = placeable.clone();
+        placeable_bad.truncate(placeable_bad.len() - 3);
+        assert!(!scan_wmf(&placeable_bad), "placeable WMF truncated mid-record");
     }
 }

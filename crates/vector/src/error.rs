@@ -29,9 +29,11 @@ pub enum MetafileError {
     /// The reader returned an error that is not a known header/record case.
     #[error("metafile parse failed: {0}")]
     Parse(String),
-    /// The picture parsed, but the reader reported losses.
-    #[error("metafile is only partially represented: {0}")]
-    Incomplete(MetafileDiagnostics),
+    /// The picture parsed, but the reader reported losses or the record walk
+    /// was structurally unsound. The reason distinguishes the two so an
+    /// unsound walk with zero loss counters is not reported as losses.
+    #[error("metafile is only partially represented: {0}; {1}")]
+    Incomplete(MetafileDiagnostics, &'static str),
     /// A raster buffer did not match its declared size.
     #[error("raster buffer is {actual} bytes, expected {expected}")]
     RasterLength { expected: usize, actual: usize },

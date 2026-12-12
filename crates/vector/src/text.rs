@@ -10,7 +10,7 @@
 //! (`craft_font_catalog::FontOutline`) come from the shared catalog at the same pinned
 //! craft-libs revision; no font discovery lives here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_font_catalog::{FontOutline, shape_run};
@@ -284,16 +284,24 @@ pub enum TextError {
 /// Cumulative text budgets across all runs of one picture (004D-R1 §F004/F005).
 /// `layout_text` creates a fresh one; the rasterizer threads one budget through every
 /// run so later runs see what earlier runs spent. Collection font buffers shared by
-/// several faces count once, by allocation identity (`Arc` pointer).
+/// several faces count once, by allocation identity (`Arc` pointer): the map keeps
+/// each counted allocation alive for as long as it counts, so its address cannot be
+/// reused by a later face while it is still accounted (CR-017). Admission is atomic:
+/// a rejected face changes no budget state, so a retry cannot sneak it in (CR-004).
 #[derive(Debug, Default)]
 pub struct TextBudget {
     elements_used: usize,
     glyphs_used: usize,
-    font_bytes_by_alloc: std::collections::HashMap<usize, usize>,
+    font_bytes_by_alloc: std::collections::HashMap<usize, std::sync::Arc<[u8]>>,
     faces: std::collections::HashSet<FaceId>,
     resolver_calls: usize,
     fallback_attempts: usize,
     shaping_runs: usize,
+    shaped_scalars: usize,
+    /// Grapheme examinations during fallback segment-boundary search
+    /// (CR-005 R1), counted separately from shaped scalars: with
+    /// precomputed boundaries this stays linear in the missing count.
+    segment_visits: usize,
 }
 
 impl TextBudget {
@@ -306,6 +314,8 @@ impl TextBudget {
             resolver_calls: 0,
             fallback_attempts: 0,
             shaping_runs: 0,
+            shaped_scalars: 0,
+            segment_visits: 0,
         }
     }
 
@@ -337,20 +347,57 @@ impl TextBudget {
         if face.data.len() > limits.max_font_bytes {
             return Err(TextError::FontTooLarge);
         }
-        if self.faces.insert(face.id) {
-            if self.faces.len() > limits.max_faces {
-                return Err(TextError::Budget { reason: "faces", count: self.faces.len(), limit: limits.max_faces });
+        if self.faces.contains(&face.id) {
+            return Ok(());
+        }
+        // Atomic admission (CR-004): validate every applicable limit before
+        // committing any state, so a rejected face is not recorded and a
+        // retry with this shared budget fails the same way.
+        if self.faces.len() + 1 > limits.max_faces {
+            return Err(TextError::Budget { reason: "faces", count: self.faces.len() + 1, limit: limits.max_faces });
+        }
+        let alloc = face.data.as_ptr() as usize;
+        if !self.font_bytes_by_alloc.contains_key(&alloc) {
+            let total: usize = self.font_bytes_by_alloc.values().map(|a| a.len()).sum::<usize>() + face.data.len();
+            if total > limits.max_total_font_bytes {
+                return Err(TextError::Budget { reason: "font bytes", count: total, limit: limits.max_total_font_bytes });
             }
-            let alloc = face.data.as_ptr() as usize;
-            if !self.font_bytes_by_alloc.contains_key(&alloc) {
-                let total: usize = self.font_bytes_by_alloc.values().sum::<usize>() + face.data.len();
-                if total > limits.max_total_font_bytes {
-                    return Err(TextError::Budget { reason: "font bytes", count: total, limit: limits.max_total_font_bytes });
-                }
-                self.font_bytes_by_alloc.insert(alloc, face.data.len());
-            }
+            // Retain the allocation itself (CR-017): while it is counted
+            // here its address stays live and cannot be recycled into a
+            // different face's buffer.
+            self.font_bytes_by_alloc.insert(alloc, std::sync::Arc::clone(&face.data));
+        }
+        self.faces.insert(face.id);
+        Ok(())
+    }
+
+    /// Charges the number of Unicode scalars handed to the shaper. Runs are
+    /// already counted per call; this bounds the *volume* of text submitted
+    /// across retries (CR-005), at eight times the picture character cap so
+    /// ordinary grouped shaping (primary + first-grapheme + segment) fits
+    /// while quadratic retry patterns stop early and diagnostically.
+    fn spend_shaping_scalars(&mut self, n: usize, limits: &TextLimits) -> Result<(), TextError> {
+        self.shaped_scalars = self.shaped_scalars.checked_add(n).ok_or(TextError::Budget {
+            reason: "shaped scalars",
+            count: usize::MAX,
+            limit: limits.max_chars_total.saturating_mul(8),
+        })?;
+        let limit = limits.max_chars_total.saturating_mul(8);
+        if self.shaped_scalars > limit {
+            return Err(TextError::Budget { reason: "shaped scalars", count: self.shaped_scalars, limit });
         }
         Ok(())
+    }
+
+    /// Unicode scalars submitted to the shaper so far (CR-005 evidence).
+    pub fn shaped_scalars(&self) -> usize {
+        self.shaped_scalars
+    }
+
+    /// Grapheme examinations during fallback segment search so far
+    /// (CR-005 R1 evidence; linear in the missing count by construction).
+    pub fn segment_visits(&self) -> usize {
+        self.segment_visits
     }
 
     fn spend_elements(&mut self, n: usize, limits: &TextLimits) -> Result<(), TextError> {
@@ -401,7 +448,15 @@ struct ShapedGlyph {
 fn shape_face(face: &ResolvedFace, text: &str, source_start: usize) -> Result<Vec<ShapedGlyph>, TextError> {
     let font = harfrust::FontRef::from_index(&face.data, face.index).map_err(|_| TextError::InvalidFont)?;
     let data = harfrust::ShaperData::new(&font);
-    let shaper = data.shaper(&font).build();
+    // CR-018: shape with the face's selected variation instance, the same
+    // settings FaceOutlines applies to the outlines; faces without
+    // variations keep the default-instance path.
+    let instance = (!face.variations.is_empty()).then(|| {
+        let tagged: Vec<(harfrust::Tag, f32)> =
+            face.variations.iter().map(|(tag, value)| (harfrust::Tag::from_be_bytes(tag.to_be_bytes()), *value)).collect();
+        harfrust::ShaperInstance::from_variations(&font, tagged)
+    });
+    let shaper = data.shaper(&font).instance(instance.as_ref()).build();
     let input = craft_font_catalog::RunInput {
         text,
         source_start,
@@ -522,6 +577,109 @@ const MAX_FALLBACK_CANDIDATES: usize = 4;
 /// the per-picture attempt budget.
 const MAX_FALLBACK_CACHE_ENTRIES: usize = 64;
 
+/// First-choice and next-candidate resolver caches for one `replace_missing`
+/// call, sharing one distinct-allocation byte budget (GC-EMF-011B R1):
+/// neither cache may hold faces whose unique font allocations together
+/// exceed the per-face byte cap (`max_font_bytes`), however many entries
+/// either map has. Oversized faces are never cached (they could not be
+/// admitted either); rejected candidates may be cached within the cap —
+/// their bytes are accounted here, never bypassing the picture budget
+/// (admission still happens only on actual coverage, via `admit_face`).
+#[derive(Default)]
+struct FallbackCaches {
+    first: HashMap<char, Option<ResolvedFace>>,
+    first_allocs: HashMap<usize, usize>,
+    memo: HashMap<(char, Vec<FaceId>), Option<ResolvedFace>>,
+    memo_allocs: HashMap<usize, usize>,
+}
+
+impl FallbackCaches {
+    fn alloc_known(&self, face: &ResolvedFace) -> bool {
+        let alloc = face.data.as_ptr() as usize;
+        self.first_allocs.contains_key(&alloc) || self.memo_allocs.contains_key(&alloc)
+    }
+
+    fn new_bytes(&self, found: &Option<ResolvedFace>) -> usize {
+        match found {
+            Some(face) if !self.alloc_known(face) => face.data.len(),
+            _ => 0,
+        }
+    }
+
+    /// Distinct allocation bytes held across both caches combined.
+    fn combined_bytes(&self) -> usize {
+        let mut total: usize = self.first_allocs.values().sum();
+        for (alloc, len) in &self.memo_allocs {
+            if !self.first_allocs.contains_key(alloc) {
+                total = total.saturating_add(*len);
+            }
+        }
+        total
+    }
+
+    fn cacheable(&self, found: &Option<ResolvedFace>, cap: usize) -> bool {
+        found.as_ref().is_none_or(|face| face.data.len() <= cap || self.alloc_known(face))
+    }
+
+    fn first_choice(
+        &mut self,
+        budget: &mut TextBudget,
+        limits: &TextLimits,
+        resolver: &dyn FontResolver,
+        primary_id: FaceId,
+        ch: char,
+    ) -> Result<Option<ResolvedFace>, TextError> {
+        if let Some(cached) = self.first.get(&ch) {
+            return Ok(cached.clone());
+        }
+        budget.spend_fallback_attempt(limits)?;
+        budget.spend_resolver_call(limits)?;
+        let found = resolver.fallback_for(ch, &[primary_id]);
+        // Bound faces held at once (entry cap + combined byte cap);
+        // clearing only costs future resolver calls (budgeted), never
+        // correctness.
+        if self.first.len() >= MAX_FALLBACK_CACHE_ENTRIES || self.combined_bytes().saturating_add(self.new_bytes(&found)) > limits.max_font_bytes {
+            self.first.clear();
+            self.first_allocs.clear();
+        }
+        if self.cacheable(&found, limits.max_font_bytes) && self.combined_bytes().saturating_add(self.new_bytes(&found)) <= limits.max_font_bytes {
+            if let Some(face) = &found {
+                self.first_allocs.entry(face.data.as_ptr() as usize).or_insert(face.data.len());
+            }
+            self.first.insert(ch, found.clone());
+        }
+        Ok(found)
+    }
+
+    fn next_candidate(
+        &mut self,
+        budget: &mut TextBudget,
+        limits: &TextLimits,
+        resolver: &dyn FontResolver,
+        ch: char,
+        tried: &[FaceId],
+    ) -> Result<Option<ResolvedFace>, TextError> {
+        let key = (ch, tried.to_vec());
+        if let Some(cached) = self.memo.get(&key) {
+            return Ok(cached.clone());
+        }
+        budget.spend_fallback_attempt(limits)?;
+        budget.spend_resolver_call(limits)?;
+        let found = resolver.fallback_for(ch, tried);
+        if self.memo.len() >= MAX_FALLBACK_CACHE_ENTRIES || self.combined_bytes().saturating_add(self.new_bytes(&found)) > limits.max_font_bytes {
+            self.memo.clear();
+            self.memo_allocs.clear();
+        }
+        if self.cacheable(&found, limits.max_font_bytes) && self.combined_bytes().saturating_add(self.new_bytes(&found)) <= limits.max_font_bytes {
+            if let Some(face) = &found {
+                self.memo_allocs.entry(face.data.as_ptr() as usize).or_insert(face.data.len());
+            }
+            self.memo.insert(key, found.clone());
+        }
+        Ok(found)
+    }
+}
+
 /// Replaces whole grapheme clusters the primary face cannot draw with the same text
 /// reshaped in a fallback face, grouping consecutive missing graphemes by face.
 /// Shaped clusters are never split: a combining sequence or ligature moves together,
@@ -558,59 +716,58 @@ fn replace_missing(
     if missing.is_empty() {
         return Ok(0);
     }
-    let mut cache: HashMap<char, Option<ResolvedFace>> = HashMap::new();
-    // Distinct font allocations held by the cache (GC-EMF-008-R1 §6): entry
-    // count alone does not bound bytes — one entry can pin a whole font file,
-    // and rejected candidates were never admitted to the picture budget.
-    // The byte cap is the per-face limit (`max_font_bytes`): the cache never
-    // holds more distinct font bytes than one admissible face, however many
-    // entries it has. Repeated `Arc` clones of one allocation count once.
-    let mut cache_allocs: HashMap<usize, usize> = HashMap::new();
-    let mut cache_bytes: usize = 0;
-    let cache_byte_cap = limits.max_font_bytes;
-    let mut fallback_first = |budget: &mut TextBudget, ch: char| -> Result<Option<ResolvedFace>, TextError> {
-        if let Some(cached) = cache.get(&ch) {
-            return Ok(cached.clone());
-        }
-        budget.spend_fallback_attempt(limits)?;
-        budget.spend_resolver_call(limits)?;
-        let found = resolver.fallback_for(ch, &[primary.id]);
-        // Bound the faces held at once (GC-EMF-008 §9, bytes in 008-R1 §6):
-        // each entry keeps a resolver-returned face alive for this layout
-        // call. Clearing past either cap only costs a few resolver calls
-        // (budgeted above), never correctness. A single face larger than
-        // the byte cap is not cached at all (it could not be admitted
-        // either); it is still returned for this one attempt.
-        let new_bytes = found.as_ref().map_or(0, |face| {
-            let alloc = face.data.as_ptr() as usize;
-            if cache_allocs.contains_key(&alloc) { 0 } else { face.data.len() }
-        });
-        if cache.len() >= MAX_FALLBACK_CACHE_ENTRIES || cache_bytes.saturating_add(new_bytes) > cache_byte_cap {
-            cache.clear();
-            cache_allocs.clear();
-            cache_bytes = 0;
-        }
-        let cacheable =
-            found.as_ref().is_none_or(|face| face.data.len() <= cache_byte_cap || cache_allocs.contains_key(&(face.data.as_ptr() as usize)));
-        if cacheable {
-            if let Some(face) = &found {
-                let alloc = face.data.as_ptr() as usize;
-                cache_allocs.entry(alloc).or_insert_with(|| {
-                    cache_bytes = cache_bytes.saturating_add(face.data.len());
-                    face.data.len()
-                });
-            }
-            cache.insert(ch, found.clone());
-        }
-        Ok(found)
-    };
+    let mut caches = FallbackCaches::default();
     let mut replacements: Vec<(usize, usize, Vec<ShapedGlyph>)> = Vec::new();
     let mut fallback_faces = 0usize;
+    // CR-005 cross-grapheme caches: a face that failed one exact grapheme
+    // alone (or a full segment starting with it) is not re-shaped for the
+    // same text again, and identical resolver queries are answered once.
+    // Without these, a run of repeated uncovered graphemes re-shapes the
+    // whole remaining suffix per grapheme (quadratic) and exhausts the
+    // shaping budget long before the character cap.
+    let mut failed_first: HashSet<(FaceId, String)> = HashSet::new();
+    let mut failed_full: HashSet<(FaceId, String)> = HashSet::new();
+    // CR-005 R1: segment boundaries computed once. `choice[k]` is the
+    // first-choice fallback face id for missing[k] (resolver calls are
+    // cached per character, so this pass spends at most one attempt per
+    // distinct missing character); `seg_end_of[k]` is the last missing
+    // index of k's consecutive same-face run. Both passes examine each
+    // missing grapheme a constant number of times — counted in
+    // `budget.segment_visits` — instead of re-walking the remaining
+    // suffix after every failed candidate.
+    let mut choice: Vec<Option<FaceId>> = Vec::with_capacity(missing.len());
+    for &gi in &missing {
+        budget.segment_visits += 1;
+        let ch = text[ranges[gi].0..].chars().next().unwrap_or('\0');
+        choice.push(caches.first_choice(budget, limits, resolver, primary.id, ch)?.map(|f| f.id));
+    }
+    let mut seg_end_of: Vec<usize> = vec![0; missing.len()];
+    let mut seg_start = 0;
+    while seg_start < missing.len() {
+        let mut seg_end = seg_start + 1;
+        while seg_end < missing.len() {
+            budget.segment_visits += 1;
+            if missing[seg_end] == missing[seg_end - 1] + 1 && choice[seg_start].is_some() && choice[seg_end] == choice[seg_start] {
+                seg_end += 1;
+            } else {
+                break;
+            }
+        }
+        for slot in &mut seg_end_of[seg_start..seg_end] {
+            *slot = seg_end - 1;
+        }
+        seg_start = seg_end;
+    }
     let mut i = 0;
     while i < missing.len() {
         let first = missing[i];
         let first_char = text[ranges[first].0..].chars().next().unwrap_or('\0');
-        let Some(first_fb) = fallback_first(budget, first_char)? else {
+        if choice[i].is_none() {
+            i += 1;
+            continue;
+        }
+        // Cache hit (the boundary precompute already resolved this char).
+        let Some(first_fb) = caches.first_choice(budget, limits, resolver, primary.id, first_char)? else {
             i += 1;
             continue;
         };
@@ -618,16 +775,10 @@ fn replace_missing(
             i += 1;
             continue;
         }
-        // Segment: consecutive missing graphemes whose first-choice fallback is the
-        // same face (the grouping the reshaping runs used before 004E).
-        let mut j = i;
-        while j + 1 < missing.len() && missing[j + 1] == missing[j] + 1 {
-            let next_char = text[ranges[missing[j + 1]].0..].chars().next().unwrap_or('\0');
-            match fallback_first(budget, next_char)? {
-                Some(next) if next.id == first_fb.id => j += 1,
-                _ => break,
-            }
-        }
+        // Segment end from the one-time boundary precompute (CR-005 R1):
+        // consecutive missing graphemes whose first-choice fallback is
+        // the same face.
+        let j = seg_end_of[i];
         // Bounded candidate search (GC-EMF-004E §3): the first-choice face contains
         // the grapheme's first character by construction, but may lack a combining
         // mark (or another part of the cluster). Try that candidate, then further
@@ -651,31 +802,52 @@ fn replace_missing(
             let new_face = !faces.iter().any(|f| f.id == fb.id);
             let at_face_cap = new_face && fallback_faces >= limits.max_fallback_faces;
             if fb.data.len() <= limits.max_font_bytes && !at_face_cap {
-                // `end` is a grapheme index (into `ranges`), narrowed from the
-                // segment end to the first grapheme when the segment as a whole
-                // is not covered.
-                let mut end = missing[j];
-                loop {
-                    let (lo, hi) = (ranges[first].0, ranges[end].1);
+                // CR-005 ordering: shape the first grapheme alone first —
+                // it is the acceptance gate and the progress unit. Only a
+                // candidate covering it earns one full-segment attempt
+                // (grouped shaping when it covers the segment); a segment
+                // failure falls back to the already-shaped first grapheme.
+                // Failures are cached per (face, grapheme text) so repeated
+                // identical graphemes cost no further shaping work.
+                let lo = ranges[first].0;
+                let first_hi = ranges[first].1;
+                let first_text = &text[lo..first_hi];
+                let key = (fb.id, first_text.to_string());
+                if !failed_first.contains(&key) {
                     budget.spend_shaping_run(limits)?;
-                    if let Ok(glyphs) = shape_face(&fb, &text[lo..hi], lo)
-                        && segment_covered(text, lo, hi, &glyphs)
-                    {
-                        accepted = Some((end, fb.clone(), glyphs));
-                        break;
+                    budget.spend_shaping_scalars(first_text.chars().count(), limits)?;
+                    let first_glyphs = shape_face(&fb, first_text, lo).ok().filter(|g| segment_covered(text, lo, first_hi, g));
+                    match first_glyphs {
+                        None => {
+                            failed_first.insert(key);
+                        }
+                        Some(glyphs) => {
+                            let seg_end = missing[j];
+                            if seg_end == first || failed_full.contains(&key) {
+                                accepted = Some((first, fb.clone(), glyphs));
+                            } else {
+                                let hi = ranges[seg_end].1;
+                                budget.spend_shaping_run(limits)?;
+                                budget.spend_shaping_scalars(text[lo..hi].chars().count(), limits)?;
+                                if let Some(full) = shape_face(&fb, &text[lo..hi], lo).ok().filter(|g| segment_covered(text, lo, hi, g)) {
+                                    accepted = Some((seg_end, fb.clone(), full));
+                                } else {
+                                    failed_full.insert(key);
+                                    accepted = Some((first, fb.clone(), glyphs));
+                                }
+                            }
+                        }
                     }
-                    if end == first {
-                        break;
-                    }
-                    end = first;
                 }
             }
             if accepted.is_some() || trials >= MAX_FALLBACK_CANDIDATES {
                 break;
             }
-            budget.spend_fallback_attempt(limits)?;
-            budget.spend_resolver_call(limits)?;
-            candidate = resolver.fallback_for(first_char, &tried);
+            // Identical resolver queries (same char, same excluded set)
+            // are answered once per layout (CR-005), under the shared
+            // cache byte budget (R1): repeating them per grapheme used
+            // to burn the attempt/resolver budgets too.
+            candidate = caches.next_candidate(budget, limits, resolver, first_char, &tried)?;
         }
         match accepted {
             Some((end, fb, glyphs)) => {
@@ -762,6 +934,7 @@ pub fn layout_text_budgeted(
     // Shape the whole run in the primary face, then replace missing-glyph clusters with
     // fallback faces. A glyph id of 0 for a printable character means the face lacks it.
     budget.spend_shaping_run(limits)?;
+    budget.spend_shaping_scalars(run.text.chars().count(), limits)?;
     let mut shaped = shape_face(&primary, &run.text, 0)?;
     let mut faces: Vec<ResolvedFace> = vec![primary.clone()];
     let fallback_faces = replace_missing(&primary, resolver, limits, budget, &MissingInput { text: &run.text }, &mut shaped, &mut faces)?;
@@ -801,9 +974,14 @@ pub fn layout_text_budgeted(
             cluster_pen = pen;
             last_ci = Some(ci);
         }
-        let adv = g.x_advance * k * stretch;
-        let xo = g.x_offset * k * stretch;
-        let yo = g.y_offset * k;
+        // CR-006: advances/offsets are in the shaping face's design units,
+        // so scale by that face's UPEM, with the LOGFONT-width stretch
+        // applied to the primary face only — the same policy the outline
+        // transform below uses (fk * f_stretch).
+        let face_k = faces.iter().find(|f| f.id == g.face_id).map_or(k, |f| em / f.upem);
+        let adv = g.x_advance * face_k * if g.face_id == primary.id { stretch } else { 1.0 };
+        let xo = g.x_offset * face_k * if g.face_id == primary.id { stretch } else { 1.0 };
+        let yo = g.y_offset * face_k;
         let x = match &dx_cum {
             Some(cum) => cum.get(ci).copied().unwrap_or(0.0) + (pen - cluster_pen) + xo,
             None => pen + xo,

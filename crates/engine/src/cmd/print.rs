@@ -165,6 +165,8 @@ fn render_pdf_with_image_budget(
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
     let mut warnings: Vec<String> = Vec::new();
+    // CR-041: placeholder placements warn once per render, not per page.
+    let mut placeholder_warned: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
     // Pre-plan floating-picture raster targets against the document image budget
     // so no picture is starved by earlier ones (GC-EMF-008 §7).
     let planned = objects::plan_print_targets(wb, layouts, dpi, image_bytes, &mut warnings);
@@ -213,7 +215,8 @@ fn render_pdf_with_image_budget(
                 y += seg_size(sh, *rs, true) * k;
             }
             if let Some(b) = &body {
-                let mut meta = objects::PrintMeta { resolver, dpi, targets: &planned, warnings: &mut warnings };
+                let mut meta =
+                    objects::PrintMeta { resolver, dpi, targets: &planned, warnings: &mut warnings, placeholder_warned: &mut placeholder_warned };
                 draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, &mut meta);
             }
             if lay.settings.headings {
@@ -256,11 +259,16 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Ve
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_ex(&d.wb, &lays, &d.display_title(), &path, s.font_resolver.as_deref(), opts.dpi)?;
+    // CR-043: one combined message — the UI drains requests into a single
+    // message slot, so per-warning messages would overwrite each other and
+    // only the last would ever be seen interactively.
+    let mut messages: Vec<String> = Vec::new();
     if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+        messages.push(MISSING_ARABIC_FONT.into());
     }
-    for warning in &pdf.warnings {
-        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
+    messages.extend(pdf.warnings.iter().cloned());
+    if !messages.is_empty() {
+        s.ui_requests.push(crate::UiRequest::Message(messages.join("\n")));
     }
     Ok((pdf.bytes, pdf.pages, pdf.warnings))
 }

@@ -177,3 +177,89 @@ fn emfplus_text_needs_and_uses_the_resolver() {
     let with_fonts = rasterize_with_fonts(&parsed, RasterSize::new(320, 256).unwrap(), &limits(), &OneFace(face), &TextLimits::default());
     assert!(with_fonts.is_ok(), "text EMF+ Only renders with a resolver: {with_fonts:?}");
 }
+
+/// Walks EMF records from offset 108; returns (offset, type, size) triples.
+fn emf_records(bytes: &[u8]) -> Vec<(usize, u32, u32)> {
+    let mut out = Vec::new();
+    let mut pos = 108usize;
+    while pos + 8 <= bytes.len() {
+        let typ = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        if size == 0 || pos + size > bytes.len() {
+            break;
+        }
+        out.push((pos, typ, size as u32));
+        pos += size;
+        if typ == 14 {
+            break;
+        }
+    }
+    out
+}
+
+/// GC-EMF-011B CR-001: a destination-dependent ROP the pinned parser only
+/// approximates over white paper (here the GDI+ stub BITBLT re-roped to
+/// SRCINVERT) must not read as exact: the parser counts no loss for it, so
+/// the scan records the approximation and the strict gate refuses.
+#[test]
+fn approximated_rop_is_not_accepted_as_exact() {
+    let mut bytes = ONLY.to_vec();
+    let (at, _, size) = emf_records(&bytes).into_iter().find(|&(_, t, _)| t == 76 || t == 77).expect("the GDI+ stub BITBLT");
+    bytes[at + 40..at + 44].copy_from_slice(&0x0066_0046u32.to_le_bytes()); // SRCINVERT
+    if size >= 100 {
+        bytes[at + 96..at + 100].copy_from_slice(&32u32.to_le_bytes());
+    }
+    let parsed = parse(&bytes, &limits()).unwrap();
+    assert_eq!(parsed.diagnostics().unplayed_raster_ops, 0, "the parser plays (approximates) SRCINVERT without counting it");
+    let err = parsed.ensure_complete().expect_err("approximated ROP must refuse");
+    assert!(err.to_string().contains("structurally unsound"), "reason reaches the user: {err}");
+    assert!(rasterize(&parsed, RasterSize::new(320, 256).unwrap(), &limits()).is_err());
+}
+
+/// GC-EMF-011B CR-009/CR-014: a truncated EMR_EOF body refuses with the
+/// structural reason in the message, not zero counters alone.
+#[test]
+fn truncated_eof_refuses_with_structural_reason() {
+    let mut bytes = CLASSIC.to_vec();
+    let (at, typ, _) = *emf_records(&bytes).last().expect("records");
+    assert_eq!(typ, 14, "fixture ends with EMR_EOF");
+    bytes[at + 4..at + 8].copy_from_slice(&8u32.to_le_bytes());
+    bytes.truncate(at + 8);
+    let total = bytes.len() as u32;
+    bytes[48..52].copy_from_slice(&total.to_le_bytes());
+    let parsed = parse(&bytes, &limits()).unwrap();
+    assert!(parsed.diagnostics().is_complete(), "the parser counts no loss at the bare EOF header");
+    let err = parsed.ensure_complete().expect_err("truncated EOF must refuse");
+    assert!(err.to_string().contains("structurally unsound"), "message carries the reason: {err}");
+}
+
+/// GC-EMF-011B CR-012: a WMF whose record size runs past the file keeps
+/// only a prefix in the pinned parser; the boundary walk refuses it with
+/// the structural reason. The untouched fixture stays complete.
+#[test]
+fn truncated_wmf_tail_refuses_with_structural_reason() {
+    const WMF: &[u8] = include_bytes!("../fixtures/text_cyrillic.wmf");
+    parse(WMF, &limits()).unwrap().ensure_complete().expect("untouched WMF fixture is complete");
+
+    let placeable = WMF[0..4] == [0xD7, 0xCD, 0xC6, 0x9A];
+    let hdr = if placeable { 22 } else { 0 };
+    let hsize = u16::from_le_bytes(WMF[hdr + 2..hdr + 4].try_into().unwrap()) as usize;
+    let mut pos = hdr + hsize * 2;
+    let mut starts = Vec::new();
+    while pos + 6 <= WMF.len() {
+        let words = u32::from_le_bytes(WMF[pos..pos + 4].try_into().unwrap()) as usize;
+        if words < 3 || pos + words * 2 > WMF.len() {
+            break;
+        }
+        starts.push(pos);
+        pos += words * 2;
+    }
+    assert!(starts.len() >= 2, "fixture has several records");
+    let mut bytes = WMF.to_vec();
+    let at = starts[starts.len() - 2];
+    let words = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    bytes[at..at + 4].copy_from_slice(&(words + 500).to_le_bytes());
+    let parsed = parse(&bytes, &limits()).unwrap();
+    let err = parsed.ensure_complete().expect_err("record overrunning the file must refuse");
+    assert!(err.to_string().contains("structurally unsound"), "message carries the reason: {err}");
+}

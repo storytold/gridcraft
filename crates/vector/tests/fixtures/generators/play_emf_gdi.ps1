@@ -46,6 +46,7 @@ public static class GdiPlayEmf
     [DllImport("gdi32.dll", SetLastError = true)] static extern bool DeleteObject(IntPtr h);
     [DllImport("user32.dll", SetLastError = true)] static extern int FillRect(IntPtr hdc, ref RECT lprc, IntPtr hbr);
     [DllImport("gdi32.dll")] static extern IntPtr GetStockObject(int i);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
 
     public static string LastStatus = "";
 
@@ -67,6 +68,7 @@ public static class GdiPlayEmf
         int err = Marshal.GetLastWin32Error();
         LastStatus = "PlayEnhMetaFile=" + ok + " GetLastWin32Error=" + err;
         byte[] copy = new byte[width * height * 4];
+        GdiFlush(); // CR-026: bits must not be read before the GDI batch is flushed
         Marshal.Copy(bitsPtr, copy, 0, copy.Length);
         SelectObject(screen, old);
         DeleteObject(dib);

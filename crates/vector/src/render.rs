@@ -398,8 +398,15 @@ fn metafile_dashes(dash: &[f32], cosmetic: bool, pixel: f64, length: f64) -> Opt
         out.iter_mut().for_each(|d| *d *= k);
     }
     let period: f64 = out.iter().sum();
-    if !period.is_finite() || period < pixel {
+    if !period.is_finite() {
         return None;
+    }
+    if period < pixel {
+        // CR-019: a finite sub-pixel period (a small target scaling a
+        // geometric dash down) cannot be drawn as dashes at this size;
+        // fall back to a solid stroke instead of refusing the whole
+        // picture. An empty result signals that fallback to `pen`.
+        return Some(Vec::new());
     }
     let pieces = out.len() as f64 * if length.is_finite() { length.max(0.0) / period } else { f64::INFINITY };
     (pieces <= MAX_METAFILE_DASHES).then_some(out)
@@ -423,6 +430,10 @@ fn pen(width: f64, pixel: f64, line: &LineStyle, path: &BezPath) -> Result<Strok
     }
     let dashes = metafile_dashes(&line.dash, width == 0.0, pixel, path.perimeter(1.0))
         .ok_or(MetafileError::UnsupportedRendering("dash pattern cannot be drawn"))?;
+    if dashes.is_empty() {
+        // Sub-pixel period fallback (CR-019): draw solid at this size.
+        return Ok(stroke);
+    }
     Ok(stroke.with_dashes(0.0, dashes))
 }
 
@@ -439,5 +450,36 @@ fn clipped(ctx: &mut RenderContext, region: Option<&BezPath>, clips: &[Arc<Place
     draw(ctx);
     for _ in 0..clips.len() + usize::from(region.is_some()) {
         ctx.pop_layer();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_metafile::LineStyle;
+
+    fn test_path() -> BezPath {
+        let mut p = BezPath::new();
+        p.move_to((0.0, 0.0));
+        p.line_to((100.0, 0.0));
+        p
+    }
+
+    /// GC-EMF-011B CR-019: a geometric dash whose placed period falls
+    /// below one device pixel draws solid at that size instead of
+    /// refusing the whole picture; a drawable period keeps its dashes,
+    /// and a non-finite pattern still errors.
+    #[test]
+    fn sub_pixel_dash_period_falls_back_to_solid() {
+        let line = LineStyle { dash: vec![0.4, 0.4], ..LineStyle::default() };
+        let stroke = pen(2.0, 1.0, &line, &test_path()).expect("sub-pixel period must not refuse the picture");
+        assert!(stroke.dash_pattern.is_empty(), "sub-pixel period draws solid");
+
+        let line = LineStyle { dash: vec![8.0, 6.0], ..LineStyle::default() };
+        let stroke = pen(2.0, 1.0, &line, &test_path()).expect("drawable dash");
+        assert_eq!(stroke.dash_pattern.len(), 2, "drawable period keeps its dashes");
+
+        let line = LineStyle { dash: vec![f32::NAN, 1.0], ..LineStyle::default() };
+        assert!(pen(2.0, 1.0, &line, &test_path()).is_err(), "non-finite dash still errors");
     }
 }

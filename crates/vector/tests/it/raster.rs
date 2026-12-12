@@ -87,7 +87,7 @@ fn one_parse_renders_again_for_a_pattern_picture() {
 #[test]
 fn incomplete_parse_is_refused_before_drawing() {
     let parsed = parse(NEG_CLIPPATH_OR, &RenderLimits::default()).expect("well-formed");
-    assert!(matches!(rasterize(&parsed, size(640, 360), &RenderLimits::default()), Err(MetafileError::Incomplete(_))));
+    assert!(matches!(rasterize(&parsed, size(640, 360), &RenderLimits::default()), Err(MetafileError::Incomplete(_, _))));
 }
 
 #[test]

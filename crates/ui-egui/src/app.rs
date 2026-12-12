@@ -30,6 +30,7 @@ impl SheetApp {
     pub fn new(session: Session, services: Services) -> SheetApp {
         SheetApp {
             session,
+            font_ctx_slot: None,
             ui: UiState::default(),
             chrome: Chrome::default(),
             views: HashMap::new(),

@@ -67,7 +67,16 @@ fn picture_file_pickers_preserve_placement_and_isolate_canceled_results() {
     let path = std::env::temp_dir().join(format!("gridcraft-cell-picture-ui-{}.png", std::process::id()));
     std::fs::write(&path, &bytes).unwrap();
     let chosen = path.to_string_lossy().to_string();
-    let mut h = harness(Services { pick_picture: Some(Box::new(move || Some(chosen.clone()))), ..Default::default() });
+    // CR-027: the picker receives the placement so its filter can match it.
+    let native_placements: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let seen_native = native_placements.clone();
+    let mut h = harness(Services {
+        pick_picture: Some(Box::new(move |cell| {
+            seen_native.lock().unwrap().push(cell);
+            Some(chosen.clone())
+        })),
+        ..Default::default()
+    });
     h.state_mut().ui.ribbon_tab = "Insert".into();
     h.run_steps(6);
     h.get_by_label("Pictures").click();
@@ -76,6 +85,7 @@ fn picture_file_pickers_preserve_placement_and_isolate_canceled_results() {
     h.run_steps(6);
     h.get_by_label("Browse…").click();
     h.run_steps(6);
+    assert_eq!(*native_placements.lock().unwrap(), vec![true], "in-cell browse passes cell placement to the picker");
     // Moving the selection while the chooser is open must not retarget the insert.
     h.state_mut().run("selection.set", json!({"cell": "B2"})).unwrap();
     confirm(&mut h);
@@ -87,7 +97,8 @@ fn picture_file_pickers_preserve_placement_and_isolate_canceled_results() {
 
     let requests: Arc<Mutex<Vec<Inbox>>> = Arc::default();
     let send = requests.clone();
-    let mut web = harness(Services { pick_picture_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))), ..Default::default() });
+    let mut web =
+        harness(Services { pick_picture_async: Some(Box::new(move |_cell, inbox| send.lock().unwrap().push(inbox))), ..Default::default() });
     web.state_mut().open_dialog("insertPicture", json!({"placement": "cell"}));
     web.run_steps(6);
     web.get_by_label("Browse…").click();

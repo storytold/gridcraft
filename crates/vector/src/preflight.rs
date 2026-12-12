@@ -164,80 +164,7 @@ fn check_rect(rect: Rect) -> Result<(), MetafileError> {
     if finite && rect.width() >= 0.0 && rect.height() >= 0.0 { Ok(()) } else { Err(MetafileError::InvalidGeometry("bitmap rect")) }
 }
 
-/// Checks placed geometry, clip layers and the aggregate element count.
-/// With `allow_text`, placed text is checked like other items (its glyph geometry is
-/// budgeted separately by the text limits in the renderer).
-pub(crate) fn placed(items: &[PlacedItem], limits: &RenderLimits, allow_text: bool) -> Result<(), MetafileError> {
-    let mut elements = 0usize;
-    let mut layers = 0usize;
-    for item in items {
-        match item {
-            PlacedItem::Path { path, region, clips, .. } => {
-                check_path(path)?;
-                elements = add(elements, path.elements().len())?;
-                if let Some(region) = region {
-                    check_path(region)?;
-                    elements = add(elements, region.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-                for clip in clips {
-                    check_path(&clip.path)?;
-                    elements = add(elements, clip.path.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-            }
-            PlacedItem::Bitmap { rect, transform, region, clips, .. } => {
-                check_rect(*rect)?;
-                check_affine(*transform)?;
-                elements = add(elements, 4)?;
-                if let Some(region) = region {
-                    check_path(region)?;
-                    elements = add(elements, region.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-                for clip in clips {
-                    check_path(&clip.path)?;
-                    elements = add(elements, clip.path.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-            }
-            PlacedItem::Pattern { path, tile, region, clips, .. } => {
-                check_path(path)?;
-                check_affine(*tile)?;
-                elements = add(elements, path.elements().len())?;
-                if let Some(region) = region {
-                    check_path(region)?;
-                    elements = add(elements, region.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-                for clip in clips {
-                    check_path(&clip.path)?;
-                    elements = add(elements, clip.path.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-            }
-            PlacedItem::Text { transform, clip, region, clips, .. } => {
-                if !allow_text {
-                    return Err(MetafileError::UnsupportedRendering("text"));
-                }
-                check_affine(*transform)?;
-                if let Some(clip) = clip {
-                    check_rect(*clip)?;
-                }
-                elements = add(elements, 1)?;
-                if let Some(region) = region {
-                    check_path(region)?;
-                    elements = add(elements, region.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-                for clip in clips {
-                    check_path(&clip.path)?;
-                    elements = add(elements, clip.path.elements().len())?;
-                    layers = add(layers, 1)?;
-                }
-            }
-        }
-    }
+fn check_placed_limits(elements: usize, layers: usize, limits: &RenderLimits) -> Result<(), MetafileError> {
     let element_limit = limits.placed_element_limit();
     if elements > element_limit {
         return Err(MetafileError::PlacedGeometry { elements, limit: element_limit });
@@ -247,6 +174,109 @@ pub(crate) fn placed(items: &[PlacedItem], limits: &RenderLimits, allow_text: bo
         return Err(MetafileError::ClipLayers { layers, limit: layer_limit });
     }
     Ok(())
+}
+
+/// Charges one clip use: shared geometry is validated once per `Arc`
+/// identity (CR-016), while the element/layer counts accrue per use and
+/// the budgets are checked as they grow, so a huge shared clip cannot be
+/// walked once per item before any limit fires.
+fn add_clip_budget(
+    clip: &Arc<craft_metafile::PlacedClip>,
+    seen: &mut HashSet<usize>,
+    elements: &mut usize,
+    layers: &mut usize,
+    limits: &RenderLimits,
+) -> Result<(), MetafileError> {
+    if seen.insert(Arc::as_ptr(clip) as usize) {
+        check_path(&clip.path)?;
+    }
+    *elements = add(*elements, clip.path.elements().len())?;
+    *layers = add(*layers, 1)?;
+    check_placed_limits(*elements, *layers, limits)
+}
+
+fn add_region_budget(
+    region: &Arc<BezPath>,
+    seen: &mut HashSet<usize>,
+    elements: &mut usize,
+    layers: &mut usize,
+    limits: &RenderLimits,
+) -> Result<(), MetafileError> {
+    if seen.insert(Arc::as_ptr(region) as usize) {
+        check_path(region)?;
+    }
+    *elements = add(*elements, region.elements().len())?;
+    *layers = add(*layers, 1)?;
+    check_placed_limits(*elements, *layers, limits)
+}
+
+/// Checks placed geometry, clip layers and the aggregate element count.
+/// With `allow_text`, placed text is checked like other items (its glyph geometry is
+/// budgeted separately by the text limits in the renderer).
+pub(crate) fn placed(items: &[PlacedItem], limits: &RenderLimits, allow_text: bool) -> Result<(), MetafileError> {
+    let mut elements = 0usize;
+    let mut layers = 0usize;
+    let mut seen_clips: HashSet<usize> = HashSet::new();
+    let mut seen_regions: HashSet<usize> = HashSet::new();
+    for item in items {
+        match item {
+            PlacedItem::Path { path, region, clips, .. } => {
+                check_path(path)?;
+                elements = add(elements, path.elements().len())?;
+                if let Some(region) = region {
+                    add_region_budget(region, &mut seen_regions, &mut elements, &mut layers, limits)?;
+                }
+                for clip in clips {
+                    add_clip_budget(clip, &mut seen_clips, &mut elements, &mut layers, limits)?;
+                }
+            }
+            PlacedItem::Bitmap { rect, transform, region, clips, .. } => {
+                check_rect(*rect)?;
+                check_affine(*transform)?;
+                elements = add(elements, 4)?;
+                if let Some(region) = region {
+                    add_region_budget(region, &mut seen_regions, &mut elements, &mut layers, limits)?;
+                }
+                for clip in clips {
+                    add_clip_budget(clip, &mut seen_clips, &mut elements, &mut layers, limits)?;
+                }
+            }
+            PlacedItem::Pattern { path, tile, region, clips, .. } => {
+                check_path(path)?;
+                check_affine(*tile)?;
+                elements = add(elements, path.elements().len())?;
+                if let Some(region) = region {
+                    add_region_budget(region, &mut seen_regions, &mut elements, &mut layers, limits)?;
+                }
+                for clip in clips {
+                    add_clip_budget(clip, &mut seen_clips, &mut elements, &mut layers, limits)?;
+                }
+            }
+            PlacedItem::Text { transform, clip, region, clips, .. } => {
+                if !allow_text {
+                    return Err(MetafileError::UnsupportedRendering("text"));
+                }
+                check_affine(*transform)?;
+                if let Some(clip) = clip {
+                    check_rect(*clip)?;
+                    // CR-015: the renderer pushes this ETO_CLIPPED rect as a
+                    // clip layer of paths (render.rs), so it pays the same
+                    // one layer + rectangle elements as a region clip.
+                    elements = add(elements, REGION_RECT_ELEMENTS)?;
+                    layers = add(layers, 1)?;
+                    check_placed_limits(elements, layers, limits)?;
+                }
+                elements = add(elements, 1)?;
+                if let Some(region) = region {
+                    add_region_budget(region, &mut seen_regions, &mut elements, &mut layers, limits)?;
+                }
+                for clip in clips {
+                    add_clip_budget(clip, &mut seen_clips, &mut elements, &mut layers, limits)?;
+                }
+            }
+        }
+    }
+    check_placed_limits(elements, layers, limits)
 }
 
 #[cfg(test)]
@@ -356,5 +386,57 @@ mod tests {
             clips: vec![],
         };
         assert_eq!(super::placed(&[extreme], &RenderLimits::default(), false), Err(MetafileError::InvalidGeometry("transform")));
+    }
+
+    /// GC-EMF-011B CR-015: an ETO_CLIPPED local rect is one clip layer (the
+    /// renderer pushes it as a layer), so it must pay the layer budget.
+    #[test]
+    fn text_local_clip_pays_a_clip_layer() {
+        let mk = || PlacedItem::Text {
+            index: 0,
+            transform: Affine::IDENTITY,
+            clip: Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)),
+            region: None,
+            clips: vec![],
+        };
+        let limits = RenderLimits { max_clip_layers: 0, ..RenderLimits::default() };
+        assert!(matches!(super::placed(&[mk()], &limits, true), Err(MetafileError::ClipLayers { layers: 1, limit: 0 })));
+        assert_eq!(super::placed(&[mk()], &RenderLimits::default(), true), Ok(()), "default budget admits one local clip");
+    }
+
+    /// GC-EMF-011B CR-016: a clip shared by many items is validated once
+    /// but charged per use, and the element budget fires during the walk
+    /// (per-use counting preserved: 3 uses of a 100-element clip plus
+    /// 2-element paths exceed a 250-element budget, fit a 400 one).
+    #[test]
+    fn shared_clip_charged_per_use_validated_once() {
+        let mut clip_path = BezPath::new();
+        clip_path.move_to((0.0, 0.0));
+        for i in 1..100 {
+            clip_path.line_to((f64::from(i), 0.0));
+        }
+        let clip = Arc::new(craft_metafile::PlacedClip { path: clip_path, even_odd: false });
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((1.0, 0.0));
+        let items: Vec<PlacedItem> = (0..3).map(|_| placed_path(path.clone(), vec![Arc::clone(&clip)])).collect();
+        let over = RenderLimits { max_placed_elements: 250, ..RenderLimits::default() };
+        assert!(
+            matches!(super::placed(&items, &over, false), Err(MetafileError::PlacedGeometry { .. })),
+            "3 uses x (100 clip + 2 path) elements exceed 250"
+        );
+        let fits = RenderLimits { max_placed_elements: 400, ..RenderLimits::default() };
+        assert_eq!(super::placed(&items, &fits, false), Ok(()), "306 charged elements fit 400");
+
+        // Invalid shared geometry is still caught (on its first use).
+        let mut bad_path = BezPath::new();
+        bad_path.move_to(Point::new(f64::INFINITY, 0.0));
+        let bad_clip = Arc::new(craft_metafile::PlacedClip { path: bad_path, even_odd: false });
+        let bad_items: Vec<PlacedItem> = (0..3).map(|_| placed_path(path.clone(), vec![Arc::clone(&bad_clip)])).collect();
+        assert_eq!(
+            super::placed(&bad_items, &RenderLimits::default(), false),
+            Err(MetafileError::InvalidGeometry("coordinate")),
+            "shared invalid clip is refused"
+        );
     }
 }

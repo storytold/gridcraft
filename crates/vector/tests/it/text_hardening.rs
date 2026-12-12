@@ -509,3 +509,178 @@ fn missing_glyphs_survive_into_render_diagnostics() {
     let err = rasterize_with_fonts_detailed(&parsed, RasterSize::new(640, 512).unwrap(), &RenderLimits::default(), &One(ubuntu()), &tight);
     assert!(matches!(err, Err(gridcraft_vector::MetafileError::TextLimit { .. })), "budget failure is an error: {err:?}");
 }
+
+// ---------------------------------------------------------------- GC-EMF-011B package B
+
+/// CR-004: a face rejected by the shared budget is not recorded; retrying
+/// with the same budget and face fails again instead of slipping through.
+#[test]
+fn rejected_face_retry_still_fails() {
+    let by_bytes = TextLimits { max_font_bytes: usize::MAX, max_total_font_bytes: 0, ..TextLimits::default() };
+    let mut budget = TextBudget::new();
+    expect_budget(layout_text_budgeted(&run("A"), &One(ubuntu()), &by_bytes, &mut budget), "font bytes");
+    expect_budget(layout_text_budgeted(&run("A"), &One(ubuntu()), &by_bytes, &mut budget), "font bytes");
+
+    let by_faces = TextLimits { max_faces: 0, ..TextLimits::default() };
+    let mut budget = TextBudget::new();
+    expect_budget(layout_text_budgeted(&run("A"), &One(ubuntu()), &by_faces, &mut budget), "faces");
+    expect_budget(layout_text_budgeted(&run("A"), &One(ubuntu()), &by_faces, &mut budget), "faces");
+}
+
+/// CR-017: a resolver that allocates a fresh buffer per call and drops it
+/// must still have every distinct face's bytes counted against the shared
+/// budget — the retained allocation cannot be recycled into a false hit.
+struct DroppingAllocator {
+    template: ResolvedFace,
+    next: AtomicUsize,
+}
+
+impl FontResolver for DroppingAllocator {
+    fn resolve(&self, _request: &FontRequest) -> Option<ResolvedFace> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) as u64 + 1000;
+        // A fresh allocation copied from the template bytes; the template
+        // Arc itself is never handed out, so nothing keeps this alive
+        // except the budget after admission.
+        let data: Arc<[u8]> = Arc::from(&self.template.data[..]);
+        let mut face = with_id(&self.template, id);
+        face.data = data;
+        Some(face)
+    }
+}
+
+#[test]
+fn dropped_font_allocations_still_count() {
+    let template = ubuntu();
+    let len = template.data.len();
+    let limits = TextLimits { max_total_font_bytes: len, max_font_bytes: len, ..TextLimits::default() };
+    let resolver = DroppingAllocator { template, next: AtomicUsize::new(0) };
+    let mut budget = TextBudget::new();
+    layout_text_budgeted(&run("A"), &resolver, &limits, &mut budget).expect("first fresh allocation fits exactly");
+    expect_budget(layout_text_budgeted(&run("A"), &resolver, &limits, &mut budget), "font bytes");
+}
+
+/// CR-005: repeated graphemes neither primary nor fallback can cover must
+/// not re-shape the remaining suffix per grapheme (quadratic work that
+/// exhausts shaping_runs). Counts scale to the character cap.
+#[test]
+fn repeated_uncovered_graphemes_do_not_exhaust_shaping() {
+    for reps in [100usize, 1000, 4000, 8192] {
+        let text = "a\u{307}".repeat(reps);
+        // Distinct fallback face with Hack's coverage (base yes, mark no),
+        // mirroring the §3 scenario repeated.
+        let resolver = Chain::new(hack(), vec![with_id(&hack(), 3)]);
+        let lay =
+            layout_text(&run(&text), &resolver, &TextLimits::default()).unwrap_or_else(|e| panic!("{reps} repetitions must lay out, got {e:?}"));
+        assert_eq!(lay.missing_glyphs, reps, "{reps} repetitions: every combining mark is missing");
+        assert_eq!(lay.fallback_faces, 0, "{reps} repetitions: no partial candidate is accepted");
+        assert!(
+            resolver.fallback_calls.load(Ordering::Relaxed) <= 4,
+            "{reps} repetitions: resolver lookups stay bounded, got {}",
+            resolver.fallback_calls.load(Ordering::Relaxed)
+        );
+    }
+}
+
+/// GC-EMF-011B R1 (CR-005): segment-boundary search examines each missing
+/// grapheme a constant number of times — visits and shaped scalars stay
+/// linear in the repetition count even when every candidate fails.
+#[test]
+fn segment_search_visits_are_linear() {
+    for reps in [100usize, 1000, 8192] {
+        let text = "a\u{307}".repeat(reps);
+        let resolver = Chain::new(hack(), vec![with_id(&hack(), 3)]);
+        let mut budget = TextBudget::new();
+        let lay = layout_text_budgeted(&run(&text), &resolver, &TextLimits::default(), &mut budget)
+            .unwrap_or_else(|e| panic!("{reps} repetitions must lay out, got {e:?}"));
+        assert_eq!(lay.missing_glyphs, reps);
+        assert!(
+            budget.segment_visits() <= 2 * reps + 2,
+            "{reps} repetitions: {} segment visits (quadratic would be ~{})",
+            budget.segment_visits(),
+            reps * reps / 2
+        );
+        assert!(budget.shaped_scalars() <= 2 * reps + 16, "{reps} repetitions: {} shaped scalars", budget.shaped_scalars());
+    }
+}
+
+/// GC-EMF-011B R1 (fallback memo memory): an oversized candidate is
+/// skipped without admission or caching bypass, and the search reaches
+/// the covering face behind it.
+#[test]
+fn oversized_candidate_is_skipped_not_cached_or_admitted() {
+    let ubuntu_f = ubuntu();
+    let ub = ubuntu_f.data.len();
+    let mut oversized = with_id(&hack(), 50);
+    oversized.data = Arc::from(vec![0u8; ub + 1].into_boxed_slice());
+    let limits = TextLimits { max_font_bytes: ub, ..TextLimits::default() };
+    let resolver = Chain::new(hack(), vec![oversized, ubuntu_f.clone()]);
+    let lay = layout_text(&run("a\u{307}"), &resolver, &limits).expect("covering candidate behind the oversized one");
+    assert_eq!(lay.missing_glyphs, 0, "Ubuntu covers the whole grapheme");
+    assert_eq!(lay.fallback_faces, 1, "only the covering face is admitted");
+}
+
+/// GC-EMF-011B R1 (fallback memo memory): many distinct candidate
+/// allocations under a one-face byte cap still complete correctly —
+/// caches clear instead of growing without bound, and repeated Arc
+/// clones of one allocation count once.
+#[test]
+fn fallback_caches_stay_within_combined_byte_cap() {
+    let ubuntu_f = ubuntu();
+    let ub = ubuntu_f.data.len();
+    let limits = TextLimits { max_font_bytes: ub, ..TextLimits::default() };
+    // Distinct fresh allocations (same bytes) as candidates for many
+    // distinct missing characters: combined cache bytes must stay capped
+    // at one face, so entries turn over instead of accumulating.
+    struct FreshCopies {
+        template: ResolvedFace,
+        next: AtomicUsize,
+    }
+    impl FontResolver for FreshCopies {
+        fn resolve(&self, _r: &FontRequest) -> Option<ResolvedFace> {
+            Some(self.template.clone())
+        }
+        fn fallback_for(&self, _ch: char, exclude: &[FaceId]) -> Option<ResolvedFace> {
+            let id = self.next.fetch_add(1, Ordering::Relaxed) as u64 + 500;
+            if exclude.contains(&FaceId(id)) {
+                return None;
+            }
+            let mut f = self.template.clone();
+            f.id = FaceId(id);
+            f.data = Arc::from(&self.template.data[..]);
+            Some(f)
+        }
+    }
+    let distinct: Vec<char> = (0..40).map(|i| char::from_u32(0x1F600 + i).expect("scalar")).collect();
+    let text: String = distinct.iter().collect();
+    let resolver = FreshCopies { template: ubuntu_f.clone(), next: AtomicUsize::new(0) };
+    let lay = layout_text(&run(&text), &resolver, &limits).expect("completes under the byte cap via cache turnover");
+    assert_eq!(lay.missing_glyphs, 40, "no candidate covers emoji; all counted missing: {lay:?}");
+
+    // The same Arc handed out repeatedly (distinct ids) counts once:
+    // a one-face cap admits the second run's layout.
+    let shared = SharedQueue(Mutex::new(VecDeque::from([with_id(&ubuntu_f, 71), with_id(&ubuntu_f, 72)])));
+    let mut budget = TextBudget::new();
+    layout_text_budgeted(&run("A"), &shared, &limits, &mut budget).expect("first shared-Arc face");
+    layout_text_budgeted(&run("B"), &shared, &limits, &mut budget).expect("same allocation again is free");
+}
+
+/// CR-018: a face carrying variation settings shapes through the selected
+/// instance. On a static face (no fvar axes) the instance must be a no-op:
+/// same advances and glyphs as the same face without settings — the
+/// plumbing must not perturb ordinary shaping. (No open-license variable
+/// font ships in this repo; metric changes on a real fvar face are
+/// probed locally in 011B evidence, see UPSTREAM_REPRO_ADDITIONS.md.)
+#[test]
+fn variation_instance_on_static_face_is_a_noop() {
+    let mut varied = ubuntu();
+    varied.variations = Arc::from([(0x7767_6874u32, 700.0f32)].as_slice()); // 'wght' 700
+    let plain = layout_text(&run("Hamburgefonstiv"), &One(ubuntu()), &TextLimits::default()).expect("lays out");
+    let with_instance = layout_text(&run("Hamburgefonstiv"), &One(varied), &TextLimits::default()).expect("lays out with instance");
+    assert_eq!(with_instance.glyphs.len(), plain.glyphs.len(), "same glyphs");
+    assert!(
+        (with_instance.width - plain.width).abs() <= plain.width * 1e-9,
+        "static face ignores the axis: {} vs {}",
+        with_instance.width,
+        plain.width
+    );
+}

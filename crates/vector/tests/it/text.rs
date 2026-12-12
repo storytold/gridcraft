@@ -295,6 +295,32 @@ fn partially_missing_cluster_falls_back_as_a_whole() {
     assert_eq!(lay.missing_glyphs, 0);
 }
 
+/// GC-EMF-011B CR-006: the fallback ligature's advance and the following
+/// glyph's origin use the fallback face's own UPEM (Ubuntu 1000), not the
+/// primary's (Hack 2048). Relations against single-face layouts of the
+/// same strings at the same em size, so no exact values are pinned.
+#[test]
+fn fallback_glyph_advance_uses_its_own_upem() {
+    let ubuntu = resolver().face.clone();
+    let hack = hack_face();
+    let mixed_resolver = PrimaryFallback { primary: hack.clone(), fallback: ubuntu.clone() };
+    let mixed = layout_text(&run("aﬁb"), &mixed_resolver, &TextLimits::default()).expect("lays out");
+    let origin = |lay: &TextLayout, ci: usize| lay.glyphs.iter().find(|g| g.cluster == ci).map(|g| g.origin.0).expect("glyph");
+    let hack_a = layout_text(&run("a"), &OneFace { face: hack.clone() }, &TextLimits::default()).expect("lays out");
+    let ubuntu_lig = layout_text(&run("ﬁ"), &OneFace { face: ubuntu.clone() }, &TextLimits::default()).expect("lays out");
+    let hack_b = layout_text(&run("b"), &OneFace { face: hack }, &TextLimits::default()).expect("lays out");
+    let eps = 1e-6_f64.max(mixed.width * 1e-9);
+    assert!((origin(&mixed, 1) - hack_a.width).abs() <= eps, "ligature starts after Hack 'a': {} vs {}", origin(&mixed, 1), hack_a.width);
+    let lig_advance = origin(&mixed, 2) - origin(&mixed, 1);
+    assert!(
+        (lig_advance - ubuntu_lig.width).abs() <= eps,
+        "ligature advance uses Ubuntu UPEM: {lig_advance} vs {} (half would be the primary-upem bug)",
+        ubuntu_lig.width
+    );
+    let total = hack_a.width + ubuntu_lig.width + hack_b.width;
+    assert!((mixed.width - total).abs() <= eps, "mixed width {} vs sum {total}", mixed.width);
+}
+
 #[test]
 fn partially_missing_combining_cluster_is_not_split_or_hidden() {
     // Neither Ubuntu nor Hack has U+0313: shaping yields base glyph + gid0 mark in one

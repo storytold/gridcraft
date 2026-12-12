@@ -40,6 +40,17 @@ def record(typ: int, payload: bytes = b"") -> bytes:
     return struct.pack("<II", typ, size) + payload
 
 
+def count_records(body: bytes) -> int:
+    """Physical EMF records in an assembled body (CR-023): entries in the
+    generator's list are not records — line() emits two per entry."""
+    n = 0
+    pos = 0
+    while pos + 8 <= len(body):
+        n += 1
+        pos += struct.unpack_from("<I", body, pos + 4)[0]
+    return n
+
+
 def point(x: int, y: int) -> bytes:
     return struct.pack("<ii", x, y)
 
@@ -102,10 +113,11 @@ def main() -> None:
 
     records.append(record(14, struct.pack("<III", 0, 0, 0)))
     body = b"".join(records)
-    emf = header(108 + len(body), 1 + len(records), 4) + body
+    n_records = 1 + count_records(body)
+    emf = header(108 + len(body), n_records, 4) + body
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_bytes(emf)
-    print(f"wrote {OUT} ({len(emf)} bytes, {1 + len(records)} records)")
+    print(f"wrote {OUT} ({len(emf)} bytes, {n_records} records)")
 
 
 if __name__ == "__main__":

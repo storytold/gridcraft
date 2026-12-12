@@ -38,7 +38,7 @@ fn diagnostics_are_preserved_and_strict_mode_refuses_them() {
     let picture = parse(NEG_CLIPPATH_OR, &RenderLimits::default()).expect("well-formed EMF");
     assert_eq!(picture.diagnostics().ignored_clips, 1);
     assert!(!picture.diagnostics().is_complete());
-    assert!(matches!(picture.ensure_complete(), Err(MetafileError::Incomplete(d)) if d.ignored_clips == 1));
+    assert!(matches!(picture.ensure_complete(), Err(MetafileError::Incomplete(d, _)) if d.ignored_clips == 1));
 }
 
 #[test]

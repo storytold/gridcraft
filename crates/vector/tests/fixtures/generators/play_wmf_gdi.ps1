@@ -65,6 +65,7 @@ public static class GdiPlayWmf
     [DllImport("gdi32.dll", SetLastError = true)] static extern bool DeleteObject(IntPtr h);
     [DllImport("user32.dll", SetLastError = true)] static extern int FillRect(IntPtr hdc, ref RECT lprc, IntPtr hbr);
     [DllImport("gdi32.dll")] static extern IntPtr GetStockObject(int i);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
     [DllImport("gdi32.dll", SetLastError = true)] static extern int SetMapMode(IntPtr hdc, int mode);
     [DllImport("gdi32.dll", SetLastError = true)] static extern bool SetWindowExtEx(IntPtr hdc, int x, int y, out POINT old);
     [DllImport("gdi32.dll", SetLastError = true)] static extern bool SetWindowOrgEx(IntPtr hdc, int x, int y, out POINT old);
@@ -110,6 +111,7 @@ public static class GdiPlayWmf
         LastStatus = "PlayMetaFile=" + ok + " GetLastWin32Error=" + err + " playOffset=" + off;
 
         byte[] copy = new byte[width * height * 4];
+        GdiFlush(); // CR-026: bits must not be read before the GDI batch is flushed
         Marshal.Copy(bitsPtr, copy, 0, copy.Length);
 
         SelectObject(screen, old);

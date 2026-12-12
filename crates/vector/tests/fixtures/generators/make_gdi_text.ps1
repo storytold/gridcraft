@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Generate the GC-EMF-004A text fixtures with the stock Windows GDI API.
 
@@ -342,6 +342,7 @@ public static class GdiMakeText
         TextColor(dc, Rgb(0, 0, 0));
         Out(dc, 120, 180, "Middle");
         Select(dc, bluePen);
+        Select(dc, GetStockObject(5)); // NULL_BRUSH (HOLLOW_BRUSH): outline only, no fill (CR-022)
         Check(Rectangle(dc, 300, 140, 700, 340), "Rectangle(blue outline over text)");
     }); }
 
