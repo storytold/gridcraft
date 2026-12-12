@@ -4341,7 +4341,19 @@ fn error_checking_lists_self_spill_circular_references() {
         let r = s.execute("formulas.errorChecking", json!({})).unwrap();
         assert_eq!(r["circular"], json!(["Sheet1!C1"]), "{formula}");
         assert_eq!((v(&s, "C1"), v(&s, "C2"), v(&s, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)), "{formula}");
-        // Shrinking the array away from C2 removes it from Error Checking.
+        // Replacing C1 removes it; undoing restores both the Error Checking entry and frozen array.
+        s.execute("cell.set", json!({"cell": "C1", "input": "=1"})).unwrap();
+        assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!([]), "{formula}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1"]), "{formula} after undo");
+        assert_eq!((v(&s, "C1"), v(&s, "C2"), v(&s, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)), "{formula} after undo");
+        s.execute("formulas.calculateNow", json!({})).unwrap();
+        assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!(["Sheet1!C1"]), "{formula} after recalc");
+        assert_eq!((v(&s, "C1"), v(&s, "C2"), v(&s, "C3")), (Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)), "{formula} after recalc");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.execute("formulas.errorChecking", json!({})).unwrap()["circular"], json!([]), "{formula} after redo");
+        // Undo back and verify shrinking the array away from C2 removes it from Error Checking.
+        s.execute("edit.undo", json!({})).unwrap();
         s.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(1)+C2"})).unwrap();
         let r = s.execute("formulas.errorChecking", json!({})).unwrap();
         assert_eq!(r["circular"], json!([]), "{formula}");

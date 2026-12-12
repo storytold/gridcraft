@@ -695,7 +695,9 @@ impl Host for PassHost<'_> {
             return arr.get(dr, dc).cloned().unwrap_or_default();
         }
         let Some(s) = self.wb.sheet(sheet) else { return Value::Empty };
-        if let Some(cell) = s.cells.get(c) {
+        if let Some(cell) = s.cells.get(c)
+            && (!cell.value.is_empty() || cell.formula.is_some())
+        {
             return cell.value.clone();
         }
         if self.is_own_in_progress_spill(sheet, c) {

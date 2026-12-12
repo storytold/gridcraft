@@ -4005,3 +4005,19 @@ fn self_spill_neighbor_shrink_and_block_behavior() {
     assert!(s.calc.circular.is_empty(), "{:?}", s.calc.circular);
     assert_eq!(s.num("C1"), 1.0);
 }
+
+#[test]
+fn formatted_empty_cell_under_spill_still_reads_spilled_value() {
+    let mut t = T::new();
+    let style = t.wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("0.00"), ..Default::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("C2"), gridcraft_model::Cell::styled(Value::Empty, style));
+    t.set("C1", "=SEQUENCE(3)");
+    assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0));
+    t.set("B1", "=C2");
+    assert_eq!(t.num("B1"), 2.0);
+    // A self-spill over a formatted empty cell still reports as circular and freezes [1, 2, 3].
+    t.set("C1", "=SEQUENCE(3)+C2");
+    assert_eq!(t.calc.circular, vec![(0, c("C1"))]);
+    assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0));
+    assert_eq!(t.num("B1"), 2.0);
+}
