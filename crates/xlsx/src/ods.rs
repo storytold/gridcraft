@@ -48,18 +48,21 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     // `Workbook::new` starts with an empty Sheet1; the ODS tables are the only sheets.
     let mut wb = Workbook::new();
     wb.sheets.clear();
+    // Names are settled as the XLSX reader settles them: a sheet whose name is already valid keeps
+    // it, so a name an earlier sheet is repaired to can't take it (#4454).
     let mut names = SheetNames::default();
+    let owners = names.reserve_valid(book.sheets.iter().map(|s| Some(s.name.trim_matches('\''))));
     let mut report = ReadReport::default();
     report.warn("ODS data-only import: formulas become their saved results and will not recalculate. Source formatting, charts, images and other features are not imported. Save a new .xlsx file; ODS saving is not supported.");
 
     let mut warned_rename = false;
     let mut warned_unavailable = false;
 
-    for src_sheet in book.sheets {
-        let mut name = names.unique(src_sheet.name.trim_matches('\''), wb.sheets.len());
-        if wb.check_sheet_name(&name, None).is_err() {
-            name = wb.next_sheet_name();
-            names.insert(&name);
+    for (i, src_sheet) in book.sheets.into_iter().enumerate() {
+        let mut name = names.keep_or_repair(&owners, src_sheet.name.trim_matches('\''), i);
+        if name.eq_ignore_ascii_case("History") {
+            // Valid in form but reserved by Excel: the first `SheetN` no other sheet has.
+            name = (1..).map(|n| format!("Sheet{n}")).find(|n| names.insert(n)).unwrap_or_else(|| "Sheet".into());
         }
         let mut sheet = Sheet::new(name);
         if !warned_rename && sheet.name != src_sheet.name {
