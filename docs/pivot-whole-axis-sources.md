@@ -29,7 +29,10 @@ value cannot be mapped, the save fails with the pivot name, field and declared
 header row. Move the headers to row 1 or choose a range starting at the actual
 header row. The writer reserves names from a later first used row
 so even labels like `Column1` cannot silently match a blank column in row 1.
-That later row remains a data record in the cache.
+That later row remains a data record in the cache. In this case the writer
+also checks each exported calculation against the final cache field names.
+For example, selecting only `Double = Amount*2` still requires `Amount` on
+the declared header row, even through another calculated field.
 
 Only candidate record rows in the used intersection are visited; empty leading
 rows need no scan. The existing 10-million-cell source limit includes the header
@@ -109,6 +112,7 @@ Enable show details option are retained alongside cache-budget error propagation
 
 | Date | Change |
 |---|---|
+| 2026-12-13 | Check calculated-only values and chained formulas when the first used row is below the declared header |
 | 2026-12-13 | Reserve real and calculated names before padding whole-axis caches and reject saves that would drop selected fields |
 | 2026-12-12 | Preserve calculated and grouped fields after the last source column on XLSX save and reopen |
 | 2026-12-12 | Align with main at `a13d6261`, retaining header matching, kept pivot caches and active chart tabs alongside declared sources and save limits |

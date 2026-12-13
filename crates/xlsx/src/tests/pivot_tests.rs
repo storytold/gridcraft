@@ -162,6 +162,67 @@ fn whole_rows_pivot_padding_preserves_calculated_value() {
     assert_eq!(pivot.values[0].source_col, "Column1");
 }
 
+/// A forward reference must not hide a lost source field behind another calculation.
+#[test]
+fn whole_columns_check_calculated_cache_dependencies() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Net Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    for source in ["Data!C:D", "LocalColumns", "Data!C5:D6"] {
+        let mut wb = sparse_pivot_source(source, &cells, "Month", "Double");
+        let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+        pivot.rows.clear();
+        pivot.calculated_fields = vec![
+            PivotCalcField { name: "Double".into(), formula: "=Base*2".into() },
+            PivotCalcField { name: "Base".into(), formula: "=ROUND('Net Amount', 2)".into() },
+        ];
+        if source != "Data!C5:D6" {
+            let result = write_xlsx(&wb);
+            assert!(matches!(result, Err(crate::IoError::Format(_))), "lost calculation input in {source}");
+            let message = result.unwrap_err().to_string();
+            for part in ["Sparse", "Base", "Net Amount", "header row 1"] {
+                assert!(message.contains(part), "{message}");
+            }
+            wb.sheet_mut(0).unwrap().cells.set(at("D1"), Cell::value(Value::text("Net Amount")));
+        }
+        let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+        let pivot = &reopened.sheet(1).unwrap().pivots[0];
+        assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+        assert_eq!(pivot.values[0].source_col, "Double");
+    }
+}
+
+/// Field lookup precedes parsing constants, cell references and internal variable names.
+#[test]
+fn whole_columns_reject_reinterpreted_calculation_inputs() {
+    for name in ["TRUE", "__pcf0", "Q1", "Column1"] {
+        let cells = [("C5", Value::text(name)), ("C6", Value::Number(17.0))];
+        let mut wb = sparse_pivot_source("Data!C:C", &cells, name, "Double");
+        let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+        pivot.rows.clear();
+        pivot.calculated_fields.push(PivotCalcField { name: "Double".into(), formula: format!("={name}*2") });
+        let result = write_xlsx(&wb);
+        assert!(matches!(result, Err(crate::IoError::Format(_))), "lost {name}");
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains(name) && message.contains("Double") && message.contains("header row 1"), "{message}");
+    }
+}
+
+/// A label inside a text literal is not a dependency, even with a shifted header.
+#[test]
+fn whole_columns_allow_calculations_without_source_inputs() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("Data!C:D", &cells, "Month", "Double");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows.clear();
+    pivot.calculated_fields = vec![
+        PivotCalcField { name: "Double".into(), formula: "=base*2".into() },
+        PivotCalcField { name: "Base".into(), formula: r#"=IF(TRUE,LEN("Amount"),0)"#.into() },
+    ];
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+    assert_eq!(pivot.values[0].source_col, "Double");
+}
+
 /// Any one missing selection is enough to make a whole-axis cache unsafe to write.
 #[test]
 fn whole_axis_pivot_rejects_unmatched_selections() {

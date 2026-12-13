@@ -1,5 +1,6 @@
 use super::*;
 use crate::IoError;
+use std::collections::HashSet;
 
 #[derive(Default)]
 struct Stats {
@@ -309,7 +310,7 @@ fn header_text(v: &Value) -> String {
 }
 
 /// Keeps field names and offsets relative to the declared source, including unused leading fields.
-fn cache_fields(sh: &gridcraft_model::Sheet, source: &CacheSource, last_col: u32, calculated: &[PivotCalcField]) -> Vec<CField> {
+fn cache_fields(sh: &gridcraft_model::Sheet, source: &CacheSource, last_col: u32, calculated: &[PivotCalcField]) -> (Vec<CField>, HashSet<String>) {
     let origin = source.declared.start;
     let whole_axis = source.whole_axis();
     // If the declared header is above the used range, it is entirely blank. Reserve
@@ -317,7 +318,7 @@ fn cache_fields(sh: &gridcraft_model::Sheet, source: &CacheSource, last_col: u32
     let shifted = source.scan.start.row > origin.row;
     let mut fields: Vec<CField> = Vec::new();
     // Lower-case names taken, and the next suffix for each header (linear for repeated headers).
-    let mut taken = std::collections::HashSet::new();
+    let mut taken = HashSet::new();
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
     for (k, c) in (origin.col..=last_col).enumerate() {
         let mut h = header_text(&sh.value(CellRef::new(source.scan.start.row, c)).scalar());
@@ -343,6 +344,12 @@ fn cache_fields(sh: &gridcraft_model::Sheet, source: &CacheSource, last_col: u32
             formula: None,
         });
     }
+    // Retain the names the engine can bind before replacing them with padding.
+    // Otherwise an input named TRUE could silently turn into a Boolean constant.
+    let mut late_headers = HashSet::new();
+    if shifted && whole_axis && !calculated.is_empty() {
+        late_headers.extend(fields.iter().filter(|f| !f.name.is_empty()).map(|f| f.name.trim().to_ascii_lowercase()));
+    }
     // Give real headers (including unique trimmed matches) and calculations first choice.
     // Otherwise an empty A can steal a real "Column1" in C when a whole row is padded.
     if shifted || fields.iter().any(|f| f.name.is_empty()) {
@@ -358,7 +365,7 @@ fn cache_fields(sh: &gridcraft_model::Sheet, source: &CacheSource, last_col: u32
             }
         }
     }
-    fields
+    (fields, late_headers)
 }
 
 /// Refuse a save before adding a field the reader would drop on reopen.
@@ -446,6 +453,29 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
     Ok(())
 }
 
+/// When the first used row is below the declared header, its labels become data.
+/// Check every emitted calculation against the final cache so forward references work
+/// and a chain of calculations cannot hide a missing source field.
+fn check_calculated_inputs(fields: &[CField], late_headers: &HashSet<String>, pivot: &str, header_row: u32) -> Result<(), IoError> {
+    let names: HashSet<_> = fields.iter().filter(|f| f.col.is_some() || f.formula.is_some()).map(|f| f.name.trim().to_lowercase()).collect();
+    let is_late = |name: &str| late_headers.contains(&name.trim().to_ascii_lowercase());
+    let lookup = |name: &str| (is_late(name) || names.contains(&name.trim().to_lowercase())).then(|| name.to_owned());
+    for field in fields {
+        let Some(formula) = &field.formula else { continue };
+        let invalid = |error: String| {
+            IoError::Format(format!(
+                "PivotTable \"{pivot}\" cannot save calculated field \"{}\". {error} Check header row {header_row} of the source range.",
+                field.name
+            ))
+        };
+        let compiled = gridcraft_formula::pivot_calc::compile(formula, &lookup).map_err(invalid)?;
+        if let Some(name) = compiled.refs.iter().find(|name| is_late(name)) {
+            return Err(invalid(format!("Missing source field '{name}'.")));
+        }
+    }
+    Ok(())
+}
+
 /// Build fields from the declared origin and records from the used scan, within cache limits.
 /// An unresolved source yields no cache; a source-work overflow instead fails the whole save.
 fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Option<Cache>, IoError> {
@@ -468,7 +498,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Opt
     }
     let Some(sh) = wb.sheet(source.sheet) else { return Ok(None) };
     let whole_axis = source.whole_axis();
-    let mut fields = cache_fields(sh, &source, last_col, &pt.calculated_fields);
+    let (mut fields, late_headers) = cache_fields(sh, &source, last_col, &pt.calculated_fields);
     // The engine can read a whole-axis source starting at a later used row. The cache
     // must keep its declared header row, so never silently omit an unmatched selection.
     let missing_field = |name: &str| {
@@ -595,6 +625,9 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Opt
     }
     if whole_axis && let Some(v) = pt.values.iter().find(|v| find_value_field(&fields, &v.source_col).is_none()) {
         return Err(missing_field(&v.source_col));
+    }
+    if whole_axis && source.scan.start.row > origin.row && !pt.calculated_fields.is_empty() {
+        check_calculated_inputs(&fields, &late_headers, &pt.name, origin.row + 1)?;
     }
     Ok(Some(Cache { fields, axis_map, source_xml: source.xml, records }))
 }

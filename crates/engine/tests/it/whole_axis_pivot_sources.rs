@@ -83,6 +83,16 @@ fn whole_columns_include_appended_rows_after_two_xlsx_round_trips() {
 /// Refusing an unrepresentable selection must leave both the file and the unsaved report intact.
 #[test]
 fn whole_columns_reject_lost_fields_before_writing_xlsx() {
+    check_lost_fields(false);
+}
+
+/// A calculated value can be the only remaining link to a source column.
+#[test]
+fn whole_columns_reject_lost_calculation_inputs_before_writing_xlsx() {
+    check_lost_fields(true);
+}
+
+fn check_lost_fields(calculated_only: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fictional-offset.xlsx");
     let mut s = Session::new();
@@ -90,15 +100,30 @@ fn whole_columns_reject_lost_fields_before_writing_xlsx() {
     s.execute("range.setValues", json!({"range": "C5", "values": [["Month", "Amount"], ["Jan", 17]]})).unwrap();
     s.execute("file.saveAs", json!({"path": path})).unwrap();
     let original = std::fs::read(&path).unwrap();
-    s.execute("insert.pivotTable", json!({"source": "Sheet1!C:D", "name": "ReportPivot", "rows": ["Month"], "values": ["Amount"]})).unwrap();
+    if calculated_only {
+        s.execute("insert.pivotTable", json!({"source": "Sheet1!C:D", "name": "ReportPivot", "values": ["Amount"]})).unwrap();
+        s.execute("pivot.calculatedField", json!({"name": "Double", "formula": "=Amount*2"})).unwrap();
+        s.execute("pivot.removeField", json!({"field": "Amount", "area": "values"})).unwrap();
+        let pivot = s.doc().unwrap().wb.sheets.iter().find_map(|sheet| sheet.pivots.first()).unwrap();
+        assert!(pivot.rows.is_empty() && pivot.columns.is_empty() && pivot.filters.is_empty());
+        assert_eq!(pivot.values.len(), 1);
+        assert_eq!(pivot.values[0].source_col, "Double");
+    } else {
+        s.execute("insert.pivotTable", json!({"source": "Sheet1!C:D", "name": "ReportPivot", "rows": ["Month"], "values": ["Amount"]})).unwrap();
+    }
     let d = s.doc().unwrap();
     let (before, saved) = (d.wb.clone(), d.saved.clone());
     assert!(d.is_dirty());
     for (command, params) in [("file.save", json!({})), ("file.saveAs", json!({"path": path})), ("file.saveBytes", json!({"format": "xlsx"}))] {
         let result = s.execute(command, params);
-        assert!(result.is_err(), "{command} must not silently drop Month and Amount");
+        assert!(result.is_err(), "{command} must not silently drop source fields");
         let error = result.unwrap_err().to_string();
-        assert!(error.contains("ReportPivot") && error.contains("Month") && error.contains("header row 1"), "{error}");
+        assert!(error.contains("ReportPivot") && error.contains("header row 1"), "{error}");
+        if calculated_only {
+            assert!(error.contains("Double") && error.contains("Amount"), "{error}");
+        } else {
+            assert!(error.contains("Month"), "{error}");
+        }
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let d = s.doc().unwrap();
         assert!(d.is_dirty() && Arc::ptr_eq(&d.wb, &before) && Arc::ptr_eq(&d.saved, &saved));
@@ -112,8 +137,13 @@ fn whole_columns_reject_lost_fields_before_writing_xlsx() {
     reopened.execute("file.open", json!({"name": "fictional-restored.xlsx", "base64": bytes["base64"]})).unwrap();
     let pivot = reopened.doc().unwrap().wb.sheets.iter().find_map(|sheet| sheet.pivots.first()).unwrap();
     assert_eq!(pivot.source, "Sheet1!$C:$D");
-    assert_eq!(pivot.rows[0].source_col, "Month");
-    assert_eq!(pivot.values[0].source_col, "Amount");
+    if calculated_only {
+        assert_eq!(pivot.values[0].source_col, "Double");
+        assert_eq!(pivot.calculated_fields[0].formula, "=Amount*2");
+    } else {
+        assert_eq!(pivot.rows[0].source_col, "Month");
+        assert_eq!(pivot.values[0].source_col, "Amount");
+    }
 }
 
 /// An over-budget cache fails all XLSX save paths before overwriting files or marking work saved.
