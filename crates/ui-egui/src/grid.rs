@@ -46,6 +46,7 @@ pub(crate) use cell_paint::paint_border;
 pub(crate) use cell_paint::{cell_text_y, rotated_text_pos, wrapped_cell_text_y};
 #[cfg(test)]
 use cell_paint::{center_across_end, display_text, look, numfmt_color, painted_halign};
+pub(crate) use editor::cell_editor_ink;
 pub use editor::validation_arrow;
 #[cfg(test)]
 use editor::{editor_slack, editor_width, list_picker_height};
@@ -62,7 +63,7 @@ pub use tables::{TableHeading, filter_button_rect, heading_table, table_headings
 
 /// Whether the worksheet's resolved number format draws a checkbox for a Boolean or empty value.
 pub(crate) fn has_checkbox_format(wb: &Workbook, sheet_index: usize, sheet: &Sheet, cell: CellRef, cf: &mut CfCache) -> bool {
-    cell_paint::look(wb, sheet_index, sheet, cell, cf).0.style.num_fmt.as_str() == "checkbox"
+    cell_paint::look(wb, sheet_index, sheet, cell, cf, false).0.style.num_fmt.as_str() == "checkbox"
 }
 
 pub const COL_HEADER_H: f32 = 21.0;
