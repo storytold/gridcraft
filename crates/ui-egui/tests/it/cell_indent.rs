@@ -375,3 +375,52 @@ fn right_aligned_indented_number_hashes_when_indent_leaves_no_room() {
     assert!(a1_text.starts_with('#') && a1_text.chars().all(|c| c == '#'), "right-aligned indented number must hash, got {a1_text:?}");
     assert_eq!(a2_text, "1234", "centered indented number must not hash for unused indent");
 }
+
+#[test]
+fn right_aligned_indented_general_number_shrinks_instead_of_hashing() {
+    let mut s = Session::new();
+    s.new_workbook();
+    // Calibri 11 gives 9 px/indent (36 px at indent=4). In a 64 px column, "1234" under General
+    // with shrink-to-fit enabled must shrink its digits to fit rather than turning into hashes.
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 64})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1234"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "1234"})).unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Right", "indent": 4, "shrink": true}}}),
+    )
+    .unwrap();
+    s.execute("home.formatCells", json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Right", "indent": 4}}}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let a1_rect = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A1").unwrap());
+    let a2_rect = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A2").unwrap());
+    let text_in = |rect: egui::Rect| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.pos.y >= rect.top() - 2.0 && t.pos.y <= rect.bottom() + 2.0 && t.pos.x <= rect.right() => {
+                    Some((t.galley.job.text.clone(), t.galley.job.sections[0].format.font_id.size))
+                }
+                _ => None,
+            })
+            .expect("cell text was painted")
+    };
+    let (a1_text, a1_size) = text_in(a1_rect);
+    let (a2_text, _) = text_in(a2_rect);
+    assert_eq!(a1_text, "1234", "shrink-to-fit General number must preserve digits instead of hashing");
+    assert!(a1_size < 11.0 * geo.z, "shrink-to-fit indented General number should shrink font size ({a1_size})");
+    assert!(a2_text.starts_with('#') && a2_text.chars().all(|c| c == '#'), "non-shrinking indented General number must hash, got {a2_text:?}");
+}

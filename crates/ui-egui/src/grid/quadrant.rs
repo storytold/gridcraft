@@ -316,6 +316,14 @@ fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: 
     filter_space == 0.0 && (overflows || across_end > col) && !in_merge
 }
 
+fn can_shrink_horizontal(alignment: &gridcraft_engine::model::Alignment, rotated: bool) -> bool {
+    alignment.shrink && !alignment.wrap && !rotated && alignment.h != HAlign::Fill
+}
+
+fn general_display_span(fit_span: f32, char_w: f32, shrink: bool) -> f32 {
+    if shrink { fit_span.max(11.0 * char_w + 4.0) } else { fit_span }
+}
+
 fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment, show_formulas: bool, horizontal: f32, height: f32) -> f32 {
     if alignment.wrap && matches!(alignment.rotation, -90 | 90) && matches!(value, Value::Number(_)) && !show_formulas && alignment.h != HAlign::Fill
     {
@@ -374,10 +382,13 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let bold_dx = |size: f32| if embolden { (size / 36.0).max(1.0 / ppp) } else { 0.0 };
     // Digits fit by the cell's own font and size, not the default 11pt (9pt marks in narrow columns).
     let char_w = p.layout_no_wrap("0".to_string(), font.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
+    let rotated = st.align.rotation != 0 && st.align.rotation != 255;
     let avail_w = rect.right() - text_left;
     let number_indent = effective_indent(st.align.indent, wb.indent_width(), z, st.align.h);
     let fit_span = number_fit_span(&v, &st.align, sh.show_formulas, (avail_w - number_indent).max(0.0), rect.height());
-    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, fit_span / z.max(0.1) * z, char_w);
+    let shrink_general = can_shrink_horizontal(&st.align, rotated);
+    let display_span = general_display_span(fit_span, char_w, shrink_general);
+    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, display_span / z.max(0.1) * z, char_w);
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
     }
@@ -398,7 +409,6 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     };
     let indent = effective_indent(st.align.indent, wb.indent_width(), z, halign);
     let pad = 2.5 * z;
-    let rotated = st.align.rotation != 0 && st.align.rotation != 255;
     let can_wrap = gridcraft_engine::display::cell_can_wrap(wb, sh, c, &v);
     // Rotated text wraps along its own direction (below), not across the column width.
     if !rotated && can_wrap && (st.align.wrap || st.align.h == HAlign::Justify) {
@@ -430,9 +440,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     // Shrink to fit: too-wide content is drawn in a smaller font so it fits the cell (or the
     // merged area): it neither spills, nor is clipped, nor turns into ####.
     // Wrap Text takes precedence even for values that stay on one line.
-    let small = (st.align.shrink && !st.align.wrap && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
-        .then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent))
-        .flatten();
+    let small = (shrink_general && fill_char.is_none()).then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent)).flatten();
     let shrunk = small.is_some();
     let font = small.unwrap_or(font);
     let layout = |text: String| {
