@@ -233,6 +233,14 @@ fn ipmt_keeps_digits_at_small_rates_and_late_periods() {
             other => panic!("{other:?}"),
         }
     }
+    // A negative rate over many periods keeps the forward form: the remaining-balance terms would be
+    // about 6e31 and cancel to 0, or the payment would underflow to 0.
+    close_tol(ev("IPMT", vec![n(-0.5), n(1.0), n(100.0), n(1000.0), n(100.0), n(0.0)]), 500.0, 1e-12);
+    close_tol(ev("PPMT", vec![n(-0.5), n(1.0), n(100.0), n(1000.0), n(100.0), n(0.0)]), -550.0, 1e-12);
+    match ev("IPMT", vec![n(-0.5), n(1.0), n(1000.0), n(1e-300), n(0.0), n(0.0)]) {
+        Value::Number(x) => assert!(((x - 5e-301) / 5e-301).abs() <= 1e-12, "{x}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Edge cases observed in Excel: a rate of -1 or less is #NUM!, a huge nper leaves -pv*rate, and a
