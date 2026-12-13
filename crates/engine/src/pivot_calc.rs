@@ -190,6 +190,36 @@ mod tests {
     }
 
     #[test]
+    fn typed_names_cannot_alias_calculated_field_slots() {
+        for name in ["__pcf0", "__pcf5", "__pcfExtra", "__PCF0", "Unità"] {
+            let error = compile(&format!("=Sales+{name}"), &fields).unwrap_err();
+            assert!(error.contains(name), "{error}");
+        }
+        assert!(compile("=__pcf0+Sales", &fields).is_err());
+        assert!(compile("='Sales'1", &fields).is_err());
+    }
+
+    #[test]
+    fn space_before_parentheses_does_not_hide_a_typed_slot() {
+        // A space before '(' makes this an intersection, not a function call.
+        let error = compile("=Sales+__pcf0 (2)", &fields).unwrap_err();
+        assert!(error.contains("__pcf0"), "{error}");
+    }
+
+    #[test]
+    fn real_placeholder_like_fields_keep_their_own_values() {
+        let lookup = |n: &str| fields(n).or_else(|| n.eq_ignore_ascii_case("__pcf0").then(|| "__pcf0".to_string()));
+        let wb = Workbook::new();
+        for formula in ["=Sales+__PCF0", "=Sales+'__pcf0'"] {
+            let c = compile(formula, &lookup).unwrap();
+            assert_eq!(c.refs, ["Sales", "__pcf0"]);
+            assert_eq!(eval(&wb, &c, &[Value::Number(2.0), Value::Number(3.0)]), Value::Number(5.0));
+        }
+        let c = compile(r#"=IF(TRUE,Sales,"__pcf0")"#, &fields).unwrap();
+        assert_eq!(c.refs, ["Sales"]);
+    }
+
+    #[test]
     fn a_calculated_field_cannot_build_arrays_from_scalars() {
         for f in
             ["=SEQUENCE(5000,1000)", "=SUM(RANDARRAY(1000,1000))", "=MAKEARRAY(9,9,LAMBDA(r,c,r*c))+Sales", "=expand(Sales,1000,1000)", "=MUNIT(500)"]

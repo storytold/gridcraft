@@ -88,6 +88,10 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                     }
                 }
                 let canon = field(&name).ok_or_else(|| format!("There's no field named '{name}'."))?;
+                // A digit immediately after a quoted field must not extend its slot number.
+                if at(i).is_some_and(|c| c.is_ascii_digit()) {
+                    return Err("The formula contains an error.".into());
+                }
                 out.push_str(&slot(canon, &mut refs));
             }
             c if c.is_ascii_digit() || (c == '.' && at(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
@@ -115,13 +119,15 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                     i += 1;
                 }
                 let word: String = chars.get(start..i).map(|w| w.iter().collect()).unwrap_or_default();
-                let mut j = i;
-                while at(j).is_some_and(char::is_whitespace) {
-                    j += 1;
-                }
-                let is_call = at(j) == Some('(');
+                // As in the A1 lexer, only an adjacent '(' makes a function call.
+                let is_call = at(i) == Some('(');
                 match field(&word) {
                     Some(canon) if !is_call => out.push_str(&slot(canon, &mut refs)),
+                    // A real field may be named __pcf0. Reject an unknown one here,
+                    // before a typed name becomes indistinguishable from a generated slot.
+                    None if !is_call && word.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX)) => {
+                        return Err(format!("There's no field named '{word}'."));
+                    }
                     _ => out.push_str(&word),
                 }
             }
@@ -132,13 +138,16 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
         }
     }
     let body = crate::parse(&out).map_err(|_| "The formula contains an error.".to_string())?;
+    let is_slot = |name: &str| {
+        name.strip_prefix(PREFIX).and_then(|suffix| suffix.parse::<usize>().ok()).is_some_and(|i| i < refs.len() && name == placeholder(i))
+    };
     let mut problem: Option<String> = None;
     body.walk(&mut |e| {
         if problem.is_some() {
             return;
         }
         match e {
-            Expr::Name(n) if n.starts_with(PREFIX) => {}
+            Expr::Name(n) if is_slot(n) => {}
             Expr::Name(n) => problem = Some(format!("There's no field named '{n}'.")),
             Expr::Ref(_) | Expr::Struct(_) => problem = Some("A calculated field can't refer to cells or tables; use field names.".into()),
             // Evaluated once per group and per report, with only the first value kept: Excel does not

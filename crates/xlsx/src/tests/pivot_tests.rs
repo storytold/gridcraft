@@ -206,6 +206,39 @@ fn whole_columns_reject_reinterpreted_calculation_inputs() {
     }
 }
 
+/// A made-up name must not alias the first calculation when the writer checks the cache.
+#[test]
+fn whole_columns_reject_unknown_calculated_field_slots() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("Data!C:D", &cells, "Month", "Total");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows.clear();
+    pivot.calculated_fields =
+        vec![PivotCalcField { name: "Base".into(), formula: "=17".into() }, PivotCalcField { name: "Total".into(), formula: "=Base+__pcf0".into() }];
+    let result = write_xlsx(&wb);
+    assert!(matches!(result, Err(crate::IoError::Format(_))), "unknown field was saved as a reference to Base");
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("Total") && message.contains("__pcf0"), "{message}");
+}
+
+/// A genuine field with the same spelling as an internal slot must survive export.
+#[test]
+fn whole_columns_preserve_real_slot_named_calculation() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("Data!C:D", &cells, "Month", "Total");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows.clear();
+    pivot.calculated_fields = vec![
+        PivotCalcField { name: "Base".into(), formula: "=17".into() },
+        PivotCalcField { name: "__pcf0".into(), formula: "=3".into() },
+        PivotCalcField { name: "Total".into(), formula: "=Base+__pcf0".into() },
+    ];
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+    assert_eq!(pivot.values[0].source_col, "Total");
+}
+
 /// A label inside a text literal is not a dependency, even with a shifted header.
 #[test]
 fn whole_columns_allow_calculations_without_source_inputs() {
