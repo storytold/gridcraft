@@ -5,7 +5,8 @@
 #
 # Kept in step with the release workflow (.github/workflows/release.yml) and packaging/:
 #   * `Cargo.lock` drives the dependencies (`cargoLock`), so there is no vendorHash to bump — only
-#     crates.io, no git sources;
+#     crates.io plus a few git sources (storytold/craft-libs, egui, winit, ...) pinned by revision in
+#     Cargo.lock (`allowBuiltinFetchGit` below);
 #   * the desktop file, hicolor icons, MIME types and AppStream metadata are the same files the
 #     .deb/.rpm ship (packaging/linux/), so `apt` and NixOS users see one identical GridCraft;
 #   * `CRAFT_FONTS_DIR` embeds the fonts from storytold/craft-fonts (the `craft-fonts` flake input, pinned to
@@ -123,6 +124,18 @@ rustPlatform.buildRustPackage {
 
   doCheck = false;
 
+  # Cargo.toml `[patch]`es that nothing uses (listed as `[[patch.unused]]` in Cargo.lock, e.g. the
+  # egui demo crates) are not vendored by `cargoLock`, so cargo would fail to resolve them offline.
+  # Drop them from the build copy of Cargo.toml and Cargo.lock; the used packages are unchanged.
+  preBuild = ''
+    names=$(awk '/^\[\[patch.unused\]\]/ { u = 1; next } u && /^name = / { gsub(/"/, "", $3); print $3; u = 0 }' Cargo.lock)
+    for n in $names; do
+      sed -i "/^$n = { git = /d" Cargo.toml
+    done
+    awk 'BEGIN { RS = ""; ORS = "\n\n" } !/^\[\[patch.unused\]\]/' Cargo.lock > Cargo.lock.new
+    mv Cargo.lock.new Cargo.lock
+  '';
+
   strictDeps = true;
 
   nativeBuildInputs = [
@@ -154,6 +167,7 @@ rustPlatform.buildRustPackage {
     # Desktop integration: byte-for-byte the files the .deb/.rpm/.AppImage install.
     install -Dm644 packaging/linux/${appId}.desktop $out/share/applications/${appId}.desktop
     install -Dm644 packaging/linux/${appId}.mime.xml $out/share/mime/packages/${appId}.xml
+    mkdir -p $out/share/icons
     cp -r assets/app-icon/hicolor $out/share/icons/
     install -d $out/share/metainfo
     substitute packaging/linux/${appId}.metainfo.xml.in \
