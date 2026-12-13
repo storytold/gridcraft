@@ -120,6 +120,13 @@ pub fn formula_hidden(wb: &Workbook, sheet: &Sheet, c: CellRef) -> bool {
     wb.styles.get(sheet.style_id(at)).protection.hidden
 }
 
+/// Only text values and visible formula text can wrap across lines. A number format does not
+/// turn a numeric value into text for layout.
+pub fn cell_can_wrap(wb: &Workbook, sheet: &Sheet, c: CellRef, value: &Value) -> bool {
+    matches!(value, Value::Text(_))
+        || (sheet.show_formulas && sheet.cell(c).is_some_and(|cell| cell.formula.is_some()) && !formula_hidden(wb, sheet, c))
+}
+
 /// The text a cell shows (General up to the 11-character cell width; the grid narrows General
 /// further to fit the column).
 pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
@@ -160,6 +167,13 @@ fn shown_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// conditional format can override.
 pub fn value_text_as(wb: &Workbook, v: &Value, code: &str) -> String {
     with_fill_space(format(v, code, wb))
+}
+
+/// A value through a format code given apart from a cell, not narrowed to the cell width: a number
+/// shown as General keeps every digit (`124412140710`, not `1.24412E+11`), as [`format_value_full`]
+/// writes it. For comparing values, where the display text's rounding would merge two of them.
+pub(crate) fn value_text_full_as(wb: &Workbook, v: &Value, code: &str) -> String {
+    with_fill_space(format_value_full(v, &parsed(code), wb.date_system))
 }
 
 /// The formatted text with a single space where a `*x` repeat fill would expand.

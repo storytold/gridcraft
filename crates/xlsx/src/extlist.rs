@@ -17,7 +17,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use gridcraft_model::{Preserved, PreservedXml, Sheet};
+use gridcraft_model::{IndirectReferenceSyntax, Preserved, PreservedXml, Sheet};
 
 use crate::read::Ctx;
 use crate::xml::{El, esc_attr};
@@ -108,7 +108,7 @@ fn rebuild(ext: &El, table: &[Allowed]) -> Option<String> {
 }
 
 /// Read the reference-string setting by namespace, independent of the prefix in the file.
-pub(crate) fn libreoffice_ref_syntax(workbook: &El, bytes: &[u8]) -> Option<String> {
+pub(crate) fn libreoffice_ref_syntax(workbook: &El, bytes: &[u8]) -> Option<IndirectReferenceSyntax> {
     let list = workbook.child("extLst")?;
     if list.kids("ext").filter(|ext| uri(ext).eq_ignore_ascii_case(LIBREOFFICE_CALC_URI)).count() != 1 {
         return None;
@@ -133,8 +133,26 @@ pub(crate) fn libreoffice_ref_syntax(workbook: &El, bytes: &[u8]) -> Option<Stri
             return None;
         }
         let syntax = child.attr("stringRefSyntax")?.trim();
-        matches!(syntax, "ExcelA1" | "ExcelR1C1" | "CalcA1" | "CalcA1ExcelA1" | "Unspecified").then(|| syntax.to_owned())
+        match syntax {
+            "ExcelA1" => Some(IndirectReferenceSyntax::ExcelA1),
+            "ExcelR1C1" => Some(IndirectReferenceSyntax::ExcelR1C1),
+            "CalcA1" => Some(IndirectReferenceSyntax::CalcA1),
+            "CalcA1ExcelA1" => Some(IndirectReferenceSyntax::CalcA1ExcelA1),
+            "Unspecified" => Some(IndirectReferenceSyntax::Unspecified),
+            _ => None,
+        }
     })
+}
+
+pub(crate) fn reference_syntax_extension(syntax: IndirectReferenceSyntax) -> String {
+    let syntax = match syntax {
+        IndirectReferenceSyntax::ExcelA1 => "ExcelA1",
+        IndirectReferenceSyntax::ExcelR1C1 => "ExcelR1C1",
+        IndirectReferenceSyntax::CalcA1 => "CalcA1",
+        IndirectReferenceSyntax::CalcA1ExcelA1 => "CalcA1ExcelA1",
+        IndirectReferenceSyntax::Unspecified => "Unspecified",
+    };
+    format!(r#"<ext uri="{LIBREOFFICE_CALC_URI}" xmlns:loext="{NS_LIBREOFFICE}"><loext:extCalcPr stringRefSyntax="{syntax}"/></ext>"#)
 }
 
 /// The calcFeatures extension rebuilt: the feature names only.
@@ -175,7 +193,7 @@ fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
 
 /// Keeps the workbook's calcFeatures and allowlisted extensions from `ext_lst` (the workbook's
 /// `<extLst>`), in source order, as elements of slot `"ext"` of `p`; warns about the others.
-pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, libreoffice_ref_syntax: Option<&str>, p: &mut Preserved) {
+pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, has_reference_syntax: bool, p: &mut Preserved) {
     let Some(list) = ext_lst else { return };
     let mut kept: Vec<String> = vec![];
     let mut lost = vec![];
@@ -187,14 +205,10 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, libreoffice_
         let x = if u.eq_ignore_ascii_case(CALC_FEATURES_URI) {
             calc_features(ext)
         } else if u.eq_ignore_ascii_case(LIBREOFFICE_CALC_URI) {
-            libreoffice_ref_syntax.map(|syntax| {
-                if syntax != "ExcelA1" {
-                    cx.warn("the workbook's LibreOffice reference-string setting is kept on save; GridCraft uses A1 for INDIRECT without a second argument");
-                }
-                format!(
-                    r#"<ext uri="{LIBREOFFICE_CALC_URI}" xmlns:loext="{NS_LIBREOFFICE}"><loext:extCalcPr stringRefSyntax="{syntax}"/></ext>"#
-                )
-            })
+            if !has_reference_syntax {
+                dropped(&mut lost, u);
+            }
+            continue;
         } else {
             rebuild(ext, WORKBOOK)
         };
