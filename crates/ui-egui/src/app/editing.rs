@@ -565,6 +565,7 @@ mod localized_formula_entry_tests {
         let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(500.0, 300.0))
             .with_context_setup(|ctx| {
+                let _guard = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 ctx.set_fonts(crate::theme::pinned_font_definitions());
                 crate::theme::apply(ctx, false);
             })
