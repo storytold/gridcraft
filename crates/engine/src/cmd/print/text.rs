@@ -258,6 +258,13 @@ fn upright_number_extent(alignment: &crate::model::Alignment, numeric: bool, sho
     (alignment.wrap && alignment.rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
 }
 
+fn general_number(v: &Value, code: &str, show_formulas: bool) -> Option<f64> {
+    match v {
+        Value::Number(n) if !show_formulas && code == "General" => Some(*n),
+        _ => None,
+    }
+}
+
 /// General-formatted number text for print: shrink-to-fit keeps the full 11-character budget so
 /// scaling runs before General trims digits.
 fn format_general_number(n: f64, shrink_to_fit: bool, font: Font, size: f32, fit_width: f32) -> String {
@@ -268,6 +275,32 @@ fn format_general_number(n: f64, shrink_to_fit: bool, font: Font, size: f32, fit
         (fit_width / digit).floor().max(1.0) as usize
     };
     gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
+}
+
+/// Measure `text` and, when `shrink_to_fit` is enabled, shrink it toward `fit_width` down to 1 pt.
+/// If a General number still overflows at the 1 pt floor, retry General formatting for the space
+/// available at 1 pt before the hash fallback runs.
+fn shrink_to_fit_text(
+    text: &mut String,
+    size: &mut f32,
+    shrink_to_fit: bool,
+    general_number: Option<f64>,
+    font: Font,
+    direction: TextDirection,
+    fit_width: f32,
+) -> f32 {
+    let mut tw = gridcraft_pdf::text_width_with_direction(font, *size, text, direction);
+    if shrink_to_fit && tw > fit_width && tw > 0.0 {
+        *size = (*size * fit_width / tw).max(1.0);
+        tw = gridcraft_pdf::text_width_with_direction(font, *size, text, direction);
+        if tw > fit_width + 0.01
+            && let Some(n) = general_number
+        {
+            *text = format_general_number(n, false, font, *size, fit_width);
+            tw = gridcraft_pdf::text_width_with_direction(font, *size, text, direction);
+        }
+    }
+    tw
 }
 
 pub(super) struct TextPlacement<'a> {
@@ -309,12 +342,12 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let rot = st.align.rotation;
     let upright_number = upright_number_extent(&st.align, is_num, sh.show_formulas, upright_avail);
     let fit_width = upright_number.unwrap_or(avail);
+    let shrink_to_fit = st.align.shrink && !st.align.wrap;
+    let general_number = general_number(&v, code, sh.show_formulas);
     let mut text = if sh.show_formulas {
         crate::display::cell_text(wb, sh, c)
-    } else if code == "General"
-        && let Value::Number(n) = v
-    {
-        format_general_number(n, st.align.shrink && !st.align.wrap, font, size, fit_width)
+    } else if let Some(n) = general_number {
+        format_general_number(n, shrink_to_fit, font, size, fit_width)
     } else {
         // The look's code, which a conditional format can override (#1163), formatted once above.
         with_fill_space(formatted.text, formatted.fill)
@@ -326,11 +359,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         return;
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
-    let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-    if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
-        size = (size * fit_width / tw).max(1.0);
-        tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-    }
+    let mut tw = shrink_to_fit_text(&mut text, &mut size, shrink_to_fit, general_number, font, direction, fit_width);
     if is_num && !wrap && tw > fit_width + 0.01 && !sh.show_formulas {
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
         text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));

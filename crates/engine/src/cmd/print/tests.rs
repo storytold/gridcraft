@@ -1793,3 +1793,25 @@ fn print_centered_indented_cells_do_not_reserve_indent() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "(1234) Tj"), "centered indented number must print its digits instead of hashes");
 }
+
+#[test]
+fn print_general_shrink_to_fit_reduces_precision_at_min_font_size() {
+    let mut s = s();
+    // In an 8 px column at 100% scale, fit_width is 3 pt: "1.23456789" still overflows at the 1 pt
+    // floor, so General should reduce precision to fit rather than printing hashes.
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 8})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1.23456789"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"shrink": true}}})).unwrap();
+    let (narrow_pdf, pages) = pdf_of(&mut s, json!({"range": "A1"}));
+    assert_eq!(pages, 1);
+    assert!(!contains(&narrow_pdf, "(#"), "shrink-to-fit General should reduce precision at 1 pt before hashing");
+    assert!(contains(&narrow_pdf, "(1.235) Tj"), "expected 1 pt General fallback to print rounded digits");
+
+    // In a 48 px column, shrinking above 1 pt fits all digits, preserving the full General budget.
+    s.execute("home.columnWidth", json!({"cols": "B:B", "width": 48})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "1.23456789"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "B1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"shrink": true}}})).unwrap();
+    let (wide_pdf, pages) = pdf_of(&mut s, json!({"range": "B1"}));
+    assert_eq!(pages, 1);
+    assert!(contains(&wide_pdf, "(1.23456789) Tj"), "shrink-to-fit General should keep all digits when shrinking fits");
+}
