@@ -14,10 +14,10 @@ use std::sync::{Arc, OnceLock};
 use craft_host::target::ShellInfo;
 use craft_host::{AppInfo, Host};
 use craft_keymap::Overrides;
-#[cfg(any(target_arch = "wasm32", test))]
-use craft_ui::fonts::Family;
 #[cfg(target_arch = "wasm32")]
 use craft_ui::fonts::FontFetcher;
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::fonts::{Emoji, Family, FontRef};
 use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
 use craft_ui::runtime::env::{RootEnv, Scale};
@@ -57,6 +57,8 @@ pub(crate) fn web_ui_fonts_with(
     served: &[craft_fonts_build::ServedFace],
 ) -> UiFonts<'static> {
     use crate::theme::{CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD};
+    let mut emoji = Emoji::default();
+    emoji.monochrome = craft_ui::fonts::noto_emoji();
     UiFonts::new(&SCRIPTS)
         .ui_language(language.code())
         .craft_faces(embedded)
@@ -72,6 +74,23 @@ pub(crate) fn web_ui_fonts_with(
         .family(Family::named(MATH))
         .family(Family::named(MATH_ITALIC))
         .family(Family::named(MATH_BOLD).weight(700))
+        .egui_face(
+            "Hack",
+            &[
+                FontRef::proportional(),
+                FontRef::named(UI),
+                FontRef::named(UI_BOLD),
+                FontRef::named(CELL),
+                FontRef::named(CELL_BOLD),
+                FontRef::named(CELL_ITALIC),
+                FontRef::named(CELL_BOLD_ITALIC),
+                FontRef::named(SERIF),
+                FontRef::named(MATH),
+                FontRef::named(MATH_ITALIC),
+                FontRef::named(MATH_BOLD),
+            ],
+        )
+        .emoji(emoji)
         .system_fonts(SystemFonts::Off)
 }
 
@@ -351,5 +370,19 @@ mod font_tests {
         }
         let empty_stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &[]).stack();
         assert!(!empty_stack.covers_language("hi", false), "without served Devanagari, Hindi is not covered");
+        let defs = empty_stack.flat_definitions();
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Name(UI.into()), egui::FontFamily::Name(CELL.into())] {
+            let chain = defs.families.get(&family).cloned().unwrap_or_default();
+            assert!(chain.iter().any(|k| k == "Hack"), "{family:?} must include Hack fallback: {chain:?}");
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out.textures_delta.clear();
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Name(UI.into()), egui::FontFamily::Name(CELL.into())] {
+            let font = egui::FontId::new(14.0, family.clone());
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&font, '📋')), "{family:?} must render 📋 via monochrome Noto Emoji");
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&font, '▸')), "{family:?} must render ▸ via Hack fallback");
+        }
     }
 }

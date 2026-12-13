@@ -3200,6 +3200,7 @@ dependencies = [
 name = "gridcraft-web"
 version = "0.20.0"
 dependencies = [
+ "craft-ui",
  "craft-web-api",
  "craft-web-host",
  "eframe",
