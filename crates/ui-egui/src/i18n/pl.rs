@@ -1053,7 +1053,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Wystąpił problem z tą formułą: “{formula}”. Przy znaku {position} użyj separatora “{separator}” między argumentami funkcji."
         }
         "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
-            "Sprawdź tę formułę w pobliżu znaku {position}: “{formula}”."
+            "Wystąpił problem z tą formułą: “{formula}”. Sprawdź tę formułę w pobliżu znaku {position}."
         }
         "Macro definitions are not supported in equations." => "Definicje makr nie są obsługiwane w równaniach.",
         "A % can't be combined with a link in an equation." => "Znaku % nie można łączyć z linkiem w równaniu.",

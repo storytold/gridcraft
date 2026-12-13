@@ -541,7 +541,7 @@ mod protected_cell_tests {
 #[cfg(test)]
 mod localized_formula_entry_tests {
     use super::*;
-    use egui_kittest::kittest::Queryable as _;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use gridcraft_engine::Session;
 
     #[test]

@@ -63,7 +63,10 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
     // The parser uses a comma in its canonical grammar. Only replace that expectation with the
     // active locale's function separator when this is the specific function-argument error;
     // unrelated parse errors must not suggest a delimiter change.
-    let template = if error.msg.starts_with("expected `,` or `)`, found ") && !text.contains(locale.list_separator()) {
+    let unexpected_function_argument = error.msg.starts_with("expected `,` or `)`, found ")
+        && !text.contains(locale.list_separator())
+        && body.get(..pos).and_then(|prefix| prefix.chars().next_back()) == Some(',');
+    let template = if unexpected_function_argument {
         "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments."
     } else {
         "There's a problem with this formula: “{formula}”. Check the formula near character {position}."
@@ -210,11 +213,24 @@ mod tests {
         assert!(message.contains("cerca del carácter"), "{message}");
         assert!(!message.contains("entre los argumentos"), "{message}");
 
+        let message = entry_error("=SUMA(", &error, FormulaLocale::Pl, Language::Pl);
+        assert!(message.starts_with("Wystąpił problem z tą formułą:"), "{message}");
+        assert!(message.contains("Sprawdź tę formułę w pobliżu znaku"), "{message}");
+
         // A formula that already uses the localized separator may have a different syntax error
         // (for example, a decimal mark); do not tell the user to replace it.
         let error = ParseError { msg: "expected `,` or `)`, found Word(\".5\")".into(), pos: 8 };
         let message = entry_error("=SUMA(1.5;2)", &error, FormulaLocale::Es, Language::Es);
         assert!(message.contains("“=SUMA(1.5;2)”"), "{message}");
+        assert!(!message.contains("entre los argumentos"), "{message}");
+
+        // A decimal-dot error with no semicolon must not be diagnosed as an argument separator.
+        let workbook = Workbook::new();
+        let cell = CellRef::parse("A1").unwrap();
+        let decimal = "=SUMA(1.5)";
+        let error = canonical(decimal, FormulaLocale::Es, &workbook, 0, cell).unwrap_err();
+        let message = entry_error(decimal, &error, FormulaLocale::Es, Language::Es);
+        assert!(message.contains("“=SUMA(1.5)”"), "{message}");
         assert!(!message.contains("entre los argumentos"), "{message}");
         assert_eq!(entry_error("=SUM(1,2)", &error, FormulaLocale::En, Language::En), error.to_string());
     }
@@ -223,12 +239,12 @@ mod tests {
     fn localized_formula_error_uses_effective_candidate_and_its_character_position() {
         let retained_draft = "=SUMA(1,";
         let effective_candidate = "=SUMA(1,2,3)";
-        let error = ParseError { msg: "expected `,` or `)`, found Number(0.3)".into(), pos: 6 };
+        let error = ParseError { msg: "expected `,` or `)`, found Number(0.3)".into(), pos: 7 };
 
         let message = entry_error(effective_candidate, &error, FormulaLocale::Es, Language::Es);
         assert!(message.contains("“=SUMA(1,2,3)”"), "{message}");
-        assert!(!message.contains(retained_draft), "{message}");
-        assert!(message.contains("carácter 8"), "{message}");
+        assert!(!message.contains(&format!("“{retained_draft}”")), "{message}");
+        assert!(message.contains("carácter 9"), "{message}");
         assert_eq!(retained_draft, "=SUMA(1,", "formatting an effective candidate does not mutate the editor draft");
     }
 
