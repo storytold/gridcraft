@@ -6,6 +6,7 @@ use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable as _};
 use gridcraft_engine::io::base64_decode;
 use gridcraft_engine::model::{Orientation, PrintSettings};
+use gridcraft_ui_egui::control::{Outcome, handle};
 use serde_json::json;
 
 fn print_settings(h: &Harness) -> &PrintSettings {
@@ -99,4 +100,65 @@ fn page_setup_orientation_keeps_saved_value_on_unchanged_ok_and_cancel() {
     }
     let workbook = &h.state().session.active().unwrap().wb;
     assert_eq!(workbook.sheet(0).unwrap().print.orientation, Orientation::Portrait);
+}
+
+#[test]
+fn page_setup_orientation_rejects_ok_after_sheet_change() {
+    for delete_origin in [false, true] {
+        let mut h = crate::support::blank_harness(4);
+        let app = h.state_mut();
+        app.run("home.insertSheet", json!({"before": 1})).unwrap();
+        app.run("pageLayout.pageSetup", json!({"orientation": "landscape", "left": 1.25})).unwrap();
+        app.run("sheet.activate", json!({"sheet": 0})).unwrap();
+        app.open_dialog("pageSetup", json!({}));
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Portrait").accesskit_node().toggled(), Some(Toggled::True));
+
+        let app = h.state_mut();
+        app.run("sheet.activate", json!({"sheet": 1})).unwrap();
+        if delete_origin {
+            // The other worksheet now occupies the original tab index.
+            app.run("home.deleteSheet", json!({"sheet": 0})).unwrap();
+            assert_eq!(app.session.active().unwrap().wb.active_sheet(), 0);
+        }
+        h.run_steps(2);
+        let prints = |h: &Harness| h.state().session.active().unwrap().wb.sheets.iter().map(|s| s.print.clone()).collect::<Vec<_>>();
+        let before = prints(&h);
+        let undo = h.state().session.active().unwrap().undo.len();
+        assert_eq!(print_settings(&h).orientation, Orientation::Landscape);
+        h.get_by_label_contains("OK").click();
+        h.run_steps(3);
+
+        assert!(h.state().dialog.is_some(), "stale Page Setup stays open for cancel or retry");
+        assert!(h.state().message.as_ref().is_some_and(|(_, text)| text.contains("Return to the original worksheet")));
+        assert_eq!(prints(&h), before, "no worksheet is changed");
+        assert_eq!(h.state().session.active().unwrap().undo.len(), undo, "no undo step is added");
+    }
+}
+
+#[test]
+fn page_setup_orientation_rejects_control_confirmation_after_workbook_change() {
+    let mut h = crate::support::blank_harness(4);
+    let app = h.state_mut();
+    app.run("pageLayout.pageSetup", json!({"orientation": "landscape", "left": 1.25})).unwrap();
+    let origin = app.session.active_index();
+    app.open_dialog("pageSetup", json!({}));
+    // Let the session switch before the per-window UI can park the old dialog.
+    let other = app.session.new_workbook();
+    assert_ne!(origin, other);
+    assert_eq!(app.session.active_index(), other);
+    let before = |app: &gridcraft_ui_egui::SheetApp| {
+        app.session.documents().iter().map(|doc| (doc.wb.active().unwrap().print.clone(), doc.undo.len())).collect::<Vec<_>>()
+    };
+    let saved = before(app);
+    assert_eq!(saved[origin].0.orientation, Orientation::Landscape);
+    assert_eq!(saved[other].0.orientation, Orientation::Portrait);
+
+    let Outcome::Done(reply) = handle(app, &egui::Context::default(), "ui.dialog.confirm", &json!({})) else {
+        panic!("Page Setup confirmation answers immediately");
+    };
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|text| text.contains("Return to the original worksheet")), "{reply}");
+    assert!(app.dialog.is_some());
+    assert_eq!(before(app), saved, "neither workbook changes or gains an undo step");
 }

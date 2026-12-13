@@ -81,6 +81,8 @@ pub struct Dialog {
     view_target: Option<(u64, usize)>,
     /// Create from Selection's original workbook and worksheet identity.
     name_selection_target: Option<(u64, u64)>,
+    /// Page Setup's original workbook and worksheet identity.
+    page_setup_target: Option<(u64, u64)>,
     /// The dialog this one was opened from (Name Manager › New…): it comes back when this closes.
     back: Option<Box<Dialog>>,
     /// Open Hyperlink: the address the prompt shows, which OK opens. Private, unlike `values`, so
@@ -286,6 +288,7 @@ impl Dialog {
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
+            page_setup_target: None,
             back: None,
             link: None,
             save: None,
@@ -314,6 +317,7 @@ impl Dialog {
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
+            page_setup_target: None,
             back: None,
             link: None,
             save: None,
@@ -335,6 +339,13 @@ impl Dialog {
         Dialog { save: Some(pending), ..Dialog::custom("saveLoss", "Save Workbook", json!({})) }
     }
 
+    pub(crate) fn validate_page_setup_target(&self, app: &SheetApp) -> Result<(), String> {
+        if self.name == "pageSetup" && (self.page_setup_target.is_none() || self.page_setup_target != app.sheet_key()) {
+            return Err("Return to the original worksheet to apply page setup, or cancel and reopen Page Setup.".into());
+        }
+        Ok(())
+    }
+
     fn page_setup(app: &SheetApp) -> Dialog {
         use Field::{Choice, Number};
 
@@ -351,7 +362,7 @@ impl Dialog {
         };
         // Round off f32 noise so the form shows 0.1, not 0.10000000149.
         let [left, right, top, bottom, header, footer] = margins.map(|v| (f64::from(v) * 1e4).round() / 1e4);
-        Dialog::form(
+        let mut dialog = Dialog::form(
             "pageSetup",
             "Page Setup",
             "pageLayout.pageSetup",
@@ -371,7 +382,9 @@ impl Dialog {
             ],
             json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
                 "orientation": orientation, "pageOrder": order.id()}),
-        )
+        );
+        dialog.page_setup_target = app.sheet_key();
+        dialog
     }
 
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
