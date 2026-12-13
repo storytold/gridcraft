@@ -731,6 +731,17 @@ fn same_content(a: Option<&gridcraft_model::Cell>, b: Option<&gridcraft_model::C
 /// words (egui's LayoutJob), so dividing the total width by the column width undercounts: each
 /// drawn line ends early at the last word that fits. A word wider than the column breaks
 /// mid-word, the way egui does. (#1969)
+/// Indent in sheet pixels for a cell; centered alignments do not apply indent.
+pub(crate) fn cell_indent(align: gridcraft_model::HAlign, indent: u8, value: &gridcraft_core::Value, indent_width: f32) -> f32 {
+    if matches!(align, gridcraft_model::HAlign::Center | gridcraft_model::HAlign::CenterAcross | gridcraft_model::HAlign::Distributed)
+        || (align == gridcraft_model::HAlign::General && matches!(value, gridcraft_core::Value::Bool(_) | gridcraft_core::Value::Error(_)))
+    {
+        0.0
+    } else {
+        f32::from(indent) * indent_width
+    }
+}
+
 fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
     let word_w = |w: &str| crate::cmd::format::approx_text_width(w, size, bold);
     let space_w = word_w(" ");
@@ -905,7 +916,8 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             // Each explicit line break starts a new line, and the column width can fold it further.
             if st.align.wrap && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
                 let text = crate::display::cell_text(wb, sh, at);
-                let w = sh.col_width(c).max(1.0) - 6.0;
+                let indent = cell_indent(st.align.h, st.align.indent, &cell.value, wb.indent_width());
+                let w = sh.col_width(c).max(1.0) - 6.0 - indent;
                 lines = text.lines().map(|l| wrapped_line_count(l, w.max(1.0), size, st.font.bold)).sum::<f32>().max(1.0);
             }
         } else if st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE {

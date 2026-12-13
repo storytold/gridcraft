@@ -314,3 +314,64 @@ fn indented_fill_format_with_zero_repeats_stays_clipped_to_cell() {
         .expect("A1 zero-repeat fill text was painted");
     assert!(clip_right <= a1_right + 0.5, "zero-repeat indented fill format must not expand clip into B1 ({clip_right} vs {a1_right})");
 }
+
+#[test]
+fn right_aligned_indented_number_hashes_when_indent_leaves_no_room() {
+    let mut s = Session::new();
+    s.new_workbook();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(StyleId::DEFAULT).clone();
+        normal.font.name = "Courier New".into();
+        normal.font.size = 10.0;
+        wb.styles = StyleTable::with_default(normal);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Courier New 10 gives 48 px at indent=2, leaving ~11 px inside a 64 px column for A1's
+    // right-aligned number (so it must hash instead of clipping leading digits), whereas centered
+    // A2 ignores unused indent and still displays "1234".
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 64})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1234"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "1234"})).unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "num_fmt": "0", "align": {"h": "Right", "indent": 2}}}),
+    )
+    .unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "num_fmt": "0", "align": {"h": "Center", "indent": 2}}}),
+    )
+    .unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let a1_rect = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A1").unwrap());
+    let a2_rect = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A2").unwrap());
+    let text_in = |rect: egui::Rect| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.pos.y >= rect.top() - 2.0 && t.pos.y <= rect.bottom() + 2.0 && t.pos.x <= rect.right() => {
+                    Some(t.galley.job.text.clone())
+                }
+                _ => None,
+            })
+            .expect("cell text was painted")
+    };
+    let a1_text = text_in(a1_rect);
+    let a2_text = text_in(a2_rect);
+    assert!(a1_text.starts_with('#') && a1_text.chars().all(|c| c == '#'), "right-aligned indented number must hash, got {a1_text:?}");
+    assert_eq!(a2_text, "1234", "centered indented number must not hash for unused indent");
+}

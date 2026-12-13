@@ -802,10 +802,10 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
                     break;
                 }
                 budget -= 1;
-                if !matches!(sh.value_ref(c), Some(gridcraft_core::Value::Number(_)))
-                    || sh.cols.get(&c.col).is_some_and(|i| i.custom || i.hidden)
-                    || in_merge(c)
-                {
+                let Some(val) = sh.value_ref(c) else {
+                    continue;
+                };
+                if !matches!(val, gridcraft_core::Value::Number(_)) || sh.cols.get(&c.col).is_some_and(|i| i.custom || i.hidden) || in_merge(c) {
                     continue;
                 }
                 let id = sh.style_id(c);
@@ -819,7 +819,7 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
                     Some(m) => m(t, &st.font, exact),
                     None => approx_text_width(t, st.font.size, st.font.bold),
                 });
-                let w = w + 6.0 + f32::from(st.align.indent) * cx.wb.indent_width();
+                let w = w + 6.0 + super::cell_indent(st.align.h, st.align.indent, val, cx.wb.indent_width());
                 let e = need.entry(c.col).or_insert(0.0);
                 *e = e.max(w);
             }
@@ -1202,5 +1202,70 @@ mod tests {
         };
         assert_eq!(measure_diff(None), 18.0, "Calibri 11 uses 9 px per indent level");
         assert_eq!(measure_diff(Some(("Arial", 10.0))), 24.0, "Arial 10 uses 12 px per indent level");
+    }
+
+    #[test]
+    fn autofit_ignores_unused_indent_for_centered_cells() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        s.execute("cell.set", json!({"cell": "A1", "input": "Sample"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "Sample"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"h": "Center"}}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"h": "Center", "indent": 2}}})).unwrap();
+        s.execute("home.autofitColumnWidth", json!({"cols": "A:B"})).unwrap();
+        assert_eq!(col(&s, 1).0, col(&s, 0).0, "centered indented column must match plain centered column");
+    }
+
+    #[test]
+    fn row_autofit_reserves_indent_for_wrapped_non_centered_text() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        // Courier New 10 gives 48 px at indent=2. In a 72 px column, "Hello World" fits on 1 line
+        // without indent (66 px usable), but wraps onto multiple lines with 48 px indent (18 px usable).
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 72})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "Hello World"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "Hello World"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "A3", "input": "Hello World"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A3", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Center", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(
+            sh.row_height(1) > sh.row_height(0),
+            "wrapped left-indented row should grow for wrapped lines ({} vs {})",
+            sh.row_height(1),
+            sh.row_height(0)
+        );
+        assert_eq!(sh.row_height(2), sh.row_height(0), "wrapped centered-indented row must ignore unused indent");
     }
 }
