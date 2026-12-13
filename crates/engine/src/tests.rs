@@ -9519,4 +9519,24 @@ fn fill_from_a_spilled_seed_matches_the_same_fill_from_typed_values() {
     s.execute("edit.autoFill", json!({"source": "F2:F3", "target": "F2:F6"})).unwrap();
     assert_eq!(col(&s, "F", 6)[1..], col(&s, "H", 6)[1..]);
     assert_eq!(v(&s, "F1"), Value::Number(2.0));
+    // A spilled seed that also carries formatting has a stored (empty, styled) cell: same result.
+    let bold = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        d.wb.styles.get(d.wb.active().unwrap().style_id(CellRef::parse(a).unwrap())).font.bold
+    };
+    s.execute("cell.set", json!({"cell": "J1", "input": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("home.bold", json!({"range": "K1", "on": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "M1", "input": "2"})).unwrap();
+    s.execute("home.bold", json!({"range": "M1", "on": true})).unwrap();
+    s.execute("edit.fillSeries", json!({"range": "M1:M3", "direction": "columns", "type": "autofill"})).unwrap();
+    s.execute("edit.fillSeries", json!({"range": "K1:K3", "direction": "columns", "type": "autofill"})).unwrap();
+    assert_eq!(col(&s, "K", 3), col(&s, "M", 3));
+    assert_ne!(v(&s, "K3"), Value::Empty);
+    assert_eq!(["K2", "K3"].map(|a| bold(&s, a)), ["M2", "M3"].map(|a| bold(&s, a)));
+    assert_eq!(v(&s, "J1"), Value::Number(1.0), "J1 still spills");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(col(&s, "K", 3)[1..], [Value::Empty, Value::Empty]);
+    s.execute("edit.autoFill", json!({"source": "K1", "target": "K1:K3"})).unwrap();
+    assert_eq!(col(&s, "K", 3), col(&s, "M", 3));
+    assert_eq!(["K2", "K3"].map(|a| bold(&s, a)), ["M2", "M3"].map(|a| bold(&s, a)));
 }
