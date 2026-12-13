@@ -727,10 +727,6 @@ fn same_content(a: Option<&gridcraft_model::Cell>, b: Option<&gridcraft_model::C
     }
 }
 
-/// Lines a single text line needs when word-wrapped into `width` points. The grid wraps whole
-/// words (egui's LayoutJob), so dividing the total width by the column width undercounts: each
-/// drawn line ends early at the last word that fits. A word wider than the column breaks
-/// mid-word, the way egui does. (#1969)
 /// Indent in sheet pixels for a cell; centered alignments do not apply indent.
 pub(crate) fn cell_indent(align: gridcraft_model::HAlign, indent: u8, value: &gridcraft_core::Value, indent_width: f32) -> f32 {
     if matches!(align, gridcraft_model::HAlign::Center | gridcraft_model::HAlign::CenterAcross | gridcraft_model::HAlign::Distributed)
@@ -742,7 +738,12 @@ pub(crate) fn cell_indent(align: gridcraft_model::HAlign, indent: u8, value: &gr
     }
 }
 
+/// Lines a single text line needs when word-wrapped into `width` points. The grid wraps whole
+/// words (egui's LayoutJob), so dividing the total width by the column width undercounts: each
+/// drawn line ends early at the last word that fits. A word wider than the column breaks
+/// mid-word, the way egui does, without splitting a single grapheme across lines. (#1969)
 fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
+    use unicode_segmentation::UnicodeSegmentation;
     let word_w = |w: &str| crate::cmd::format::approx_text_width(w, size, bold);
     let space_w = word_w(" ");
     let mut lines = 1.0f32;
@@ -754,7 +755,8 @@ fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
             if used > 0.0 {
                 lines += 1.0;
             }
-            let chunks = (w / width).ceil();
+            let graphemes = word.graphemes(true).count().max(1) as f32;
+            let chunks = (w / width).ceil().min(graphemes);
             lines += chunks - 1.0;
             used = w - (chunks - 1.0) * width;
             continue;

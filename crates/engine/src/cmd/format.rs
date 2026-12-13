@@ -1268,4 +1268,27 @@ mod tests {
         );
         assert_eq!(sh.row_height(2), sh.row_height(0), "wrapped centered-indented row must ignore unused indent");
     }
+
+    #[test]
+    fn row_autofit_keeps_single_grapheme_on_one_line_when_indent_fills_column() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        // Calibri 11 gives 18 px at indent=2, leaving 0 px usable inside a 24 px column (24 - 6 - 18).
+        // A single grapheme ("W") must still count as one wrapped line, not 13 lines.
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 24})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "W"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "W"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.row_height(1), sh.row_height(0), "single grapheme must stay one line tall ({} vs {})", sh.row_height(1), sh.row_height(0));
+    }
 }
