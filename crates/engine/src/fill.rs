@@ -235,7 +235,7 @@ pub fn fill_except(
                 if seed.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none() && matches!(x.value, Value::Empty)) {
                     match sh.value(c) {
                         Value::Empty => {}
-                        value => seed = Some(Cell { value, ..seed.unwrap_or_default() }),
+                        value => seed = Some(Cell { value, style: sh.style_id(c), ..seed.unwrap_or_default() }),
                     }
                 }
                 (c, seed)

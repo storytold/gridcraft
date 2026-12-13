@@ -9539,4 +9539,11 @@ fn fill_from_a_spilled_seed_matches_the_same_fill_from_typed_values() {
     s.execute("edit.autoFill", json!({"source": "K1", "target": "K1:K3"})).unwrap();
     assert_eq!(col(&s, "K", 3), col(&s, "M", 3));
     assert_eq!(["K2", "K3"].map(|a| bold(&s, a)), ["M2", "M3"].map(|a| bold(&s, a)));
+    // Formatting on the whole column reaches the filled cells too.
+    s.execute("cell.set", json!({"cell": "O1", "input": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("home.bold", json!({"range": "P:P", "on": true})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("P1").unwrap()).is_none(), "P1 has no stored cell");
+    s.execute("edit.autoFill", json!({"source": "P1", "target": "P1:P3"})).unwrap();
+    assert_ne!(v(&s, "P3"), Value::Empty);
+    assert_eq!(["P2", "P3"].map(|a| bold(&s, a)), [true, true]);
 }
