@@ -26,14 +26,20 @@ fn page_setup_orientation_updates_backstage_preview_pdf_and_xlsx() {
     h.run_steps(3);
     let before = print_settings(&h).clone();
     assert!(h.query_by_label("Page 1 of 2").is_some());
-    h.get_by_label("Page Setup…").click();
+    h.get_by_role_and_label(Role::Link, "Page Setup…").click();
     h.run_steps(3);
     let portrait = h.get_by_role_and_label(Role::RadioButton, "Portrait");
     assert_eq!(portrait.accesskit_node().toggled(), Some(Toggled::True));
     assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Landscape").accesskit_node().toggled(), Some(Toggled::False));
-    portrait.focus();
-    h.run_steps(2);
-    assert!(h.get_by_role_and_label(Role::RadioButton, "Portrait").is_focused());
+    // The form focuses its first margin on open. Tab through the form to reach Orientation.
+    for _ in 0..12 {
+        if h.get_by_role_and_label(Role::RadioButton, "Portrait").is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Portrait").is_focused(), "Tab did not reach the Portrait option");
     h.key_press(Key::Tab);
     h.run_steps(2);
     assert!(h.get_by_role_and_label(Role::RadioButton, "Landscape").is_focused());
@@ -78,7 +84,7 @@ fn page_setup_orientation_keeps_saved_value_on_unchanged_ok_and_cancel() {
     h.get_by_label("Print Titles").click();
     h.run_steps(3);
     assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Landscape").accesskit_node().toggled(), Some(Toggled::True));
-    h.get_by_label_contains("OK").click();
+    h.get_by_role_and_label(Role::Button, "   OK   ").click();
     h.run_steps(3);
     assert!(h.state().dialog.is_none());
     assert_eq!(print_settings(&h), &before, "OK keeps the sheet's saved orientation");
@@ -92,7 +98,7 @@ fn page_setup_orientation_keeps_saved_value_on_unchanged_ok_and_cancel() {
         if cancel_by_escape {
             h.key_press(Key::Escape);
         } else {
-            h.get_by_label_contains("Cancel").click();
+            h.get_by_role_and_label(Role::Button, " Cancel ").click();
         }
         h.run_steps(3);
         assert!(h.state().dialog.is_none());
