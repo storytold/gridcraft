@@ -1290,5 +1290,38 @@ mod tests {
         .unwrap();
         let sh = s.doc().unwrap().wb.active().unwrap();
         assert_eq!(sh.row_height(1), sh.row_height(0), "single grapheme must stay one line tall ({} vs {})", sh.row_height(1), sh.row_height(0));
+
+        // With Courier New 10 (48 px at indent=2) in a 72 px column, 18 px remain — only one
+        // Calibri 11 "W" (~12.47 px) fits per line, so "WWWW" needs 4 lines (same as "W\nW\nW\nW").
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        s.execute("home.columnWidth", json!({"cols": "B:B", "width": 72})).unwrap();
+        s.execute("cell.set", json!({"cell": "B3", "input": "WWWW"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "B3", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "B4", "input": "W\nW\nW\nW"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "B4", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "wrap": true}}}),
+        )
+        .unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(
+            sh.row_height(2),
+            sh.row_height(3),
+            "four wide graphemes in 18 px must count four lines ({} vs {})",
+            sh.row_height(2),
+            sh.row_height(3)
+        );
     }
 }

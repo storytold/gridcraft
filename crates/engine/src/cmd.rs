@@ -751,14 +751,20 @@ fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
     for word in line.split_whitespace() {
         let w = word_w(word);
         if w > width {
-            // wider than the column: egui fills the current line, then breaks it across lines
+            // wider than the column: egui fills the current line, then breaks mid-word on graphemes
             if used > 0.0 {
                 lines += 1.0;
+                used = 0.0;
             }
-            let graphemes = word.graphemes(true).count().max(1) as f32;
-            let chunks = (w / width).ceil().min(graphemes);
-            lines += chunks - 1.0;
-            used = w - (chunks - 1.0) * width;
+            for g in word.graphemes(true) {
+                let gw = word_w(g);
+                if used > 0.0 && used + gw > width {
+                    lines += 1.0;
+                    used = gw;
+                } else {
+                    used += gw;
+                }
+            }
             continue;
         }
         let gap = if used > 0.0 { space_w } else { 0.0 };
