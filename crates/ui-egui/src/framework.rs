@@ -14,7 +14,11 @@ use std::sync::{Arc, OnceLock};
 use craft_host::target::ShellInfo;
 use craft_host::{AppInfo, Host};
 use craft_keymap::Overrides;
-use craft_ui::fonts::{Family, FontFetcher, I18nScripts, SystemFonts, UiFonts};
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::fonts::Family;
+#[cfg(target_arch = "wasm32")]
+use craft_ui::fonts::FontFetcher;
+use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
 use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
@@ -327,7 +331,7 @@ mod font_tests {
             integrity: "",
             coverage,
         }];
-        let stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &served);
+        let stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &served).stack();
         for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
             assert!(
                 stack.flat_definitions().families.contains_key(&egui::FontFamily::Name(role.into())),
@@ -345,7 +349,7 @@ mod font_tests {
                 );
             }
         }
-        let empty_stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &[]);
+        let empty_stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &[]).stack();
         assert!(!empty_stack.covers_language("hi", false), "without served Devanagari, Hindi is not covered");
     }
 }
