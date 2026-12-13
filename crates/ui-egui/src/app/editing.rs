@@ -562,7 +562,7 @@ mod localized_formula_entry_tests {
 
         // The existing message modal exposes its displayed text as an accessible label, while
         // the editor remains open so keyboard and assistive-technology users can correct it.
-        let mut harness = egui_kittest::Harness::builder()
+        let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(500.0, 300.0))
             .build_ui_state(|ui, app: &mut SheetApp| crate::widgets::message_box(app, ui.ctx()), app);
         harness.check_accessibility();
