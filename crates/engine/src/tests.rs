@@ -640,6 +640,34 @@ fn an_incomplete_formula_is_refused_with_an_error_about_what_was_typed() {
 }
 
 #[test]
+fn countblank_propagates_a_broken_reference_but_skips_error_cells() {
+    let mut s = s();
+    for (cell, input) in [
+        ("A1", "=#REF!"),
+        ("A3", "=\"\""),
+        ("A4", "0"),
+        ("A5", "name"),
+        ("B1", "=COUNTBLANK(#REF!)"),
+        ("B2", "=COUNTBLANK(A1)"),
+        ("B3", "=COUNTBLANK(A2)"),
+        ("B4", "=COUNTBLANK(A1:A5)"),
+        ("B5", "=COUNTBLANK(INDIRECT(\"Missing!A1\"))"),
+        ("B6", "=COUNTBLANK(INDIRECT(\"A1\"))"),
+    ] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+
+    let broken = Value::Error(gridcraft_core::CellError::Ref);
+    assert_eq!(v(&s, "A1"), broken, "the valid cell holds a reference error");
+    assert_eq!(v(&s, "B1"), broken, "the literal broken reference propagates");
+    assert_eq!(v(&s, "B2"), Value::Number(0.0));
+    assert_eq!(v(&s, "B3"), Value::Number(1.0));
+    assert_eq!(v(&s, "B4"), Value::Number(2.0), "only the actual blank and empty text count");
+    assert_eq!(v(&s, "B5"), broken, "an unresolved dynamic reference also propagates");
+    assert_eq!(v(&s, "B6"), Value::Number(0.0), "a resolved dynamic reference still skips an error cell");
+}
+
+#[test]
 fn csv_save_keeps_imported_trailing_fields_until_columns_are_deleted() {
     const SOURCE: &str = "First;Second;\r\nOriginal;keep;\r\n";
     let mut s = s();
