@@ -241,6 +241,11 @@ fn ipmt_keeps_digits_at_small_rates_and_late_periods() {
         Value::Number(x) => assert!(((x - 5e-301) / 5e-301).abs() <= 1e-12, "{x}"),
         other => panic!("{other:?}"),
     }
+    // An fv that outweighs the loan keeps the forward form too: its term would cancel the payment's
+    // (period 1 is exactly -pv * rate) or overflow before the discount.
+    close_tol(ev("IPMT", vec![n(0.1), n(1.0), n(10.0), n(1.0), n(1e20), n(0.0)]), -0.1, 1e-12);
+    close_tol(ev("IPMT", vec![n(2.0), n(2.0), n(2.0), n(1.0), n(1e308), n(0.0)]), 5e307, 1e-12);
+    close_tol(ev("PPMT", vec![n(2.0), n(2.0), n(2.0), n(1.0), n(1e308), n(0.0)]), -7.5e307, 1e-12);
 }
 
 /// Edge cases observed in Excel: a rate of -1 or less is #NUM!, a huge nper leaves -pv*rate, and a

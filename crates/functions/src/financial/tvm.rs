@@ -93,20 +93,27 @@ pub(super) fn nper(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 /// `d = (1 + rate)^-m` from `exp(-m * ln_1p(rate))`, as `pmt_calc` does. Growing `pv` forward and
 /// subtracting the payments made cancels digits at small rates and near the end of a long loan (#4923);
 /// a zero `fv` leaves no subtraction at all here. `rate * (1 - d) / rate` is folded, so the balance is
-/// never divided by a tiny rate. This form is used while `d` is at most e: every rate of 0 or more and
-/// small negative rates. A larger `d` (a negative rate over many periods) makes its two terms huge
-/// and cancelling, and can underflow the payment, so the forward form is kept there, as before.
+/// never divided by a tiny rate. The forward form is kept, as before, where this one is no better:
+/// period 1 (no payment made yet, so `-pv * rate` exactly); `d` above e (a negative rate over many
+/// periods), where the terms grow huge and the payment can underflow; and payment and `fv` terms of
+/// opposite sign (an `fv` that outweighs the loan), which would cancel each other.
 fn ipmt_calc(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> f64 {
     let p = pmt_calc(rate, nper, pv, fv, typ);
     if typ == 1.0 && per == 1.0 {
         return 0.0;
     }
     let neg_l = -(nper - (per - 1.0)) * rate.ln_1p();
-    if neg_l <= 1.0 {
+    if per != 1.0 && neg_l <= 1.0 {
         // A payment at the start of a period is a period earlier, so typ 1 divides by 1 + rate at the end;
-        // its (1 + rate) annuity factor and that division cancel on the payment term.
-        let fv_part = fv * rate * neg_l.exp();
-        return -p * neg_l.exp_m1() + if typ == 1.0 { fv_part / (1.0 + rate) } else { fv_part };
+        // its (1 + rate) annuity factor and that division cancel on the payment term. The discount is
+        // applied before `fv`, so a huge `fv` whose discounted term fits does not overflow.
+        let paid = -p * neg_l.exp_m1();
+        let owed = fv * (rate * neg_l.exp());
+        let owed = if typ == 1.0 { owed / (1.0 + rate) } else { owed };
+        let i = paid + owed;
+        if (owed == 0.0 || paid.is_sign_negative() == owed.is_sign_negative()) && i.is_finite() {
+            return i;
+        }
     }
     let i = fv_calc(rate, per - 1.0, p, pv, typ) * rate;
     if typ == 1.0 { i / (1.0 + rate) } else { i }
