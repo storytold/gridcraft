@@ -335,6 +335,45 @@ impl Dialog {
         Dialog { save: Some(pending), ..Dialog::custom("saveLoss", "Save Workbook", json!({})) }
     }
 
+    fn page_setup(app: &SheetApp) -> Dialog {
+        use Field::{Choice, Number};
+
+        // Open on the active sheet's saved settings and apply them in one undo step.
+        let (margins, order, orientation) = app
+            .session
+            .active()
+            .and_then(|d| d.wb.active())
+            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation))
+            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait));
+        let orientation = match orientation {
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        };
+        // Round off f32 noise so the form shows 0.1, not 0.10000000149.
+        let [left, right, top, bottom, header, footer] = margins.map(|v| (f64::from(v) * 1e4).round() / 1e4);
+        Dialog::form(
+            "pageSetup",
+            "Page Setup",
+            "pageLayout.pageSetup",
+            vec![
+                Number { key: "left", label: "Left margin (in):" },
+                Number { key: "right", label: "Right margin (in):" },
+                Number { key: "top", label: "Top margin (in):" },
+                Number { key: "bottom", label: "Bottom margin (in):" },
+                Number { key: "header", label: "Header (in):" },
+                Number { key: "footer", label: "Footer (in):" },
+                Choice { key: "orientation", label: "Orientation", options: vec![("portrait", "Portrait"), ("landscape", "Landscape")] },
+                Choice {
+                    key: "pageOrder",
+                    label: "Page order",
+                    options: vec![("downThenOver", "Down, then over"), ("overThenDown", "Over, then down")],
+                },
+            ],
+            json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
+                "orientation": orientation, "pageOrder": order.id()}),
+        )
+    }
+
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
@@ -703,42 +742,7 @@ impl Dialog {
                     json!({"header": header, "footer": footer})
                 },
             ),
-            "pageSetup" => {
-                // Open on the active sheet's saved settings and apply them in one undo step.
-                let (margins, order, orientation) = app
-                    .session
-                    .active()
-                    .and_then(|d| d.wb.active())
-                    .map(|s| (s.print.margins, s.print.page_order, s.print.orientation))
-                    .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait));
-                let orientation = match orientation {
-                    Orientation::Portrait => "portrait",
-                    Orientation::Landscape => "landscape",
-                };
-                // Round off f32 noise so the form shows 0.1, not 0.10000000149.
-                let [left, right, top, bottom, header, footer] = margins.map(|v| (f64::from(v) * 1e4).round() / 1e4);
-                Dialog::form(
-                    "pageSetup",
-                    "Page Setup",
-                    "pageLayout.pageSetup",
-                    vec![
-                        Number { key: "left", label: "Left margin (in):" },
-                        Number { key: "right", label: "Right margin (in):" },
-                        Number { key: "top", label: "Top margin (in):" },
-                        Number { key: "bottom", label: "Bottom margin (in):" },
-                        Number { key: "header", label: "Header (in):" },
-                        Number { key: "footer", label: "Footer (in):" },
-                        Choice { key: "orientation", label: "Orientation", options: vec![("portrait", "Portrait"), ("landscape", "Landscape")] },
-                        Choice {
-                            key: "pageOrder",
-                            label: "Page order",
-                            options: vec![("downThenOver", "Down, then over"), ("overThenDown", "Over, then down")],
-                        },
-                    ],
-                    json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
-                        "orientation": orientation, "pageOrder": order.id()}),
-                )
-            }
+            "pageSetup" => Self::page_setup(app),
             "textToColumns" => Dialog::form(
                 "textToColumns",
                 "Convert Text to Columns",
