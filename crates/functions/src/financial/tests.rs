@@ -218,6 +218,23 @@ fn pmt_matches_excel_within_a_few_ulps() {
     }
 }
 
+/// #4923: IPMT keeps its digits at tiny rates and in a long loan's last periods, where growing the
+/// principal forward and subtracting the payments made cancelled them (up to 1e-3 relative off).
+#[test]
+fn ipmt_keeps_digits_at_small_rates_and_late_periods() {
+    for (rate, per, nper, pv, excel) in [
+        (1e-13, 200.0, 360.0, 200000.0, -8.944444444533442e-9),
+        (1e-10, 2.0, 360.0, 200000.0, -1.994444444544167e-5),
+        (0.0075, 360.0, 360.0, 125000.0, -7.4871831601561665),
+        (0.2 / 12.0, 360.0, 360.0, 200000.0, -54.78749790974762),
+    ] {
+        match ev("IPMT", vec![n(rate), n(per), n(nper), n(pv), n(0.0), n(0.0)]) {
+            Value::Number(x) => assert!(((x - excel) / excel).abs() <= 1e-14, "IPMT({rate}, {per}, {nper}, {pv}) = {x}, Excel {excel}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// Edge cases observed in Excel: a rate of -1 or less is #NUM!, a huge nper leaves -pv*rate, and a
 /// tiny rate no longer loses its low digits in 1 + rate.
 #[test]

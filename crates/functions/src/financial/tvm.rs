@@ -88,13 +88,27 @@ pub(super) fn nper(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     num_val(q.ln() / (1.0 + rate).ln())
 }
 
+/// The interest in period `per`: `rate` times the balance after `per - 1` periods. That balance is
+/// the present value of what is still owed, `m = nper - (per - 1)` payments and `fv`, discounted by
+/// `d = (1 + rate)^-m` from `exp(-m * ln_1p(rate))`, as `pmt_calc` does. Growing `pv` forward and
+/// subtracting the payments made cancels digits at small rates and near the end of a long loan (#4923);
+/// a zero `fv` leaves no subtraction at all here. `rate * (1 - d) / rate` is folded, so the balance is
+/// never divided by a tiny rate. Where `d` overflows (a negative rate over many periods) the forward
+/// form is kept, as it stays finite there.
 fn ipmt_calc(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, typ: f64) -> f64 {
     let p = pmt_calc(rate, nper, pv, fv, typ);
     if typ == 1.0 && per == 1.0 {
         return 0.0;
     }
-    let bal = fv_calc(rate, per - 1.0, p, pv, typ);
-    let i = bal * rate;
+    let neg_l = -(nper - (per - 1.0)) * rate.ln_1p();
+    // A payment at the start of a period is a period earlier, so typ 1 divides by 1 + rate at the end;
+    // its (1 + rate) annuity factor and that division cancel on the payment term.
+    let fv_part = fv * rate * neg_l.exp();
+    let i = -p * neg_l.exp_m1() + if typ == 1.0 { fv_part / (1.0 + rate) } else { fv_part };
+    if i.is_finite() || p.is_nan() {
+        return i;
+    }
+    let i = fv_calc(rate, per - 1.0, p, pv, typ) * rate;
     if typ == 1.0 { i / (1.0 + rate) } else { i }
 }
 
