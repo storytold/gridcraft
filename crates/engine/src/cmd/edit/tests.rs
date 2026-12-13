@@ -1023,3 +1023,52 @@ fn paste_special_skip_blanks_copies_notes_from_empty_cells() {
     assert_eq!(get(&mut s, "D4")["value"], json!(555.0));
     assert_eq!(get(&mut s, "D4")["comment"]["text"], "KEEP NOTE");
 }
+
+#[test]
+fn paste_special_notes_respect_sheet_protection() {
+    // #5392: pastes that add or replace a note are refused on a protected destination sheet.
+    let setup = |protect: bool| {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("review.newNote", json!({"cell": "A1", "text": "New"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "plain"})).unwrap();
+        s.execute("review.newNote", json!({"cell": "C1", "text": "Original"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Open"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        if protect {
+            s.execute("review.protectSheet", json!({})).unwrap();
+        }
+        s
+    };
+    let note = |s: &Session, a: &str| s.doc().unwrap().wb.sheet(0).unwrap().comments.get(&CellRef::parse(a).unwrap()).map(|c| c.text.clone());
+    let routes = [json!({"what": "comments"}), json!({"what": "comments", "skipBlanks": true}), json!({"what": "all", "skipBlanks": true})];
+
+    for params in routes {
+        let mut s = setup(true);
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        let (before, undo) = (s.doc().unwrap().wb.clone(), s.doc().unwrap().undo.len());
+        let mut p = params.clone();
+        p["at"] = json!("C1");
+        assert!(s.execute("edit.pasteSpecial", p).is_err(), "{params}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before));
+        assert_eq!(s.doc().unwrap().undo.len(), undo);
+        assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
+
+        // Same paste on an unprotected sheet still replaces the note.
+        let mut s = setup(false);
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        let mut p = params.clone();
+        p["at"] = json!("C1");
+        s.execute("edit.pasteSpecial", p).unwrap();
+        assert_eq!(note(&s, "C1").as_deref(), Some("New"));
+    }
+
+    // Protection of the destination decides, not the source or active sheet: paste from the
+    // protected sheet into an unprotected one works; a note-free comments paste still succeeds.
+    let mut s = setup(true);
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "comments", "sheet": "Open", "at": "C1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
+    assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
+}
