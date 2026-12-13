@@ -304,12 +304,12 @@ pub(crate) fn paint_checkbox(p: &egui::Painter, rect: Rect, size: f32, on: bool)
     }
 }
 
-fn indented_width(width: f32, indent: f32, halign: HAlign) -> f32 {
-    if matches!(halign, HAlign::Center | HAlign::CenterAcross | HAlign::Distributed) { width } else { width + indent }
+fn effective_indent(indent: u8, indent_width: f32, zoom: f32, halign: HAlign) -> f32 {
+    if matches!(halign, HAlign::Center | HAlign::CenterAcross | HAlign::Distributed) { 0.0 } else { f32::from(indent) * indent_width * zoom }
 }
 
-fn text_overflows_cell(numeric: bool, value: &Value, rotation: i16, width: f32, rect_width: f32, pad: f32) -> bool {
-    !numeric && !matches!(value, Value::Number(_)) && rotation.abs() != 90 && width > rect_width - 2.0 * pad
+fn text_overflows_cell(numeric: bool, value: &Value, rotation: i16, has_fill: bool, width: f32, rect_width: f32, pad: f32) -> bool {
+    !numeric && !matches!(value, Value::Number(_)) && !has_fill && rotation.abs() != 90 && width > rect_width - 2.0 * pad
 }
 
 fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: u32, in_merge: bool) -> bool {
@@ -395,7 +395,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
         },
         h => painted_halign(h, geo.rtl),
     };
-    let indent = f32::from(st.align.indent) * wb.indent_width() * z;
+    let indent = effective_indent(st.align.indent, wb.indent_width(), z, halign);
     let pad = 2.5 * z;
     let rotated = st.align.rotation != 0 && st.align.rotation != 255;
     let can_wrap = gridcraft_engine::display::cell_can_wrap(wb, sh, c, &v);
@@ -461,8 +461,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
         let base_w = w;
         let cw = p.layout_no_wrap(ch.to_string(), font.clone(), color).size().x.max(1.0);
         // A merged cell's width counts offscreen columns: no screen shows more repeats than this.
-        let fill_indent = indented_width(0.0, indent, halign);
-        let n = ((((avail_w - 2.0 * pad - fill_indent) - base_w) / cw).floor().max(0.0) as usize).min(MAX_FILL_REPEATS);
+        let n = ((((avail_w - 2.0 * pad - indent) - base_w) / cw).floor().max(0.0) as usize).min(MAX_FILL_REPEATS);
         let mut s = first_line.clone();
         if first_line.is_char_boundary(pos) {
             s.insert_str(pos, &ch.to_string().repeat(n));
@@ -481,8 +480,8 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     };
     // Overflow into empty neighbours for text (not upright text, whose width is its line height).
     let mut clip = *rect;
-    let span = indented_width(w, indent, halign);
-    let overflows = text_overflows_cell(numeric, &v, st.align.rotation, span, rect.width(), pad);
+    let span = w + indent;
+    let overflows = text_overflows_cell(numeric, &v, st.align.rotation, fill_char.is_some(), span, rect.width(), pad);
     if should_expand_text(filter_space, overflows, across_end, c.col, in_merge(c).is_some()) {
         let mut right = rect.right();
         let mut left = rect.left();

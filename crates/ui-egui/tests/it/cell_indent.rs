@@ -194,3 +194,123 @@ fn indented_fill_format_stays_within_cell() {
     assert!(text_right <= a1_right + 0.5, "indented fill format must stay inside A1 ({text_right} vs {a1_right})");
     assert!(clip_right <= a1_right + 0.5, "indented fill format must not expand clip into B1 ({clip_right} vs {a1_right})");
 }
+
+#[test]
+fn centered_indented_text_does_not_wrap_or_shrink_for_unused_indent() {
+    let mut s = Session::new();
+    s.new_workbook();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(StyleId::DEFAULT).clone();
+        normal.font.name = "Courier New".into();
+        normal.font.size = 10.0;
+        wb.styles = StyleTable::with_default(normal);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Courier New 10 gives 24 px/indent (48 px at indent=2). An 80 px column fits "WrapTest" and
+    // "ShrinkMe" centered, but reserving unused indent would leave only 27 px and force wrap/shrink.
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 80})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "WrapTest"})).unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Center", "indent": 2, "wrap": true}}}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "ShrinkMe"})).unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Center", "indent": 2, "shrink": true}}}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "RefPlain"})).unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A3", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Center", "shrink": true}}}),
+    )
+    .unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+
+    let rows_of = |text: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.job.text == text => Some(t.galley.rows.len()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} was not painted"))
+    };
+    let font_size_of = |text: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.job.text == text => Some(t.galley.job.sections[0].format.font_id.size),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} was not painted"))
+    };
+    assert_eq!(rows_of("WrapTest"), 1, "centered indented wrapped text must not wrap for unused indent");
+    assert!(
+        (font_size_of("ShrinkMe") - font_size_of("RefPlain")).abs() < 0.05,
+        "centered indented shrink-to-fit text must keep full font size ({} vs {})",
+        font_size_of("ShrinkMe"),
+        font_size_of("RefPlain")
+    );
+}
+
+#[test]
+fn indented_fill_format_with_zero_repeats_stays_clipped_to_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        let mut normal = wb.styles.get(StyleId::DEFAULT).clone();
+        normal.font.name = "Courier New".into();
+        normal.font.size = 10.0;
+        wb.styles = StyleTable::with_default(normal);
+        d.wb = std::sync::Arc::new(wb);
+    }
+    // Courier New 10 gives 48 px at indent=2, so "Revenue" + indent exceeds the 64 px column and
+    // produces 0 fill repeats; repeat-fill text must still stay clipped to column A.
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 64})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Revenue"})).unwrap();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "num_fmt": "@*.", "align": {"h": "Left", "indent": 2}}}),
+    )
+    .unwrap();
+    s.execute("selection.set", json!({"range": "H20"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(s),
+    );
+    h.run_steps(4);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    let a1_right = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A1").unwrap()).right();
+    let clip_right = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == "Revenue" => Some(s.clip_rect.right()),
+            _ => None,
+        })
+        .expect("A1 zero-repeat fill text was painted");
+    assert!(clip_right <= a1_right + 0.5, "zero-repeat indented fill format must not expand clip into B1 ({clip_right} vs {a1_right})");
+}
