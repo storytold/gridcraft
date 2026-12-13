@@ -131,7 +131,15 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &gridcr
             None
         }
     });
-    let rect = geo.mirror_rect(crate::chartview::anchor_rect(geo, sh, &shape.anchor).shrink(4.0).intersect(geo.cells));
+    let pane_clip = Rect::from_min_max(
+        egui::pos2(
+            if shape.anchor.cell.col >= geo.fc { geo.cells.left() + geo.frozen_w } else { geo.cells.left() },
+            if shape.anchor.cell.row >= geo.fr { geo.cells.top() + geo.frozen_h } else { geo.cells.top() },
+        ),
+        geo.cells.max,
+    )
+    .intersect(geo.cells);
+    let rect = geo.mirror_rect(crate::chartview::anchor_rect(geo, sh, &shape.anchor).shrink(4.0).intersect(pane_clip));
     if !rect.is_positive() {
         ed.rect = None;
         app.text_box_editor = Some(ed);

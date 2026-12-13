@@ -315,9 +315,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
     }
     let Some(p) = pointer.press_origin().map(|p| geo.mirror_pos(p)).or(pos) else { return false };
     // The selected object's handles reach past its frame and win over a control beneath them.
-    if let Some(r) = app.selected_object.and_then(|o| crate::chartview::object_rect(geo, sh, o))
-        && crate::objects::handle_at(r, p).is_some()
-    {
+    if crate::chartview::selected_handle(app, geo, sh, p).is_some() {
         return false;
     }
     let hit = crate::chartview::hit(app, geo, sh, p).filter(|(o, _)| o.kind == ObjKind::Control);
