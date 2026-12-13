@@ -91,11 +91,7 @@ pub fn start() {
                     let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));
                     crate::prefs::restore(&mut app, stored_ui.as_deref(), stored_prefs.as_deref());
                     let mut prefs = crate::prefs::PrefsSync::new(stored_ui, stored_prefs);
-                    gridcraft_ui_egui::framework::install_web(
-                        &cc.egui_ctx,
-                        std::sync::Arc::new(crate::fonts::BrowserFetcher),
-                        app.ui.language,
-                    );
+                    gridcraft_ui_egui::framework::install_web(&cc.egui_ctx, std::sync::Arc::new(crate::fonts::BrowserFetcher), app.ui.language);
                     gridcraft_ui_egui::theme::apply(&cc.egui_ctx, false);
                     if let Some(bridge) = &app_bridge {
                         prefs.keep_user_name(app.session.prefs.user_name.clone());

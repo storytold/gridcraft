@@ -70,10 +70,8 @@ fn serve(dir: &Path, site: &Path, required: Option<bool>) -> Result<usize, Strin
         Some(required) => embed.required(required),
         None => embed.required(false),
     };
-    let served = embed
-        .filter(|f| policy::web_served(&f.family, &f.style))
-        .serve(site.join(SERVED_URL), SERVED_URL)
-        .write(scratch.path().join("served.rs"));
+    let served =
+        embed.filter(|f| policy::web_served(&f.family, &f.style)).serve(site.join(SERVED_URL), SERVED_URL).write(scratch.path().join("served.rs"));
     served.map(|faces| faces.len()).map_err(|e| e.to_string())
 }
 
