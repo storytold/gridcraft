@@ -564,6 +564,10 @@ mod localized_formula_entry_tests {
         // the editor remains open so keyboard and assistive-technology users can correct it.
         let harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(500.0, 300.0))
+            .with_context_setup(|ctx| {
+                ctx.set_fonts(crate::theme::pinned_font_definitions());
+                crate::theme::apply(ctx, false);
+            })
             .build_ui_state(|ui, app: &mut SheetApp| crate::widgets::message_box(app, ui.ctx()), app);
         harness.check_accessibility();
         let _ = harness.get_by_label(&message).accesskit_node().locate();
