@@ -119,6 +119,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("The cut area can only be pasted as it is: paste it without Transpose or Skip Blanks, into one cell.".into()));
     }
     edit(s, |cx| {
+        // Notes and column widths write no cell, formats and validation none unless linked (a linked
+        // paste writes a formula into every cell): only the rest is an entry that grows a table.
+        cx.entry = !(matches!(what, What::Comments | What::ColumnWidths) || (!link && matches!(what, What::Formats | What::Validation)));
         // Styles from another workbook must be re-interned.
         let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
         let mut style_map = std::collections::HashMap::new();
@@ -205,6 +208,14 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         && src_val.is_empty()
                         && src_cell.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none())
                     {
+                        // A note on an otherwise blank cell still pastes in Comments and All modes,
+                        // while leaving the destination cell's value and formula untouched.
+                        if matches!(what, What::Comments | What::All)
+                            && let Some(cm) = src_sheet.comments.get(&sc).cloned()
+                        {
+                            cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
+                            cx.touch(dest_sheet, dest);
+                        }
                         continue;
                     }
                     let old = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell(dest)).cloned().unwrap_or_default();
