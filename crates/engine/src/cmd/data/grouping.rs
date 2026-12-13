@@ -241,7 +241,7 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     // Group boundaries (header in the first row).
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-    if sh.table_at(r.start).is_some_and(|table| table.range.contains(r.end)) {
+    if sh.tables.iter().any(|table| table.range.intersects(&r)) {
         return Err(bad("data.subtotal", "Subtotals cannot be inserted into a table. Use Convert to Range first."));
     }
     let mut groups: Vec<(u32, u32, String)> = Vec::new();

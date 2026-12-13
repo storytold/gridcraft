@@ -832,3 +832,42 @@ fn subtotal_refuses_table_sources_and_still_groups_plain_ranges() {
         assert_eq!(total["value"].as_f64(), Some(expected), "{cell}");
     }
 }
+
+#[test]
+fn subtotal_refuses_partial_table_overlaps_and_accepts_a_disjoint_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let values = json!([["Area", "Count"], ["Pine", 8], ["Pine", 12], ["Ash", 30]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Area", "Count"], ["Before", 1]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A3", "values": values})).unwrap();
+    s.execute("range.setValues", json!({"range": "A7", "values": [["After", 4]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A9", "values": values})).unwrap();
+    s.execute("insert.table", json!({"range": "A3:B6", "header": true, "name": "Source"})).unwrap();
+    let formula = "=SUM(Source[Count])";
+    s.execute("cell.set", json!({"cell": "H1", "input": formula})).unwrap();
+
+    let read_range = json!({"range": "A1:B12"});
+    let before = s.execute("sheet.read", read_range.clone()).unwrap()["values"].clone();
+    let undo = s.doc().unwrap().undo.len();
+    // These sources enter, exit, and enclose the table, respectively.
+    for range in ["A1:B5", "A3:B7", "A1:B7"] {
+        let error = s.execute("data.subtotal", json!({"range": range, "groupBy": "A", "columns": ["B"]})).unwrap_err();
+        assert!(error.to_string().contains("Convert to Range"), "{range}: {error}");
+        assert_eq!(s.execute("sheet.read", read_range.clone()).unwrap()["values"], before, "{range}");
+        assert_eq!(s.doc().unwrap().undo.len(), undo, "{range}");
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[0].range.a1(), "A3:B6", "{range}");
+        let total = s.execute("cell.get", json!({"cell": "H1"})).unwrap();
+        assert_eq!(total["formula"], formula, "{range}");
+        assert_eq!(total["value"].as_f64(), Some(50.0), "{range}");
+    }
+
+    let result = s.execute("data.subtotal", json!({"range": "A9:B12", "groupBy": "A", "columns": ["B"]})).unwrap();
+    assert_eq!(result["groups"], json!(2));
+    for (cell, expected) in [("B12", 20.0), ("B14", 30.0), ("B15", 50.0)] {
+        assert_eq!(s.execute("cell.get", json!({"cell": cell})).unwrap()["value"].as_f64(), Some(expected), "{cell}");
+    }
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[0].range.a1(), "A3:B6");
+    let total = s.execute("cell.get", json!({"cell": "H1"})).unwrap();
+    assert_eq!(total["formula"], formula);
+    assert_eq!(total["value"].as_f64(), Some(50.0));
+}
