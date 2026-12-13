@@ -2,6 +2,10 @@ use std::collections::HashMap;
 
 use super::*;
 
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::ResolveResult;
+use quick_xml::{NsReader, Writer};
+
 /// Valid table name: letters, digits, `_` and `.`, starting with a letter, `_` or `\`
 /// (Microsoft "Names in formulas" rules).
 pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> String {
@@ -56,6 +60,9 @@ fn filter_operator(op: &str) -> &'static str {
     }
 }
 
+const GC_FILTER_EXT_URI: &str = "{D7C4E9A1-2943-4B8E-9A11-6F8B2C4D5E01}";
+const GC_FILTER_NS: &str = "https://gridcraft.app/ns/spreadsheetml/2026/filter";
+
 pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], out: &mut Out) -> String {
     let mut s = format!("<autoFilter ref=\"{}\"", range.a1());
     if criteria.is_empty() {
@@ -66,7 +73,7 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
     for (col, c) in criteria {
         let _ = write!(s, "<filterColumn colId=\"{col}\">");
         match c {
-            FilterCriterion::Values { values, blanks } => {
+            FilterCriterion::Values { values, blanks, .. } => {
                 let _ = write!(s, "<filters{}>", if *blanks { " blank=\"1\"" } else { "" });
                 for v in values {
                     let _ = write!(s, "<filter val=\"{}\"/>", esc_attr(v));
@@ -106,11 +113,176 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
         }
         s.push_str("</filterColumn>");
     }
+    let ext_cols: Vec<(u32, &[String])> = criteria
+        .iter()
+        .filter_map(|(col, c)| match c {
+            FilterCriterion::Values { identities, .. } if !identities.is_empty() => Some((*col, identities.as_slice())),
+            _ => None,
+        })
+        .collect();
+    if !ext_cols.is_empty() {
+        let _ = write!(s, "<extLst><ext uri=\"{GC_FILTER_EXT_URI}\" xmlns:gc=\"{GC_FILTER_NS}\"><gc:identities>");
+        for (col, ids) in ext_cols {
+            let _ = write!(s, "<gc:col colId=\"{col}\">");
+            for id in ids {
+                let _ = write!(s, "<gc:i v=\"{}\"/>", esc_attr(id));
+            }
+            s.push_str("</gc:col>");
+        }
+        s.push_str("</gc:identities></ext></extLst>");
+    }
     s.push_str("</autoFilter>");
     s
 }
 
-pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> String {
+/// Rewrites a retained query table part for the columns as saved. Each `queryTableField` takes its
+/// column's new `tableColumn` id, linked through the field id a column keeps
+/// (`TableColumn::query_field_id`). A field whose column is gone is dropped, and the count follows.
+pub(super) fn remap_query_fields(query: &str, t: &Table) -> String {
+    let new_id: HashMap<u32, u32> = t.columns.iter().enumerate().filter_map(|(i, c)| Some((c.query_field_id?, u32::try_from(i + 1).ok()?))).collect();
+    let Some((_, counts)) = walk_query_fields(query, &new_id, None) else { return query.to_string() };
+    walk_query_fields(query, &new_id, Some(&counts)).map(|(xml, _)| xml).unwrap_or_else(|| query.to_string())
+}
+
+/// The only elements we edit are direct SpreadsheetML children of the query-table hierarchy.
+/// Extensions can contain unrelated elements with exactly the same local names.
+fn query_level(parent: Option<u8>, local: &str, spreadsheet: bool) -> u8 {
+    if !spreadsheet {
+        return 0;
+    }
+    match (parent, local) {
+        (None, "queryTable") => 1,
+        (Some(1), "queryTableRefresh") => 2,
+        (Some(2), "queryTableFields") => 3,
+        (Some(3), "queryTableField") => 4,
+        _ => 0,
+    }
+}
+
+/// First pass counts retained fields in each container; the second writes those counts and fields.
+fn walk_query_fields(query: &str, new_id: &HashMap<u32, u32>, counts: Option<&[usize]>) -> Option<(String, Vec<usize>)> {
+    let mut reader = NsReader::from_reader(query.as_bytes());
+    let mut writer = Writer::new(Vec::new());
+    let mut buf = Vec::new();
+    let mut ancestors = Vec::new();
+    let mut found = Vec::new();
+    let mut container = 0usize;
+    let mut dropped = 0usize;
+    loop {
+        buf.clear();
+        let (namespace, event) = reader.read_resolved_event_into(&mut buf).ok()?;
+        let spreadsheet = matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == NS_MAIN);
+        if matches!(event, Event::Eof) {
+            break;
+        }
+        if dropped > 0 {
+            match event {
+                Event::Start(_) => dropped += 1,
+                Event::End(_) => dropped -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        let empty = matches!(&event, Event::Empty(_));
+        let out = match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let level = query_level(ancestors.last().copied(), e.local_name().as_ref(), spreadsheet);
+                let mut element = e.to_owned();
+                if level == 3 {
+                    found.push(0usize);
+                    if let Some(counts) = counts {
+                        element = set_attr(&e, "count", &counts.get(container)?.to_string());
+                    }
+                    container += 1;
+                } else if level == 4 {
+                    match query_field_el(&e, new_id) {
+                        Some(field) => {
+                            *found.last_mut()? += 1;
+                            element = field;
+                        }
+                        None => {
+                            if !empty {
+                                dropped = 1;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if empty {
+                    Event::Empty(element)
+                } else {
+                    ancestors.push(level);
+                    Event::Start(element)
+                }
+            }
+            Event::End(e) => {
+                ancestors.pop()?;
+                Event::End(e)
+            }
+            other => other,
+        };
+        writer.write_event(out).ok()?;
+    }
+    if !ancestors.is_empty() {
+        return None;
+    }
+    Some((String::from_utf8(writer.into_inner()).ok()?, found))
+}
+
+/// A `queryTableField` with its `tableColumnId` set to its column's new id; None when the column is gone.
+fn query_field_el(e: &BytesStart, new_id: &HashMap<u32, u32>) -> Option<BytesStart<'static>> {
+    let id = e.attributes().flatten().find(|a| a.key.as_ref() == "id")?;
+    let new = new_id.get(&id.value.trim().parse::<u32>().ok()?)?;
+    Some(set_attr(e, "tableColumnId", &new.to_string()))
+}
+
+/// The element with attribute `key` set to `value`, every other attribute kept in order.
+fn set_attr(e: &BytesStart, key: &str, value: &str) -> BytesStart<'static> {
+    let mut out = e.to_owned();
+    out.clear_attributes();
+    let mut set = false;
+    for a in e.attributes().flatten() {
+        if a.key.as_ref() == key {
+            out.push_attribute((key, value));
+            set = true;
+        } else {
+            out.push_attribute(a);
+        }
+    }
+    if !set {
+        out.push_attribute((key, value));
+    }
+    out
+}
+
+/// The criteria saved in a table's `<autoFilter>`: its own, plus those of a sheet AutoFilter
+/// that starts on the table's header row. GridCraft filters a table through the sheet
+/// AutoFilter, but a file can't hold a sheet AutoFilter that overlaps a table (the sheet element
+/// is left out), so without this the criteria would be lost and the rows they hide would reopen
+/// as rows hidden by hand, which SUBTOTAL 1-11 counts.
+pub(super) fn table_filter(sheet: &Sheet, t: &Table) -> Vec<(u32, FilterCriterion)> {
+    let mut criteria = t.filter.clone();
+    let Some(af) = sheet.autofilter.as_ref().filter(|af| {
+        t.header_row
+            && t.filter_button
+            && af.range.start.row == t.range.start.row
+            && af.range.intersects(&t.range)
+            && t.data_range().is_some_and(|d| af.range.end.row >= d.end.row)
+    }) else {
+        return criteria;
+    };
+    for (off, c) in &af.criteria {
+        let Some(col) = af.range.start.col.checked_add(*off).and_then(|abs| abs.checked_sub(t.range.start.col)) else { continue };
+        if col < t.range.width() {
+            criteria.retain(|(o, _)| *o != col);
+            criteria.push((col, c.clone()));
+        }
+    }
+    criteria.sort_by_key(|(o, _)| *o);
+    criteria
+}
+
+pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter: &[(u32, FilterCriterion)], out: &mut Out) -> String {
     let mut s =
         format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), t.range.a1());
     if !t.header_row {
@@ -121,17 +293,18 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &m
     } else {
         s.push_str(" totalsRowShown=\"0\"");
     }
-    if let Some(ty) = &t.table_type {
+    // `queryTable` needs its part: without it the table is plain.
+    if let Some(ty) = t.table_type.as_ref().filter(|ty| *ty != "queryTable" || t.query_table.is_some()) {
         let _ = write!(s, " tableType=\"{}\"", esc_attr(ty));
     }
-    if let Some(c) = t.connection_id {
+    if let Some(c) = t.connection_id.filter(|_| t.table_type.as_deref() != Some("queryTable") || t.query_table.is_some()) {
         let _ = write!(s, " connectionId=\"{c}\"");
     }
     s.push('>');
     if t.header_row && t.filter_button {
         let end_row = if t.totals_row { t.range.end.row.saturating_sub(1).max(t.range.start.row) } else { t.range.end.row };
         let r = RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col));
-        s.push_str(&autofilter_xml(r, &t.filter, out));
+        s.push_str(&autofilter_xml(r, filter, out));
     }
     let _ = write!(s, "<tableColumns count=\"{}\">", cols.len());
     for (i, name) in cols.iter().enumerate() {
@@ -141,28 +314,33 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &m
             let _ = write!(s, " uniqueName=\"{}\"", esc_attr(u));
         }
         let _ = write!(s, " name=\"{}\"", esc_attr(&encode_xstring(name)));
+        if t.query_table.is_some()
+            && let Some(f) = col.and_then(|c| c.query_field_id)
+        {
+            let _ = write!(s, " queryTableFieldId=\"{f}\"");
+        }
         let totals = col.map(|c| c.totals).unwrap_or_default();
-        if t.totals_row {
-            let f = match totals {
-                TotalsFn::None => None,
-                TotalsFn::Average => Some("average"),
-                TotalsFn::Count => Some("count"),
-                TotalsFn::CountNums => Some("countNums"),
-                TotalsFn::Max => Some("max"),
-                TotalsFn::Min => Some("min"),
-                TotalsFn::Sum => Some("sum"),
-                TotalsFn::StdDev => Some("stdDev"),
-                TotalsFn::Var => Some("var"),
-                TotalsFn::Custom => Some("custom"),
-            };
-            if let Some(f) = f {
-                let _ = write!(s, " totalsRowFunction=\"{f}\"");
-            } else if let Some(l) = col.and_then(|c| c.totals_label.as_ref()) {
-                let _ = write!(s, " totalsRowLabel=\"{}\"", esc_attr(l));
-            }
+        // A hidden Total Row keeps each column's calculation, as Excel's files do: turning the row
+        // back on restores it (#4296). The reader takes them whether the row is shown or not.
+        let f = match totals {
+            TotalsFn::None => None,
+            TotalsFn::Average => Some("average"),
+            TotalsFn::Count => Some("count"),
+            TotalsFn::CountNums => Some("countNums"),
+            TotalsFn::Max => Some("max"),
+            TotalsFn::Min => Some("min"),
+            TotalsFn::Sum => Some("sum"),
+            TotalsFn::StdDev => Some("stdDev"),
+            TotalsFn::Var => Some("var"),
+            TotalsFn::Custom => Some("custom"),
+        };
+        if let Some(f) = f {
+            let _ = write!(s, " totalsRowFunction=\"{f}\"");
+        } else if let Some(l) = col.and_then(|c| c.totals_label.as_ref()) {
+            let _ = write!(s, " totalsRowLabel=\"{}\"", esc_attr(l));
         }
         let calc = col.and_then(|c| c.formula.as_ref()).filter(|f| !f.is_empty());
-        let custom = if t.totals_row && totals == TotalsFn::Custom { col.and_then(|c| c.totals_label.as_ref()) } else { None };
+        let custom = if totals == TotalsFn::Custom { col.and_then(|c| c.totals_label.as_ref()) } else { None };
         let xml = col.and_then(|c| c.xml.as_ref());
         if calc.is_none() && custom.is_none() && xml.is_none() {
             s.push_str("/>");
@@ -317,7 +495,11 @@ pub(super) fn threaded_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>, 
 /// [`crate::sheet_read::read_password`]).
 pub(crate) fn password_attrs(h: &gridcraft_model::PasswordHash, prefix: &str) -> String {
     let name = |base: &str| crate::sheet_read::password_attr(prefix, base);
+    // A SHA-256 digest alone (OpenDocument's form) has no Excel form: the protection is kept
+    // without its password. A password set in GridCraft writes its Excel form.
+    let Some(h) = h.excel() else { return String::new() };
     match h {
+        gridcraft_model::PasswordHash::Sha256Digest(_) | gridcraft_model::PasswordHash::Both { .. } => String::new(),
         gridcraft_model::PasswordHash::Legacy(h) => format!(" {}=\"{h:04X}\"", name("password")),
         gridcraft_model::PasswordHash::Iterated { algorithm, hash, salt, spin_count } => format!(
             " {}=\"{}\" {}=\"{}\" {}=\"{}\" {}=\"{spin_count}\"",
@@ -392,7 +574,15 @@ mod tests {
 
     #[test]
     fn repeated_headers_are_renamed_without_retrying_suffixes() {
-        let col = |n: &str| TableColumn { name: n.into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None };
+        let col = |n: &str| TableColumn {
+            name: n.into(),
+            totals: TotalsFn::None,
+            totals_label: None,
+            formula: None,
+            query_field_id: None,
+            unique_name: None,
+            xml: None,
+        };
         let mut columns: Vec<TableColumn> = (0..10_000).map(|_| col("Total")).collect();
         columns[1] = col("total3");
         let t = Table {
@@ -411,6 +601,7 @@ mod tests {
             filter: vec![],
             table_type: None,
             connection_id: None,
+            query_table: None,
         };
         let names = table_columns(&t);
         assert_eq!(names.len(), 10_000);
