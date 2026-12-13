@@ -385,6 +385,7 @@ fn right_aligned_indented_general_number_shrinks_instead_of_hashing() {
     s.execute("home.columnWidth", json!({"cols": "A:A", "width": 64})).unwrap();
     s.execute("cell.set", json!({"cell": "A1", "input": "1234"})).unwrap();
     s.execute("cell.set", json!({"cell": "A2", "input": "1234"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "1234"})).unwrap();
     s.execute(
         "home.formatCells",
         json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Right", "indent": 4, "shrink": true}}}),
@@ -392,6 +393,7 @@ fn right_aligned_indented_general_number_shrinks_instead_of_hashing() {
     .unwrap();
     s.execute("home.formatCells", json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Right", "indent": 4}}}))
         .unwrap();
+    s.execute("home.formatCells", json!({"range": "A3", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Right"}}})).unwrap();
     s.execute("selection.set", json!({"range": "H20"})).unwrap();
     let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut SheetApp| {
@@ -406,6 +408,7 @@ fn right_aligned_indented_general_number_shrinks_instead_of_hashing() {
     let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
     let a1_rect = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A1").unwrap());
     let a2_rect = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A2").unwrap());
+    let a3_rect = geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse("A3").unwrap());
     let text_in = |rect: egui::Rect| {
         h.output()
             .shapes
@@ -420,7 +423,9 @@ fn right_aligned_indented_general_number_shrinks_instead_of_hashing() {
     };
     let (a1_text, a1_size) = text_in(a1_rect);
     let (a2_text, _) = text_in(a2_rect);
+    let (a3_text, a3_size) = text_in(a3_rect);
+    assert_eq!(a3_text, "1234", "unindented reference number must display its digits");
     assert_eq!(a1_text, "1234", "shrink-to-fit General number must preserve digits instead of hashing");
-    assert!(a1_size < 11.0 * geo.z, "shrink-to-fit indented General number should shrink font size ({a1_size})");
+    assert!(a1_size < a3_size, "shrink-to-fit indented General number should shrink font size ({a1_size} vs {a3_size})");
     assert!(a2_text.starts_with('#') && a2_text.chars().all(|c| c == '#'), "non-shrinking indented General number must hash, got {a2_text:?}");
 }

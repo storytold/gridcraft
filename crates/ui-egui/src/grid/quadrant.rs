@@ -388,7 +388,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let fit_span = number_fit_span(&v, &st.align, sh.show_formulas, (avail_w - number_indent).max(0.0), rect.height());
     let shrink_general = can_shrink_horizontal(&st.align, rotated);
     let display_span = general_display_span(fit_span, char_w, shrink_general);
-    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, display_span / z.max(0.1) * z, char_w);
+    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, display_span, char_w);
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
     }
