@@ -142,6 +142,7 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
     let r = ctx.content_rect();
     let v = app.view();
     json!({
+        "tabStripRatio": crate::tabs::tab_strip_ratio(app),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
         "window": [r.width(), r.height()],
         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
@@ -341,6 +342,21 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 o.insert("formulaBar".into(), json!(app.session.prefs.formula_bar));
             }
             ok(out)
+        }
+        "view.setTabStripRatio" => {
+            let Some(ratio) = p
+                .as_object()
+                .filter(|params| params.len() == 1)
+                .and_then(|params| params.get("ratio"))
+                .and_then(Json::as_f64)
+                .filter(|ratio| ratio.is_finite())
+            else {
+                return err("expected a finite tab strip ratio");
+            };
+            match crate::tabs::set_tab_strip_ratio(app, ratio) {
+                Ok(()) => ok(Json::Null),
+                Err(message) => err(message),
+            }
         }
         "ui.dialog" => {
             app.open_dialog(s("name").unwrap_or(""), p.clone());

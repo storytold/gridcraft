@@ -410,6 +410,8 @@ pub struct GridState {
     pub hscroll: Option<Rect>,
     /// The handle between the sheet tabs and the horizontal scrollbar (hit-testing for tests).
     pub tab_split: Option<Rect>,
+    /// The live layout inputs shared by pointer dragging and Control.
+    pub(crate) tab_strip_layout: Option<crate::tabs::TabStripLayout>,
     /// The share of the tab bar each workbook's tabs (and New sheet) take after the handle was
     /// dragged, by document uid. A workbook without one gives its tabs up to 60%.
     pub tab_shares: std::collections::HashMap<u64, f32>,
