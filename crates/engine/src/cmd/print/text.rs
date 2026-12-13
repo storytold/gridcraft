@@ -258,6 +258,18 @@ fn upright_number_extent(alignment: &crate::model::Alignment, numeric: bool, sho
     (alignment.wrap && alignment.rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
 }
 
+/// General-formatted number text for print: shrink-to-fit keeps the full 11-character budget so
+/// scaling runs before General trims digits.
+fn format_general_number(n: f64, shrink_to_fit: bool, font: Font, size: f32, fit_width: f32) -> String {
+    let max_chars = if shrink_to_fit {
+        11
+    } else {
+        let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
+        (fit_width / digit).floor().max(1.0) as usize
+    };
+    gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
+}
+
 pub(super) struct TextPlacement<'a> {
     pub cell: CellRef,
     pub look: &'a Look,
@@ -302,13 +314,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     } else if code == "General"
         && let Value::Number(n) = v
     {
-        let max_chars = if st.align.shrink && !st.align.wrap {
-            11
-        } else {
-            let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
-            (fit_width / digit).floor().max(1.0) as usize
-        };
-        gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
+        format_general_number(n, st.align.shrink && !st.align.wrap, font, size, fit_width)
     } else {
         // The look's code, which a conditional format can override (#1163), formatted once above.
         with_fill_space(formatted.text, formatted.fill)

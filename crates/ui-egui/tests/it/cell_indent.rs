@@ -363,7 +363,13 @@ fn right_aligned_indented_number_hashes_when_indent_leaves_no_room() {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                Shape::Text(t) if t.pos.y >= rect.top() - 2.0 && t.pos.y <= rect.bottom() + 2.0 && t.pos.x <= rect.right() => {
+                Shape::Text(t)
+                    if s.clip_rect.left() >= rect.left() - 1.0
+                        && s.clip_rect.right() <= rect.right() + 1.0
+                        && t.pos.y >= rect.top() - 2.0
+                        && t.pos.y <= rect.bottom() + 2.0
+                        && t.pos.x <= rect.right() =>
+                {
                     Some(t.galley.job.text.clone())
                 }
                 _ => None,
@@ -414,7 +420,13 @@ fn right_aligned_indented_general_number_shrinks_instead_of_hashing() {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                Shape::Text(t) if t.pos.y >= rect.top() - 2.0 && t.pos.y <= rect.bottom() + 2.0 && t.pos.x <= rect.right() => {
+                Shape::Text(t)
+                    if s.clip_rect.left() >= rect.left() - 1.0
+                        && s.clip_rect.right() <= rect.right() + 1.0
+                        && t.pos.y >= rect.top() - 2.0
+                        && t.pos.y <= rect.bottom() + 2.0
+                        && t.pos.x <= rect.right() =>
+                {
                     Some((t.galley.job.text.clone(), t.galley.job.sections[0].format.font_id.size))
                 }
                 _ => None,

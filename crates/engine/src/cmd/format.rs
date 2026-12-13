@@ -1226,6 +1226,30 @@ mod tests {
     }
 
     #[test]
+    fn autofit_uses_spilled_value_for_general_indent() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        // Spilled Boolean under General alignment is centered, so indent must not widen column B.
+        s.execute("cell.set", json!({"cell": "A1", "input": "={TRUE,TRUE}"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"h": "General", "indent": 2}}})).unwrap();
+        // Spilled text under General alignment stays left-aligned and keeps its 48 px indent.
+        s.execute("cell.set", json!({"cell": "C1", "input": "={\"Hi\",\"Hi\"}"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "D1", "style": {"align": {"h": "General", "indent": 2}}})).unwrap();
+        s.execute("home.autofitColumnWidth", json!({"cols": "A:D"})).unwrap();
+        assert_eq!(col(&s, 1).0, col(&s, 0).0, "spilled General Boolean must not reserve unused indent");
+        assert_eq!(col(&s, 3).0 - col(&s, 2).0, 48.0, "spilled General text must keep its Normal-font indent");
+    }
+
+    #[test]
     fn row_autofit_reserves_indent_for_wrapped_non_centered_text() {
         let mut s = crate::Session::new();
         s.new_workbook();
