@@ -11,7 +11,7 @@
     # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
     # (`nix flake update craft-fonts`).
     craft-fonts = {
-      url = "github:storytold/craft-fonts/abb83316d96aa59c1cf64784289e378fe9fa5695";
+      url = "github:storytold/craft-fonts/37827adc41fd165f9a9234ac40f94dbad353aa69";
       flake = false;
     };
   };
