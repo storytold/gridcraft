@@ -118,6 +118,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     if cut_move && (transpose || skip_blanks || tiles_r > 1 || tiles_c > 1) {
         return Err(EngineError::Other("The cut area can only be pasted as it is: paste it without Transpose or Skip Blanks, into one cell.".into()));
     }
+    // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
+    let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
@@ -213,6 +215,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         if matches!(what, What::Comments | What::All)
                             && let Some(cm) = src_sheet.comments.get(&sc).cloned()
                         {
+                            if notes_locked {
+                                return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+                            }
                             cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
                             cx.touch(dest_sheet, dest);
                         }
@@ -382,6 +387,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     match what {
                         What::Comments => {
                             if let Some(cm) = src_sheet.comments.get(&sc).cloned() {
+                                if notes_locked {
+                                    return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+                                }
                                 cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
                             }
                         }

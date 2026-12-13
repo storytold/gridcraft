@@ -9547,3 +9547,25 @@ fn fill_from_a_spilled_seed_matches_the_same_fill_from_typed_values() {
     assert_ne!(v(&s, "P3"), Value::Empty);
     assert_eq!(["P2", "P3"].map(|a| bold(&s, a)), [true, true]);
 }
+
+#[test]
+fn convert_to_comments_respects_sheet_protection() {
+    // #5392: converting notes changes them, so a protected sheet with notes refuses it.
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Open"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    // No notes on the protected sheet: nothing to refuse, the other sheet converts.
+    s.execute("review.newNote", json!({"sheet": "Open", "cell": "A1", "text": "N"})).unwrap();
+    assert_eq!(s.execute("review.convertToComments", json!({})).unwrap()["converted"], 1);
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.newNote", json!({"cell": "B1", "text": "Original"})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let undo_len = s.doc().unwrap().undo.len();
+    assert!(s.execute("review.convertToComments", json!({})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_len);
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    assert_eq!(s.execute("review.convertToComments", json!({})).unwrap()["converted"], 1);
+}
