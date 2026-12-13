@@ -241,6 +241,11 @@ fn ipmt_keeps_digits_at_small_rates_and_late_periods() {
         Value::Number(x) => assert!(((x - 5e-301) / 5e-301).abs() <= 1e-12, "{x}"),
         other => panic!("{other:?}"),
     }
+    // Period 2 reaches the discount limit itself (period 1 always takes the forward form).
+    match ev("IPMT", vec![n(-0.5), n(2.0), n(1000.0), n(1e-300), n(0.0), n(0.0)]) {
+        Value::Number(x) => assert!(((x - 2.5e-301) / 2.5e-301).abs() <= 1e-12, "{x}"),
+        other => panic!("{other:?}"),
+    }
     // An fv that outweighs the loan keeps the forward form too: its term would cancel the payment's
     // (period 1 is exactly -pv * rate) or overflow before the discount.
     close_tol(ev("IPMT", vec![n(0.1), n(1.0), n(10.0), n(1.0), n(1e20), n(0.0)]), -0.1, 1e-12);
