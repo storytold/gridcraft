@@ -55,7 +55,9 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
 
     let body = text.strip_prefix('=').unwrap_or(text);
     let pos = error.pos.min(body.len());
-    let prefix_chars = body.get(..pos).map_or(0, |prefix| prefix.chars().count());
+    let separator_position = unexpected_function_argument_start(body, pos, error, locale);
+    let display_pos = separator_position.unwrap_or(pos);
+    let prefix_chars = body.get(..display_pos).map_or(0, |prefix| prefix.chars().count());
     let equals = if text.starts_with('=') { 1 } else { 0 };
     let char_position = prefix_chars + equals + 1;
     let position = char_position.to_string();
@@ -63,8 +65,7 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
     // The parser uses a comma in its canonical grammar. Only replace that expectation with the
     // active locale's function separator when this is the specific function-argument error;
     // unrelated parse errors must not suggest a delimiter change.
-    let unexpected_function_argument = unexpected_function_argument(body, pos, error, locale) && !text.contains(locale.list_separator());
-    let template = if unexpected_function_argument {
+    let template = if separator_position.is_some() && !text.contains(locale.list_separator()) {
         "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments."
     } else {
         "There's a problem with this formula: “{formula}”. Check the formula near character {position}."
@@ -73,22 +74,20 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
     language.tr_fill(template, &[("formula", text), ("position", &position), ("separator", &separator)])
 }
 
-/// The parser reports the position after the unexpected token, so correlate its diagnostic with
-/// the lexer's span instead of inferring the offending character from the preceding source byte.
-fn unexpected_function_argument(body: &str, pos: usize, error: &ParseError, locale: FormulaLocale) -> bool {
-    if locale.decimal_separator() != locale.list_separator() {
-        return false;
+/// Finds the comma-led number token consumed before the parser reports an argument error. Return
+/// its source start so the diagnostic can point to the actual rejected separator.
+fn unexpected_function_argument_start(body: &str, pos: usize, error: &ParseError, locale: FormulaLocale) -> Option<usize> {
+    if locale.decimal_separator() == locale.list_separator() {
+        return None;
     }
-    let Some(found) = error.msg.strip_prefix("expected `,` or `)`, found ") else { return false };
-    formula::lexer::tokenize_locale(body, locale).is_ok_and(|tokens| {
-        let Some(current) = tokens.iter().position(|token| token.start == pos) else { return false };
-        let Some(offending) = tokens[..current].iter().rev().find(|token| !matches!(token.tok, formula::lexer::Tok::Space)) else {
-            return false;
-        };
-        matches!(offending.tok, formula::lexer::Tok::Number(_))
-            && format!("{:?}", offending.tok) == found
-            && body.get(offending.start..offending.end).is_some_and(|source| source.starts_with(locale.decimal_separator()))
-    })
+    let found = error.msg.strip_prefix("expected `,` or `)`, found ")?;
+    let tokens = formula::lexer::tokenize_locale(body, locale).ok()?;
+    let current = tokens.iter().position(|token| token.start == pos)?;
+    let offending = tokens[..current].iter().rev().find(|token| !matches!(token.tok, formula::lexer::Tok::Space))?;
+    (matches!(offending.tok, formula::lexer::Tok::Number(_))
+        && format!("{:?}", offending.tok) == found
+        && body.get(offending.start..offending.end).is_some_and(|source| source.starts_with(locale.decimal_separator())))
+    .then_some(offending.start)
 }
 
 pub(crate) fn display(text: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> String {
@@ -212,12 +211,14 @@ mod tests {
         assert!(spanish.starts_with("Hay un problema con esta fórmula:"), "{spanish}");
         assert!(spanish.contains("“=SUMA(1,2,3)”"), "{spanish}");
         assert!(spanish.contains("“;” entre los argumentos de función"), "{spanish}");
+        assert!(spanish.contains("carácter 10"), "the hint points to the rejected comma: {spanish}");
         assert!(!spanish.contains("Number("), "{spanish}");
 
         let spaced = "=SUMA(1,2,3 )";
         let spaced_error = canonical(spaced, FormulaLocale::Es, &workbook, 0, cell).unwrap_err();
         let spaced_message = entry_error(spaced, &spaced_error, FormulaLocale::Es, Language::Es);
         assert!(spaced_message.contains("“;” entre los argumentos de función"), "{spaced_message}");
+        assert!(spaced_message.contains("carácter 10"), "whitespace before `)` does not move the hint: {spaced_message}");
 
         let polish_error = canonical(formula, FormulaLocale::Pl, &workbook, 0, cell).unwrap_err();
         let polish = entry_error(formula, &polish_error, FormulaLocale::Pl, Language::Pl);
