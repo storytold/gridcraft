@@ -459,7 +459,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Zoom percentage and slider.
-                    let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
+                    let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| app.session.worksheet_zoom(s))).unwrap_or(100);
                     let zl = ui.add(
                         egui::Label::new(egui::RichText::new(format!("{zoom}%")).font(theme::ui_font(12.5)).color(t.text_dim)).sense(Sense::click()),
                     );

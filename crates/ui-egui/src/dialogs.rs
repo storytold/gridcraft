@@ -895,7 +895,7 @@ impl Dialog {
             "zoom" => {
                 // The current zoom is pre-selected (Custom when it matches no preset). Fit
                 // selection needs the grid's size, so it is captured here for `view.zoomToSelection`.
-                let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
+                let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| app.session.worksheet_zoom(s))).unwrap_or(100);
                 let view = app.grid.cells_rect.unwrap_or(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1200.0, 700.0)));
                 Dialog::form(
                     "zoom",

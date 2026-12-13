@@ -404,7 +404,7 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
             }
         }
         Shortcut::Zoom(step) => {
-            let percent = (i32::from(sh.zoom).saturating_add(step)).clamp(10, 400);
+            let percent = (i32::from(app.session.worksheet_zoom(sh)).saturating_add(step)).clamp(10, 400);
             app.run_or_alert("view.zoom", json!({"percent": percent}));
         }
     }

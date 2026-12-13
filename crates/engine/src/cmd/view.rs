@@ -290,6 +290,11 @@ fn status_bar(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     let z = f64_param(p, "percent").ok_or_else(|| bad("view.zoom", "missing `percent`"))?.clamp(10.0, 400.0) as u16;
+    if s.remember_worksheet_zoom {
+        s.doc()?;
+        s.prefs.worksheet_zoom = Some(z);
+        return Ok(json!({"zoom": z}));
+    }
     let d = s.doc_mut()?;
     let dirty = d.is_dirty();
     let wb = std::sync::Arc::make_mut(&mut d.wb);

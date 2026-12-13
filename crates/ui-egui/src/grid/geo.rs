@@ -61,11 +61,17 @@ impl SheetLines {
 
 impl Geo {
     pub fn new(sh: &Sheet, rect: Rect, scroll: egui::Vec2) -> Geo {
-        Geo::with_lines(sh, rect, scroll, &SheetLines::of(sh))
+        Geo::at_zoom(sh, rect, scroll, sh.zoom)
+    }
+    pub(crate) fn at_zoom(sh: &Sheet, rect: Rect, scroll: egui::Vec2, percent: u16) -> Geo {
+        Geo::with_lines_at_zoom(sh, rect, scroll, &SheetLines::of(sh), percent)
     }
     /// [`Geo::new`] with the sheet's `lines` already built (`SheetLines::of(sh)`).
     pub fn with_lines(sh: &Sheet, rect: Rect, scroll: egui::Vec2, lines: &SheetLines) -> Geo {
-        let zoom = (sh.zoom as f32 / 100.0).clamp(0.1, 4.0);
+        Geo::with_lines_at_zoom(sh, rect, scroll, lines, sh.zoom)
+    }
+    pub(super) fn with_lines_at_zoom(sh: &Sheet, rect: Rect, scroll: egui::Vec2, lines: &SheetLines, percent: u16) -> Geo {
+        let zoom = (percent as f32 / 100.0).clamp(0.1, 4.0);
         let z = zoom * DISPLAY_SCALE;
         let header_h = if sh.show_headings { (COL_HEADER_H * zoom.max(0.75)).round() } else { 0.0 };
         let ri = lines.ri.clone();
@@ -127,9 +133,11 @@ impl Geo {
     }
     /// [`Geo::paged`] with the sheet's `lines` already built.
     pub fn paged_with_lines(sh: &Sheet, rect: Rect, scroll: egui::Vec2, grid: Arc<gridcraft_engine::paper::PageGrid>, lines: &SheetLines) -> Geo {
-        let mut g = Geo::with_lines(sh, rect, scroll, lines);
-        let zoom = (sh.zoom as f32 / 100.0).clamp(0.1, 4.0);
-        g.z = zoom * DISPLAY_SCALE * grid.scale.clamp(0.1, 4.0);
+        Geo::with_lines(sh, rect, scroll, lines).on_pages(grid)
+    }
+    pub(super) fn on_pages(self, grid: Arc<gridcraft_engine::paper::PageGrid>) -> Geo {
+        let mut g = self;
+        g.z *= grid.scale.clamp(0.1, 4.0);
         (g.fr, g.fc, g.frozen_w, g.frozen_h) = (0, 0, 0.0, 0.0);
         g.paper = Some(grid);
         g
