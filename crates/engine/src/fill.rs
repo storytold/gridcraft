@@ -229,7 +229,12 @@ pub fn fill_except(
         let src_cells: Vec<(CellRef, Option<Cell>)> = (0..src_len)
             .map(|i| {
                 let c = if vertical { CellRef::new(src.start.row + i, lane) } else { CellRef::new(lane, src.start.col + i) };
-                (c, sh.cell(c).cloned())
+                // A spilled value has no stored cell: seed from its displayed value, as a typed one.
+                let seed = sh.cell(c).cloned().or_else(|| match sh.value(c) {
+                    Value::Empty => None,
+                    value => Some(Cell { value, formula: None, style: Default::default(), py: None }),
+                });
+                (c, seed)
             })
             .collect();
         let mut targets: Vec<CellRef> = if vertical {

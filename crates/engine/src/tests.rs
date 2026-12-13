@@ -9486,3 +9486,37 @@ fn fill_series_autofill_continues_the_seed_pattern() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(v(&s, "B3"), Value::Empty);
 }
+
+#[test]
+fn fill_from_a_spilled_seed_matches_the_same_fill_from_typed_values() {
+    // Issue #5393: a seed that is spilled (no stored cell) filled blanks and still reported success.
+    let col = |s: &Session, c: &str, n: u32| (1..=n).map(|r| v(s, &format!("{c}{r}"))).collect::<Vec<_>>();
+    let mut s = s();
+    // One spilled seed value (B1 = 2) against a typed 2 in D1.
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "2"})).unwrap();
+    s.execute("edit.fillSeries", json!({"range": "B1:B3", "direction": "columns", "type": "autofill"})).unwrap();
+    s.execute("edit.fillSeries", json!({"range": "D1:D3", "direction": "columns", "type": "autofill"})).unwrap();
+    assert_eq!(col(&s, "B", 3), col(&s, "D", 3));
+    assert_ne!(v(&s, "B3"), Value::Empty);
+    assert_eq!((v(&s, "A1"), v(&s, "B1")), (Value::Number(1.0), Value::Number(2.0)), "A1 still spills");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(col(&s, "B", 3), [Value::Number(2.0), Value::Empty, Value::Empty]);
+    assert_eq!(v(&s, "A1"), Value::Number(1.0));
+    // Two spilled seed values (4, 6, below the formula in F1) continue the pattern as typed ones do.
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SEQUENCE(3,1,2,2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H2", "input": "4"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H3", "input": "6"})).unwrap();
+    s.execute("edit.fillSeries", json!({"range": "H2:H6", "direction": "columns", "type": "autofill"})).unwrap();
+    s.execute("edit.fillSeries", json!({"range": "F2:F6", "direction": "columns", "type": "autofill"})).unwrap();
+    assert_eq!(col(&s, "F", 6)[1..], col(&s, "H", 6)[1..]);
+    assert_eq!(v(&s, "F6"), Value::Number(12.0));
+    assert_eq!(v(&s, "F1"), Value::Number(2.0), "F1 still spills");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(col(&s, "F", 6), [2.0, 4.0, 6.0].map(Value::Number).into_iter().chain(std::iter::repeat_n(Value::Empty, 3)).collect::<Vec<_>>());
+    // The fill handle reads the spilled source the same way.
+    s.execute("edit.autoFill", json!({"source": "F2:F3", "target": "F2:F6"})).unwrap();
+    assert_eq!(col(&s, "F", 6)[1..], col(&s, "H", 6)[1..]);
+    assert_eq!(v(&s, "F1"), Value::Number(2.0));
+}
