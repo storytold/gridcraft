@@ -147,8 +147,9 @@ fn break_measured_word(word: &str, fits: &impl Fn(&str) -> bool, direction: Text
     }
 }
 
+/// Resolve the workbook family and style for native PDF output.
 pub(super) fn font_for(style: &Style) -> Font {
-    Font::styled(Font::family_for(&style.font.name), style.font.bold, style.font.italic)
+    Font::named(&style.font.name, style.font.bold, style.font.italic)
 }
 
 fn text_direction(order: ReadingOrder) -> TextDirection {
