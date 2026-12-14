@@ -55,6 +55,31 @@ fn resize_next_to_another_table_still_works() {
     assert_eq!(ranges(&s), ["A1:C3", "D1:E2"]);
 }
 
+#[test]
+fn resize_keeps_a_renamed_column_query_field() {
+    let mut s = table();
+    let d = s.doc_mut().unwrap();
+    let si = d.wb.active_sheet();
+    std::sync::Arc::make_mut(&mut d.wb).sheet_mut(si).unwrap().tables[0].columns[1].query_field_id = Some(7);
+    s.execute("range.setValues", json!({"range":"B1", "values":[["Amount"]]})).unwrap();
+    s.execute("table.resize", json!({"table":"T", "range":"A1:B3"})).unwrap();
+    let col = &s.doc().unwrap().wb.active().unwrap().tables[0].columns[1];
+    assert_eq!((col.name.as_str(), col.query_field_id), ("Amount", Some(7)));
+}
+
+#[test]
+fn resize_preserves_query_fields_only_for_surviving_addresses() {
+    let mut s = table();
+    let d = s.doc_mut().unwrap();
+    let si = d.wb.active_sheet();
+    let columns = &mut std::sync::Arc::make_mut(&mut d.wb).sheet_mut(si).unwrap().tables[0].columns;
+    columns[0].query_field_id = Some(3);
+    columns[1].query_field_id = Some(7);
+    s.execute("table.resize", json!({"table":"T", "range":"B1:C3"})).unwrap();
+    let cols = &s.doc().unwrap().wb.active().unwrap().tables[0].columns;
+    assert_eq!(cols.iter().map(|c| c.query_field_id).collect::<Vec<_>>(), [Some(7), None]);
+}
+
 fn sheet(s: &Session) -> &gridcraft_engine::model::Sheet {
     s.doc().unwrap().wb.active().unwrap()
 }
@@ -196,14 +221,17 @@ fn resizing_a_table_without_a_header_row_keeps_its_names_and_data() {
 
 #[test]
 fn resized_formula_header_is_named_by_its_value_when_formulas_show() {
+    // The formula goes in D1, not next to the table, so entering it doesn't grow the table and
+    // the header is named by Resize Table itself.
     let mut s = with_headers("A1:B3", &["x", "y"]);
-    s.execute("cell.set", json!({"cell": "C1", "input": "=1+1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=1+1"})).unwrap();
+    assert_eq!(sheet(&s).tables[0].range.a1(), "A1:B3");
     {
         let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
         std::sync::Arc::make_mut(&mut wb.sheets[0]).show_formulas = true;
     }
-    s.execute("table.resize", json!({"table": "T", "range": "A1:C3"})).unwrap();
-    assert_eq!(names(&s, 0), ["x", "y", "2"]);
+    s.execute("table.resize", json!({"table": "T", "range": "A1:D3"})).unwrap();
+    assert_eq!(names(&s, 0).last().map(String::as_str), Some("2"));
     assert_eq!(headers(&s, 0), names(&s, 0));
 }
 

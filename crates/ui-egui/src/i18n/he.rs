@@ -268,6 +268,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save As" => "שמירה בשם",
         "Export" => "ייצוא",
         "Close" => "סגירה",
+        "Exit" => "יציאה",
         "Options" => "אפשרויות",
         "Account" => "חשבון",
         "Product Information" => "פרטי מוצר",
@@ -1412,6 +1413,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count." => {
             "חוברת עבודה זו כוללת טבלת ציר עם שדה ערך מסוג ספירה ייחודית. בקובץ ה-.xlsx השדה נשמר כספירה רגילה בתוספת סמן שרק GridCraft קוראת, כך שרענון ב-Excel הופך אותו לספירה רגילה."
+        }
+        "Pareto" => "פארטו",
+        "Cumulative %" => "% מצטבר",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "קיימת בעיה בנוסחה זו: “{formula}”. בתו {position}, יש להשתמש ב־“{separator}” בין ארגומנטים של פונקציה."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "קיימת בעיה בנוסחה זו: “{formula}”. יש לבדוק את הנוסחה סביב תו {position}."
         }
         "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
             "קיימות {count} פקודות מנוע זמינות. ניתן לעיין ב-docs/mcp.md וב-docs/control-protocol.md."

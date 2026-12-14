@@ -54,6 +54,16 @@ pub struct PreservedXml {
     pub xml: String,
 }
 
+/// Formatted text for an unchanged legacy XLSX note without replies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreservedNoteText {
+    pub author: String,
+    /// The plain text GridCraft displayed on import.
+    pub text: String,
+    /// The XLSX string codec's `<text>` element with phonetic children removed.
+    pub xml: String,
+}
+
 /// A chart sheet (a sheet that holds one chart and no cells) kept as it was in the source file. Its
 /// part, drawing, chart, style and colour parts are in [`Preserved::parts`]; the workbook
 /// relationship to it is in [`Preserved::rels`].
