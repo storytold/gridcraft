@@ -4317,3 +4317,25 @@ fn formatted_empty_cell_under_spill_still_reads_spilled_value() {
     assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0));
     assert_eq!(t.num("B1"), 2.0);
 }
+
+#[test]
+fn self_spill_read_through_a_precedent_formula_is_circular_and_stays_frozen() {
+    // `=SEQUENCE(3)+B1` with B1 `=C2` reads its own spill through B1, whether B1 is calculated
+    // before C1 (B1) or inside C1's evaluation (D1, after it in reading order).
+    for precedent in ["B1", "D1"] {
+        let mut t = T::new();
+        t.set(precedent, "=C2");
+        t.set("C1", &format!("=SEQUENCE(3)+{precedent}"));
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{precedent}: listed once");
+        let values = |t: &T| (t.get("C1"), t.get("C2"), t.get("C3"), t.get(precedent));
+        let frozen = values(&t);
+
+        t.set("Z1", "42");
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{precedent}: stays listed after unrelated edit");
+        assert_eq!(values(&t), frozen, "{precedent}: unchanged after unrelated edit");
+
+        t.calc.recalc_all(&mut t.wb);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{precedent}: stays listed after recalc_all");
+        assert_eq!(values(&t), frozen, "{precedent}: unchanged after recalc_all");
+    }
+}
