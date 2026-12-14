@@ -18,7 +18,7 @@ use super::{
 use crate::selection::current_region;
 mod chart;
 mod cond_format;
-mod links;
+pub(super) mod links;
 mod objects;
 mod table;
 
