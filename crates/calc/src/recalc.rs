@@ -813,6 +813,7 @@ impl Calc {
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
                 host.frozen_self_spills = (!wb.calc.iterative).then_some(&self.self_spill_loops);
+                host.graph = Some(&self.graph);
                 for k in &dirty {
                     host.calculate(*k);
                 }
