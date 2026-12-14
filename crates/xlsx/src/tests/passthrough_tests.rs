@@ -1018,10 +1018,13 @@ fn chart_sheets_survive_the_native_json_and_scjson_workbook_format() {
         assert_eq!(written_sheets(&output), written_sheets(&direct), "source activeTab {active}");
         let saved_active = attr_of(&output.text("xl/workbook.xml"), "workbookView", "activeTab");
         let direct_active = attr_of(&direct.text("xl/workbook.xml"), "workbookView", "activeTab");
-        assert_eq!(saved_active, direct_active);
+        // The native format stores the modeled worksheet index, while XLSX also preserves
+        // the imported chart-tab view until a worksheet is selected.
+        assert_eq!(direct_active, if active == 1 { "1" } else { "2" });
+        assert_eq!(saved_active, if active == 1 { "0" } else { "2" });
         assert_eq!(back.active_sheet(), direct_book.active_sheet());
-        // More stays active for an ordinary active tab; a chart-active source keeps the direct
-        // XLSX path's existing worksheet-zero fallback, without losing either chart sheet.
+        // More remains active as the ordinary worksheet selection; a chart-active source uses
+        // worksheet zero after native JSON serialization without losing either chart sheet.
         assert_eq!(back.active_sheet(), if active == 2 { 1 } else { 0 });
         for name in ["Chart1", "Last"] {
             let original = chart_sheet_chain(&direct, name);
