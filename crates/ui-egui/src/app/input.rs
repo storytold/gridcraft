@@ -3,23 +3,14 @@ use super::{SheetApp, control};
 impl SheetApp {
     /// Records capture geometry from the fresh raw frame, then offers exactly one pending synthetic batch and tracks whether it was applied.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // A hidden logic-only tick runs no pass, and eframe hands its input back at the front of
-        // the next batch: the held events go after that retained prefix, not before it.
-        let retained =
-            self.deferred_after.take().filter(|&(pass, _)| ctx.cumulative_pass_nr() == pass).map_or(0, |(_, len)| len.min(raw.events.len()));
-        if !self.deferred_input.is_empty() {
-            let newer = raw.events.split_off(retained);
-            raw.events.append(&mut self.deferred_input);
-            raw.events.extend(newer);
-        }
-        numpad_decimal_in_region(raw, self.numpad_decimal(), &mut self.numpad_decimal_pending);
-        // A pending synthetic batch may sit in the retained prefix: splitting it would hold part
-        // of the step back while the next pass pops it as applied.
-        if !self.synthetic_pending
-            && let Some(rest) = split_for_next_frame(&mut raw.events, self.editor.is_some())
-        {
-            self.deferred_input = rest;
-            ctx.request_repaint();
+        // A native viewport gets its own document only when the window is shown.
+        if !self.native_windows {
+            let retained =
+                self.deferred_after.take().filter(|&(pass, _)| ctx.cumulative_pass_nr() == pass).map_or(0, |(_, len)| len.min(raw.events.len()));
+            self.prepare_typing(&mut raw.events, retained, self.synthetic_pending);
+            if !self.deferred_input.is_empty() {
+                ctx.request_repaint();
+            }
         }
         // Capture geometry from this frame's real input before any synthetic event is added. This
         // runs on every native frame, including hidden/minimized logic-only ticks, so a resize,
@@ -47,9 +38,37 @@ impl SheetApp {
         if cfg!(all(unix, not(target_vendor = "apple"))) {
             crate::grid::end_stuck_ctrl_wheel(&mut raw.events, &mut self.ctrl_wheel);
         }
-        if !self.deferred_input.is_empty() {
+        if !self.native_windows && !self.deferred_input.is_empty() {
             self.deferred_after = Some((ctx.cumulative_pass_nr(), raw.events.len()));
         }
+    }
+
+    /// Child viewports bypass the root raw input hook. Process each window's keyboard input
+    /// after switching to its document, without injecting the root's synthetic gestures again.
+    pub(super) fn prepare_window_typing(&mut self, ctx: &egui::Context) {
+        let frame = ctx.cumulative_frame_nr();
+        if self.typing_frame == Some(frame) {
+            return;
+        }
+        self.typing_frame = Some(frame);
+        let synthetic = ctx.viewport_id() == egui::ViewportId::ROOT && self.synthetic_pending;
+        ctx.input_mut(|input| self.prepare_typing(&mut input.events, 0, synthetic));
+        if !self.deferred_input.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn prepare_typing(&mut self, events: &mut Vec<egui::Event>, retained: usize, synthetic: bool) {
+        // A hidden logic-only tick keeps its events at the front of the next raw batch.
+        if !self.deferred_input.is_empty() {
+            let newer = events.split_off(retained);
+            events.append(&mut self.deferred_input);
+            events.extend(newer);
+        }
+        if !synthetic && let Some(rest) = split_for_next_frame(events, self.editor.is_some()) {
+            self.deferred_input = rest;
+        }
+        numpad_decimal_in_region(events, self.numpad_decimal(), &mut self.numpad_decimal_pending);
     }
 
     /// The decimal separator the numpad's decimal key types: the formula language's in a formula
@@ -99,19 +118,22 @@ fn split_for_next_frame(events: &mut Vec<egui::Event>, editing: bool) -> Option<
 /// tells it apart from the main `.` key, which keeps typing `.`. The `.` arrives as text, or as an
 /// input-method commit when one is running (IBus on GNOME), possibly in a later frame, so
 /// `from_numpad` carries the press over to the next frame.
-fn numpad_decimal_in_region(raw: &mut egui::RawInput, decimal: char, from_numpad: &mut bool) {
+fn numpad_decimal_in_region(events: &mut [egui::Event], decimal: char, from_numpad: &mut bool) {
     if decimal == '.' {
         *from_numpad = false;
         return;
     }
-    for event in &mut raw.events {
+    for event in events {
         match event {
             egui::Event::Key { key: egui::Key::Period, physical_key: None, pressed: true, .. } => *from_numpad = true,
             egui::Event::Text(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) if *from_numpad && text == "." => {
                 *text = decimal.to_string();
                 *from_numpad = false;
             }
-            egui::Event::Text(_) | egui::Event::Ime(egui::ImeEvent::Commit(_)) | egui::Event::Key { pressed: true, .. } => *from_numpad = false,
+            egui::Event::WindowFocused(false)
+            | egui::Event::Text(_)
+            | egui::Event::Ime(egui::ImeEvent::Commit(_))
+            | egui::Event::Key { pressed: true, .. } => *from_numpad = false,
             _ => {}
         }
     }

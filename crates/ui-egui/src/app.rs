@@ -46,6 +46,7 @@ impl SheetApp {
             synthetic: Default::default(),
             ctrl_wheel: false,
             synthetic_pending: false,
+            typing_frame: None,
             numpad_decimal_pending: false,
             deferred_input: Vec::new(),
             deferred_after: None,
@@ -223,6 +224,9 @@ impl SheetApp {
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
+        if self.native_windows {
+            self.prepare_window_typing(&ctx);
+        }
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();

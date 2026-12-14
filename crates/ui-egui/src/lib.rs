@@ -279,6 +279,8 @@ pub struct SheetApp {
     /// yet. eframe retains that unconsumed input across hidden logic-only ticks; the flag makes
     /// the hook offer it once and asks for a hidden paint until a UI pass applies it.
     pub(crate) synthetic_pending: bool,
+    /// A sizing pass must not consume the next batch of deferred keystrokes.
+    pub(crate) typing_frame: Option<u64>,
     /// The numpad's decimal key was pressed and its `.` has not arrived yet. An input method
     /// (IBus on GNOME) delivers that text in a later frame than the key press.
     pub(crate) numpad_decimal_pending: bool,
