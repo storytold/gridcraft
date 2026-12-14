@@ -79,11 +79,12 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.app.raw_input_hook(ctx, raw);
         self.app.before_input(ctx);
-        // Files dropped on the window open as workbooks.
-        for f in std::mem::take(&mut raw.dropped_files) {
-            if let Some(p) = f.path().to_str().map(str::to_string).filter(|p| !p.is_empty()) {
-                self.app.open_path(&p);
-            }
+        // Files dropped on the AI Assistant are attached to its next message; the others open as
+        // workbooks.
+        let dropped: Vec<String> =
+            std::mem::take(&mut raw.dropped_files).iter().filter_map(|f| f.path().to_str().map(str::to_string)).filter(|p| !p.is_empty()).collect();
+        for p in gridcraft_ui_egui::assistant::take_drops(&mut self.app, ctx, dropped) {
+            self.app.open_path(&p);
         }
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -265,6 +266,20 @@ fn services() -> Services {
                 .add_filter("CSV", &["csv"])
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
+        })),
+        pick_attachments: Some(Box::new(|| {
+            rfd::FileDialog::new()
+                .set_title("Attach files")
+                .add_filter(
+                    "Pictures, PDFs, spreadsheets and text",
+                    &["png", "jpg", "jpeg", "gif", "webp", "pdf", "xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "md", "json"],
+                )
+                .add_filter("All files", &["*"])
+                .pick_files()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| p.to_str().map(str::to_string))
+                .collect()
         })),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new()
@@ -587,6 +602,8 @@ fn main() -> eframe::Result<()> {
     }
     let mut app = SheetApp::new(session, services());
     app.watch_desktop_theme();
+    // The AI Assistant keeps its API key and model choice beside the other settings.
+    app.assistant.set_settings_dir(config_dir().filter(|_| prefs_enabled()));
     // The updater is a stable-only service: a nightly is installed, replaced and updated by the
     // Launcher, so it never checks for one, never prompts and never writes craft-update's state.
     if !nightly {

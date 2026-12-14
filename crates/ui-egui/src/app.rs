@@ -50,6 +50,7 @@ impl SheetApp {
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
+            assistant: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             agent_input: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -155,6 +156,8 @@ impl SheetApp {
         control::poll(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         control::poll_agents(self, ctx);
+        // The AI Assistant's tool calls, run between frames while the person keeps working.
+        crate::assistant::poll(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
         // frames still see worker completion. `ui` and the desktop app no longer poll it.
         self.poll_printing(ctx);

@@ -129,6 +129,28 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 if __k.clicked() {
                     app.open_dialog("commandSearch", json!({}));
                 }
+                // The AI Assistant pane, always in reach whatever the ribbon shows (`assistant`).
+                let lang = app.ui.language;
+                let open = app.grid.pane.as_deref() == Some(crate::assistant::PANE);
+                // A narrow window keeps only the mark, so the title bar's buttons never overlap.
+                let ai = if ui.ctx().content_rect().width() < 1000.0 {
+                    icon_button(ui, Icon::Sparkle, t.text_dim, lang.tr("AI Assistant: ask for changes to this workbook in a chat"), vec2(28.0, ch))
+                } else {
+                    small_button(
+                        ui,
+                        Icon::Sparkle,
+                        lang.tr("AI Assistant"),
+                        lang.tr("AI Assistant: ask for changes to this workbook in a chat"),
+                        false,
+                    )
+                };
+                ai.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), open, lang.tr("AI Assistant")));
+                if open {
+                    ui.painter().rect_stroke(ai.rect, 5.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+                }
+                if ai.clicked() {
+                    crate::assistant::toggle(app);
+                }
                 let share = small_button(ui, Icon::Share, "Share", "Share: export or save a copy", true);
                 egui::Popup::menu(&share).show(|ui| {
                     if ui.button("Export as PDF…").clicked() {

@@ -3190,6 +3190,7 @@ dependencies = [
  "sys-locale",
  "toml",
  "unicode-bidi",
+ "ureq",
  "web-sys",
  "web-time",
  "zbus",
