@@ -202,7 +202,7 @@ fn finish(p: &mut Parser, e: Expr) -> Result<Expr, ParseError> {
     match p.peek() {
         Tok::Eof if wrapper_height(&e) > MAX_DEPTH => Err(ParseError { msg: "formula is nested too deeply".into(), pos: 0 }),
         Tok::Eof => Ok(e),
-        Tok::Number(_) | Tok::Text(_) => Err(p.err(format!("unexpected {}", p.typed(p.i)))),
+        Tok::Number(_) | Tok::Text(_) | Tok::Sheet(..) => Err(p.err(format!("unexpected {}", p.typed(p.i)))),
         t => Err(p.err(format!("unexpected {}", describe(t)))),
     }
 }
@@ -326,17 +326,18 @@ pub fn normalize_function_name(name: &str) -> String {
 
 impl Parser<'_> {
     /// The token at `index` for an error message. Its text as typed: a number's or a string's value
-    /// would lose `2.00`'s zeros or `"a""b"`'s doubled quotes.
+    /// would lose `2.00`'s zeros or `"a""b"`'s doubled quotes, and a sheet's its quotes. A token list
+    /// has no text, so its empty spans fall back to the token itself.
     fn typed(&self, index: usize) -> String {
         let Some(token) = self.toks.get(index) else { return describe(&Tok::Eof) };
         match (&token.tok, self.src.get(token.start..token.end)) {
-            (Tok::Number(_) | Tok::Text(_), Some(text)) => format!("`{text}`"),
+            (Tok::Number(_) | Tok::Text(_) | Tok::Sheet(..), Some(text)) if !text.is_empty() => format!("`{text}`"),
             (tok, _) => describe(tok),
         }
     }
     /// The token [`Parser::next`] just returned, for an error message.
     fn typed_last(&self, t: &Tok) -> String {
-        if matches!(t, Tok::Number(_) | Tok::Text(_)) { self.typed(self.i.saturating_sub(1)) } else { describe(t) }
+        if matches!(t, Tok::Number(_) | Tok::Text(_) | Tok::Sheet(..)) { self.typed(self.i.saturating_sub(1)) } else { describe(t) }
     }
     fn peek(&self) -> &Tok {
         self.toks.get(self.i).map(|t| &t.tok).unwrap_or(&Tok::Eof)
@@ -819,5 +820,23 @@ mod expect_tests {
         p.next();
         let e = p.expect(Tok::Number(3.0)).unwrap_err();
         assert!(e.msg.starts_with(&format!("expected {}, ", describe(&Tok::Number(3.0)))), "{}", e.msg);
+    }
+
+    /// A sheet is named as typed, with its quotes.
+    #[test]
+    fn an_unexpected_sheet_keeps_its_quotes() {
+        let e = parse("=1 'My Sheet'!A1").unwrap_err();
+        assert!(e.msg.contains("`'My Sheet'!`"), "{}", e.msg);
+    }
+
+    /// A token list has no text, so a token with an empty span is named by its value.
+    #[test]
+    fn a_token_list_names_the_token_not_its_empty_text() {
+        let toks = [Tok::LParen, Tok::Number(1.0), Tok::Number(2.0)].map(|tok| Token { tok, start: 0, end: 0 }).to_vec();
+        let mut p = Parser { src: "", toks, i: 0, depth: 0, locale: crate::FormulaLocale::En };
+        p.next();
+        p.next();
+        let e = p.expect(Tok::RParen).unwrap_err();
+        assert_eq!(e.msg, "expected `)`, found `2`");
     }
 }
