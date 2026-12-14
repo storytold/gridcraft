@@ -4058,3 +4058,27 @@ fn self_spill_frozen_array_stands_when_the_fresh_array_is_blocked() {
     assert_eq!(t.calc.circular, vec![(0, c("C1"))]);
     assert_eq!((t.get("C1"), t.get("C2"), t.get("C3")), frozen);
 }
+
+#[test]
+fn self_spill_read_through_a_clean_precedent_stays_frozen_when_an_input_changes() {
+    // Editing A1 recalculates C1 (and D1) but not B1, which is read with its stored value: the
+    // loop through B1 still stands, so the frozen array stays.
+    for (d1, c1) in [("", "=SEQUENCE(3)+B1+A1"), ("=B1+A1", "=SEQUENCE(3)+D1")] {
+        let mut t = T::new();
+        t.set("A1", "0");
+        t.set("B1", "=C2");
+        if !d1.is_empty() {
+            t.set("D1", d1);
+        }
+        t.set("C1", c1);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{c1}: listed");
+        let values = |t: &T| (t.get("C1"), t.get("C2"), t.get("C3"), t.get("B1"));
+        let frozen = values(&t);
+        t.set("A1", "10");
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{c1}: stays listed after an input edit");
+        assert_eq!(values(&t), frozen, "{c1}: unchanged after an input edit");
+        t.calc.recalc_all(&mut t.wb);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{c1}: stays listed after recalc_all");
+        assert_eq!(values(&t), frozen, "{c1}: unchanged after recalc_all");
+    }
+}
