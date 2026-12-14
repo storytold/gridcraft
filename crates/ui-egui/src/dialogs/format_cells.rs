@@ -57,7 +57,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     .session
                     .active()
                     .map(|doc| {
-                        if code == draft {
+                        if code == original {
                             gridcraft_engine::display::format(&sample, st.num_fmt.as_str(), &doc.wb).text
                         } else {
                             gridcraft_engine::display::format_regional(&sample, &code, &doc.wb).text
@@ -93,7 +93,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             });
             // Only an edited code is stored: converting an unchanged one back could escape a
             // literal and push a code at the length limit past it.
-            if code != draft && code != original {
+            if code != original {
                 st.num_fmt = gridcraft_engine::model::NumFmt::new(&gridcraft_engine::display::canonical_code(&code, region));
             }
             d.values.insert(REGIONAL_CODE.into(), serde_json::Value::String(code));
