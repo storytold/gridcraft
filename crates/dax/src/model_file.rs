@@ -782,7 +782,13 @@ fn find_measure_keyword(bytes: &[u8], from: usize) -> Option<usize> {
             continue;
         }
         if in_double || in_single || in_bracket {
-            let (quote, doubled) = if in_double { (b'"', b'"') } else if in_single { (b'\'', b'\'') } else { (b']', b']') };
+            let (quote, doubled) = if in_double {
+                (b'"', b'"')
+            } else if in_single {
+                (b'\'', b'\'')
+            } else {
+                (b']', b']')
+            };
             if byte == quote {
                 if next == Some(doubled) {
                     index += 2;

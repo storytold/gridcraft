@@ -1244,13 +1244,7 @@ fn compact_layout_reads_one_label_per_row_field_from_the_combined_cell() {
     ];
     let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
-    let body = table
-        .split("<rowItems count=\"3\">")
-        .nth(1)
-        .expect("three body rows have items")
-        .split("</rowItems>")
-        .next()
-        .expect("row items end");
+    let body = table.split("<rowItems count=\"3\">").nth(1).expect("three body rows have items").split("</rowItems>").next().expect("row items end");
     // East is Region 0 and Hardware is Category 0; West/Software are both member 1. Reading the
     // report's second column would have taken `10` for the Category label and emitted no member.
     assert!(body.starts_with("<i><x/><x v=\"0\"/></i>"), "the first row names member 0 of both fields: {body}");
@@ -1267,19 +1261,10 @@ fn a_member_named_grand_total_with_a_measure_suffix_is_a_data_item() {
     spec.filters.clear();
     spec.row_subtotals = false;
     spec.grand_totals = false;
-    let report = vec![
-        vec![Value::text("Region"), Value::text("Total Amount")],
-        vec![Value::text("Grand Total | Amount"), Value::number(10.0)],
-    ];
+    let report = vec![vec![Value::text("Region"), Value::text("Total Amount")], vec![Value::text("Grand Total | Amount"), Value::number(10.0)]];
     let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
-    let body = table
-        .split("<rowItems count=\"1\">")
-        .nth(1)
-        .expect("the member row has one item")
-        .split("</rowItems>")
-        .next()
-        .expect("row items end");
+    let body = table.split("<rowItems count=\"1\">").nth(1).expect("the member row has one item").split("</rowItems>").next().expect("row items end");
     assert!(body.contains("<i><x/></i>"), "the member keeps its index instead of t=grand: {body}");
     assert!(!body.contains("t=\"grand\""), "a known member is not a generated total: {body}");
 }
@@ -1289,8 +1274,12 @@ fn a_single_page_filter_escapes_its_member_once() {
     let mut spec = spec();
     spec.row_fields.clear();
     spec.row_members.clear();
-    spec.filters =
-        vec![ModelPivotFilter { field: field("Sales", "Region"), allowed: vec![ModelPivotScalar::Text("A & B".into())], include_blank: false, all: false }];
+    spec.filters = vec![ModelPivotFilter {
+        field: field("Sales", "Region"),
+        allowed: vec![ModelPivotScalar::Text("A & B".into())],
+        include_blank: false,
+        all: false,
+    }];
     let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report(), None).unwrap();
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
     assert!(table.contains("[Sales].[Region].&amp;[A &amp; B]"), "the member is escaped once: {table}");

@@ -1177,9 +1177,7 @@ fn preserved_part<'a>(wb: &'a Workbook, name: &str) -> Option<&'a PreservedPart>
     if let Some(part) = wb.preserved.as_deref().and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(name))) {
         return Some(part);
     }
-    wb.sheets.iter().find_map(|sheet| {
-        sheet.preserved.as_deref().and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(name)))
-    })
+    wb.sheets.iter().find_map(|sheet| sheet.preserved.as_deref().and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(name))))
 }
 
 fn preserved_part_mut<'a>(wb: &'a mut Workbook, name: &str) -> Option<&'a mut PreservedPart> {
