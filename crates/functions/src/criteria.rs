@@ -49,18 +49,19 @@ pub(crate) struct Criterion {
     /// The region whose separators the criterion's number, and numeric text in a cell, are read
     /// with: `"1.200,00"` is a number in `pt-BR` and not in `en-US`.
     region: &'static Region,
+    date_system: DateSystem,
 }
 
 impl Criterion {
     /// Parses a criterion value the way COUNTIF does.
-    pub(crate) fn parse(v: &Value, region: &'static Region) -> Criterion {
+    pub(crate) fn parse(v: &Value, region: &'static Region, date_system: DateSystem) -> Criterion {
         match v {
-            Value::Number(n) => Criterion { op: Op::Eq, operand: Operand::Number(*n), bare_empty: false, region },
-            Value::Bool(b) => Criterion { op: Op::Eq, operand: Operand::Bool(*b), bare_empty: false, region },
-            Value::Error(e) => Criterion { op: Op::Eq, operand: Operand::Error(*e), bare_empty: false, region },
-            Value::Empty => Criterion { op: Op::Eq, operand: Operand::Number(0.0), bare_empty: false, region },
-            Value::Array(a) => Criterion::parse(a.data.first().unwrap_or(&Value::Empty), region),
-            Value::Text(t) => Criterion::parse_text(t, region),
+            Value::Number(n) => Criterion { op: Op::Eq, operand: Operand::Number(*n), bare_empty: false, region, date_system },
+            Value::Bool(b) => Criterion { op: Op::Eq, operand: Operand::Bool(*b), bare_empty: false, region, date_system },
+            Value::Error(e) => Criterion { op: Op::Eq, operand: Operand::Error(*e), bare_empty: false, region, date_system },
+            Value::Empty => Criterion { op: Op::Eq, operand: Operand::Number(0.0), bare_empty: false, region, date_system },
+            Value::Array(a) => Criterion::parse(a.data.first().unwrap_or(&Value::Empty), region, date_system),
+            Value::Text(t) => Criterion::parse_text(t, region, date_system),
         }
     }
 
@@ -68,14 +69,14 @@ impl Criterion {
     /// functions: like `parse`, but text longer than 255 UTF-16 code units is `#VALUE!`, as in
     /// Excel (checked on Excel 2016 and Microsoft 365: `"a"×254 & "😀"` is 255 characters but
     /// 256 units, and is `#VALUE!`).
-    pub(crate) fn parse_arg(v: &Value, region: &'static Region) -> Result<Criterion, CellError> {
+    pub(crate) fn parse_arg(v: &Value, region: &'static Region, date_system: DateSystem) -> Result<Criterion, CellError> {
         match v {
-            Value::Array(a) => Criterion::parse_arg(a.data.first().unwrap_or(&Value::Empty), region),
+            Value::Array(a) => Criterion::parse_arg(a.data.first().unwrap_or(&Value::Empty), region, date_system),
             // A UTF-8 string has at least as many bytes as UTF-16 units, so short text skips the count.
             Value::Text(t) if t.len() > MAX_CRITERION_UTF16_UNITS && t.encode_utf16().nth(MAX_CRITERION_UTF16_UNITS).is_some() => {
                 Err(CellError::Value)
             }
-            other => Ok(Criterion::parse(other, region)),
+            other => Ok(Criterion::parse(other, region, date_system)),
         }
     }
 
@@ -83,36 +84,36 @@ impl Criterion {
     /// doesn't reject a longer text criterion there: it matches its first 255 UTF-16 code units
     /// (checked on Excel 2016 and Microsoft 365 with COUNTIFS, SUMIFS, AVERAGEIFS, MAXIFS and
     /// MINIFS). A cut through a surrogate pair matches nothing; see `Operand::CutText`.
-    pub(crate) fn parse_arg_truncated(v: &Value, region: &'static Region) -> Criterion {
+    pub(crate) fn parse_arg_truncated(v: &Value, region: &'static Region, date_system: DateSystem) -> Criterion {
         match v {
-            Value::Array(a) => Criterion::parse_arg_truncated(a.data.first().unwrap_or(&Value::Empty), region),
+            Value::Array(a) => Criterion::parse_arg_truncated(a.data.first().unwrap_or(&Value::Empty), region, date_system),
             Value::Text(t) if t.len() > MAX_CRITERION_UTF16_UNITS => {
                 let mut units = 0;
                 for (i, c) in t.char_indices() {
                     if units + c.len_utf16() > MAX_CRITERION_UTF16_UNITS {
                         if units == MAX_CRITERION_UTF16_UNITS {
-                            return Criterion::parse_text(&t[..i], region);
+                            return Criterion::parse_text(&t[..i], region, date_system);
                         }
                         // The cut falls between the two halves of `c`.
                         let (op, rest) = split_op(&t[..i]);
-                        return Criterion { op, operand: Operand::CutText(rest.to_string()), bare_empty: false, region };
+                        return Criterion { op, operand: Operand::CutText(rest.to_string()), bare_empty: false, region, date_system };
                     }
                     units += c.len_utf16();
                 }
-                Criterion::parse_text(t, region)
+                Criterion::parse_text(t, region, date_system)
             }
-            other => Criterion::parse(other, region),
+            other => Criterion::parse(other, region, date_system),
         }
     }
 
-    fn parse_text(t: &str, region: &'static Region) -> Criterion {
+    fn parse_text(t: &str, region: &'static Region, date_system: DateSystem) -> Criterion {
         if t.is_empty() {
-            return Criterion { op: Op::Eq, operand: Operand::Blank, bare_empty: true, region };
+            return Criterion { op: Op::Eq, operand: Operand::Blank, bare_empty: true, region, date_system };
         }
         let (op, rest) = split_op(t);
         let operand = if rest.is_empty() {
             Operand::Blank
-        } else if let Some(n) = parse_number_text_in_region(rest, DateSystem::D1900, region) {
+        } else if let Some(n) = parse_number_text_in_region(rest, date_system, region) {
             Operand::Number(n)
         } else if rest.eq_ignore_ascii_case("TRUE") {
             Operand::Bool(true)
@@ -123,7 +124,7 @@ impl Criterion {
         } else {
             Operand::Text(rest.to_string())
         };
-        Criterion { op, operand, bare_empty: false, region }
+        Criterion { op, operand, bare_empty: false, region, date_system }
     }
 
     fn matches_blank(&self, v: &Value) -> bool {
@@ -144,7 +145,7 @@ impl Criterion {
         let cell = match v {
             Value::Number(x) => Some(*x),
             // Numeric text matches only for equality (COUNTIF("1") counts text "1").
-            Value::Text(t) if matches!(self.op, Op::Eq | Op::Ne) => parse_number_text_in_region(t, DateSystem::D1900, self.region),
+            Value::Text(t) if matches!(self.op, Op::Eq | Op::Ne) => parse_number_text_in_region(t, self.date_system, self.region),
             _ => None,
         };
         match cell {
@@ -389,7 +390,7 @@ mod tests {
     use gridcraft_core::region::EN_US;
 
     fn m(c: &str, v: Value) -> bool {
-        Criterion::parse(&Value::from(c), &EN_US).matches(&v)
+        Criterion::parse(&Value::from(c), &EN_US, DateSystem::D1900).matches(&v)
     }
 
     #[test]
@@ -428,8 +429,8 @@ mod tests {
         assert!(m("<b", Value::from("apple")));
         assert!(!m("<b", Value::Number(1.0)));
         assert!(m("#N/A", Value::Error(CellError::NA)));
-        assert!(Criterion::parse(&Value::Number(3.0), &EN_US).matches(&Value::Number(3.0)));
-        assert!(Criterion::parse(&Value::Number(0.3), &EN_US).matches(&Value::Number(0.1 + 0.2)));
+        assert!(Criterion::parse(&Value::Number(3.0), &EN_US, DateSystem::D1900).matches(&Value::Number(3.0)));
+        assert!(Criterion::parse(&Value::Number(0.3), &EN_US, DateSystem::D1900).matches(&Value::Number(0.1 + 0.2)));
         assert!(!lookup_equal(&Value::Number(0.3), &Value::Number(0.1 + 0.2), false));
         assert!(lookup_equal(&Value::Number(0.0), &Value::Number(-0.0), false));
         assert!(m("<>a*", Value::from("bcd")));
