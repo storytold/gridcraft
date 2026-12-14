@@ -183,15 +183,14 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 fn set_region(s: &mut Session, p: &Json) -> Result<Json> {
-    let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
-    let region = if tag.eq_ignore_ascii_case("auto") {
-        gridcraft_core::region::system()
-    } else {
-        gridcraft_core::region::find(tag).ok_or_else(|| {
-            let known: Vec<_> = gridcraft_core::region::all().iter().map(|r| r.tag).collect();
-            bad("app.region.set", format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
-        })?
-    };
+    let region = Session::region_from_params(p)?.unwrap_or_else(gridcraft_core::region::system);
+    // The command affects inactive documents too. Check every lock before changing any of them.
+    if let Some(debug) = &s.macro_debug
+        && !debug.stepping()
+        && s.documents().iter().any(|d| d.wb.region.tag != region.tag && debug.locks(d.uid))
+    {
+        return Err(EngineError::Disabled("app.region.set".into(), crate::macros::debug::BUSY.into()));
+    }
     s.set_region(region);
     Ok(json!({"region": region.tag}))
 }

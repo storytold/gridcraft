@@ -20,7 +20,15 @@ impl SheetApp {
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
-        if id.starts_with("file.") || switches_window {
+        // Reject invalid requests before committing edits in their original region.
+        let requested_region =
+            (id == "app.region.set").then(|| gridcraft_engine::Session::region_from_params(&params)).transpose().map_err(|e| e.to_string())?;
+        if requested_region.is_some_and(|r| r.unwrap_or_else(gridcraft_engine::core::region::system).tag != self.session.region().tag)
+            && self.parked_window_with_draft().is_some()
+        {
+            return Err(self.ui.language.tr("Finish or cancel the edit in the other window before changing the region.").to_string());
+        }
+        if id.starts_with("file.") || switches_window || requested_region.is_some() {
             self.settle_drafts()?;
         }
         if matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
@@ -72,6 +80,12 @@ impl SheetApp {
             params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
         }
         let r = self.session.run(id, params);
+        if r.is_ok()
+            && let Some(region) = requested_region
+        {
+            // Preserve automatic selection across launches instead of pinning today's region.
+            self.ui.region = region.map(|r| r.tag.to_string());
+        }
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
         }
@@ -305,53 +319,26 @@ impl SheetApp {
                     None => Err(format!("missing `percent` ({INTERFACE_SCALE_MIN}–{INTERFACE_SCALE_MAX}, or \"auto\")")),
                 }
             }
-            "app.language.set" => {
-                // `{"language": "ja"}`; `code` is accepted as an alias.
-                let code = p.get("language").or_else(|| p.get("code")).and_then(Json::as_str).unwrap_or("");
-                match i18n::Language::parse(code) {
+            "app.language.set" | "app.language.english" | "app.language.japanese" => {
+                let code = match id {
+                    "app.language.english" => "en",
+                    "app.language.japanese" => "ja",
+                    _ => p.get("language").or_else(|| p.get("code")).and_then(Json::as_str).unwrap_or(""),
+                };
+                let automatic = code.eq_ignore_ascii_case("auto");
+                let language = if automatic { Some(i18n::Language::system()) } else { i18n::Language::parse(code) };
+                match language {
                     Some(l) => {
+                        self.ui.system_language = automatic;
                         self.ui.language = l;
                         // Chart text is translated: cached primitives hold the old language.
                         self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                         Ok(json!({"language": l}))
                     }
-                    None => Err(format!("unknown language {code:?} (use one of {})", i18n::Language::code_list(", "))),
+                    None => Err(format!("unknown language {code:?} (use auto or one of {})", i18n::Language::code_list(", "))),
                 }
-            }
-            "app.language.english" => {
-                self.ui.language = i18n::Language::En;
-                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-                Ok(json!({"language": i18n::Language::En}))
-            }
-            "app.language.japanese" => {
-                self.ui.language = i18n::Language::Ja;
-                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-                Ok(json!({"language": i18n::Language::Ja}))
             }
             "ui.quickAnalysis" => crate::quick_analysis::toggle(self, p.get("open").and_then(Json::as_bool)),
-            "app.region.set" => {
-                // `{"region": "pt-BR"}`; `tag` is accepted as an alias. The region is what typed
-                // numbers and displayed number formats use, and documents opened later inherit it.
-                let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
-                let automatic = tag.eq_ignore_ascii_case("auto");
-                let selected = if automatic { Some(gridcraft_engine::core::region::system()) } else { gridcraft_engine::core::region::find(tag) };
-                match selected {
-                    Some(region) if region.tag != self.session.region().tag && self.parked_window_with_draft().is_some() => {
-                        Err(self.ui.language.tr("Finish or cancel the edit in the other window before changing the region.").to_string())
-                    }
-                    Some(region) => {
-                        // An open draft is read in the region it was typed in.
-                        self.settle_drafts().map(|()| {
-                            self.session.set_region(region);
-                            json!({"region": region.tag})
-                        })
-                    }
-                    None => {
-                        let known: Vec<&str> = gridcraft_engine::core::region::all().iter().map(|r| r.tag).collect();
-                        Err(format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
-                    }
-                }
-            }
             "ui.backstage" => {
                 // `{"page": "info"}` opens File › Info; `{"page": "close"}` returns to the sheet.
                 match p.get("page").and_then(Json::as_str).map(str::trim) {

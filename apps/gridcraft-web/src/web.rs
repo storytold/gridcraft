@@ -77,17 +77,8 @@ pub fn start() {
                             _ => {}
                         }
                     }
-                    // Follow the browser's language, except a CJK one. CJK coverage comes from
-                    // optional craft-fonts input, not a guaranteed web font set, so a CJK browser
-                    // cannot be assumed to render localized labels without tofu. Users can still
-                    // choose a language explicitly.
-                    let browser = gridcraft_ui_egui::i18n::Language::system();
-                    if !matches!(
-                        browser,
-                        gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko
-                    ) {
-                        app.ui.language = browser;
-                    }
+                    app.ui.system_language = true;
+                    app.ui.language = gridcraft_ui_egui::i18n::Language::system();
                     // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
                     // and `prefs.json`; a saved language replaces the browser's.
                     let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));

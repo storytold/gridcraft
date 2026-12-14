@@ -147,11 +147,18 @@ pub struct UiState {
     /// rather than failing the whole `UiState`.
     #[serde(deserialize_with = "i18n::lenient")]
     pub language: i18n::Language,
+    /// Automatic selection keeps the effective language visible to controls without pinning it on restart.
+    #[serde(default)]
+    pub system_language: bool,
     /// Interface size in percent on top of the desktop's scale (100 = Auto), applied as egui's
     /// zoom factor so the ribbon, menus, dialogs and grid grow together. Kept within
     /// [`INTERFACE_SCALE_MIN`]..=[`INTERFACE_SCALE_MAX`]; a malformed saved value reads as 100.
     #[serde(deserialize_with = "lenient_interface_scale")]
     pub interface_scale: u16,
+    /// The region chosen with `app.region.set` (File ▸ Options ▸ General), as a BCP 47 tag
+    /// (`pt-BR`). `None` until one is chosen: the desktop app then follows the system region.
+    #[serde(deserialize_with = "lenient_region")]
+    pub region: Option<String>,
 }
 
 pub const INTERFACE_SCALE_MIN: u16 = 75;
@@ -161,6 +168,11 @@ pub const INTERFACE_SCALE_MAX: u16 = 200;
 /// a finite number.
 pub fn clamp_interface_scale(percent: f64) -> Option<u16> {
     percent.is_finite().then(|| percent.round().clamp(INTERFACE_SCALE_MIN as f64, INTERFACE_SCALE_MAX as f64) as u16)
+}
+
+fn lenient_region<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Json::deserialize(d)?;
+    Ok(value.as_str().and_then(gridcraft_engine::core::region::find).map(|region| region.tag.to_string()))
 }
 
 fn lenient_interface_scale<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
@@ -186,7 +198,9 @@ impl Default for UiState {
             keytip_invoke: None,
             keytip_invoke_next: None,
             language: i18n::Language::En,
+            system_language: false,
             interface_scale: 100,
+            region: None,
         }
     }
 }

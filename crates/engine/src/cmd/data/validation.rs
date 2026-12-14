@@ -643,7 +643,7 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             truncated |= r.count() > budget as u64;
             for c in r.iter().take(budget) {
                 budget -= 1;
-                let text = sh.input_text(c);
+                let text = crate::display::regional_input(sh, c, d.wb.region);
                 if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
                     bad_cells.push(c.a1());
                 }
