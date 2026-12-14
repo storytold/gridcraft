@@ -586,15 +586,21 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
 
     // Partition the points by the dynamic series, in first-seen order.
     let mut groups: Vec<(ScalarKey, Vec<AxisPoint>)> = Vec::new();
+    // Key-to-position map alongside the vector: first-seen order is preserved, but a new point
+    // does not scan every existing series before MaxDynamicSeries can truncate them.
+    let mut group_positions: BTreeMap<ScalarKey, usize> = BTreeMap::new();
     for (row_index, point) in point_rows.into_iter().enumerate() {
         let Some(point) = point else { continue };
         let key = match dynamic_series {
             Some(column) => table.rows.get(row_index).and_then(|row| row.get(column)).map(ScalarKey::from).unwrap_or(ScalarKey::Blank),
             None => ScalarKey::Blank,
         };
-        match groups.iter_mut().find(|(candidate, _)| *candidate == key) {
-            Some((_, points)) => points.push(point),
-            None => groups.push((key, vec![point])),
+        match group_positions.get(&key).copied() {
+            Some(index) => groups[index].1.push(point),
+            None => {
+                group_positions.insert(key.clone(), groups.len());
+                groups.push((key, vec![point]));
+            }
         }
     }
     if criteria == "ALPHABETICAL" {

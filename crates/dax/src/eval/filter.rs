@@ -595,9 +595,13 @@ fn current_entry(
     let in_partition = |entry: &RowEntry| current_partition.as_ref().is_none_or(|partition| same_partition(&entry.partition, partition));
 
     if clause.match_by.is_empty() {
-        return Ok(entries
-            .iter()
-            .position(|entry| in_partition(entry) && entry.row.iter().zip(&needle).all(|(value, needle)| value.strict_eq(needle))));
+        // UNION keeps a short row; comparing only the shared prefix would let `[1]` match the
+        // current `[1, 10]`. Normalize missing cells to BLANK across the relation's width.
+        let matches = |row: &[Scalar]| {
+            let width = row.len().max(needle.len());
+            (0..width).all(|index| row.get(index).unwrap_or(&Scalar::Blank).strict_eq(needle.get(index).unwrap_or(&Scalar::Blank)))
+        };
+        return Ok(entries.iter().position(|entry| in_partition(entry) && matches(&entry.row)));
     }
     let positions: Vec<usize> =
         clause.match_by.iter().map(|(table, column)| relation_position(ev, relation, *table, *column)).collect::<Result<_, _>>()?;
