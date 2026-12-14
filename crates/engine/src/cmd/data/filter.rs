@@ -413,7 +413,8 @@ fn checklist_region(criterion: &FilterCriterion) -> Option<&'static gridcraft_co
 
 struct ChecklistBase {
     local: String,
-    original: Option<String>,
+    // The identity and display in the region where the checklist was selected.
+    original: Option<(String, String)>,
 }
 
 impl ChecklistBase {
@@ -422,13 +423,20 @@ impl ChecklistBase {
         let original = source.filter(|r| matches!(v, Value::Number(_)) && r.tag != wb.region.tag).map(|region| {
             let format = crate::display::parsed(wb.styles.get(sh.style_id(c)).num_fmt.as_str());
             let text = crate::display::with_fill_space(gridcraft_numfmt::format_value_in(v, &format, wb.date_system, region));
-            regional_base(v, &text, region)
+            (regional_base(v, &text, region), text)
         });
         Self { local, original }
     }
 
     fn matches(&self, key: &str) -> bool {
-        self.local == key || self.original.as_deref() == Some(key)
+        self.local == key || self.original.as_ref().is_some_and(|(original, _)| original == key)
+    }
+
+    fn selection<'a>(&'a self, shown: &'a str) -> (&'a str, &'a str) {
+        match &self.original {
+            Some((key, text)) => (key, text),
+            None => (&self.local, shown),
+        }
     }
 }
 
@@ -508,7 +516,8 @@ fn row_matches_primary_identities(
             let Some(Some(tail)) = stored(rest) else {
                 return false;
             };
-            shown.trim().is_empty() && pct_encode(&shown.to_ascii_lowercase()) == tail
+            let (_, display) = base.selection(shown);
+            display.trim().is_empty() && pct_encode(&display.to_ascii_lowercase()) == tail
         } else if let Some(rest) = id.strip_prefix("s:") {
             slicer_enc.get_or_insert_with(|| slicer_tile_of(v, shown).map(|t| pct_encode(&t.to_lowercase()))).as_deref() == Some(rest)
         } else {
@@ -995,7 +1004,9 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
             .is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some((&shown, &base))));
         let split_formulas = sh.show_formulas || selected_identities.is_some_and(|ids| ids.iter().any(|id| id_splits_base(id, &base)));
         let split_fmtws = true;
-        let id = cell_identity_token(wb, sh, c, &base.local, &shown, split_formulas, split_fmtws);
+        // Keep the original groups when two different entries now share a local label.
+        let (key, display) = base.selection(&shown);
+        let id = cell_identity_token(wb, sh, c, key, display, split_formulas, split_fmtws);
         let val_trimmed = v.display().trim().to_string();
         let formula_src = visible_formula_text(wb, sh, c);
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
@@ -1016,6 +1027,8 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
             format!("formula: ={ft}")
         } else if disp_empty {
             "formatted blank".to_string()
+        } else if let (Some(region), Some((_, original))) = (source, &base.original) {
+            format!("{}: {}", region.tag, original.trim())
         } else if !val_trimmed.eq_ignore_ascii_case(base_label.trim()) {
             format!("value: {val_trimmed}")
         } else {
