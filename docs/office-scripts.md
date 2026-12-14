@@ -20,9 +20,12 @@ which writes the saved record. An `.osts` file dropped into the folder is
 listed without an import step. Saving over a script that is only that file is refused, as deleting
 it is (both say `remove the file itself`): a `.json` record beside it would hide the file, and
 deleting the record would bring the file's old code back as if the delete had failed — **Import
-Script…** copies it into a record of its own first. A record saved before the file arrived still
-wins over an `.osts` with the same name or slug: edits made later in Excel's editor do not appear
-until the file is imported again.
+Script…** copies it into a record of its own first. Import does not update the record an earlier
+import made, and it leaves that record's code alone: the new record is named free (`From Excel 2`
+when `From Excel` is taken), so select it in the list and run that one to use the edits made in
+Excel. A record saved before the file arrived still wins over an `.osts` with the same name or
+slug for the same reason: edits made later in Excel's editor do not appear until the file is
+imported again.
 
 ## Script storage and `.osts`
 
@@ -79,7 +82,7 @@ not implemented throw a typed `OfficeScriptsError` whose message names the class
 | `Workbook`, `Application` | `script.workbook`, `script.sheets`, `home.insertSheet` | active worksheet/cell, selected range(s), worksheets, names, add worksheet, dirty/name, application version through the workbook |
 | `Worksheet` | `script.sheets`, `script.tables`, `script.charts`, `sheet.*` | getRange, getCell, getRangeByIndexes, getUsedRange, name/get/set, activate, delete, standard height/width, visibility, tables, charts |
 | `Range` | `script.rangeInfo`, `range.setValues`, `home.*`, `edit.clear*`, `home.insert/deleteCells`, `home.merge*`, `selection.set` | values/text/formulas/number formats (get and set), address, dimensions, row/column index, getCell, offset, entire row/column, bounding rect, tables, data validation, format, insert/delete/clear/merge/unmerge/select |
-| `RangeFormat`, `RangeFont`, `RangeFill`, `RangeBorder` | `script.rangeInfo` style facts; `home.bold/italic/underline/fontSize/fontName/fontColor/fillColor/numberFormat/home.drawBorder` | font bold/italic/underline/size/name/color/strikethrough, fill colour, number format, alignment reads, one border by side |
+| `RangeFormat`, `RangeFont`, `RangeFill`, `RangeBorder` | `script.rangeInfo` style facts, `script.rangeBorders` for borders; `home.bold/italic/underline/fontSize/fontName/fontColor/fillColor/numberFormat/home.drawBorder` | font bold/italic/underline/size/name/color/strikethrough, fill colour, number format, alignment reads, one border by side |
 | `RangeAreas` | `script.selection` | areas, address (format applies to one area only, so it is `not-yet`) |
 | `Table`, `TableColumn` | `script.tables`, `table.*` | range/header/total/body ranges, name, columns, column ranges/index/name, headers/totals, style, convert, delete |
 | `Chart` | `script.charts`, `chart.set/changeType/delete` | type, name, left/top/width/height, setPosition, delete (active worksheet) |
@@ -138,6 +141,13 @@ and cannot without a separate OS-level sandbox. What the shim does do:
 A script only runs when the person clicks Run (or an agent calls `script.run`). A script from
 `script.import`, or from a custom scripts folder, has exactly the same access as one written in the
 pane: treat a shared `.osts` like a macro from someone else.
+
+For the same reason a confined session runs no script: `gridcraft-cli mcp` confines file access to
+its `--automation-read-root`/`--automation-write-root` (or to the agent folders), and a native
+runtime would act outside that policy, so `script.run` there reports no runtime while the scripts
+folder itself follows the roots — `script.list`, `script.save`, `script.delete`, `script.import`
+and `script.export` work only inside them. Run scripts locally (`gridcraft-cli run`, the pane), or
+give the session roots that contain the scripts folder for the storage commands.
 
 ## The recorder's command subset
 
@@ -226,7 +236,7 @@ editor, where it can be edited, run, saved and exported.
 | `script.folder {path?}` | shows, sets or resets the scripts folder |
 | `script.import {path, name?}` / `script.export {id, path}` | `.osts` in and out |
 | `script.osts {id?}` | file format, API variant, unknown fields |
-| `script.workbook`, `script.rangeInfo`, `script.sheets`, `script.selection`, `script.tables`, `script.charts`, `script.validation` | bridge-support queries |
+| `script.workbook`, `script.rangeInfo`, `script.rangeBorders`, `script.sheets`, `script.selection`, `script.tables`, `script.charts`, `script.validation` | bridge-support queries |
 
 `script.run` has no journal entry of its own. Programmatic calls never open a dialog. Commands are
 automatically available to the CLI, the control channel and MCP.

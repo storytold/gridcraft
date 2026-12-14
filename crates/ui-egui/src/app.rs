@@ -93,6 +93,7 @@ impl SheetApp {
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
             office_scripts: crate::office_scripts::Pane::default(),
+            script_recording: false,
             started: now_ms(),
             allow_close: false,
             window_controls: false,

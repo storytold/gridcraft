@@ -8,7 +8,7 @@
 
 use gridcraft_engine::core::CellRef;
 
-use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, text_box};
+use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, office_scripts, text_box};
 
 /// One window's parked interface state (see the module docs).
 #[derive(Default)]
@@ -33,6 +33,9 @@ pub struct WindowUi {
     mode: gridcraft_engine::Mode,
     /// A key tip's control request waiting for the frame that draws this window's ribbon.
     keytip_invoke_next: Option<&'static str>,
+    /// Automate › Office Scripts: this window's script list, draft and runtime state. Recording
+    /// itself is the session's (`SheetApp::script_recording`), not a window's.
+    office_scripts: office_scripts::Pane,
 }
 
 impl WindowUi {
@@ -73,6 +76,7 @@ impl SheetApp {
             ribbon_tab,
             mode,
             keytip_invoke_next,
+            office_scripts,
         } = w;
         std::mem::swap(&mut self.editor, editor);
         std::mem::swap(&mut self.text_box_editor, text_box_editor);
@@ -90,6 +94,7 @@ impl SheetApp {
         std::mem::swap(&mut self.ui.ribbon_tab, ribbon_tab);
         std::mem::swap(&mut self.session.mode, mode);
         std::mem::swap(&mut self.ui.keytip_invoke_next, keytip_invoke_next);
+        std::mem::swap(&mut self.office_scripts, office_scripts);
     }
 
     /// The window whose interface state is in the per-window fields.

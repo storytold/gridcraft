@@ -287,25 +287,10 @@ fn services() -> Services {
                 .and_then(|p| p.to_str().map(str::to_string))
         })),
         pick_save: Some(Box::new(|suggested: &str| {
-            let path = std::path::Path::new(suggested);
-            let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
-            // The suggested name's type (an export asks for .pdf, .csv, .html, .json or .osts)
-            // comes first.
-            const TYPES: [(&str, &str); 6] = [
-                ("Excel Workbook (.xlsx)", "xlsx"),
-                ("CSV UTF-8 (.csv)", "csv"),
-                ("Web Page (.html)", "html"),
-                ("PDF (.pdf)", "pdf"),
-                ("GridCraft Workbook (.json)", "json"),
-                ("Office Script (.osts)", "osts"),
-            ];
-            let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).filter(|e| TYPES.iter().any(|(_, x)| x == e));
-            let ext = ext.unwrap_or_else(|| "xlsx".to_string());
-            let mut dialog = rfd::FileDialog::new().set_file_name(format!("{stem}.{ext}"));
-            // `.osts` is offered only when a script export asked for it: a workbook has no
-            // `.osts` writer, so Save As must not offer that type for `Book1.xlsx`.
-            for (label, x) in TYPES.iter().filter(|(_, x)| *x == ext).chain(TYPES.iter().filter(|(_, x)| *x != ext && *x != "osts")) {
-                dialog = dialog.add_filter(*label, &[*x]);
+            let (name, offered) = save_choices(suggested);
+            let mut dialog = rfd::FileDialog::new().set_file_name(name);
+            for (label, x) in offered {
+                dialog = dialog.add_filter(label, &[x]);
             }
             dialog.save_file().and_then(|p| p.to_str().map(str::to_string))
         })),
@@ -316,6 +301,30 @@ fn services() -> Services {
         print_native: Some(print::submit()),
         ..Default::default()
     }
+}
+
+/// The Save As name and format filters for a suggested file name. A script export asks for
+/// `.osts` and must offer only that: the other formats write a workbook, so one would put the
+/// script's text in an `.xlsx`. Every other save offers the workbook formats, the suggested one
+/// first, and never `.osts`, which has no workbook writer.
+fn save_choices(suggested: &str) -> (String, Vec<(&'static str, &'static str)>) {
+    // The suggested name's type (an export asks for .pdf, .csv, .html, .json or .osts) comes first.
+    const TYPES: [(&str, &str); 6] = [
+        ("Excel Workbook (.xlsx)", "xlsx"),
+        ("CSV UTF-8 (.csv)", "csv"),
+        ("Web Page (.html)", "html"),
+        ("PDF (.pdf)", "pdf"),
+        ("GridCraft Workbook (.json)", "json"),
+        ("Office Script (.osts)", "osts"),
+    ];
+    let path = std::path::Path::new(suggested);
+    let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
+    let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).filter(|e| TYPES.iter().any(|(_, x)| x == e));
+    let ext = ext.unwrap_or_else(|| "xlsx".to_string());
+    let mut offered: Vec<(&'static str, &'static str)> =
+        if ext == "osts" { vec![("Office Script (.osts)", "osts")] } else { TYPES.iter().filter(|(_, x)| *x != "osts").copied().collect() };
+    offered.sort_by_key(|(_, x)| *x != ext);
+    (format!("{stem}.{ext}"), offered)
 }
 
 /// Copies a Bun executable the user downloaded into `<model root>/runtimes/bun`.
@@ -344,9 +353,11 @@ fn stage_and_replace(source: &std::path::Path, staged: &std::path::Path, target:
         let _ = std::fs::remove_file(staged);
         return Err(e);
     }
-    if gridcraft_script_bun::discover::version_of(staged, std::time::Duration::from_secs(3)).is_none() {
+    // A version string alone proves nothing (a wrapper or another runtime prints one): the staged
+    // file must also see Bun's own global, so a wrong copy never replaces a working runtime.
+    if !gridcraft_script_bun::discover::bun_capable(staged, std::time::Duration::from_secs(3)) {
         let _ = std::fs::remove_file(staged);
-        return Err(format!("{shown} did not answer as Bun (`--version`)."));
+        return Err(format!("{shown} is not Bun: it did not answer as Bun (`--version` and Bun's own runtime)."));
     }
     if let Err(e) = replace_file(staged, target) {
         let _ = std::fs::remove_file(staged);
@@ -868,7 +879,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod packaging_tests {
-    use crate::{copy_executable, replace_file, staged_path, staging_dir};
+    use crate::{copy_executable, replace_file, save_choices, staged_path, staging_dir};
     use gridcraft_engine::io::FileKind;
 
     /// The text between `start` and `end` that follows each `marker` in `text`, sorted (e.g. the
@@ -893,6 +904,26 @@ mod packaging_tests {
         for ext in &mac {
             assert!(FileKind::from_path(&format!("book.{ext}")).is_some(), "GridCraft doesn't open .{ext}");
         }
+    }
+
+    /// A script export suggests `.osts`, so only that format is offered: the workbook formats
+    /// would let Save As write the script's text into an `.xlsx`. Other saves keep the workbook
+    /// formats and never offer `.osts`, which has no workbook writer.
+    #[test]
+    fn a_script_export_offers_only_the_script_format() {
+        let (name, offered) = save_choices("My Script.OSTS");
+        assert_eq!(name, "My Script.osts");
+        assert_eq!(offered, [("Office Script (.osts)", "osts")]);
+        let (name, offered) = save_choices("book.xlsx");
+        assert_eq!(name, "book.xlsx");
+        assert_eq!(offered[0], ("Excel Workbook (.xlsx)", "xlsx"), "the suggested workbook type comes first");
+        assert!(offered.iter().all(|(_, x)| *x != "osts"), "a workbook save never offers .osts");
+        assert_eq!(offered.len(), 5);
+        let (name, offered) = save_choices("report.pdf");
+        assert_eq!(name, "report.pdf");
+        assert_eq!(offered[0], ("PDF (.pdf)", "pdf"));
+        let (name, offered) = save_choices("Book1");
+        assert_eq!((name.as_str(), offered[0]), ("Book1.xlsx", ("Excel Workbook (.xlsx)", "xlsx")));
     }
 
     /// Import Bun stages the file beside the runtime and replaces it only once it is there:

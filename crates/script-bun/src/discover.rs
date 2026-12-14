@@ -88,12 +88,37 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// `bun --version`, when the executable answers within `timeout`. It runs on a thread so a
-/// non-Bun file the user pointed at can never hang discovery; a probe that outlives the timeout is
-/// killed and reaped, so repeated imports cannot leak processes or threads.
+/// `bun --version`, when the executable answers within `timeout`.
 pub fn version_of(exe: &Path, timeout: Duration) -> Option<String> {
+    let (ok, text) = run(exe, &["--version"], timeout)?;
+    if !ok {
+        return None;
+    }
+    let text = String::from_utf8(text).ok()?;
+    let first = text.lines().next().unwrap_or("").trim();
+    if first.is_empty() { None } else { Some(first.to_string()) }
+}
+
+/// Whether `exe` is Bun itself and not just a program that prints something for `--version`: it
+/// must also see Bun's own global, which Node and Deno do not have. Import Bun checks this before
+/// replacing a working runtime, so a wrapper or a different runtime can never take its place.
+pub fn bun_capable(exe: &Path, timeout: Duration) -> bool {
+    version_of(exe, timeout).is_some() && eval(exe, "typeof Bun", timeout).as_deref() == Some("object")
+}
+
+/// What `exe -e <code>` printed, when it exits successfully within `timeout`.
+fn eval(exe: &Path, code: &str, timeout: Duration) -> Option<String> {
+    let (ok, text) = run(exe, &["-e", code], timeout)?;
+    ok.then(|| String::from_utf8_lossy(&text).trim().to_string())
+}
+
+/// Runs `exe` with `args`, bounded to `timeout`, and returns whether it succeeded and what it
+/// printed. It runs on a thread so a non-Bun file the user pointed at can never hang discovery; a
+/// probe that outlives the timeout is killed and reaped, so repeated imports cannot leak processes
+/// or threads.
+fn run(exe: &Path, args: &[&str], timeout: Duration) -> Option<(bool, Vec<u8>)> {
     let mut child = std::process::Command::new(exe)
-        .arg("--version")
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -137,12 +162,7 @@ pub fn version_of(exe: &Path, timeout: Duration) -> Option<String> {
         }
         return None;
     };
-    if !ok {
-        return None;
-    }
-    let text = String::from_utf8(text).ok()?;
-    let first = text.lines().next().unwrap_or("").trim();
-    if first.is_empty() { None } else { Some(first.to_string()) }
+    Some((ok, text))
 }
 
 #[cfg(test)]
@@ -168,6 +188,17 @@ mod tests {
     #[test]
     fn a_missing_program_has_no_version() {
         assert_eq!(version_of(Path::new("definitely-not-a-real-program-xyz"), Duration::from_millis(500)), None);
+        assert!(!bun_capable(Path::new("definitely-not-a-real-program-xyz"), Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn a_program_that_answers_version_but_is_not_bun_is_not_capable() {
+        // `sh` answers `--version` on many systems, but it has no Bun global: Import Bun must not
+        // take it for the runtime.
+        let sh = if cfg!(windows) { None } else { Some(Path::new("/bin/sh")) };
+        if let Some(sh) = sh.filter(|p| p.is_file()) {
+            assert!(!bun_capable(sh, Duration::from_millis(2_000)), "a shell is not Bun");
+        }
     }
 
     #[test]

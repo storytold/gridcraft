@@ -65,6 +65,14 @@ struct Scan {
     /// The last character that was not whitespace and not part of a comment, for the `/`
     /// regular-expression heuristic.
     previous: Option<char>,
+    /// Whether the last significant character ended an expression (`a`, `)`, `"…"`), so a `/`
+    /// after it divides rather than starting a regular expression.
+    ends_expression: bool,
+    /// [`ends_expression`](Self::ends_expression) as it stood before the last significant
+    /// character, so a postfix `++`/`--` can tell `a++ / b` from `a + +b`.
+    ends_before_previous: bool,
+    /// The last significant character closed a postfix `++`/`--`: `a++ / b` divides.
+    postfix: bool,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
     /// Whitespace was seen since the last identifier character: the next one starts a new word.
@@ -92,6 +100,9 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         open: Vec::new(),
         opened_at: (1, 1),
         previous: None,
+        ends_expression: false,
+        ends_before_previous: false,
+        postfix: false,
         word: String::new(),
         word_gap: false,
         saw_code: false,
@@ -114,6 +125,15 @@ impl Scan {
 
     /// Remembers the last significant character and the identifier it ends, for the `/` heuristic.
     fn note(&mut self, c: char) {
+        // `++`/`--` is postfix when it follows something that ends an expression (`a++`): the pair
+        // then ends one too, so `a++ / b` divides. After an operator it is unary (`a + +b`), which
+        // starts an expression.
+        // A third `+`/`-` after a postfix pair is a binary operator again (`a++ + /x/`): only the
+        // pair that closes the increment ends an expression.
+        let doubled = matches!(c, '+' | '-') && !self.postfix && self.previous == Some(c) && self.ends_before_previous;
+        self.ends_before_previous = self.ends_expression;
+        self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '`' | '\'' | '"' | '/') || doubled;
+        self.postfix = doubled;
         self.previous = Some(c);
         if c.is_alphanumeric() || c == '_' || c == '$' {
             if self.word_gap {
@@ -235,7 +255,7 @@ impl Scan {
                 self.mode = Mode::BlockComment;
                 self.opened_at = (line, column);
             }
-            '/' if regex_starts(self.previous, &self.word) => {
+            '/' if regex_starts(self.previous, &self.word, self.postfix) => {
                 self.bump();
                 self.mode = Mode::Regex;
                 self.opened_at = (line, column);
@@ -322,8 +342,13 @@ impl Scan {
 }
 
 /// Whether a `/` after `previous` starts a regular expression rather than a division. The
-/// character list is the set of places JavaScript's grammar allows an expression.
-fn regex_starts(previous: Option<char>, word: &str) -> bool {
+/// character list is the set of places JavaScript's grammar allows an expression; `postfix` says
+/// the `+`/`-` before the slash closed `a++`/`a--`, which ends an expression rather than starting
+/// one.
+fn regex_starts(previous: Option<char>, word: &str, postfix: bool) -> bool {
+    if postfix {
+        return false;
+    }
     match previous {
         None => true,
         Some(c) => {
@@ -374,6 +399,19 @@ mod tests {
     fn a_keyword_after_whitespace_is_still_a_keyword() {
         ok("function main() { if (a) {} else return /\"/.test(s); }");
         ok("function main() { yield await /a/; }");
+    }
+
+    #[test]
+    fn division_after_a_postfix_increment_is_not_a_regex() {
+        // `a++ / b` is a division: the `+` before the slash closes a postfix increment, so the
+        // slash must not open a regular expression (which would run to the end of the line).
+        ok("function main() { let a = 1; let b = a++ / 2; }");
+        ok("function main() { let a = 1; let b = a-- / 2; }");
+        ok("function main() { let i = 0; const r = i++ / 2 + i-- / 2; }");
+        // The `+` after the increment is a binary operator: the slash after it starts a regex.
+        ok("function main() { let a = 1; const hits = a++ + /x/.test(\"x\"); }");
+        // A regex literal after a real operator is still a regex in the same script.
+        ok("function main() { const re = /x/; const b = 2 / 1; }");
     }
 
     #[test]

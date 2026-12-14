@@ -87,7 +87,7 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
         app.open_dialog("officeScripts", json!({}));
     }
     ui.vertical(|ui| {
-        let recording = app.office_scripts.recording;
+        let recording = app.script_recording;
         let (label, tip) = if recording {
             ("Stop", "Stop recording and save the steps as an Office Script")
         } else {

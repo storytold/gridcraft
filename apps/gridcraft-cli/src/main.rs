@@ -255,10 +255,11 @@ fn saved_scripts_dir(config: &std::path::Path) -> Option<String> {
     prefs.scripts_dir
 }
 
-/// Installs the Office Scripts runtime and folder on a session made by the CLI.
+/// Installs the Office Scripts folder on a session made by the CLI, without a runtime: an MCP
+/// session is confined to its automation roots, and a native Bun would run outside them, so
+/// `script.run` stays "no runtime" there while listing, import and export follow the roots.
 /// `GRIDCRAFT_SCRIPTS` overrides the folder (tests use a temp one).
-fn with_scripts(mut s: Session) -> Session {
-    s.script_host = Some(gridcraft_script_bun::script_host());
+fn with_script_storage(mut s: Session) -> Session {
     let explicit = std::env::var_os("GRIDCRAFT_SCRIPTS").map(|p| std::path::PathBuf::from(p).display().to_string());
     let default = scripts_dir();
     if let Some(dir) = explicit.clone().or(default.clone()) {
@@ -266,6 +267,15 @@ fn with_scripts(mut s: Session) -> Session {
         let saved = if explicit.is_some() { None } else { config_dir().and_then(|config| saved_scripts_dir(&config)) };
         s.scripts_dir = choose_scripts_dir(explicit, saved, default);
     }
+    s
+}
+
+/// Installs the Office Scripts runtime and folder on a session made by the CLI for a local run
+/// (`gridcraft-cli run`, the person at the keyboard): no automation roots confine it, so scripts
+/// run as they do in the app.
+fn with_scripts(s: Session) -> Session {
+    let mut s = with_script_storage(s);
+    s.script_host = Some(gridcraft_script_bun::script_host());
     s
 }
 
@@ -687,6 +697,15 @@ fn mcp(args: &[String]) -> Result<(), String> {
             cfg.read_root = read_root.map(std::path::PathBuf::from);
             cfg.write_root = write_root.map(std::path::PathBuf::from);
             cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, gridcraft_mcp::agents::APP_EXE));
+            // The fallback session (`--when-closed headless`) gets the same Office Scripts setup
+            // as the `--headless` arm below: the folder, so listing/import/export work there too,
+            // applied after its automation roots are installed (the shared code does that first),
+            // and no native runtime, which would run outside them.
+            cfg.prepare = Some(Box::new(|h: &mut gridcraft_mcp::Headless| {
+                let session = std::mem::replace(&mut h.session, Session::new());
+                h.session = with_script_storage(session);
+                Ok(())
+            }));
             Box::new(LiveBackend::new(cfg))
         }
         (None, None) if !headless_only && a.opt("when-closed").is_some() => {
@@ -714,10 +733,10 @@ fn mcp(args: &[String]) -> Result<(), String> {
                     if !gridcraft_engine::file_access::confine_process(roots.clone()) {
                         return Err("automation roots were already configured for this process".into());
                     }
-                    (with_scripts(open_session()?), roots)
+                    (with_script_storage(open_session()?), roots)
                 }
                 None => {
-                    let session = with_scripts(open_session()?);
+                    let session = with_script_storage(open_session()?);
                     let none = gridcraft_engine::file_access::AutomationRoots::none();
                     gridcraft_engine::file_access::confine_process(none.clone());
                     (session, none)
@@ -882,6 +901,16 @@ mod tests {
             let args: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
             assert!(mcp_args(&args).is_err(), "{flags:?}");
         }
+    }
+
+    /// An MCP session is confined to its automation roots; a native runtime would act outside
+    /// them, so the session gets the scripts folder but no runtime, while a local run gets both.
+    #[test]
+    fn an_mcp_session_has_the_scripts_folder_but_no_native_runtime() {
+        let mcp = with_script_storage(Session::new());
+        assert!(mcp.script_host.is_none(), "no native runtime in a confined MCP session");
+        let local = with_scripts(Session::new());
+        assert!(local.script_host.is_some(), "a local run keeps the runtime");
     }
 
     #[test]

@@ -694,8 +694,9 @@ impl Session {
     }
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
-    /// keeps pointing at the same entry (the steps the trim dropped are lost).
-    fn push_journal(&mut self, id: &str, params: Json) {
+    /// keeps pointing at the same entry (the steps the trim dropped are lost). `sheet` is the name
+    /// the command's numeric sheet index had *before* it ran (see `execute`).
+    fn push_journal(&mut self, id: &str, params: Json, sheet: Option<String>) {
         // Counted as it is written, without building the text: a paste's params can be MBs.
         let size = |e: &(String, Json)| {
             let mut counter = ByteCounter(0);
@@ -708,13 +709,6 @@ impl Session {
         }
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
-        // Resolve a numeric `sheet` now: the recording must name the sheet the command edited,
-        // not whatever sits at that index when recording stops.
-        let sheet = entry
-            .1
-            .get("sheet")
-            .and_then(Json::as_u64)
-            .and_then(|index| self.doc().ok().and_then(|d| d.wb.sheets.get(index as usize)).map(|sh| sh.name.clone()));
         if self.sheet_names.len() != self.journal.len() {
             self.sheet_names = vec![None; self.journal.len()];
         }
@@ -914,6 +908,14 @@ impl Session {
             None => (0, 0, String::new(), Selection::default()),
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
+        // The sheet a numeric `sheet` parameter names, resolved *before* the command runs: a
+        // recording must carry the sheet the command edited, and `home.deleteSheet {sheet: 0}`
+        // would otherwise name the sheet that took index 0 after the delete (`sheet.activate`
+        // and a moving index fail the same way for a later step).
+        let journal_sheet = params
+            .get("sheet")
+            .and_then(Json::as_u64)
+            .and_then(|index| self.doc().ok().and_then(|d| d.wb.sheets.get(index as usize)).map(|sh| sh.name.clone()));
         let requests_before = self.ui_requests.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
@@ -1008,7 +1010,7 @@ impl Session {
                 }
             }
             if self.journal_paused == 0 {
-                self.push_journal(id, cmd::journal_params(&params));
+                self.push_journal(id, cmd::journal_params(&params), journal_sheet.clone());
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }

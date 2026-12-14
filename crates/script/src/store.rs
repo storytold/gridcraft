@@ -25,12 +25,16 @@ pub struct ScriptRecord {
     /// exported to an Office Scripts file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub osts: Option<crate::osts::OstsMeta>,
+    /// [`list`](ScriptStore::list) read this record from an `.osts` file in the folder, not from a
+    /// `.json` record of ours. Not saved: the file is the record's source.
+    #[serde(skip)]
+    osts_file: bool,
 }
 
 impl ScriptRecord {
     /// A record for a new script.
     pub fn new(id: impl Into<String>, name: impl Into<String>, code: impl Into<String>, now: u64) -> Self {
-        ScriptRecord { id: id.into(), name: name.into(), code: code.into(), created: now, modified: now, osts: None }
+        ScriptRecord { id: id.into(), name: name.into(), code: code.into(), created: now, modified: now, osts: None, osts_file: false }
     }
 }
 
@@ -161,7 +165,15 @@ impl ScriptStore {
             }
             seen_names.push(name.clone());
             seen_ids.push(id.clone());
-            out.push(ScriptRecord { id, name, code: file.code(), created: 0, modified: 0, osts: Some(crate::osts::OstsMeta::from_file(&file)) });
+            out.push(ScriptRecord {
+                id,
+                name,
+                code: file.code(),
+                created: 0,
+                modified: 0,
+                osts: Some(crate::osts::OstsMeta::from_file(&file)),
+                osts_file: true,
+            });
         }
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
         Ok(out)
@@ -201,8 +213,9 @@ impl ScriptStore {
                 // record beside it would hide the file in `list`, and `delete` removes only the
                 // record, so the file's old code would reappear as if the delete had failed.
                 // As with `delete`, the file is the person's own: `script.import` copies it into
-                // a record of its own instead.
-                if !self.path_for(&record.id)?.exists() {
+                // a record of its own instead. The record's source decides, not whether
+                // `<id>.json` exists: a damaged record beside the file is still not ours.
+                if record.osts_file {
                     return Err(StoreError::Invalid(format!("`{name}` is an .osts file in the scripts folder; remove the file itself")));
                 }
                 record.name = name.to_string();
@@ -233,7 +246,7 @@ impl ScriptStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // An `.osts` file in the folder is listed as a script, but it is the person's own
                 // file (or a synced one): say so instead of "there is no script with id …".
-                if self.list()?.iter().any(|r| r.id == id) {
+                if self.list()?.iter().any(|r| r.id == id && r.osts_file) {
                     Err(StoreError::Invalid(format!("`{id}` is an .osts file in the scripts folder; remove the file itself")))
                 } else {
                     Err(StoreError::NotFound(id.to_string()))
@@ -540,6 +553,36 @@ mod tests {
         let error = s.delete("excel-script").unwrap_err().to_string();
         assert!(error.contains(".osts") && error.contains("excel-script"), "{error}");
         assert!(matches!(s.delete("no-such-script"), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn a_damaged_record_beside_an_osts_file_does_not_make_it_savable() {
+        // `list` reads `Excel Script` from the `.osts` file; a damaged `excel-script.json` beside
+        // it is not a record of ours, so a save must still say the file is the person's rather
+        // than overwrite the file's code through a new record.
+        let s = store("osts-damaged");
+        std::fs::create_dir_all(s.root()).unwrap();
+        std::fs::write(s.root().join("Excel Script.osts"), osts_text("From Excel")).unwrap();
+        std::fs::write(s.root().join("excel-script.json"), b"{ not json").unwrap();
+        let list = s.list().unwrap();
+        assert_eq!(list.len(), 1, "the damaged record is left out, the file is listed");
+        let error = s.save("From Excel", &code("1")).unwrap_err().to_string();
+        assert!(error.contains("remove the file itself"), "{error}");
+        assert!(!std::fs::read_to_string(s.root().join("excel-script.json")).unwrap_or_default().contains("setValue"));
+    }
+
+    #[test]
+    fn a_record_from_json_is_updated_beside_an_osts_file_with_its_slug() {
+        // The listed record comes from our `.json` file, so it is ours to update even though an
+        // `.osts` file with the same slug sits beside it (and `list` hides it behind the record).
+        let s = store("json-beside-osts");
+        std::fs::create_dir_all(s.root()).unwrap();
+        s.save("Band", &code("1")).unwrap();
+        std::fs::write(s.root().join("band.osts"), osts_text("Band")).unwrap();
+        let saved = s.save("Band", &code("2")).unwrap();
+        assert_eq!(saved.id, "band");
+        assert!(s.load("band").unwrap().code.contains("setValue(2)"), "the record of ours is the one updated");
+        assert!(std::fs::read_to_string(s.root().join("band.osts")).unwrap_or_default().contains("function main"));
     }
 
     #[test]

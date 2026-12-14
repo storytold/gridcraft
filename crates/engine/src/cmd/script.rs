@@ -73,7 +73,18 @@ pub fn specs() -> Vec<CommandSpec> {
             super::has_doc,
             range_info
         ),
-        cmd!(query "script.sheets", "Script Sheets", [], None, "{} → {workbook, active, sheets: [{name, index, usedRange, visible, standardHeight, standardWidth, tables, charts}]}: bridge support for the Worksheet collection", super::has_doc, sheets_info),
+        cmd!(
+            query "script.rangeBorders",
+            "Script Range Borders",
+            [],
+            None,
+            "{range, sheet?} → {sheet, address, borders: {top, bottom, left, right, diagonalDown, diagonalUp}}: the border lines of the cells each edge writes, without the range's values (bridge support for RangeBorder)",
+            super::has_doc,
+            borders_info
+        ),
+        cmd!(
+            query "script.sheets", "Script Sheets", [], None, "{} → {workbook, active, sheets: [{name, index, usedRange, visible, standardHeight, standardWidth, tables, charts}]}: bridge support for the Worksheet collection", super::has_doc, sheets_info
+        ),
         cmd!(
             query "script.selection",
             "Script Selection",
@@ -106,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Script Validation",
             [],
             None,
-            "{cell?, sheet?} → {type, operator, formula1, formula2, allowBlank, errorStyle, errorTitle, errorMessage, inputTitle, inputMessage} or null: bridge support for DataValidation",
+            "{cell?, sheet?} → {type, operator, formula1, formula2, allowBlank, errorStyle, errorTitle, errorMessage, inputTitle, inputMessage} or null: bridge support for DataValidation, with ExcelScript's enum names (`WholeNumber`, `EqualTo`, `Stop`)",
             super::has_doc,
             validation_info
         ),
@@ -165,25 +176,52 @@ fn store(s: &Session) -> Result<ScriptStore> {
         .ok_or_else(|| EngineError::Other("Office Scripts are unavailable: this session has no scripts folder to keep them in.".into()))
 }
 
+/// The scripts folder for an operation that only reads it (`script.list`, `script.run`,
+/// `script.osts`, `script.export`).
+fn read_store(s: &Session) -> Result<ScriptStore> {
+    allowed_store(s, false)
+}
+
+/// The scripts folder for an operation that writes it (`script.save`, `script.delete`,
+/// `script.record`, `script.import`). A save or a delete lists the folder first, so a write also
+/// needs read authority.
+fn write_store(s: &Session) -> Result<ScriptStore> {
+    allowed_store(s, true)
+}
+
+/// A confined session (`gridcraft-cli mcp` with automation roots) may only use a scripts folder
+/// inside them. Every path the store touches is `<folder>/<id>.json` with an id it made or
+/// validated, and it never follows a symlink in the folder, so the folder is the one path to check
+/// — the same policy as `io::read_file` and `io::write_file`. Without roots nothing is checked.
+fn allowed_store(s: &Session, write: bool) -> Result<ScriptStore> {
+    let folder = store(s)?;
+    let dir = folder.root().display().to_string();
+    if write {
+        crate::file_access::check_write(&dir).map_err(|e| bad("script", e))?;
+    }
+    crate::file_access::check_read(&dir).map_err(|e| bad("script", e))?;
+    Ok(folder)
+}
+
 fn store_error(cmd: &str, e: StoreError) -> EngineError {
     bad(cmd, e.to_string())
 }
 
 fn list(s: &mut Session, _: &Json) -> Result<Json> {
-    let records = store(s)?.list().map_err(|e| store_error("script.list", e))?;
+    let records = read_store(s)?.list().map_err(|e| store_error("script.list", e))?;
     serde_json::to_value(records).map_err(|e| EngineError::Other(e.to_string()))
 }
 
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").ok_or_else(|| bad("script.save", "missing `name`"))?;
     let code = str_param(p, "code").ok_or_else(|| bad("script.save", "missing `code`"))?;
-    let record = store(s)?.save(name, code).map_err(|e| store_error("script.save", e))?;
+    let record = write_store(s)?.save(name, code).map_err(|e| store_error("script.save", e))?;
     serde_json::to_value(record).map_err(|e| EngineError::Other(e.to_string()))
 }
 
 fn delete(s: &mut Session, p: &Json) -> Result<Json> {
     let id = str_param(p, "id").ok_or_else(|| bad("script.delete", "missing `id`"))?;
-    store(s)?.delete(id).map_err(|e| store_error("script.delete", e))?;
+    write_store(s)?.delete(id).map_err(|e| store_error("script.delete", e))?;
     Ok(json!({"deleted": id}))
 }
 
@@ -200,7 +238,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         Some(code) => (None, None, code.to_string()),
         None => {
             let id = str_param(p, "id").ok_or_else(|| bad("script.run", "missing `code` or `id`"))?;
-            let record = store(s)?.load(id).map_err(|e| store_error("script.run", e))?;
+            let record = read_store(s)?.load(id).map_err(|e| store_error("script.run", e))?;
             (Some(record.id), Some(record.name), record.code)
         }
     };
@@ -246,7 +284,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"recording": false}));
     };
 
-    let store = store(s)?;
+    let store = write_store(s)?;
     // A journal trimmed past the start loses the beginning of the recording, never the workbook.
     let start = start.min(s.journal.len());
     // A recorded `cell.set` replays what its own command stored, not the typed text: each step
@@ -392,6 +430,39 @@ fn range_info(s: &mut Session, p: &Json) -> Result<Json> {
     }))
 }
 
+/// The border lines of the cells each edge of a range writes, without the range's values, texts,
+/// formulas and number formats that `script.rangeInfo` builds: `home.borders` takes up to
+/// 2,000,000 cells (a whole column is an ordinary border update), while `script.rangeInfo` stops at
+/// 1,000,000. The cell reported for an edge is the one `home.drawBorder` writes it on.
+fn borders_info(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = super::target_sheet(s, p)?;
+    let d = s.doc()?;
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let range = super::target_range(s, p)?;
+    let line = |at: gridcraft_core::CellRef, pick: fn(&gridcraft_model::Borders) -> &gridcraft_model::BorderLine| {
+        let b = &d.wb.styles.get(sh.style_id(at)).borders;
+        let l = pick(b);
+        json!({"style": border_style_name(l.style), "color": l.color.hex(&d.wb.theme), "weight": border_weight(l.style)})
+    };
+    let bottom_row = gridcraft_core::CellRef::new(range.end.row, range.start.col);
+    let last_column = gridcraft_core::CellRef::new(range.start.row, range.end.col);
+    Ok(json!({
+        "sheet": sh.name,
+        "address": range.a1(),
+        // `home.drawBorder` writes `top`/`left` on the range's first cell, `bottom` on its bottom
+        // row and `right` on its last column; a diagonal goes on every cell, so the first cell
+        // stands for it.
+        "borders": {
+            "top": line(range.start, |b| &b.top),
+            "bottom": line(bottom_row, |b| &b.bottom),
+            "left": line(range.start, |b| &b.left),
+            "right": line(last_column, |b| &b.right),
+            "diagonalDown": line(range.start, |b| &b.diag_down),
+            "diagonalUp": line(range.start, |b| &b.diag_up),
+        }
+    }))
+}
+
 /// The style facts the Office Scripts `Format`, `Font`, `Fill` and `Borders` getters read. It is
 /// the top-left cell's style, as ExcelScript's `RangeFormat` is.
 fn style_json(wb: &gridcraft_model::Workbook, sh: &gridcraft_model::Sheet, at: gridcraft_core::CellRef) -> Json {
@@ -428,6 +499,37 @@ fn style_json(wb: &gridcraft_model::Workbook, sh: &gridcraft_model::Sheet, at: g
         "horizontalAlignment": format!("{:?}", st.align.h),
         "verticalAlignment": format!("{:?}", st.align.v),
     })
+}
+
+/// The ExcelScript `DataValidationType` value for a model kind. ExcelScript's `none` allows any
+/// value, which is the model's [`ValidationKind::Any`](gridcraft_model::ValidationKind::Any).
+fn validation_type_name(kind: gridcraft_model::ValidationKind) -> &'static str {
+    use gridcraft_model::ValidationKind as K;
+    match kind {
+        K::Any => "None",
+        K::Whole => "WholeNumber",
+        K::Decimal => "Decimal",
+        K::List => "List",
+        K::Date => "Date",
+        K::Time => "Time",
+        K::TextLength => "TextLength",
+        K::Custom => "Custom",
+    }
+}
+
+/// The ExcelScript `DataValidationOperator` value for a model operator.
+fn validation_operator_name(op: gridcraft_model::CfOperator) -> &'static str {
+    use gridcraft_model::CfOperator as O;
+    match op {
+        O::Between => "Between",
+        O::NotBetween => "NotBetween",
+        O::Equal => "EqualTo",
+        O::NotEqual => "NotEqualTo",
+        O::Greater => "GreaterThan",
+        O::Less => "LessThan",
+        O::GreaterOrEqual => "GreaterThanOrEqualTo",
+        O::LessOrEqual => "LessThanOrEqualTo",
+    }
 }
 
 fn underline_name(u: gridcraft_model::Underline) -> &'static str {
@@ -605,8 +707,10 @@ fn validation_info(s: &mut Session, p: &Json) -> Result<Json> {
     let at = super::cell_param_on(s, p, "cell", sheet)?.unwrap_or(d.selection.active);
     let Some(dv) = sh.validations.iter().find(|v| v.ranges.iter().any(|r| r.contains(at))) else { return Ok(Json::Null) };
     Ok(json!({
-        "type": format!("{:?}", dv.kind),
-        "operator": format!("{:?}", dv.op),
+        // ExcelScript's own enum values, so `getType() === DataValidationType.wholeNumber` holds
+        // and a rule from `getRule()` can be passed back to `setRule()`.
+        "type": validation_type_name(dv.kind),
+        "operator": validation_operator_name(dv.op),
         "formula1": dv.f1,
         "formula2": dv.f2,
         "allowBlank": dv.allow_blank,
@@ -639,32 +743,47 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
     if !path.is_absolute() {
         return Err(bad("script.folder", "give an absolute folder path, e.g. a synced OneDrive folder"));
     }
+    // A confined session may only point the scripts folder inside its automation roots.
+    crate::file_access::check_write(&path.display().to_string()).map_err(|e| bad("script.folder", e))?;
     std::fs::create_dir_all(path).map_err(|e| bad("script.folder", format!("the folder cannot be made: {e}")))?;
     // Writability: a folder a script cannot be saved in is not a scripts folder. The probe is
     // removed before returning, and a script's own save is the real write.
-    // A unique name, created exclusively: a symlink planted in a synced folder is never followed,
-    // and an existing file never blocks the probe.
-    let probe = path.join(format!(".gridcraft-write-test-{}", std::process::id()));
-    {
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe)
-            .and_then(|mut file| file.write_all(b"gridcraft"))
-            .map_err(|e| bad("script.folder", format!("the folder is not writable: {e}")))?;
-    }
-    let _ = std::fs::remove_file(&probe);
+    // A name of our own, created exclusively and retried: a symlink planted in a synced folder is
+    // never followed, and a probe a crash left behind never blocks the folder.
+    write_probe(path).map_err(|e| bad("script.folder", format!("the folder is not writable: {e}")))?;
     let text = path.display().to_string();
     s.scripts_dir = Some(text.clone());
     s.prefs.scripts_dir = Some(text.clone());
     Ok(json!({"folder": text, "default": s.scripts_dir_default, "custom": true}))
 }
 
+/// Writes and removes one exclusive probe file in `dir`: `.gridcraft-write-test-<pid>-<n>`. Each
+/// attempt uses a new name, so a leftover from a crashed run (or a pid another process reused) is
+/// skipped instead of making the folder look read-only.
+fn write_probe(dir: &std::path::Path) -> std::result::Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    for _ in 0..8 {
+        let probe = dir.join(format!(".gridcraft-write-test-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+            Ok(mut file) => {
+                let written = file.write_all(b"gridcraft");
+                drop(file);
+                let _ = std::fs::remove_file(&probe);
+                return written.map_err(|e| e.to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("no probe file name could be made".to_string())
+}
+
 fn osts_info(s: &mut Session, p: &Json) -> Result<Json> {
     let meta = match super::str_param(p, "id") {
         Some(id) => {
-            let record = store(s)?.load(id).map_err(|e| store_error("script.osts", e))?;
+            let record = read_store(s)?.load(id).map_err(|e| store_error("script.osts", e))?;
             record.osts.unwrap_or_default()
         }
         None => gridcraft_script::OstsMeta::default(),
@@ -684,6 +803,8 @@ fn osts_info(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn import(s: &mut Session, p: &Json) -> Result<Json> {
     let path = super::str_param(p, "path").ok_or_else(|| bad("script.import", "missing `path`"))?;
+    // A confined session may only import a file inside its read root.
+    crate::file_access::check_read(path).map_err(|e| bad("script.import", e))?;
     let path = std::path::Path::new(path);
     // Open the file itself (nonblocking and no-follow on Unix, regular files only) and read through
     // that handle, bounded: a FIFO cannot block the import and a file that grows cannot be read
@@ -703,7 +824,7 @@ fn import(s: &mut Session, p: &Json) -> Result<Json> {
         .map(str::to_string)
         .unwrap_or_else(|| if file.description.trim().is_empty() { stem.to_string() } else { file.description.clone() });
     let name = gridcraft_script::osts::check_description(&name).map_err(|e| bad("script.import", e.to_string()))?;
-    let store = store(s)?;
+    let store = write_store(s)?;
     let name = store.free_name(&name).map_err(|e| store_error("script.import", e))?;
     let record =
         store.save_imported(&name, &file.code(), gridcraft_script::OstsMeta::from_file(&file)).map_err(|e| store_error("script.import", e))?;
@@ -713,12 +834,15 @@ fn import(s: &mut Session, p: &Json) -> Result<Json> {
 fn export(s: &mut Session, p: &Json) -> Result<Json> {
     let id = super::str_param(p, "id").ok_or_else(|| bad("script.export", "missing `id`"))?;
     let path = super::str_param(p, "path").ok_or_else(|| bad("script.export", "missing `path`"))?;
-    let record = store(s)?.load(id).map_err(|e| store_error("script.export", e))?;
+    let record = read_store(s)?.load(id).map_err(|e| store_error("script.export", e))?;
     let file = match &record.osts {
         Some(meta) => meta.file(&record.code),
         None => gridcraft_script::OstsFile::for_script(&record.name, &record.code),
     };
     let text = file.without_record().to_json();
+    // A confined session may only export to a path inside its write root; the sibling temporary
+    // file is the target's own name with a suffix, so it lies inside too.
+    crate::file_access::check_write(path).map_err(|e| bad("script.export", e))?;
     if let Some(parent) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| bad("script.export", format!("{e}")))?;
     }
@@ -815,6 +939,7 @@ mod tests {
         let st = doc.wb.styles.get(sh.style_id(CellRef::parse(a1).unwrap()));
         let line = match side {
             "top" => &st.borders.top,
+            "bottom" => &st.borders.bottom,
             "left" => &st.borders.left,
             _ => &st.borders.right,
         };
@@ -842,6 +967,90 @@ mod tests {
         // A weight on an edge with no line yet starts the plain line at that weight, as Excel does.
         border_call(&mut s, "RangeBorder.setWeight", json!({"range": "B1", "side": "EdgeTop", "weight": "Thick"}));
         assert_eq!(border(&s, "B1", "top"), gridcraft_model::BorderStyle::Thick);
+    }
+
+    #[test]
+    fn a_border_update_reads_the_cells_it_writes() {
+        // `home.drawBorder` puts a bottom edge on the range's bottom row, so a weight set on
+        // A1:A5 must keep A5's line style (dashed → mediumDashed), not A1's (none).
+        let mut s = session("border-edge-cells");
+        s.execute("home.drawBorder", json!({"range": "A5", "preset": "bottom", "style": "dashed"})).unwrap();
+        border_call(&mut s, "RangeBorder.setWeight", json!({"range": "A1:A5", "side": "EdgeBottom", "weight": "Medium"}));
+        assert_eq!(border(&s, "A5", "bottom"), gridcraft_model::BorderStyle::MediumDashed, "A5's line style composed with the weight");
+        assert_eq!(border(&s, "A1", "bottom"), gridcraft_model::BorderStyle::None, "A1 is not an edge cell of a bottom border");
+        // A whole column is 1,048,576 cells: the border path must read the edge cells, not every
+        // value of the range (`script.rangeInfo` stops at 1,000,000 cells).
+        border_call(&mut s, "RangeBorder.setStyle", json!({"range": "A:A", "side": "EdgeTop", "style": "Continuous"}));
+        assert_eq!(border(&s, "A1", "top"), gridcraft_model::BorderStyle::Thin);
+        let getter = BridgeCall::new("RangeBorder.getStyle", json!({"range": "A:A", "side": "EdgeTop"}));
+        let mut bridge = crate::script::SessionBridge { session: &mut s };
+        assert_eq!(gridcraft_script::BridgeExecutor::execute(&mut bridge, &getter).unwrap(), json!("Continuous"));
+    }
+
+    #[test]
+    fn a_none_style_removes_a_hairline_border() {
+        // `setStyle(None)` on an edge whose weight reports Hairline must clear the line, not keep
+        // a hairline: the weight only says what the line would be.
+        let mut s = session("border-hairline-none");
+        border_call(&mut s, "RangeBorder.setWeight", json!({"range": "A1", "side": "EdgeTop", "weight": "Hairline"}));
+        assert_eq!(border(&s, "A1", "top"), gridcraft_model::BorderStyle::Hair);
+        border_call(&mut s, "RangeBorder.setStyle", json!({"range": "A1", "side": "EdgeTop", "style": "None"}));
+        assert_eq!(border(&s, "A1", "top"), gridcraft_model::BorderStyle::None, "None removes the hairline");
+    }
+
+    #[test]
+    fn data_validation_getters_report_the_excelscript_enum_values() {
+        // `getType() === ExcelScript.DataValidationType.wholeNumber` must hold, and `getRule` must
+        // be feedable back to `setRule` without the engine rejecting its names.
+        let mut s = session("validation-names");
+        s.execute("data.validation", json!({"range": "A1", "type": "whole", "operator": "equal", "formula1": "5", "ignoreBlank": false})).unwrap();
+        let get = |s: &mut Session, method: &str| {
+            let mut bridge = crate::script::SessionBridge { session: s };
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &BridgeCall::new(method, json!({"cell": "A1"}))).unwrap()
+        };
+        assert_eq!(get(&mut s, "DataValidation.getType"), json!("WholeNumber"));
+        let rule = get(&mut s, "DataValidation.getRule");
+        assert_eq!(rule["type"], json!("WholeNumber"));
+        assert_eq!(rule["operator"], json!("EqualTo"), "the operator is the ExcelScript enum value");
+        let mut bridge = crate::script::SessionBridge { session: &mut s };
+        let set = BridgeCall::new("DataValidation.setRule", json!({"cell": "A1", "rule": rule}));
+        gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
+        let dv = s.doc().unwrap().wb.sheet(0).and_then(|sh| sh.validations.first().cloned()).expect("the rule survives a get/set round trip");
+        assert_eq!(dv.kind, gridcraft_model::ValidationKind::Whole);
+        assert_eq!(dv.op, gridcraft_model::CfOperator::Equal);
+        assert_eq!(dv.f1, "5");
+    }
+
+    #[test]
+    fn set_rule_reads_the_public_nested_rule_shape() {
+        // The documented `DataValidationRule` nests its criteria and carries the alert and the
+        // prompt as objects; `setRule` must apply every part instead of queueing a dialog (a rule
+        // with no `type` at the top level opens the data-validation dialog and changes nothing).
+        let mut s = session("validation-nested");
+        s.execute("data.validation", json!({"range": "A1", "type": "whole", "formula1": "1", "formula2": "100", "ignoreBlank": false})).unwrap();
+        let rule = json!({
+            "criteria": {"type": "WholeNumber", "operator": "Between", "formula1": 1, "formula2": 100},
+            "errorAlert": {"message": "1 to 100", "title": "Whole", "style": "Warning", "showAlert": true},
+            "prompt": {"message": "Type a number", "title": "Hint", "showPrompt": true},
+            "ignoreBlanks": true
+        });
+        let mut bridge = crate::script::SessionBridge { session: &mut s };
+        let set = BridgeCall::new("DataValidation.setRule", json!({"cell": "A1", "rule": rule}));
+        gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
+        assert!(s.ui_requests.is_empty(), "setRule must not open the data-validation dialog");
+        let dv = s.doc().unwrap().wb.sheet(0).and_then(|sh| sh.validations.first().cloned()).expect("the rule was written");
+        assert_eq!(dv.kind, gridcraft_model::ValidationKind::Whole);
+        assert_eq!(dv.op, gridcraft_model::CfOperator::Between);
+        assert_eq!(dv.f1, "1", "a numeric formula1 reaches the rule as text");
+        assert_eq!(dv.f2.as_deref(), Some("100"));
+        assert!(dv.allow_blank, "`ignoreBlanks` maps to the engine's `ignoreBlank`");
+        assert_eq!(dv.error_style, gridcraft_model::ErrorStyle::Warning);
+        assert_eq!(dv.error_message, "1 to 100");
+        assert_eq!(dv.error_title, "Whole");
+        assert!(dv.show_error);
+        assert_eq!(dv.input_message, "Type a number");
+        assert_eq!(dv.input_title, "Hint");
+        assert!(dv.show_input);
     }
 
     #[test]
@@ -1469,6 +1678,9 @@ mod tests {
         let stopped = s.execute("script.record", json!({"on": false})).unwrap();
         let code = stopped["code"].as_str().unwrap_or_default();
         assert!(code.contains("workbook.getWorksheet(\"Two\").getRange(\"A1\").setValue(\"kept\");"), "{code}");
+        // The delete names the sheet it removed (Sheet1 at index 0), not the one that took the
+        // index afterwards (Two).
+        assert!(code.contains("workbook.getWorksheet(\"Sheet1\").delete();"), "{code}");
         assert_eq!(stopped["steps"], 2, "the cell and the delete");
     }
 
@@ -1559,6 +1771,69 @@ mod tests {
         assert_eq!(reset["custom"], false);
         assert_eq!(s.scripts_dir, default);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_leftover_probe_from_a_crash_does_not_block_the_folder() {
+        let mut s = session("folder-leftover");
+        let dir = std::env::temp_dir().join(format!("gridcraft-scripts-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The name a crashed run of the old pid-only probe left behind: a unique name is used
+        // now, so the leftover is never touched and the folder still accepts a script folder.
+        let leftover = dir.join(format!(".gridcraft-write-test-{}", std::process::id()));
+        std::fs::write(&leftover, b"stale").unwrap();
+        let set = s.execute("script.folder", json!({"path": dir.display().to_string()})).unwrap();
+        assert_eq!(set["custom"], true);
+        assert!(leftover.exists(), "the person's leftover file is left alone");
+        assert!(s.execute("script.save", json!({"name": "Probe", "code": SCRIPT})).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_storage_stays_inside_the_automation_roots() {
+        use crate::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("gridcraft-script-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let inside = base.join("in");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let roots = AutomationRoots::new(Some(&inside), Some(&inside)).unwrap().unwrap();
+        let mut s = Session::new();
+        s.scripts_dir = Some(outside.display().to_string());
+        let run = |s: &mut Session, id: &str, p: Json| confine(Some(&roots), || s.execute(id, p));
+        // The scripts folder itself is confined, before any file in it is touched.
+        let error = run(&mut s, "script.list", json!({})).unwrap_err().to_string();
+        assert!(error.contains("outside the read root"), "{error}");
+        let error = run(&mut s, "script.save", json!({"name": "Book", "code": SCRIPT})).unwrap_err().to_string();
+        assert!(error.contains("outside the write root"), "{error}");
+        // Inside the roots the store, the folder, import and export all work.
+        s.scripts_dir = Some(inside.display().to_string());
+        run(&mut s, "script.list", json!({})).unwrap();
+        let saved = run(&mut s, "script.save", json!({"name": "Book", "code": SCRIPT})).unwrap();
+        assert_eq!(saved["name"], "Book");
+        let folder = inside.join("scripts").display().to_string();
+        let error = run(&mut s, "script.folder", json!({"path": outside.join("scripts").display().to_string()})).unwrap_err().to_string();
+        assert!(error.contains("outside the write root"), "{error}");
+        run(&mut s, "script.folder", json!({"path": folder})).unwrap();
+        let body = "function main(workbook: ExcelScript.Workbook) {\r\n  workbook.getActiveWorksheet().getRange(\"A1\").setValue(7);\r\n}\r\n";
+        let source = outside.join("From Excel.osts");
+        std::fs::write(&source, json!({"version": "0.3.0", "body": body, "description": "From Excel"}).to_string()).unwrap();
+        let error = run(&mut s, "script.import", json!({"path": source.display().to_string()})).unwrap_err().to_string();
+        assert!(error.contains("outside the read root"), "{error}");
+        let inside_source = inside.join("From Excel.osts");
+        std::fs::copy(&source, &inside_source).unwrap();
+        let imported = run(&mut s, "script.import", json!({"path": inside_source.display().to_string()})).unwrap();
+        let id = imported["id"].as_str().unwrap().to_string();
+        let target = outside.join("out.osts");
+        let error = run(&mut s, "script.export", json!({"id": id, "path": target.display().to_string()})).unwrap_err().to_string();
+        assert!(error.contains("outside the write root"), "{error}");
+        assert!(!target.exists(), "a refused export writes nothing");
+        let inside_target = inside.join("out.osts");
+        run(&mut s, "script.export", json!({"id": id, "path": inside_target.display().to_string()})).unwrap();
+        assert!(inside_target.is_file());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

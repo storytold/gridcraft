@@ -3,8 +3,10 @@
 //! for obvious damage by the engine, and run by the Bun host (or refused with an actionable
 //! message when Bun is missing).
 //!
-//! The pane keeps its draft in [`Pane`] (`SheetApp::office_scripts`), so Run can run unsaved text
-//! and a script that fails leaves the text in place with the failing line marked.
+//! The pane keeps its draft in [`Pane`], one per window (`WindowUi::office_scripts`), so Run can
+//! run unsaved text and a script that fails leaves the text in place with the failing line
+//! marked. Recording itself is the session's (`SheetApp::script_recording`): a recording spans
+//! the workbook, not the window that started it.
 
 use std::ops::Range;
 
@@ -27,7 +29,6 @@ pub struct Pane {
     pub dirty: bool,
     pub runtime: Option<RuntimeInfo>,
     pub folder: Option<String>,
-    pub recording: bool,
     pub calls: usize,
     pub output: Vec<String>,
     pub status: Option<Status>,
@@ -107,10 +108,11 @@ fn select(app: &mut SheetApp, id: &str) {
 
 /// Starts or stops recording from the journal (the Automate tab and the pane share this).
 pub fn toggle_recording(app: &mut SheetApp) {
-    let on = !app.office_scripts.recording;
+    // Recording is the session's, so every window's Automate tab and pane show the same state.
+    let on = !app.script_recording;
     match app.session.run("script.record", json!({"on": on})) {
         Ok(result) => {
-            app.office_scripts.recording = result.get("recording").and_then(Json::as_bool).unwrap_or(false);
+            app.script_recording = result.get("recording").and_then(Json::as_bool).unwrap_or(false);
             if on {
                 app.office_scripts.status = Some(Status::ok("Recording. Every command you run becomes a step."));
             } else if let Some(code) = result.get("code").and_then(Json::as_str) {
@@ -249,8 +251,7 @@ fn editor(app: &mut SheetApp, ui: &mut Ui, open: &mut bool) {
         if ui.add_enabled(runnable, egui::Button::new(lang.tr("Run Script"))).clicked() {
             run(app);
         }
-        let recording = app.office_scripts.recording;
-        let label = if recording { lang.tr("Stop") } else { lang.tr("Record Script") };
+        let label = if app.script_recording { lang.tr("Stop") } else { lang.tr("Record Script") };
         if ui.button(label).clicked() {
             toggle_recording(app);
         }

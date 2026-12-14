@@ -511,9 +511,10 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             if style.is_some() || weight.is_some() {
                 // The engine takes one style name for both halves, and the edge already carries
                 // the other half: setStyle(Dash) then setWeight(Medium) is `mediumDashed`, not a
-                // plain medium line. The getters report the halves from the same combined name.
-                let info = range_info(s, params)?;
-                let field = |key: &str| style_field(&info, &["style", "borders", edge.as_str(), key]).as_str().map(str::to_string);
+                // plain medium line. The getters report the halves from the same combined name,
+                // read from the cells this edge writes (the bottom row for a bottom edge).
+                let info = range_borders(s, params)?;
+                let field = |key: &str| style_field(&info, &["borders", edge.as_str(), key]).as_str().map(str::to_string);
                 let combined = match (style, weight) {
                     (Some(s), _) => border_style_for(&script_border_style(s), &field("weight").unwrap_or_else(|| "Thin".into())),
                     // A weight on a borderless edge starts the plain line at that weight, as
@@ -866,6 +867,18 @@ fn range_info(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
     command(s, "script.rangeInfo", Json::Object(p))
 }
 
+/// The border lines of the cells a range's edges write (`script.rangeBorders`), without the
+/// range's values: a whole column is an ordinary border update (`home.borders` takes 2,000,000
+/// cells), while `script.rangeInfo` stops at 1,000,000.
+fn range_borders(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
+    let mut p = Map::new();
+    if let Some(sheet) = params.get("sheet") {
+        p.insert("sheet".into(), sheet.clone());
+    }
+    p.insert("range".into(), Json::String(parse_range(params)?.a1()));
+    command(s, "script.rangeBorders", Json::Object(p))
+}
+
 /// The top-left cell's value or text from a `script.rangeInfo` reply, empty cells as `""`
 /// (ExcelScript never returns null for a cell).
 fn cell_value(info: &Json, key: &str) -> Json {
@@ -917,7 +930,7 @@ fn visibility_name(visibility: gridcraft_model::Visibility) -> &'static str {
 }
 
 fn border_get(s: &mut Session, method: &str, params: &Json) -> Result<Json, BridgeError> {
-    let info = range_info(s, params)?;
+    let info = range_borders(s, params)?;
     let side = member_str(params, "side")?.to_ascii_lowercase();
     let side = border_edge(side)?;
     let key = match method {
@@ -929,7 +942,7 @@ fn border_get(s: &mut Session, method: &str, params: &Json) -> Result<Json, Brid
     if key == "side" {
         return Ok(Json::String(side));
     }
-    Ok(style_field(&info, &["style", "borders", side.as_str(), key]))
+    Ok(style_field(&info, &["borders", side.as_str(), key]))
 }
 
 fn border_edge(side: String) -> Result<String, BridgeError> {
@@ -967,6 +980,9 @@ fn script_border_style(style: &str) -> String {
 /// style stands, as in Excel's own flat style list, and a hairline is a line of its own.
 fn border_style_for(style: &str, weight: &str) -> String {
     match (style, weight.to_ascii_lowercase().as_str()) {
+        // `setStyle(None)` removes the line whatever weight it had, a hairline included: the
+        // weight then only reports what the line would be.
+        ("none", _) => "none".into(),
         (_, "hairline") => "hair".into(),
         ("thin", "medium") => "medium".into(),
         ("thin", "thick") => "thick".into(),
@@ -1192,22 +1208,6 @@ fn comment_get(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bri
     })
 }
 
-/// The `data.validation` name for a name `script.validation` reported. The report is the rule's
-/// own `Debug` name (`cmd/script.rs` `validation_info`: `Whole`, `TextLength`, `NotBetween`,
-/// `Warning`), while `data.validation` parses the camelCase form (`whole`, `textLength`,
-/// `notBetween`, `warning`) case-sensitively, so lowering the first letter is the whole
-/// translation. ExcelScript's own names (`WholeNumber`, `EqualTo`, which a script's `setRule`
-/// sends) never reach this path: `validation_type` and `validation_operator` translate those.
-fn validation_command_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut chars = name.chars();
-    if let Some(first) = chars.next() {
-        out.extend(first.to_lowercase());
-        out.push_str(chars.as_str());
-    }
-    out
-}
-
 /// The current rule of a cell as `data.validation` parameters, for a setter that changes one part.
 fn validation_rule(s: &mut Session, sheet: String, cell: CellRef) -> Result<Map<String, Json>, BridgeError> {
     let rule = command(s, "script.validation", json!({"sheet": sheet, "cell": cell.a1()}))?;
@@ -1236,7 +1236,12 @@ fn validation_rule(s: &mut Session, sheet: String, cell: CellRef) -> Result<Map<
                 let (name, value) = match key {
                     "allowBlank" => ("ignoreBlank", v.clone()),
                     "inCellDropdown" => ("dropdown", v.clone()),
-                    "type" | "operator" | "errorStyle" => (key, v.as_str().map_or_else(|| v.clone(), |s| Json::String(validation_command_name(s)))),
+                    // `script.validation` reports ExcelScript's enum values (`WholeNumber`,
+                    // `EqualTo`, `Stop`); `data.validation` takes the engine's (`whole`, `equal`,
+                    // `stop`).
+                    "type" => (key, v.as_str().map_or_else(|| v.clone(), |s| Json::String(validation_type(s)))),
+                    "operator" => (key, v.as_str().map_or_else(|| v.clone(), |s| Json::String(validation_operator(s)))),
+                    "errorStyle" => (key, v.as_str().map_or_else(|| v.clone(), |s| Json::String(s.to_ascii_lowercase()))),
                     _ => (key, v.clone()),
                 };
                 p.insert(name.into(), value);
@@ -1246,28 +1251,58 @@ fn validation_rule(s: &mut Session, sheet: String, cell: CellRef) -> Result<Map<
     Ok(p)
 }
 
+/// One engine parameter from a rule field: ExcelScript's enum values and the public field names
+/// become the ones `data.validation` parses.
+fn set_rule_param(p: &mut Map<String, Json>, key: &str, value: &Json) {
+    let value = match key {
+        "type" => value.as_str().map(|s| Json::String(validation_type(s))).unwrap_or_else(|| value.clone()),
+        "operator" => value.as_str().map(|s| Json::String(validation_operator(s))).unwrap_or_else(|| value.clone()),
+        // ExcelScript's `DataValidationAlertStyle` is `Stop`/`Warning`/`Information`.
+        "errorStyle" => value.as_str().map(|s| Json::String(s.to_ascii_lowercase())).unwrap_or_else(|| value.clone()),
+        // `formula1`/`formula2` are `string | number` in the public shape.
+        "formula1" | "formula2" if value.is_number() => Json::String(value.to_string()),
+        _ => value.clone(),
+    };
+    let key = match key {
+        "allowBlank" | "ignoreBlanks" => "ignoreBlank",
+        "inCellDropdown" => "dropdown",
+        "showAlert" => "showError",
+        other => other,
+    };
+    p.insert(key.to_string(), value);
+}
+
 fn validation_set(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
     let (sheet, cell) = checked_cell(s, params, "cell")?;
     let rule = params.get("rule").and_then(Json::as_object).ok_or_else(|| BridgeError::invalid_argument("setRule takes a rule object"))?;
     let mut p = Map::new();
     p.insert("sheet".into(), Json::String(sheet));
     p.insert("range".into(), Json::String(cell.a1()));
-    for (key, value) in rule {
-        let value = match key.as_str() {
-            "type" => value.as_str().map(validation_type).map(Json::String).unwrap_or_else(|| value.clone()),
-            "operator" => value.as_str().map(validation_operator).map(Json::String).unwrap_or_else(|| value.clone()),
-            "errorStyle" => value.as_str().map(|s| Json::String(s.to_ascii_lowercase())).unwrap_or_else(|| value.clone()),
-            _ => value.clone(),
-        };
-        // The same direction `validation_rule` reads: the engine parameter is `ignoreBlank`
-        // (and `dropdown`), so a rule that came from `getRule` and is passed back keeps its
-        // blank behaviour instead of falling back to the default.
-        let key = match key.as_str() {
-            "allowBlank" => "ignoreBlank",
-            "inCellDropdown" => "dropdown",
-            other => other,
-        };
-        p.insert(key.to_string(), value);
+    // The documented `DataValidationRule` is nested — `criteria` (`type`, `operator`,
+    // `formula1`, `formula2`), `errorAlert`, `prompt` and `ignoreBlanks` — while the rule
+    // `getRule` returns is flat. Both reach the same engine parameters, so either is accepted;
+    // the nested sections win when both name the same field.
+    for (key, value) in rule.iter().filter(|(key, _)| !matches!(key.as_str(), "criteria" | "errorAlert" | "prompt")) {
+        set_rule_param(&mut p, key, value);
+    }
+    if let Some(criteria) = rule.get("criteria").and_then(Json::as_object) {
+        for (key, value) in criteria {
+            set_rule_param(&mut p, key, value);
+        }
+    }
+    if let Some(alert) = rule.get("errorAlert").and_then(Json::as_object) {
+        for (from, to) in [("message", "errorMessage"), ("title", "errorTitle"), ("style", "errorStyle"), ("showAlert", "showError")] {
+            if let Some(value) = alert.get(from) {
+                set_rule_param(&mut p, to, value);
+            }
+        }
+    }
+    if let Some(prompt) = rule.get("prompt").and_then(Json::as_object) {
+        for (from, to) in [("message", "inputMessage"), ("title", "inputTitle"), ("showPrompt", "showInput")] {
+            if let Some(value) = prompt.get(from) {
+                set_rule_param(&mut p, to, value);
+            }
+        }
     }
     command(s, "data.validation", Json::Object(p))?;
     Ok(Json::Null)
