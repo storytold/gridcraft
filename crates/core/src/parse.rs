@@ -6,7 +6,7 @@
 //! [`parse_input_in`] reads the decimal and thousands separators of any [`Region`].
 
 use crate::date::{DateSystem, serial_from_ymd, time_fraction};
-use crate::region::{EN_US, Grouping, Region};
+use crate::region::{DateOrder, EN_US, Grouping, Region};
 use crate::value::{CellError, Value};
 
 /// A parsed entry: its value and the number format Excel would apply automatically.
@@ -22,8 +22,8 @@ pub fn parse_input(s: &str, sys: DateSystem) -> Parsed {
     parse_input_in(s, sys, &EN_US)
 }
 
-/// Like [`parse_input`], reading numbers with the decimal and thousands separators of `region`
-/// (`1.769,41` is a number in `pt-BR`). Dates and fractions keep their en-US spelling.
+/// Like [`parse_input`], reading numbers, dates and times in `region`
+/// (`1.769,41` is a number in `pt-BR`). Fractions keep their en-US spelling.
 pub fn parse_input_in(s: &str, sys: DateSystem, region: &Region) -> Parsed {
     if s.is_empty() {
         return Parsed { value: Value::Empty, format: None };
@@ -346,6 +346,7 @@ fn parse_time(t: &str, region: &Region) -> Option<(f64, bool, bool)> {
         Some(local)
             .filter(|m| !m.is_empty())
             .and_then(|m| lower.strip_suffix(m))
+            .or_else(|| (!local.is_ascii()).then(|| lower.strip_prefix(local)).flatten())
             .or_else(|| lower.strip_suffix(en))
             .or_else(|| lower.strip_suffix(short))
             .map(|b| b.trim().to_string())
@@ -366,7 +367,9 @@ fn parse_time(t: &str, region: &Region) -> Option<(f64, bool, bool)> {
     }
     let mut h = plain_number(parts.first()?, false)?;
     let m = parts.get(1).map_or(Some(0.0), |p| plain_number(p, false))?;
-    let s = parts.get(2).map_or(Some(0.0), |p| plain_number(p, true))?;
+    let s = parts.get(2).map_or(Some(0.0), |p| {
+        if region.decimal != '.' && p.contains(region.decimal) { plain_number(&p.replace(region.decimal, "."), true) } else { plain_number(p, true) }
+    })?;
     if m >= 60.0 || s >= 60.0 || h < 0.0 || m < 0.0 || s < 0.0 {
         return None;
     }
@@ -395,36 +398,48 @@ fn parse_date(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, &'stati
         }
         s.parse::<i64>().ok()
     };
+    // Expand only abbreviated years. An explicit four-digit year keeps its century.
+    let year = |s: &str| {
+        let y = num(s)?;
+        Some(if s.len() > 2 {
+            y
+        } else if y < 30 {
+            2000 + y
+        } else {
+            1900 + y
+        })
+    };
     let month_day = |first, second| match region.date_order {
-        crate::region::DateOrder::Dmy => (second, first),
-        _ => (first, second),
+        DateOrder::Dmy => (second, first),
+        DateOrder::Mdy | DateOrder::Ymd => (first, second),
     };
     // ISO yyyy-mm-dd or yyyy/mm/dd
     let seps: &[char] = &['/', '-', '.'];
     let parts: Vec<&str> = t.split(seps).collect();
     if parts.len() == 3 {
         let (a, b, c) = (parts[0].trim(), parts[1].trim(), parts[2].trim());
-        if a.len() == 4
-            && let (Some(y), Some(m), Some(d)) = (num(a), num(b), num(c))
+        if (a.len() == 4 || region.date_order == DateOrder::Ymd)
+            && let (Some(y), Some(m), Some(d)) = (year(a), num(b), num(c))
         {
-            return valid_ymd(sys, y, m, d).map(|s| (s, "yyyy-mm-dd"));
+            let format = if a.len() == 4 && (region.date_order != DateOrder::Ymd || t.contains('-')) { "yyyy-mm-dd" } else { region.short_date };
+            return valid_ymd(sys, y, m, d).map(|s| (s, format));
         }
-        if let (Some(m), Some(d), Some(y)) = (num(a), num(b), num(c)) {
-            let y = if c.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
+        if let (Some(m), Some(d), Some(y)) = (num(a), num(b), year(c)) {
             let (m, d) = month_day(m, d);
             return valid_ymd(sys, y, m, d).map(|s| (s, region.short_date));
         }
         // 4-Mar-2026
-        if let (Some(d), Some(m), Some(y)) = (num(a), month_from_name(b, region), num(c)) {
-            let y = if c.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
+        if let (Some(d), Some(m), Some(y)) = (num(a), month_from_name(b, region), year(c)) {
             return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
         }
     }
     if parts.len() == 2 {
         let (a, b) = (parts[0].trim(), parts[1].trim());
-        // m/d in the current year is ambiguous without a clock; use month/day of 2026? Excel uses
-        // the current year. We accept d-mmm / mmm-d only with month names, and m/d → current year.
+        // Resolve explicit month/year pairs before falling back to the current year.
         if let (Some(m), Some(d)) = (num(a), num(b)) {
+            if a.len() == 4 && region.date_order == DateOrder::Ymd {
+                return valid_ymd(sys, m, d, 1).map(|s| (s, "mmm-yy"));
+            }
             if b.len() == 4 {
                 return valid_ymd(sys, d, m, 1).map(|s| (s, "mmm-yy"));
             }
@@ -437,26 +452,22 @@ fn parse_date(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, &'stati
         if let (Some(d), Some(m)) = (num(a), month_from_name(b, region)) {
             return valid_ymd(sys, current_year(), m as i64, d).map(|s| (s, "d-mmm"));
         }
-        if let (Some(m), Some(y)) = (month_from_name(a, region), num(b)) {
-            let y = if b.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
+        if let (Some(m), Some(y)) = (month_from_name(a, region), year(b)) {
             return valid_ymd(sys, y, m as i64, 1).map(|s| (s, "mmm-yy"));
         }
     }
     // "Mar 4, 2026" / "March 4 2026" / "4 March 2026"
     let words: Vec<&str> = t.split([' ', ',']).filter(|w| !w.is_empty()).collect();
-    if words.len() == 3 {
-        // Two-digit years follow the same 2029 rule as the dashed forms above.
-        let expand = |w: &str, y: i64| if w.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
-        if let (Some(m), Some(d), Some(y)) = (month_from_name(words[0], region), num(words[1]), num(words[2])) {
-            let y = expand(words[2], y);
-            return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
+    let (first, second, last) = match words.as_slice() {
+        [a, b, c] => (*a, *b, *c),
+        [d, left, month, right, y] if region.long_date.contains("\"de\"") && left.eq_ignore_ascii_case("de") && right.eq_ignore_ascii_case("de") => {
+            (*d, *month, *y)
         }
-        if let (Some(d), Some(m), Some(y)) = (num(words[0]), month_from_name(words[1], region), num(words[2])) {
-            let y = expand(words[2], y);
-            return valid_ymd(sys, y, m as i64, d).map(|s| (s, "d-mmm-yy"));
-        }
-    }
-    None
+        _ => return None,
+    };
+    let day = if region.date_sep == '.' { first.strip_suffix('.').unwrap_or(first) } else { first };
+    let (m, d) = if let Some(m) = month_from_name(first, region) { (m, num(second)?) } else { (month_from_name(second, region)?, num(day)?) };
+    valid_ymd(sys, year(last)?, i64::from(m), d).map(|s| (s, "d-mmm-yy"))
 }
 
 fn valid_ymd(sys: DateSystem, y: i64, m: i64, d: i64) -> Option<f64> {
@@ -501,17 +512,12 @@ fn parse_datetime(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, Opt
     // instead of reparsing every prefix for every space (one long text field quadratic).
     for (i, _) in t.match_indices(' ') {
         let Some(b) = t.get(i + 1..) else { continue };
-        let bytes = b.as_bytes();
-        if b.len() > 36 || !bytes.first().is_some_and(u8::is_ascii_digit) || !b.contains(':') {
+        // Local AM/PM markers may precede the hour.
+        if b.len() > 36 || !b.contains(':') {
             continue;
         }
         if let (Some((d, _)), Some((tf, _, _))) = (t.get(..i).and_then(|a| parse_date(a, sys, region)), parse_time(b, region)) {
-            let format = match region.date_order {
-                crate::region::DateOrder::Dmy => "dd/mm/yyyy h:mm",
-                crate::region::DateOrder::Ymd => "yyyy/mm/dd h:mm",
-                crate::region::DateOrder::Mdy => "m/d/yyyy h:mm",
-            };
-            return Some((d + tf, Some(format)));
+            return Some((d + tf, Some(region.datetime)));
         }
     }
     None

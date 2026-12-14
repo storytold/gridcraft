@@ -424,9 +424,16 @@ fn numeric_from_html(cell: &mut Cell, field: &str, html: Option<&crate::clip_htm
         return;
     }
     cell.value = Value::number(n);
-    if wb.styles.get(cell.style).num_fmt.as_str() == "General"
-        && let Some(code) = crate::clip_html::format_for(field, n, wb.region)
-    {
+    if wb.styles.get(cell.style).num_fmt.as_str() != "General" {
+        return;
+    }
+    // The source may use canonical separators even when the workbook does not.
+    // Both candidates must reproduce the source text in their own region.
+    let code = crate::clip_html::format_for(field, n, wb.region).or_else(|| {
+        let canonical = &gridcraft_core::region::EN_US;
+        if wb.region == canonical { None } else { crate::clip_html::format_for(field, n, canonical) }
+    });
+    if let Some(code) = code {
         cell.style = wb.styles.derive(cell.style, |s| s.num_fmt = gridcraft_model::NumFmt::new(&code));
     }
 }
