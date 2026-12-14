@@ -1194,7 +1194,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Fórmula",
         "More Rules…" => "Mais Regras…",
         // Conditional Formatting menu (Home)
-        "Highlight Cells Rules" => "Realçar Regras das Células",
+        "Highlight Cells Rules" => "Regras para Realçar Células",
         "Greater Than…" => "É Maior do que…",
         "Less Than…" => "É Menor do que…",
         "Between…" => "Está Entre…",
