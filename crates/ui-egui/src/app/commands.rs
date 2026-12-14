@@ -17,8 +17,7 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        let switches_window = id.starts_with("window.")
-            || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
+        let switches_window = matches!(id, "window.activate" | "window.close" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
         if id.starts_with("file.") || switches_window {
             self.settle_drafts()?;
