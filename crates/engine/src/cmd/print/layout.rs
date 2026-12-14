@@ -3,8 +3,9 @@ use super::header_footer::HF_FIXED_SIDE_MARGIN;
 use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
 use super::{
     Anchor, BorderStyle, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PatternType, PrintSettings,
-    RangeRef, Result, Sheet, StyleId, Value, Visibility, Workbook, bad, bool_param, split_sheet, str_param,
+    RangeRef, Result, Sheet, Value, Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
+use gridcraft_model::Cell;
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
 pub(super) const DENSE_BLOCK: u64 = 60_000;
@@ -144,25 +145,44 @@ pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
     r
 }
 
-/// The smallest range covering every cell that prints something: a value, a formula, a fill or a
-/// border. Like Excel, cells that only carry a font, alignment or number format (a whole sheet
-/// set to a font, say) print nothing and don't add blank pages. Spilled results count.
+/// The smallest range covering every cell that prints something, which is what Excel prints
+/// when a sheet has no print area:
+///
+/// - A stored cell counts when it holds a value, a formula (also one that shows nothing, such
+///   as `=""`) or Python code, or when its own style draws a fill, a border or a checkbox.
+/// - A cell whose style only sets a font, alignment or number format prints nothing and does not
+///   count, so a sheet formatted down to row 2000 doesn't print blank pages.
+/// - Formatting that isn't stored on the cell doesn't count: a conditional format that fills an
+///   empty cell leaves the range as it is, as in Excel. Nor does a link or a note on an empty
+///   cell: the link has no text to print, and notes are not printed.
+/// - A spilled result counts as a whole.
+/// - A merged area counts as a whole when one of its cells prints, because it prints as one
+///   cell: its text is laid out across the area and its border runs around it.
 fn printed_cells(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
-    let visible = |id: StyleId| {
-        let st = wb.styles.get(id);
+    let prints = |cell: &Cell| {
+        let st = wb.styles.get(cell.style);
         let b = &st.borders;
-        st.fill.pattern != PatternType::None
+        cell.formula.is_some()
+            || cell.py.is_some()
+            || !cell.value.is_empty()
+            || st.fill.pattern != PatternType::None
             || [b.left, b.right, b.top, b.bottom, b.diag_down, b.diag_up].iter().any(|l| l.style != BorderStyle::None)
+            || st.num_fmt.as_str() == "checkbox"
     };
     let mut r: Option<RangeRef> = None;
+    let mut add = |x: RangeRef| r = Some(r.map_or(x, |u| u.union(&x)));
     for (at, cell) in sh.cells.iter() {
-        if cell.formula.is_some() || !matches!(cell.value, Value::Empty) || visible(cell.style) {
-            let one = RangeRef::cell(at);
-            r = Some(r.map_or(one, |x| x.union(&one)));
+        if prints(cell) {
+            add(RangeRef::cell(at));
         }
     }
     for sr in sh.spill_ranges.values() {
-        r = Some(r.map_or(*sr, |x| x.union(sr)));
+        add(*sr);
+    }
+    for m in &sh.merges {
+        if sh.cells.iter_range(*m).any(|(_, cell)| prints(cell)) {
+            add(*m);
+        }
     }
     r
 }

@@ -257,6 +257,63 @@ fn font_only_cells_add_no_blank_pages() {
     assert_eq!(l[0].area, RangeRef::parse("A1:D40").unwrap());
 }
 
+fn default_area(s: &Session) -> RangeRef {
+    layouts(&s.doc().unwrap().wb, &PrintOptions::default())[0].area
+}
+
+/// A sheet with three values in A1:A3.
+fn three_items() -> Session {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["item 1"], ["item 2"], ["item 3"]]})).unwrap();
+    s
+}
+
+/// #3367: what an empty cell carries without putting anything on paper leaves the print range
+/// as it is: a number format or an alignment, a conditional format's fill (Excel leaves those
+/// cells out too), a link with no text, and a note (notes are not printed).
+#[test]
+fn empty_cells_that_print_nothing_leave_the_print_range() {
+    let mut s = three_items();
+    s.execute("home.numberFormat", json!({"range": "A1:Z2000", "code": "0.00"})).unwrap();
+    s.execute("home.alignCenter", json!({"range": "B1:Z2000"})).unwrap();
+    let rule = json!({"type": "blanks", "style": {"fill": "#FFFF00"}});
+    s.execute("home.conditionalFormat", json!({"range": "A1:Z2000", "rule": rule})).unwrap();
+    s.execute("insert.link", json!({"cell": "K500", "target": "https://example.org/"})).unwrap();
+    s.execute("edit.clearContents", json!({"range": "K500"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "M900", "text": "check"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let (k500, m900) = (CellRef::parse("K500").unwrap(), CellRef::parse("M900").unwrap());
+    assert!(sh.hyperlinks.contains_key(&k500) && sh.value(k500).is_empty(), "K500 keeps a link and no text");
+    assert!(sh.comments.contains_key(&m900) && sh.value(m900).is_empty(), "M900 keeps a note and no value");
+    assert_eq!(default_area(&s), RangeRef::parse("A1:A3").unwrap());
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!(pv["pages"], 1);
+}
+
+/// A fill prints, and so does an empty checkbox cell, whose format draws an unticked box.
+#[test]
+fn fills_and_checkbox_cells_extend_the_print_range() {
+    let mut s = three_items();
+    s.execute("home.fillColor", json!({"range": "C20", "color": "#FFFF00"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:C20").unwrap());
+    s.execute("home.numberFormat", json!({"range": "E30", "code": "checkbox"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:E30").unwrap());
+}
+
+/// A merged area prints as one cell, so it is printed whole when its text or a border on any of
+/// its cells prints, and not at all when nothing in it prints.
+#[test]
+fn a_merged_area_prints_whole_when_one_of_its_cells_prints() {
+    let mut s = three_items();
+    s.execute("home.mergeCenter", json!({"range": "K40:M45"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:A3").unwrap(), "an empty merge prints nothing");
+    s.execute("home.borders", json!({"range": "K40", "preset": "all"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:M45").unwrap(), "a border on the merge's first cell");
+    s.execute("cell.set", json!({"cell": "P50", "input": "Title"})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "P50:T60"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:T60").unwrap(), "centred text across the merge");
+}
+
 #[test]
 fn pdf_export_keeps_safe_links_on_their_printed_pages() {
     let mut s = s();
