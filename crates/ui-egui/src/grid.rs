@@ -473,6 +473,13 @@ impl SelectionMode {
 }
 
 impl GridState {
+    pub(crate) fn close_filter_menu(&mut self) {
+        self.filter_checks = None;
+        self.filter_search.clear();
+        self.filter_buttons.clear();
+        self.filter_menu = None;
+    }
+
     /// Turns `mode` on, or off when it is already on (F8 / Shift+F8); the other mode ends.
     pub fn toggle_selection_mode(&mut self, mode: SelectionMode) {
         self.set_selection_mode(if self.selection_mode == mode { SelectionMode::Off } else { mode });

@@ -74,7 +74,11 @@ impl SheetApp {
             }
             params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
         }
+        let previous_region = requested_region.map(|_| self.session.region().tag);
         let r = self.session.run(id, params);
+        if r.is_ok() && previous_region.is_some_and(|tag| tag != self.session.region().tag) {
+            self.close_region_filter_menus();
+        }
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
         }

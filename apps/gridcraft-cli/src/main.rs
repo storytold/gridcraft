@@ -214,15 +214,13 @@ fn open(path: &str) -> Result<Session, String> {
     open_in(path, None)
 }
 
-/// Opens `path`. With a `region` (an explicit `--region`) a CSV is read in it and the session
-/// shows it; without one, a CSV is read in canonical en-US.
+/// Install the effective region before the first calculation, even in manual mode.
+/// Only an explicit region changes CSV input from its canonical en-US default.
 fn open_in(path: &str, region: Option<&'static gridcraft_engine::core::Region>) -> Result<Session, String> {
     let mut s = Session::new();
+    s.set_region(region.unwrap_or_else(gridcraft_engine::core::region::system));
     let params = match region {
-        Some(region) => {
-            s.set_region(region);
-            json!({"path": path, "region": region.tag})
-        }
+        Some(region) => json!({"path": path, "region": region.tag}),
         None => json!({"path": path}),
     };
     exec(&mut s, "file.open", params)?;
@@ -255,10 +253,22 @@ fn csv_region(a: &Args) -> Result<Option<&'static gridcraft_engine::core::Region
     region_arg(a).map(Some)
 }
 
-/// Applies `--region`, or the system locale without it, to the session and its open document.
-fn apply_region(s: &mut Session, a: &Args) -> Result<(), String> {
+/// Select the input region before opening or creating the workbook in both run and eval.
+fn command_session(a: &Args) -> Result<Session, String> {
+    if let Some(path) = a.opt("in") {
+        if a.opt("sample").is_some() {
+            return Err("give --in or --sample, not both".into());
+        }
+        return open_in(path, csv_region(a)?);
+    }
+    let mut s = Session::new();
     s.set_region(region_arg(a)?);
-    Ok(())
+    if let Some(name) = a.opt("sample") {
+        exec(&mut s, "file.new", json!({"sample": name}))?;
+    } else {
+        s.new_workbook();
+    }
+    Ok(s)
 }
 
 fn activate_sheet(s: &mut Session, sheet: Option<&str>) -> Result<(), String> {
@@ -395,11 +405,7 @@ fn eval(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args, &["in", "sheet", "cell", "region"], &["json"])?;
     let formula = a.pos(0, "<formula>")?;
     a.no_extra(1)?;
-    let mut s = match a.opt("in") {
-        Some(p) => open_in(p, csv_region(&a)?)?,
-        None => blank(),
-    };
-    apply_region(&mut s, &a)?;
+    let mut s = command_session(&a)?;
     activate_sheet(&mut s, a.opt("sheet"))?;
     let formula = if formula.starts_with('=') { formula.to_string() } else { format!("={formula}") };
     let mut p = json!({"formula": formula});
@@ -504,17 +510,7 @@ fn parse_command(text: &str) -> Result<Option<(String, Value)>, String> {
 fn run(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args, &["in", "sample", "cmd", "script", "out", "print", "sheet", "region"], &["quiet", "csv", "formulas"])?;
     a.no_extra(0)?;
-    let mut s = match (a.opt("in"), a.opt("sample")) {
-        (Some(_), Some(_)) => return Err("give --in or --sample, not both".into()),
-        (Some(p), None) => open_in(p, csv_region(&a)?)?,
-        (None, Some(name)) => {
-            let mut s = Session::new();
-            exec(&mut s, "file.new", json!({"sample": name}))?;
-            s
-        }
-        (None, None) => blank(),
-    };
-    apply_region(&mut s, &a)?;
+    let mut s = command_session(&a)?;
     let quiet = a.has("quiet");
     let mut step = 0usize;
     for (name, value) in &a.opts {

@@ -191,9 +191,9 @@ fn numeric_date(field: &str, sys: DateSystem, region: &Region) -> Option<Numeric
         return None;
     }
     let (a, b, c) = (a.trim(), b.trim(), c.trim());
-    // ISO dates are unambiguous; the input parser reads them. A three-digit year is not a
-    // date to typed input either.
-    if a.len() == 4 || c.len() == 3 {
+    // Leave year-first fields to typed input during both inference and import.
+    // A short leading year in a YMD region must not count as evidence for DMY or MDY.
+    if a.len() == 4 || c.len() == 3 || (region.date_order == DateOrder::Ymd && c.len() <= 2) {
         return None;
     }
     let a = parse_digits(a)?;
