@@ -149,10 +149,10 @@ fn parenthesized(t: &str, region: &Region) -> Option<String> {
 }
 
 /// The number text with the region's decimal point as `.` and its grouping characters as `,`, so
-/// the en-US rules below read any region. Text already using en-US separators is left untouched.
-fn canonical_separators<'a>(s: &'a str, region: &Region) -> std::borrow::Cow<'a, str> {
+/// the en-US rules below read any region. Reject foreign separators before they can be misread.
+fn canonical_separators<'a>(s: &'a str, region: &Region) -> Option<std::borrow::Cow<'a, str>> {
     if region.decimal == '.' && region.group == ',' {
-        return std::borrow::Cow::Borrowed(s);
+        return Some(std::borrow::Cow::Borrowed(s));
     }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -160,11 +160,13 @@ fn canonical_separators<'a>(s: &'a str, region: &Region) -> std::borrow::Cow<'a,
             out.push('.');
         } else if region.is_group(c) {
             out.push(',');
+        } else if matches!(c, '.' | ',') {
+            return None;
         } else {
             out.push(c);
         }
     }
-    std::borrow::Cow::Owned(out)
+    Some(std::borrow::Cow::Owned(out))
 }
 
 /// The currency formats of an amount typed with the en-US `$`, which every region reads.
@@ -234,7 +236,7 @@ fn parse_plain(t: &str, region: &Region) -> Option<(f64, Option<&'static str>)> 
     if s.is_empty() || currency.is_some() && percent {
         return None;
     }
-    let s = canonical_separators(s, region);
+    let s = canonical_separators(s, region)?;
     let s = s.as_ref();
     let has_sep = s.contains(',');
     let digits: String = if has_sep {
