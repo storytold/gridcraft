@@ -37,14 +37,32 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let consumed = (focused.is_none() || enter_field.is_some()) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     let enter = consumed || ui.input(|i| i.key_pressed(Key::Enter));
     // A message over the dialog takes the cursor; once it is closed the cursor goes back to the box
-    // Enter was pressed in, so a mistyped search can be corrected at once (#5412). Asked for until
-    // the box has it: the frame the message closes still blocks the dialog underneath. Memory's
-    // focus, not `Response::has_focus`, which is also false while the window itself is in the background.
-    let refocus = if app.message.is_none() { d.values.get("refocus").and_then(Json::as_str).map(str::to_owned) } else { None };
-    // The Replace tab was left: there is no "Replace with" box to go back to.
-    let mut refocused = refocus.as_deref() == Some("with") && d.tab != "Replace";
-    // Read before this press is noted, so the box is only counted as refocused on a later frame,
-    // after the Find Next this press runs has had the chance to open a message.
+    // Enter was pressed in, so a mistyped search can be corrected at once (#5412). Asked for while
+    // no widget has focus, until the box holds it where it can stay (the closed message's layer
+    // blocks the dialog one frame longer). Focus on any other widget (Tab, a click) ends the
+    // request. Memory's focus, not `Response::has_focus`, which is also false while the window
+    // itself is in the background.
+    let mut refocus = if app.message.is_none() { d.values.get("refocus").and_then(Json::as_str).map(str::to_owned) } else { None };
+    let refocus_id = match refocus.as_deref() {
+        Some("what") => Some(what_id),
+        Some("with") if d.tab == "Replace" => Some(with_id),
+        // The Replace tab was left: there is no "Replace with" box to go back to.
+        _ => None,
+    };
+    let layer = ui.layer_id();
+    let done = refocus_id.is_none_or(|id| {
+        ui.memory(|m| match m.focused() {
+            Some(f) if f == id => m.allows_interaction(layer),
+            Some(_) => true,
+            None => false,
+        })
+    });
+    if refocus.is_some() && done {
+        d.values.remove("refocus");
+        refocus = None;
+    }
+    // Noted after the check above, so it is first acted on in a later frame, after the Find Next
+    // this press runs has had the chance to open a message.
     if consumed && let Some(f) = enter_field {
         d.values.insert("refocus".into(), json!(if f == with_id { "with" } else { "what" }));
     }
@@ -52,13 +70,9 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
         let label = ui.label("Find what:");
         let r = ui.add(egui::TextEdit::singleline(&mut what).id(what_id).desired_width(260.0)).labelled_by(label.id);
         // Like Excel, the cursor starts in "Find what" - asked for once, so clicking another field still works.
-        if !d.values.contains_key("focused") {
+        if !d.values.contains_key("focused") || refocus.as_deref() == Some("what") {
             r.request_focus();
             d.values.insert("focused".into(), json!(true));
-        }
-        if refocus.as_deref() == Some("what") {
-            refocused = ui.memory(|m| m.has_focus(r.id));
-            r.request_focus();
         }
     });
     if d.tab == "Replace" {
@@ -66,13 +80,9 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
             let label = ui.label("Replace with:");
             let r = ui.add(egui::TextEdit::singleline(&mut with).id(with_id).desired_width(244.0)).labelled_by(label.id);
             if refocus.as_deref() == Some("with") {
-                refocused = ui.memory(|m| m.has_focus(r.id));
                 r.request_focus();
             }
         });
-    }
-    if refocused {
-        d.values.remove("refocus");
     }
     let mut case = d.values.get("matchCase").and_then(Json::as_bool).unwrap_or(false);
     let mut whole = d.values.get("wholeCell").and_then(Json::as_bool).unwrap_or(false);

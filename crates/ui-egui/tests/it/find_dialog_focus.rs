@@ -60,9 +60,14 @@ fn find_all_with_a_range_selected_searches_only_the_range() {
 }
 
 fn press(h: &mut Harness, k: Key, modifiers: Modifiers) {
+    press_for(h, k, modifiers, 6);
+}
+
+/// Presses and releases `k`, then runs `frames` frames.
+fn press_for(h: &mut Harness, k: Key, modifiers: Modifiers, frames: usize) {
     h.input_mut().events.push(Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers });
     h.input_mut().events.push(Event::Key { key: k, physical_key: Some(k), pressed: false, repeat: false, modifiers });
-    h.run_steps(6);
+    h.run_steps(frames);
 }
 
 fn type_text(h: &mut Harness, text: &str) {
@@ -110,4 +115,21 @@ fn enter_in_replace_with_keeps_the_cursor_there() {
     let v = enter_then_fix(Key::H, Some("Replace with:"), "wyrn", "m");
     assert_eq!(v["with"], json!("wyrm"));
     assert_eq!(v["what"], json!(""), "the typing stayed in Replace with");
+}
+
+/// A Tab pressed in the frame right after a Find Next that found its match moves on for good:
+/// the box Enter was pressed in doesn't take the cursor back.
+#[test]
+fn tab_right_after_a_found_match_leaves_the_box() {
+    let mut h = harness();
+    h.state_mut().session.execute("range.setValues", json!({"range": "B2", "values": [["dragon"]]})).unwrap();
+    h.run_steps(2);
+    press(&mut h, Key::F, CTRL);
+    type_text(&mut h, "dragon");
+    press_for(&mut h, Key::Enter, Modifiers::NONE, 1);
+    assert!(h.state().message.is_none(), "the search found its match");
+    press(&mut h, Key::Tab, Modifiers::NONE);
+    type_text(&mut h, "zz");
+    let d = h.state().dialog.as_ref().expect("find dialog is open");
+    assert_eq!(d.values.get("what"), Some(&json!("dragon")), "typing after Tab stayed out of Find what");
 }
