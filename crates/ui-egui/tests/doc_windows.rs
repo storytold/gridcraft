@@ -42,6 +42,7 @@ impl Desk {
     fn new(quit_with_last_window: bool) -> Desk {
         INFOS.with(|i| i.borrow_mut().clear());
         let ctx = Context::default();
+        gridcraft_ui_egui::framework::install_headless(&ctx);
         ctx.set_embed_viewports(false);
         Context::set_immediate_viewport_renderer(|ctx, viewport| {
             let id = viewport.ids.this;
@@ -77,6 +78,7 @@ impl Desk {
             }
             app.logic(&ctx);
             windows.logic(app, &ctx);
+            app.close_path(&ctx);
             windows.show(app, ui);
         });
         record(out);
@@ -144,6 +146,66 @@ impl Desk {
 
 fn sent_to(sent: &[(ViewportId, ViewportCommand)], vp: ViewportId, cmd: &ViewportCommand) -> bool {
     sent.iter().any(|(id, c)| *id == vp && c == cmd)
+}
+
+fn tab_strip_control(app: &mut SheetApp, ctx: &Context, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let gridcraft_ui_egui::control::Outcome::Done(reply) = gridcraft_ui_egui::control::handle(app, ctx, method, &params) else {
+        panic!("{method} must reply without waiting");
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn tab_strip_ratio_waits_for_the_foreground_child_after_root_draws() {
+    let mut desk = Desk::new(true);
+    let root = desk.window_of(0);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let child = desk.window_of(1);
+    assert_eq!(desk.viewport(root), ViewportId::ROOT);
+    assert_ne!(desk.viewport(child), ViewportId::ROOT);
+    assert_eq!(desk.app.session.active_window(), Some(child));
+
+    desk.frame_with(|app, ctx| {
+        assert_eq!(app.session.active_window(), Some(child));
+        tab_strip_control(app, ctx, "view.setTabStripRatio", json!({"ratio": 0.55}));
+    });
+    desk.frames(3);
+    desk.frame_with(|app, ctx| {
+        assert_eq!(app.session.active_window(), Some(child));
+        let ratio = tab_strip_control(app, ctx, "ui.inspect", json!({}))["tabStripRatio"].as_f64().unwrap();
+        assert!((ratio - 0.55).abs() < 0.002, "child ratio: {ratio}");
+        app.enter_window(root);
+        assert!(app.grid.tab_shares.is_empty(), "root kept its default splitter");
+    });
+}
+
+#[test]
+fn tab_strip_ratio_is_discarded_after_a_real_window_switch_or_close() {
+    let mut desk = Desk::new(true);
+    let root = desk.window_of(0);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let child = desk.window_of(1);
+
+    desk.frame_with(|app, ctx| {
+        assert_eq!(app.session.active_window(), Some(child));
+        tab_strip_control(app, ctx, "view.setTabStripRatio", json!({"ratio": 0.55}));
+        app.enter_window(root);
+        app.enter_window(child);
+    });
+    assert_eq!(desk.app.session.active_window(), Some(child));
+    assert!(desk.app.grid.tab_shares.is_empty(), "switching back must not replay the request");
+
+    desk.frame_with(|app, ctx| {
+        tab_strip_control(app, ctx, "view.setTabStripRatio", json!({"ratio": 0.55}));
+        app.session.close_window(child);
+    });
+    desk.frames(2);
+    assert!(desk.app.session.window(child).is_none());
+    assert_eq!(desk.app.session.active_window(), Some(root));
+    assert!(desk.app.grid.tab_shares.is_empty(), "closing the target leaves the survivor untouched");
 }
 
 #[test]
@@ -458,8 +520,8 @@ fn arrange_all_lays_out_the_native_windows_active_first() {
     // Without parameters, as a script calls it: tiled.
     let r = desk.app.run("view.arrangeAll", json!({})).unwrap();
     assert_eq!(r["arrange"], "tiled");
-    let tiled = gridcraft_ui_egui::doc_windows::arrange_rects("tiled", 3, craft_window::Rect::new(0.0, 0.0, 1000.0, 800.0));
-    let r = |x, y, w, h| craft_window::Rect::new(x, y, w, h);
+    let r = |x, y, w, h| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+    let tiled = gridcraft_ui_egui::doc_windows::arrange_rects("tiled", 3, r(0.0, 0.0, 1000.0, 800.0));
     assert_eq!(tiled, [r(0.0, 0.0, 500.0, 400.0), r(500.0, 0.0, 500.0, 400.0), r(0.0, 400.0, 1000.0, 400.0)]);
 }
 
