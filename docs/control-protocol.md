@@ -6,32 +6,45 @@ Start the desktop app with a control port:
 gridcraft --control 7979            # or GRIDCRAFT_CONTROL_PORT=7979
 ```
 
+## One server for scripts and agents
+
+GridCraft serves its control channel with the framework's control server
+(`craft_automation::server`), the same one every Craft app uses. It runs in two ways:
+
+- `--control PORT` (or `GRIDCRAFT_CONTROL_PORT`) starts it for the whole run, on `127.0.0.1:PORT`.
+- While the ArtCraft Launcher's AI agents switch names GridCraft, the window starts and stops it
+  by itself and publishes the port in `agent-connection.json` in the settings folder
+  ([`mcp.md`](mcp.md#agents-in-the-open-window)). `--control` takes precedence for the run.
+
+Both take the same requests and methods (below), and both confine file commands: to the agent
+folders (File › Options › Agents, or `Documents/ArtCraft/Agents/GridCraft`), or for `--control` to
+`--automation-read-root DIR` / `--automation-write-root DIR` when the launch names them. A
+screenshot's `path` must lie in the write folder, and requests can't change the agent settings
+(`options.agents`). A request line is at most 1 MiB and a reply at most 8 MiB.
+
 ## Authentication
 
-The control port is reachable by every program on the machine, and by a web page that POSTs
-`text/plain` to `127.0.0.1:7979`, so every connection must prove it knows the app's token
-(#777). **There is no way to turn this off.**
+The port is reachable by every program on the machine, so every connection must prove it knows
+the app's token. **There is no way to turn this off.**
 
-- The app makes a token at start (256 random bits from the operating system, kept in memory) and
-  writes it to a file only you can read: `$XDG_RUNTIME_DIR/gridcraft/control-<port>.token` (else
-  `~/.cache/gridcraft/…`; Windows: `%USERPROFILE%\.gridcraft\…`; the folder is mode 0700 and the
-  file 0600 on Unix). The path is printed on stderr. The token itself is never printed or logged.
-- Or choose the token yourself: `GRIDCRAFT_CONTROL_TOKEN=…` (preferred) or `--control-token …`
-  (visible in the process list), at least 16 characters. The app then writes no file.
-- The first line of a connection must be
-  `{"id":0,"method":"auth","params":{"token":"…"}}`; the reply is
-  `{"id":0,"ok":true,"result":{"authenticated":true}}`. Any other first line (a wrong or missing
-  token, another method, text that isn't JSON such as an HTTP request, no line within 10 s, or
-  one longer than 4 KiB) gets `{"ok":false,"error":"authentication required"}` and the
-  connection is closed. At most 16 connections may be waiting to send their token at once; past that a new
-  connection is closed before anything is read. After that, a line that isn't JSON also closes the connection.
-- `gridcraft-cli send`/`mcp --connect` and `gridcraft_mcp::Remote` do this themselves: they use
-  `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file of that port (so they work for the same
-  user on the same machine without setup). Your own client reads the file or the variable.
+- The token (64 hex characters) is in `agent-control.token` in the settings folder (`%APPDATA%\GridCraft`,
+  `~/Library/Application Support/GridCraft`, `~/.config/gridcraft`), created on first use and readable
+  by its owner only. Or choose it: `GRIDCRAFT_CONTROL_TOKEN=…` (preferred) or `--control-token …`
+  (visible in the process list), 64 hex characters.
+- The challenge handshake: `{"id":1,"method":"auth.challenge","params":{"clientNonce":"<64 hex>"}}`
+  is answered with `{"serverNonce","serverProof"}`. The client checks the proof (HMAC-SHA256 keyed
+  by the token), then sends `{"id":2,"method":"auth","params":{"proof":"…"}}`. The token never
+  crosses the wire, and a client learns that the server holds it before revealing anything derived
+  from it. The one-line `{"method":"auth","params":{"token":"…"}}` is accepted too.
+- No method is answered before authentication; a refused connection gets
+  `{"ok":false,"error":"authentication required"}` and is closed.
+- `gridcraft-cli send` and `gridcraft-cli mcp` always use the challenge, with
+  `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file. A connection lost during a request is never
+  sent again: the request may already have run.
 
 ## Requests
 
-Then send newline-delimited JSON to `127.0.0.1:7979` (after the `auth` line). Every request line gets one reply line:
+Then send newline-delimited JSON (after authenticating). Every request line gets one reply line:
 
 ```json
 {"id": 1, "method": "engine.execute", "params": {"command": "cell.set", "params": {"cell": "B2", "input": "=SUM(A1:A9)"}}}
@@ -59,6 +72,7 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `sheet.read` | `{range?, sheet?, formulas?, formatted?}` | Values (or formulas / displayed text) of a range |
 | `cell.get` | `{cell?}` | One cell: value, formula, displayed text, style, merge, comment, link |
 | `ui.inspect` | | UI state: ribbon tab, editor (`python` is true in Python mode; a draft in Python mode or of a Python cell's code has `text` null (a draft typed over a Python cell holds only what was typed and is shown) and `hidden` true while that cell's code is hidden on a protected sheet, or once the draft's sheet is gone; the sheet is found by its identity, whatever was inserted, deleted or moved before it), open dialog, Backstage page, message, selected object, grid rect, scroll, perf, `windows` (as `window.list`) and `activeWindow` |
+| `view.scrollTo` | `{x?, y?}` | Set one or both finite absolute scroll offsets in the active sheet of the active window without changing its selection or draft. Omitted axes keep their offsets. Uses the unzoomed coordinates reported by `ui.inspect.scroll`. The origin is the start of the scrollable grid in sheet views and the start of the page desk in Page Layout, where offsets include margins and gaps. Negative offsets clamp to zero, and the grid clamps the upper extent when it renders. Returns `null`. Read `ui.inspect` after a rendered frame for the effective offsets. |
 | `ui.object.select` | `{id?, kind?}` | Selects a floating object on the active sheet and replies `{selected, rect}`, the rect in window points; with no `id` it clears the selection and replies `null` |
 | `ui.click` / `ui.drag` / `ui.move` | `{x, y, toX?, toY?, button?, count?, shift?, cmd?, alt?}` | Real pointer input in window points; refused with an error if it would leave more than 10,000 synthetic events or 8 MiB of synthetic input queued (pointer, key, text and move events share this budget) |
 | `ui.cell.click` / `ui.cell.drag` | `{cell}` / `{from, to}` | Pointer input at a cell's centre (works in point mode while editing); same shared queue limits |
@@ -68,6 +82,7 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `ui.dialog` / `ui.dialog.set` / `ui.dialog.confirm` / `ui.dialog.cancel` | `{name}` / `{field, value}` | Open, fill in and confirm dialogs; `confirm` runs the dialog's command with the same parameters as its OK button. `confirm` applies to a dialog whose OK runs a command (Solver, Data Analysis, the form dialogs); a dialog that presses its own OK, such as Goal Seek, answers `this dialog has no OK command; drive it with its own commands` and is driven with that command (`data.goalSeek`). That command does not go back to the dialog's sheet: after another sheet was shown, read the fields (`ui.inspect` reports the dialog's `values`), `cancel` the dialog (which shows its sheet again), then run `data.goalSeek` with those values, so references without a sheet name mean the dialog's sheet. Once the dialog's own sheet is deleted, `cancel` leaves the sheet shown as it is and replies `{"sheetDeleted": true}` (the sheet is found by identity, so a new sheet given its name does not count); the script then stops instead of running `data.goalSeek`, whose references without a sheet name would mean the sheet shown. A dialog with reference boxes (RefEdit) goes back to its own sheet, the one shown when it was opened (a sheet shown later, before any pick, does not take its place): `cancel` puts the selection from before picking back; `confirm` puts it back before the command runs (so references without a sheet name mean the dialog's sheet). Both fail, with the dialog left open, when a text-box draft on the picked sheet cannot be saved (its worksheet is no longer the active one), and `confirm` also once the dialog's sheet was deleted; the window's own Cancel closes the dialog in that case and shows the reason. |
 | `ui.pythonMode` (via `engine.execute`) | `{on?}` | Python mode on the active cell, in the formula bar (an edit in progress keeps its text); `on: false` turns it off; without `on` it switches. A start that is refused (a locked cell on a protected sheet, a cell or draft inside another cell's spill, code hidden on a protected sheet) is an error with the reason. Opens no dialog |
 | `ui.backstage` (via `engine.execute`) | `{page?: home\|new\|open\|info\|saveAs\|print\|export\|options\|account\|close}` | Open the File tab's Backstage view on a page, or close it (`ui.inspect` reports the open page as `backstage`) |
+| `view.setTabStripRatio` | `{ratio: number}` | Set the share of the active workbook's bottom bar reserved for worksheet tabs and New sheet. A finite ratio is clamped like the splitter drag. The setter requires a rendered splitter. It clamps once after layout of the same window and workbook, then repaints. The selection and editor stay in place. After repaint, read `ui.inspect.tabStripRatio` for the actual share, including the default layout, or `null` when there is no rendered splitter. |
 | `ui.screenshot` | `{path?}` | PNG of the window (base64 when no path). Animations are settled first: the picture shows the final state. On the native app it works while hidden or occluded when the platform still reports the current content size (the request asks for a hidden paint); a minimized window has no capturable size, so its request stays queued until the window is restored and otherwise reports the 8 s timeout. In a **hidden browser tab** the web runner does not implement that paint request, so the capture waits until the tab is shown again or reports the 8 s timeout. Up to 4 outstanding requests; retained images are limited to 128 MiB each and 256 MiB in total (each request reserves the largest image the ±1-pixel rounding rule can retain), one capture's transient encoding working set to 256 MiB, a base64 reply to 64 MiB, and retained images plus one capture's encoding working set to 512 MiB; a request that would exceed a budget is refused without evicting earlier ones. See [Screenshot budgets](#screenshot-budgets). A resize/DPI/zoom/visibility/occlusion change during capture is retried within the bounded retry budget or reported instead of saving stale pixels; the identity intentionally includes zoom and occlusion even though the expected physical size may be unchanged, so a capture never crosses layout generations. Every reply — success, refusal or timeout — carries the request `token` as `request` |
 | `ui.set` | `{dark?, formulaBar?, ribbonCollapsed?, animations?}` | UI preferences (`formulaBar` runs `view.formulaBar`) |
 | `ui.resize` / `ui.focus` | `{width, height}` | Window control |

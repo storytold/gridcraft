@@ -192,6 +192,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(&ctx);
     let lang = app.ui.language;
     let mut out = Outcome::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut exit = false;
     let (nav_bg, nav_text, nav_sel) =
         if t.dark { (t.accent_soft, t.text, Color32::from_white_alpha(30)) } else { (t.accent, Color32::WHITE, Color32::from_black_alpha(46)) };
     egui::Panel::left("backstage_nav")
@@ -228,8 +230,11 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     out.close = true;
                 }
             }
-            // Bottom up: Account sits just above Options, as in Excel.
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    exit = nav_item(ui, Icon::Close, lang.tr("Exit"), false, nav_text, nav_sel).clicked();
+                }
                 for page in [Page::Options, Page::Account] {
                     if nav_item(ui, page.icon(), lang.tr(page.label()), bs.page == page, nav_text, nav_sel).clicked() {
                         out.page = Some(page);
@@ -257,6 +262,12 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             });
         });
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    if exit {
+        app.backstage = None;
+        app.request_quit(&ctx);
+        return;
+    }
     bs.text_edit_focused = ctx.text_edit_focused();
     if !typing && app.dialog.is_none() && app.message.is_none() && !egui::Popup::is_any_open(&ctx) && crate::framework::consume_escape(&ctx) {
         out.close = true;
@@ -723,7 +734,9 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
             let before = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
             app.open_dialog("saveAs", json!({}));
             let after = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
-            if after != before || app.services.pick_save.is_none() {
+            // A question about what the save would lose shows over the sheet.
+            let asking = app.dialog.as_ref().is_some_and(|d| d.name() == "saveLoss");
+            if after != before || asking || app.services.pick_save.is_none() {
                 out.close = true;
             }
         } else if export_as(app, fmt) {
