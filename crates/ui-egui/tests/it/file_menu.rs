@@ -32,25 +32,34 @@ fn page(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<&'static str> {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn file_exit_asks_before_quitting_and_cancel_keeps_the_workbook_open() {
-    let mut h = harness(Services::default());
-    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "File").click();
-    h.run_steps(2);
+    for (language, file, exit) in [(Language::En, "File", "Exit"), (Language::De, "Datei", "Beenden")] {
+        let mut h = harness(Services::default());
+        h.state_mut().run("app.language.set", serde_json::json!({"language": language.code()})).unwrap();
+        h.run_steps(3);
+        h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, file).click();
+        h.run_steps(2);
 
-    let sent = click_commands(&mut h, "Exit");
-    assert!(!sent.contains(&egui::ViewportCommand::Close), "the unsaved workbook holds the app open");
-    assert!(h.state().backstage.is_none());
-    let prompt = h.state().dialog.as_ref().unwrap();
-    assert_eq!(prompt.name(), "saveChanges");
-    assert_eq!(prompt.values.get("quit").and_then(serde_json::Value::as_bool), Some(true));
+        let painted = h.output().shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) => text.galley.text() == exit && text.visual_bounding_rect().intersect(shape.clip_rect).is_positive(),
+            _ => false,
+        });
+        assert!(painted, "File must paint the visible Exit label {exit}");
+        let sent = click_commands(&mut h, exit);
+        assert!(!sent.contains(&egui::ViewportCommand::Close), "the unsaved workbook holds the app open");
+        assert!(h.state().backstage.is_none());
+        let prompt = h.state().dialog.as_ref().unwrap();
+        assert_eq!(prompt.name(), "saveChanges");
+        assert_eq!(prompt.values.get("quit").and_then(serde_json::Value::as_bool), Some(true));
 
-    let sent = click_commands(&mut h, "Cancel");
-    assert!(!sent.contains(&egui::ViewportCommand::Close), "Cancel keeps the app open");
-    assert!(h.state().dialog.is_none());
-    assert_eq!(h.state().session.documents().len(), 1);
-    let workbook = h.state().session.active().unwrap();
-    assert!(workbook.is_dirty());
-    assert_eq!(workbook.wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(42.0));
+        let sent = click_commands(&mut h, language.tr("Cancel"));
+        assert!(!sent.contains(&egui::ViewportCommand::Close), "Cancel keeps the app open");
+        assert!(h.state().dialog.is_none());
+        assert_eq!(h.state().session.documents().len(), 1);
+        let workbook = h.state().session.active().unwrap();
+        assert!(workbook.is_dirty());
+        assert_eq!(workbook.wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(42.0));
+    }
 }
 
 #[test]
