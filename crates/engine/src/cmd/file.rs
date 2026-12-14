@@ -103,6 +103,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     {
         s.close_document(0);
     }
+    // Manual mode keeps the initial calculation when the document joins the session.
+    wb.region = s.region();
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
     if read_only {
