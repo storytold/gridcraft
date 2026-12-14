@@ -721,10 +721,10 @@ impl Workbook {
     pub fn next_sheet_name(&self) -> String {
         (1..).map(|n| format!("Sheet{n}")).find(|n| self.sheet_index(n).is_none()).unwrap_or_else(|| "Sheet".into())
     }
-    /// Validates a sheet name like Excel: 1–31 chars, none of `: \ / ? * [ ]`, not starting or
-    /// ending with `'`, unique (case-insensitive) unless it is `except`'s own name.
+    /// Validates a sheet name like Excel: 1–31 UTF-16 code units, none of `: \ / ? * [ ]`, not
+    /// starting or ending with `'`, unique (case-insensitive) unless it is `except`'s own name.
     pub fn check_sheet_name(&self, name: &str, except: Option<usize>) -> Result<(), String> {
-        let n = name.chars().count();
+        let n = name.encode_utf16().count();
         if n == 0 {
             return Err("A sheet name can't be blank.".into());
         }
@@ -964,6 +964,22 @@ fn spell_calls(e: Expr, lambdas: &[String]) -> Expr {
         },
         other => other,
     })
+}
+
+/// Truncates `s` to at most `max_units` UTF-16 code units without splitting a character.
+pub fn truncate_utf16(s: &str, max_units: usize) -> String {
+    let mut units = 0;
+    s.chars()
+        .take_while(|c| {
+            let n = c.len_utf16();
+            if units + n <= max_units {
+                units += n;
+                true
+            } else {
+                false
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
