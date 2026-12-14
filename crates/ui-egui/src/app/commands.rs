@@ -6,6 +6,10 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        // Explicit clipboard payloads belong to the engine. Only supply a fallback for bare UI requests.
+        if id == "edit.pasteSpecial" && params.get("text").is_none() && params.get("html").is_none() && self.paste_special_external(&params)? {
+            return Ok(json!({"pasted": "text"}));
+        }
         let r = self.run_command(id, params);
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.

@@ -84,6 +84,36 @@ impl SheetApp {
         self.system_clipboard_text().filter(|t| !t.trim().is_empty()).ok_or_else(|| "There's no text on the clipboard to import.".into())
     }
 
+    /// Whether the system clipboard's `text` is pasted rather than GridCraft's own clipboard:
+    /// nothing was copied in GridCraft, or the text changed since (copied later in another
+    /// program, or in a GridCraft window running as another process).
+    fn external_text_wins(&self, text: &str) -> bool {
+        self.session.clipboard.as_ref().is_none_or(|clip| {
+            !Self::same_clipboard_text(Some(text), self.clipboard_text_at_copy.as_deref()) && !Self::same_clipboard_text(Some(text), Some(&clip.text))
+        })
+    }
+
+    /// Paste Special OK (`params` as the dialog's command gets them): the system clipboard's text,
+    /// chosen as Cmd/Ctrl+V chooses it, is pasted as text read in the workbook region, as Excel's
+    /// Text paste format does. `Ok(false)` when GridCraft's own clipboard is pasted instead. Text
+    /// has no formats, formulas or cells to link to, so any option other than All (or All except borders), no operation and
+    /// no box ticked is refused rather than silently ignored.
+    pub(super) fn paste_special_external(&mut self, params: &Json) -> Result<bool, String> {
+        let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t)) else { return Ok(false) };
+        let is = |key: &str, allowed: &[&str]| params.get(key).and_then(Json::as_str).is_none_or(|v| allowed.contains(&v));
+        let ticked = ["skipBlanks", "transpose", "link"].iter().any(|key| params.get(*key).and_then(Json::as_bool) == Some(true));
+        // Text has no borders, so All except borders pastes the same as All.
+        if !is("what", &["all", "allExceptBorders"]) || !is("operation", &["none"]) || ticked {
+            return Err(EXTERNAL_PASTE_SPECIAL.into());
+        }
+        if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
+            return Ok(false);
+        }
+        self.cut_text = None;
+        self.run("edit.paste", json!({"text": text}))?;
+        Ok(true)
+    }
+
     /// Paste a picture from the system clipboard (a screenshot, an image copied in a browser) as
     /// a floating picture whose top-left corner is the active cell, as Excel does.
     pub fn paste_picture(&mut self, image: image::RgbaImage) {
@@ -106,36 +136,6 @@ impl SheetApp {
             Some(image) => self.paste_picture(image),
             None => self.alert("The picture on the clipboard can't be read.".into()),
         }
-    }
-
-    /// Whether the system clipboard's `text` is pasted rather than GridCraft's own clipboard:
-    /// nothing was copied in GridCraft, or the text changed since (copied later in another
-    /// program, or in a GridCraft window running as another process).
-    fn external_text_wins(&self, text: &str) -> bool {
-        self.session.clipboard.as_ref().is_none_or(|clip| {
-            !Self::same_clipboard_text(Some(text), self.clipboard_text_at_copy.as_deref()) && !Self::same_clipboard_text(Some(text), Some(&clip.text))
-        })
-    }
-
-    /// Paste Special OK (`params` as the dialog's command gets them): the system clipboard's text,
-    /// chosen as Cmd/Ctrl+V chooses it, is pasted as text read in the workbook region, as Excel's
-    /// Text paste format does. `Ok(false)` when GridCraft's own clipboard is pasted instead. Text
-    /// has no formats, formulas or cells to link to, so any option other than All (or All except borders), no operation and
-    /// no box ticked is refused rather than silently ignored.
-    pub(crate) fn paste_special_external(&mut self, params: &Json) -> Result<bool, String> {
-        let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t)) else { return Ok(false) };
-        let is = |key: &str, allowed: &[&str]| params.get(key).and_then(Json::as_str).is_none_or(|v| allowed.contains(&v));
-        let ticked = ["skipBlanks", "transpose", "link"].iter().any(|key| params.get(*key).and_then(Json::as_bool) == Some(true));
-        // Text has no borders, so All except borders pastes the same as All.
-        if !is("what", &["all", "allExceptBorders"]) || !is("operation", &["none"]) || ticked {
-            return Err(EXTERNAL_PASTE_SPECIAL.into());
-        }
-        if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
-            return Ok(false);
-        }
-        self.cut_text = None;
-        self.run("edit.paste", json!({"text": text}))?;
-        Ok(true)
     }
 
     /// The system clipboard's plain text, with the line endings of egui's `Event::Paste` text.
