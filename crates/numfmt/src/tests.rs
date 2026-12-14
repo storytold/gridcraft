@@ -1,5 +1,18 @@
 use super::*;
 
+// The en-US entry points, called through their region forms with en-US explicit.
+fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
+    format_value_in(v, fmt, sys, &gridcraft_core::region::EN_US)
+}
+
+fn format_general_fit(n: f64, max_chars: usize) -> Option<String> {
+    format_general_fit_in(n, max_chars, '.')
+}
+
+fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, CellError> {
+    text_function_in(v, code, sys, &gridcraft_core::region::EN_US)
+}
+
 #[test]
 fn format_colors_resolve_named_and_indexed_rgb_safely() {
     assert_eq!(FormatColor::Green.rgb(), Some([0, 255, 0]));
@@ -732,7 +745,7 @@ fn text_uncached(v: &Value, code: &str, sys: DateSystem) -> Result<String, CellE
         Value::Empty => 0.0,
         Value::Number(n) => n,
         Value::Bool(b) => return Ok(fmt.format_text(if b { "TRUE" } else { "FALSE" }).text),
-        Value::Text(t) => match gridcraft_core::parse::parse_number_text(&t) {
+        Value::Text(t) => match gridcraft_core::parse::parse_number_text_in_region(&t, DateSystem::D1900, &gridcraft_core::region::EN_US) {
             Some(n) => n,
             None => return Ok(fmt.format_text(&t).text),
         },

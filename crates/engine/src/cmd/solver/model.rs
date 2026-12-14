@@ -162,8 +162,10 @@ fn cells_of(wb: &Workbook, t: &str, default_sheet: usize, cap: usize) -> Result<
     Ok((sheet.unwrap_or(default_sheet), out))
 }
 
+/// Command params and the stored `solver_*` names are canonical, so they are read in en-US.
 fn num_text(t: &str) -> Option<f64> {
-    gridcraft_core::parse::parse_number_text(t.trim()).filter(|v| v.is_finite())
+    gridcraft_core::parse::parse_number_text_in_region(t.trim(), gridcraft_core::DateSystem::D1900, &gridcraft_core::region::EN_US)
+        .filter(|v| v.is_finite())
 }
 
 /// A number in a `data.solver` param: the en-US `.` the API sends, or the workbook region's

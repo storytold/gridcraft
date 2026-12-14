@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
-use gridcraft_core::parse::{Parsed, parse_input};
+use gridcraft_core::parse::{Parsed, parse_input_in};
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
@@ -199,7 +199,8 @@ fn split_time(text: &str, sys: DateSystem) -> (&str, Option<f64>) {
 }
 
 fn time_of_day(text: &str, sys: DateSystem) -> Option<f64> {
-    match parse_input(text, sys) {
+    // en-US for now: #4000 reads CSV text in the workbook region.
+    match parse_input_in(text, sys, &gridcraft_core::region::EN_US) {
         Parsed { value: Value::Number(fraction), format: Some(code) } if code.contains('h') => Some(fraction),
         _ => None,
     }
@@ -304,7 +305,8 @@ fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) 
 fn read_field(field: &str, sys: DateSystem, rule: DateRule) -> Parsed {
     match numeric_date(field, sys) {
         Some(date) if rule != DateRule::NoDates => date.read(field, rule),
-        _ => parse_input(field, sys),
+        // en-US for now: #4000 reads CSV text in the workbook region.
+        _ => parse_input_in(field, sys, &gridcraft_core::region::EN_US),
     }
 }
 

@@ -123,7 +123,8 @@ pub(super) fn display_text(
         && let Value::Number(n) = v
     {
         let max_chars = ((width_px - 4.0) / char_w).floor().max(1.0) as usize;
-        return match gridcraft_engine::numfmt::format_general_fit(*n, max_chars.min(11)) {
+        // en-US decimal for now: #3999 writes it with the workbook region's decimal.
+        return match gridcraft_engine::numfmt::format_general_fit_in(*n, max_chars.min(11), '.') {
             Some(t) => (t, None, true, None),
             None => ("#".repeat(max_chars.max(1)), None, true, None),
         };
