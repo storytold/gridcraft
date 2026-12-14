@@ -424,10 +424,12 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
             return 0;
         }
         let tuples = lists.iter().fold(1usize, |acc, c| acc.saturating_mul(*c));
-        if tuples > MAX_ITEMS {
-            return 0;
-        }
-        tuples.saturating_mul(fields.saturating_add(1))
+        // Tuple elements (`<i>`) are skipped when there are too many, but the per-field item
+        // elements both writers still emit (`<item x>` in the table, shared items in the cache)
+        // and their structural elements count toward the reader's node budget (CodeRabbit, #3412).
+        let tuple_nodes = if tuples > MAX_ITEMS { 0 } else { tuples.saturating_mul(fields.saturating_add(1)) };
+        let per_field_items = lists.iter().copied().sum::<usize>().saturating_mul(2);
+        tuple_nodes.saturating_add(per_field_items)
     };
     let nodes = axis_elements(spec.row_fields.len(), &spec.row_members).saturating_add(axis_elements(spec.column_fields.len(), &spec.column_members));
     if nodes > crate::xml::MAX_XML_NODES {
@@ -1981,7 +1983,10 @@ fn parse_unique_name(name: &str) -> Option<(String, String)> {
 
 /// The member text of a unique name such as `[Sales].[Region].&[East]`.
 fn member_from_name(name: &str) -> Option<String> {
-    let rest = name.split(".&[").nth(1)?;
+    // The member value is everything between the last `.&[` and the trailing `]`: a value
+    // containing the delimiter keeps its later occurrences (CodeRabbit, #3412).
+    let start = name.rfind(".&[")? + 3;
+    let rest = name.get(start..)?;
     let end = rest.rfind(']')?;
     rest.get(..end).map(str::to_string)
 }

@@ -26,6 +26,8 @@ use gridcraft_dax::{
 use gridcraft_numfmt::{NumberFormat, format_value};
 use serde_json::{Value as Json, json};
 
+use crate::daxstate::{ExplicitMeta, ExplicitView};
+
 use super::{CommandSpec, EngineError, Result, Session, always, bad, bool_param, cmd, str_param};
 
 /// The `dataModel.*` command table: each id with its ribbon group, usage line and handler.
@@ -430,9 +432,12 @@ impl ModelType {
     /// whole column before it commits, so a rejected value leaves the type unchanged.
     fn accepts(self, value: &Scalar) -> bool {
         let integral_in_range = |number: f64| number.is_finite() && number.fract() == 0.0 && number >= -(2f64.powi(63)) && number < 2f64.powi(63);
+        // Currency is a scaled integer with four decimal places: a value it cannot hold exactly
+        // (1.23456 scales to 12345.6) is not a Currency, or the column would silently drop digits
+        // (eliets2, #3412).
         let scaled_in_range = |number: f64| {
-            let scaled = number * 10_000.0;
-            scaled.is_finite() && scaled >= -(2f64.powi(63)) && scaled < 2f64.powi(63)
+            let scaled = (number * 10_000.0).round();
+            scaled.is_finite() && scaled >= -(2f64.powi(63)) && scaled < 2f64.powi(63) && scaled / 10_000.0 == number
         };
         match self {
             ModelType::String => true,
@@ -772,7 +777,8 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     let metadata = ModelMetadata::from_model_json(&text).map_err(|error| EngineError::Other(error.to_string()))?;
     s.set_dax_model(Some(model));
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
-    s.edit_dax_view(|view| *view = ModelView::default());
+    // The whole view is replaced, so every table's explicit write is recorded (CodeRabbit, #3412).
+    s.edit_dax_view_explicit(&[ExplicitView::ShowHidden, ExplicitView::ShowImplicitMeasures], |view| *view = ModelView::default());
     s.set_dax_metadata(metadata);
     status(s, &Json::Null)
 }
@@ -951,6 +957,14 @@ fn store_model_explicit(s: &mut Session, cmd: &str, mut model: DataModel, measur
 fn store_model(s: &mut Session, cmd: &str, mut model: DataModel) -> Result<()> {
     model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
     s.set_dax_model(Some(model));
+    Ok(())
+}
+
+/// Like [`store_model`], but records an explicit write for the changed column type (CodeRabbit,
+/// #3412).
+fn store_model_column_type(s: &mut Session, cmd: &str, mut model: DataModel, table: &str, column: &str) -> Result<()> {
+    model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
+    s.set_dax_column_type_explicit(Some(model), table, column);
     Ok(())
 }
 
@@ -1405,7 +1419,7 @@ fn sort_table(s: &mut Session, p: &Json) -> Result<Json> {
         let column = known_column(model, CMD, &table, column_name)?;
         (table, column)
     };
-    s.edit_dax_view(|view| {
+    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
         view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
             Some(TableSort { column, by_table: None, by_column: None, by_key_column: None, descending });
     });
@@ -1419,7 +1433,7 @@ fn clear_sort(s: &mut Session, p: &Json) -> Result<Json> {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         known_table(model, CMD, required_str(p, CMD, "table")?)?
     };
-    s.edit_dax_view(|view| {
+    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
         if let Some(state) = view.tables.get_mut(&table.to_ascii_lowercase()) {
             state.sort = None;
         }
@@ -1440,7 +1454,7 @@ fn set_filter(s: &mut Session, p: &Json) -> Result<Json> {
         let column = known_column(model, CMD, &table, column_name)?;
         (table, column)
     };
-    s.edit_dax_view(|view| {
+    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
         let state = view.tables.entry(table.to_ascii_lowercase()).or_default();
         state.filters.retain(|filter| !filter.column.eq_ignore_ascii_case(&column));
         if !values.is_empty() {
@@ -1457,7 +1471,7 @@ fn clear_filters(s: &mut Session, p: &Json) -> Result<Json> {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         known_table(model, CMD, required_str(p, CMD, "table")?)?
     };
-    s.edit_dax_view(|view| {
+    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
         if let Some(state) = view.tables.get_mut(&table.to_ascii_lowercase()) {
             state.filters.clear();
         }
@@ -1521,7 +1535,7 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
         let by_key_column = model.tables[by_index].columns.get(chosen.1).map(|column| column.name.clone());
         (table, by_table, by_column, key_column, by_key_column)
     };
-    s.edit_dax_view(|view| {
+    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
         view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
             Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), by_key_column, descending });
     });
@@ -1551,7 +1565,7 @@ fn relationship_candidates(model: &DataModel, table: usize, by_table: usize) -> 
 fn set_show_hidden(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setShowHidden";
     let show = p.get("show").and_then(Json::as_bool).ok_or_else(|| bad(CMD, "`show` is required (true or false)"))?;
-    s.edit_dax_view(|view| view.show_hidden = show);
+    s.edit_dax_view_explicit(&[ExplicitView::ShowHidden], |view| view.show_hidden = show);
     status(s, &Json::Null)
 }
 
@@ -1560,7 +1574,7 @@ fn set_show_hidden(s: &mut Session, p: &Json) -> Result<Json> {
 fn set_show_implicit_measures(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setShowImplicitMeasures";
     let show = p.get("show").and_then(Json::as_bool).ok_or_else(|| bad(CMD, "`show` is required (true or false)"))?;
-    s.edit_dax_view(|view| view.show_implicit_measures = show);
+    s.edit_dax_view_explicit(&[ExplicitView::ShowImplicitMeasures], |view| view.show_implicit_measures = show);
     status(s, &Json::Null)
 }
 
@@ -1608,7 +1622,7 @@ fn set_column_hidden(s: &mut Session, p: &Json) -> Result<Json> {
     let mut metadata = s.dax_metadata.clone();
     let entry = metadata.column_mut(&table, &column).ok_or_else(|| bad(CMD, format!("no metadata for `{table}[{column}]`")))?;
     entry.hidden = hidden;
-    s.set_dax_metadata(metadata);
+    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::ColumnMeta(table.clone(), column.clone())]);
     status(s, &Json::Null)
 }
 
@@ -1641,7 +1655,8 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     model.tables[table_index].columns[column_index].data_type = Some(target.name().to_string());
-    commit(s, CMD, model)
+    store_model_column_type(s, CMD, model, &table, &column)?;
+    status(s, &Json::Null)
 }
 
 /// `dataModel.setSummarizeBy`: sets how a column's values are summarized in a data field
@@ -1669,7 +1684,7 @@ fn set_summarize_by(s: &mut Session, p: &Json) -> Result<Json> {
     let mut metadata = s.dax_metadata.clone();
     let entry = metadata.column_mut(&table, &column).ok_or_else(|| bad(CMD, format!("no metadata for `{table}[{column}]`")))?;
     entry.summarize_by = summarize;
-    s.set_dax_metadata(metadata);
+    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::ColumnMeta(table.clone(), column.clone())]);
     status(s, &Json::Null)
 }
 
@@ -1733,7 +1748,7 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     let entry = metadata.table_mut(&table).ok_or_else(|| bad(CMD, format!("no metadata for table `{table}`")))?;
     entry.date_column = Some(column);
     store_model(s, CMD, model)?;
-    s.set_dax_metadata(metadata);
+    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::TableDate(table.clone())]);
     status(s, &Json::Null)
 }
 
@@ -1751,7 +1766,7 @@ fn unmark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad(CMD, format!("`{table}` is not marked as a date table")));
     }
     entry.date_column = None;
-    s.set_dax_metadata(metadata);
+    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::TableDate(table.clone())]);
     status(s, &Json::Null)
 }
 

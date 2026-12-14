@@ -1101,11 +1101,40 @@ impl Session {
         self.record_dax(changes);
     }
 
+    /// Replaces the model with an explicit assignment to one column's declared type recorded even
+    /// when the value did not change, so a group rollback can restore the right write (CodeRabbit,
+    /// #3412).
+    pub(crate) fn set_dax_column_type_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, table: &str, column: &str) {
+        self.begin_dax_edit();
+        let before = std::mem::replace(&mut self.dax_model, model);
+        let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
+        if let Some(after) = self.dax_model.as_ref()
+            && !changes.iter().any(|change| change.is_column_type(table, column))
+            && let Some(change) = daxstate::explicit_column_type_change(&before, after, table, column)
+        {
+            changes.push(change);
+        }
+        self.record_dax(changes);
+    }
+
     /// Replaces the model metadata, recording the change as [`Session::set_dax_model`] does.
     pub fn set_dax_metadata(&mut self, metadata: gridcraft_dax::model::ModelMetadata) {
+        self.set_dax_metadata_explicit(metadata, &[]);
+    }
+
+    /// Replaces the model metadata, recording an explicit write for every target even when its
+    /// value did not change (CodeRabbit, #3412).
+    pub(crate) fn set_dax_metadata_explicit(&mut self, metadata: gridcraft_dax::model::ModelMetadata, explicit: &[daxstate::ExplicitMeta]) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_metadata, metadata);
-        let changes = daxstate::metadata_changes(&before, &self.dax_metadata);
+        let mut changes = daxstate::metadata_changes(&before, &self.dax_metadata);
+        for target in explicit {
+            if !changes.iter().any(|change| change.is_metadata(target))
+                && let Some(change) = daxstate::explicit_metadata_change(&before, &self.dax_metadata, target)
+            {
+                changes.push(change);
+            }
+        }
         self.record_dax(changes);
     }
 
@@ -1113,11 +1142,22 @@ impl Session {
     /// [`Session::set_dax_model`] does. Edits a clone so a panic inside `f`
     /// leaves the stored view untouched instead of reset to default.
     pub fn edit_dax_view(&mut self, f: impl FnOnce(&mut cmd::dax::ModelView)) {
+        self.edit_dax_view_explicit(&[], f);
+    }
+
+    /// [`Session::edit_dax_view`] recording an explicit write for every target even when the value
+    /// did not change (CodeRabbit, #3412).
+    pub(crate) fn edit_dax_view_explicit(&mut self, explicit: &[daxstate::ExplicitView], f: impl FnOnce(&mut cmd::dax::ModelView)) {
         self.begin_dax_edit();
         let mut view = self.dax_view.clone();
         f(&mut view);
         let before = std::mem::replace(&mut self.dax_view, view);
-        let changes = daxstate::view_changes(&before, &self.dax_view);
+        let mut changes = daxstate::view_changes(&before, &self.dax_view);
+        for target in explicit {
+            if !changes.iter().any(|change| change.is_view(target)) {
+                changes.push(daxstate::explicit_view_change(&before, &self.dax_view, target));
+            }
+        }
         self.record_dax(changes);
     }
 

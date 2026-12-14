@@ -194,9 +194,12 @@ impl Writes {
         // Deferred changes are drained in a loop: a long chain of writes to one measure must not
         // add one stack frame per write (CodeRabbit, #3412).
         let mut queue = vec![change.clone()];
-        let mut seen = HashSet::new();
+        // A deferred change is retried when the write that held its target is taken back, so only
+        // a change whose value was actually restored is done. Remembering every attempted change
+        // would drop that retry (CodeRabbit, #3412).
+        let mut done = HashSet::new();
         while let Some(change) = queue.pop() {
-            if !seen.insert(change.write) {
+            if done.contains(&change.write) {
                 continue;
             }
             let current = self.current.get(&change.key).copied().unwrap_or(0);
@@ -208,27 +211,21 @@ impl Writes {
                 }
                 continue;
             }
-            if read(model, metadata, view, &change.key) != change.after {
-                // A whole-model write whose value a child edit since replaced stays pending:
-                // retry it when that child write is taken back (CodeRabbit, #3412).
-                let blocker = self
-                    .history
-                    .iter()
-                    .filter(|(id, later)| {
-                        **id > change.write
-                            && later.key != change.key
-                            && overlaps(&change.key, &later.key)
-                            && self.current.get(&later.key) == Some(id)
-                            && !self.permanent.contains(id)
-                    })
-                    .max_by_key(|(id, _)| **id)
-                    .map(|(id, _)| *id);
-                if let Some(blocker) = blocker {
-                    self.deferred.entry(blocker).or_default().push(change.clone());
-                }
+            if read(model, metadata, view, &change.key).as_ref() != Some(&change.after) {
+                // A whole-model write whose value a child edit since replaced, or a target a
+                // later write removed, stays pending: retry it when that write is taken back
+                // (CodeRabbit, #3412).
+                self.defer(&change);
                 continue;
             }
             write(model, metadata, view, &change.key, change.before.clone(), change.at);
+            if read(model, metadata, view, &change.key).as_ref() != Some(&change.before) {
+                // The restoration did not reach its target (the table or column it needs is
+                // gone): keep the write pending until the write that holds the target goes.
+                self.defer(&change);
+                continue;
+            }
+            done.insert(change.write);
             if change.previous == 0 {
                 self.current.remove(&change.key);
             } else {
@@ -242,6 +239,26 @@ impl Writes {
             }
             // This write has been reverted, so its payload is no longer needed as a blocker.
             self.history.remove(&change.write);
+        }
+    }
+
+    /// Parks `change` until the newest later write that still holds a target it overlaps is taken
+    /// back. A write with no such blocker stays pending: nothing can release it yet.
+    fn defer(&mut self, change: &Change) {
+        let blocker = self
+            .history
+            .iter()
+            .filter(|(id, later)| {
+                **id > change.write
+                    && later.key != change.key
+                    && overlaps(&change.key, &later.key)
+                    && self.current.get(&later.key) == Some(id)
+                    && !self.permanent.contains(id)
+            })
+            .max_by_key(|(id, _)| **id)
+            .map(|(id, _)| *id);
+        if let Some(blocker) = blocker {
+            self.deferred.entry(blocker).or_default().push(change.clone());
         }
     }
 }
@@ -275,6 +292,113 @@ pub(crate) fn explicit_measure_change(before: &Option<DataModel>, after: &DataMo
     let before_measure = before.as_ref()?.measures.get(at).cloned();
     let after_measure = after.measure_index(name).and_then(|index| after.measures.get(index).cloned());
     Some(Change::new(Key::Measure(name.to_ascii_lowercase()), Entity::Measure(before_measure), Entity::Measure(after_measure), at))
+}
+
+/// A metadata entry a command assigned explicitly, so an unchanged value still records a write
+/// (CodeRabbit, #3412).
+#[derive(Clone, Debug)]
+pub(crate) enum ExplicitMeta {
+    TableDate(String),
+    ColumnMeta(String, String),
+}
+
+/// A Data View setting a command assigned explicitly, so an unchanged value still records a write
+/// (CodeRabbit, #3412).
+#[derive(Clone, Debug)]
+pub(crate) enum ExplicitView {
+    Table(String),
+    ShowHidden,
+    ShowImplicitMeasures,
+}
+
+impl Change {
+    /// Whether this change is the named metadata entry's.
+    pub(crate) fn is_metadata(&self, target: &ExplicitMeta) -> bool {
+        match (&self.key, target) {
+            (Key::TableDate(name), ExplicitMeta::TableDate(table)) => name.eq_ignore_ascii_case(table),
+            (Key::ColumnMeta(table, column), ExplicitMeta::ColumnMeta(target_table, target_column)) => {
+                table.eq_ignore_ascii_case(target_table) && column.eq_ignore_ascii_case(target_column)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this change is the named column's declared type.
+    pub(crate) fn is_column_type(&self, table: &str, column: &str) -> bool {
+        matches!(&self.key, Key::ColumnType(entry_table, entry_column)
+            if entry_table.eq_ignore_ascii_case(table) && entry_column.eq_ignore_ascii_case(column))
+    }
+
+    /// Whether this change is the named Data View setting.
+    pub(crate) fn is_view(&self, target: &ExplicitView) -> bool {
+        match (&self.key, target) {
+            (Key::TableView(name), ExplicitView::Table(table)) => name.eq_ignore_ascii_case(table),
+            (Key::ShowHidden, ExplicitView::ShowHidden) | (Key::ShowImplicitMeasures, ExplicitView::ShowImplicitMeasures) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Records an explicitly assigned metadata entry even when its value did not change (CodeRabbit,
+/// #3412). `None` when either side has no such entry: the diff already records that difference.
+pub(crate) fn explicit_metadata_change(before: &ModelMetadata, after: &ModelMetadata, target: &ExplicitMeta) -> Option<Change> {
+    match target {
+        ExplicitMeta::TableDate(table) => {
+            let (was, is) = (before.table(table)?, after.table(table)?);
+            Some(Change::new(
+                Key::TableDate(table.to_ascii_lowercase()),
+                Entity::TableDate(was.date_column.clone()),
+                Entity::TableDate(is.date_column.clone()),
+                0,
+            ))
+        }
+        ExplicitMeta::ColumnMeta(table, column) => {
+            let was = before.column(table, column)?;
+            let is = after.column(table, column)?;
+            Some(Change::new(
+                Key::ColumnMeta(table.to_ascii_lowercase(), column.to_ascii_lowercase()),
+                Entity::ColumnMeta(Some(was.clone())),
+                Entity::ColumnMeta(Some(is.clone())),
+                0,
+            ))
+        }
+    }
+}
+
+/// Records an explicitly assigned column type even when its value did not change (CodeRabbit,
+/// #3412).
+pub(crate) fn explicit_column_type_change(before: &Option<DataModel>, after: &DataModel, table: &str, column: &str) -> Option<Change> {
+    let before = before.as_ref()?;
+    let before_table = before.table_index(table)?;
+    let at = before.column_index(before_table, column)?;
+    let was = before.tables[before_table].columns[at].data_type.clone();
+    let after_table = after.table_index(table)?;
+    let after_column = after.column_index(after_table, column)?;
+    let is = after.tables[after_table].columns[after_column].data_type.clone();
+    Some(Change::new(Key::ColumnType(table.to_ascii_lowercase(), column.to_ascii_lowercase()), Entity::ColumnType(was), Entity::ColumnType(is), at))
+}
+
+/// Records an explicitly assigned Data View setting even when its value did not change (CodeRabbit,
+/// #3412).
+pub(crate) fn explicit_view_change(before: &ModelView, after: &ModelView, target: &ExplicitView) -> Change {
+    match target {
+        ExplicitView::Table(table) => {
+            let name = table.to_ascii_lowercase();
+            Change::new(
+                Key::TableView(name.clone()),
+                Entity::TableView(before.tables.get(&name).cloned()),
+                Entity::TableView(after.tables.get(&name).cloned()),
+                0,
+            )
+        }
+        ExplicitView::ShowHidden => Change::new(Key::ShowHidden, Entity::ShowHidden(before.show_hidden), Entity::ShowHidden(after.show_hidden), 0),
+        ExplicitView::ShowImplicitMeasures => Change::new(
+            Key::ShowImplicitMeasures,
+            Entity::ShowImplicitMeasures(before.show_implicit_measures),
+            Entity::ShowImplicitMeasures(after.show_implicit_measures),
+            0,
+        ),
+    }
 }
 
 /// Appends one change per table, column type, measure and relationship the two models differ in.
@@ -501,28 +625,41 @@ fn relationship_keys(before: &DataModel, after: &DataModel) -> Vec<RelKey> {
     out
 }
 
-/// The state's current value for `key`: an absent entity reads as its `None`, the way a rollback
-/// compares it with the value its edit left.
-fn read(model: &Option<DataModel>, metadata: &ModelMetadata, view: &ModelView, key: &Key) -> Entity {
-    match key {
+/// The state's current value for `key`, or `None` when the collection the key belongs to has no
+/// entry for it at all. An absent table or column is not a present one whose value is unset: a
+/// rollback that mistook one for the other would retire a write it never restored (CodeRabbit,
+/// #3412).
+fn read(model: &Option<DataModel>, metadata: &ModelMetadata, view: &ModelView, key: &Key) -> Option<Entity> {
+    Some(match key {
         Key::Model => Entity::Model(model.clone()),
         Key::Metadata => Entity::Metadata(metadata.clone()),
-        Key::Table(name) => Entity::Table(model.as_ref().and_then(|model| model.table_index(name).map(|index| model.tables[index].clone()))),
-        Key::ColumnType(table, column) => Entity::ColumnType(model.as_ref().and_then(|model| {
+        Key::Table(name) => {
+            let model = model.as_ref()?;
+            Entity::Table(model.table_index(name).map(|index| model.tables[index].clone()))
+        }
+        Key::ColumnType(table, column) => {
+            let model = model.as_ref()?;
             let table = model.table_index(table)?;
             let column = model.column_index(table, column)?;
-            model.tables[table].columns[column].data_type.clone()
-        })),
-        Key::Measure(name) => Entity::Measure(model.as_ref().and_then(|model| model.measure_index(name).map(|index| model.measures[index].clone()))),
-        Key::Relationship(key) => {
-            Entity::Relationship(model.as_ref().and_then(|model| model.relationships.iter().find(|entry| key.matches(entry)).cloned()))
+            Entity::ColumnType(model.tables[table].columns[column].data_type.clone())
         }
-        Key::TableDate(name) => Entity::TableDate(metadata.table(name).and_then(|table| table.date_column.clone())),
-        Key::ColumnMeta(table, column) => Entity::ColumnMeta(metadata.column(table, column).cloned()),
+        Key::Measure(name) => {
+            let model = model.as_ref()?;
+            Entity::Measure(model.measure_index(name).map(|index| model.measures[index].clone()))
+        }
+        Key::Relationship(key) => {
+            let model = model.as_ref()?;
+            Entity::Relationship(model.relationships.iter().find(|entry| key.matches(entry)).cloned())
+        }
+        Key::TableDate(name) => Entity::TableDate(metadata.table(name)?.date_column.clone()),
+        Key::ColumnMeta(table, column) => {
+            let table = metadata.table(table)?;
+            Entity::ColumnMeta(table.columns.iter().find(|entry| entry.name.eq_ignore_ascii_case(column)).cloned())
+        }
         Key::TableView(name) => Entity::TableView(view.tables.get(name).cloned()),
         Key::ShowHidden => Entity::ShowHidden(view.show_hidden),
         Key::ShowImplicitMeasures => Entity::ShowImplicitMeasures(view.show_implicit_measures),
-    }
+    })
 }
 
 /// Puts `value` back at `key`, inserting a value whose collection lost it at `at`. A key whose
