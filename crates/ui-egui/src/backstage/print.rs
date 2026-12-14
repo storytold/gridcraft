@@ -1,3 +1,5 @@
+use gridcraft_engine::cf::CfCache;
+
 use super::{
     Align2, Backstage, Icon, Json, Outcome, PrintScope, Rect, Sense, SheetApp, Stroke, StrokeKind, Tokens, Ui, dim, json, pos2, square_button, theme,
     vec2,
@@ -117,7 +119,9 @@ const PREVIEW_COLS: u32 = 60;
 /// inside the sheet's margins. `paper_w` is the page width in points.
 fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gridcraft_engine::model::Workbook, t: &Tokens) {
     let Some(range) = page.get("range").and_then(Json::as_str).and_then(gridcraft_engine::core::RangeRef::parse) else { return };
-    let Some(sh) = page.get("sheet").and_then(Json::as_str).and_then(|n| wb.sheet_index(n)).and_then(|i| wb.sheets.get(i)) else { return };
+    let Some(sheet_index) = page.get("sheet").and_then(Json::as_str).and_then(|name| wb.sheet_index(name)) else { return };
+    let Some(sh) = wb.sheet(sheet_index) else { return };
+    let mut cf = CfCache::new();
     // Preview pixels per point, and per sheet pixel (sheet geometry is 96 dpi: 0.75 pt per pixel).
     let per_pt = rect.width() / paper_w;
     let print_scale =
@@ -155,14 +159,34 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
             }
             let cell = gridcraft_engine::core::CellRef::new(row, col);
             let text = gridcraft_engine::display::cell_text(wb, sh, cell);
-            if !text.is_empty() {
-                let numeric = sh.value(cell).as_f64().is_some();
+            let value = sh.value(cell);
+            let checkbox = match &value {
+                gridcraft_engine::core::Value::Bool(on) => Some(*on),
+                gridcraft_engine::core::Value::Empty => Some(false),
+                _ => None,
+            };
+            if let Some(on) = checkbox
+                && !text.starts_with('=')
+                && crate::grid::has_checkbox_format(wb, sheet_index, sh, cell, &mut cf)
+            {
+                let cell_rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                let size = (13.2 * per_px).min(w).min(h);
+                crate::grid::paint_checkbox(&p.with_clip_rect(cell_rect.intersect(body)), cell_rect, size, on);
+            } else if !text.is_empty() {
+                let numeric = value.as_f64().is_some();
                 // Text runs on over empty neighbours, as on the sheet; numbers stay in their cell.
                 let mut span = w;
                 if !numeric {
                     let mut next = col.saturating_add(1);
-                    while next <= last_col && x + span < body.right() && sh.value(gridcraft_engine::core::CellRef::new(row, next)).is_empty() {
-                        span += sh.col_width(next) * per_px;
+                    while next <= last_col && x + span < body.right() {
+                        let neighbour = gridcraft_engine::core::CellRef::new(row, next);
+                        let next_width = sh.col_width(next);
+                        if !sh.value(neighbour).is_empty()
+                            || (next_width > 0.0 && crate::grid::has_checkbox_format(wb, sheet_index, sh, neighbour, &mut cf))
+                        {
+                            break;
+                        }
+                        span += next_width * per_px;
                         next = next.saturating_add(1);
                     }
                 }

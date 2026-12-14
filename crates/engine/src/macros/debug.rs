@@ -309,7 +309,9 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
     let (mut machine, shifted) = match super::run::make_way(s, &b) {
         Ok(made) => made,
         Err(e) => {
-            let _ = s.group_rollback(token);
+            if let Err(rollback) = s.group_rollback(token) {
+                log::debug!("macro group rollback: {rollback}");
+            }
             return Err(e);
         }
     };
@@ -564,8 +566,9 @@ pub(crate) fn recover(s: &mut Session) {
     if s.macro_debug.as_ref().is_some_and(Debugger::stepping)
         && let Some(mut d) = s.macro_debug.take()
         && let Some(token) = d.token.take()
+        && let Err(e) = s.group_rollback(token)
     {
-        let _ = s.group_rollback(token);
+        log::debug!("macro debugger recovery rollback: {e}");
     }
 }
 

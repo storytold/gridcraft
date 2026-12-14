@@ -58,7 +58,11 @@ pub(super) fn validation_defaults(app: &SheetApp) -> Json {
     v["type"] = json!(camel(json!(dv.kind)));
     v["operator"] = json!(camel(json!(dv.op)));
     v["errorStyle"] = json!(camel(json!(dv.error_style)));
-    v["formula1"] = json!(dv.f1);
+    v["formula1"] = if dv.kind == gridcraft_engine::model::ValidationKind::List {
+        json!(gridcraft_engine::cmd::data::display_validation_list_source(&dv.f1))
+    } else {
+        json!(dv.f1)
+    };
     if let Some(f2) = &dv.f2 {
         v["formula2"] = json!(f2);
     }
