@@ -406,7 +406,12 @@ fn numbervalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
             out.push(c);
         }
     }
-    let mut n = parse_number_text_in(&out, c.date_system()).ok_or(CellError::Value)?;
+    // Text that is empty once the percent signs and group separators are gone reads as zero, and
+    // currency notation is not a number here (observed in Excel).
+    if out.contains('$') {
+        return Err(CellError::Value);
+    }
+    let mut n = if out.is_empty() { 0.0 } else { parse_number_text_in(&out, c.date_system()).ok_or(CellError::Value)? };
     for _ in 0..pct {
         n /= 100.0;
     }
@@ -711,6 +716,10 @@ fn textsplit(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let col_d = if has(a, 1) { delimiters(&arg(a, 1)?.value)? } else { vec![] };
     let row_d = if has(a, 2) { delimiters(&arg(a, 2)?.value)? } else { vec![] };
     if col_d.iter().all(|d| d.is_empty()) && row_d.iter().all(|d| d.is_empty()) {
+        return Err(CellError::Value);
+    }
+    // An empty entry inside a delimiter array is invalid, as it is in Excel.
+    if [&col_d, &row_d].iter().any(|d| d.len() > 1 && d.iter().any(|x| x.is_empty())) {
         return Err(CellError::Value);
     }
     let ignore = opt_bool(a, 3, false)?;
@@ -1177,6 +1186,16 @@ mod tests {
         close(ev("NUMBERVALUE", vec![t(&many)]), 0.0);
     }
 
+    /// Separator-only text reads as zero and currency text is rejected, as in Excel (#3960).
+    #[test]
+    fn numbervalue_separator_only_and_currency() {
+        close(ev("NUMBERVALUE", vec![t("%"), t("."), t(",")]), 0.0);
+        close(ev("NUMBERVALUE", vec![t(","), t("."), t(",")]), 0.0);
+        close(ev("NUMBERVALUE", vec![t("123"), t("."), t(",")]), 123.0);
+        close(ev("NUMBERVALUE", vec![t("1%"), t("."), t(",")]), 0.01);
+        is_err(ev("NUMBERVALUE", vec![t("$123"), t("."), t(",")]), CellError::Value);
+    }
+
     #[test]
     fn bahttext() {
         let bt = |x: f64| ev("BAHTTEXT", vec![n(x)]);
@@ -1522,6 +1541,13 @@ mod tests {
         assert_eq!(rows_of(&v), vec![vec![tv("a"), tv(""), tv("b")]]);
         let v = ev("TEXTSPLIT", vec![t("a b-c"), av(row_t(&[" ", "-"]))]);
         assert_eq!(rows_of(&v), vec![vec![tv("a"), tv("b"), tv("c")]]);
+        // Empty entries inside a delimiter array are #VALUE! (#3962).
+        let v = ev("TEXTSPLIT", vec![t("abc"), av(row_t(&["", "b"]))]);
+        assert_eq!(v, Value::Error(CellError::Value));
+        let v = ev("TEXTSPLIT", vec![t("a;b"), empty(), av(row_t(&["", ";"]))]);
+        assert_eq!(v, Value::Error(CellError::Value));
+        let v = ev("TEXTSPLIT", vec![t("abc"), av(row_t(&["c", "b"]))]);
+        assert_eq!(rows_of(&v), vec![vec![tv("a"), tv(""), tv("")]]);
         let v = ev("TEXTSPLIT", vec![t("1;2"), empty(), t(";")]);
         assert_eq!(rows_of(&v), vec![vec![tv("1")], vec![tv("2")]]);
         let v = ev("TEXTSPLIT", vec![t("aXbxc"), t("x"), empty(), b(false), n(1.0)]);

@@ -314,7 +314,7 @@ fn lookup_function_shortcuts(ctx: LookupContext) -> Option<Shortcut> {
         F1 if cmd && !s => run("view.collapseRibbon"),
         F2 if (cmd || ctrl) && s => Shortcut::Dialog("comment", json!({"threaded": true})),
         F2 if plain && s => Shortcut::Dialog("comment", json!({"threaded": false})),
-        F3 if cmd && s => run("formulas.createFromSelection"),
+        F3 if cmd && s => Shortcut::Dialog("createFromSelection", json!({})),
         F3 if cmd && mac => Shortcut::Dialog("defineName", json!({})),
         F3 if cmd => Shortcut::Dialog("nameManager", json!({})),
         F3 if plain && s => Shortcut::Dialog("insertFunction", json!({})),
