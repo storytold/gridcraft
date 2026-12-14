@@ -173,16 +173,14 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("data.filterBy", "column outside the filter range"));
     }
     let off = col - af.range.start.col;
-    // Criteria are stored with en-US separators, the way XLSX writes them, so a saved filter means
-    // the same number in every region. A JSON number already is; a comparison operand typed the
-    // way only the region reads a number (`1,5` in pt-BR) is stored as that number. The text
-    // operators (`contains`, `beginsWith`, ...) search the shown text, so theirs stays as typed.
-    let region = s.doc()?.wb.region;
+    // Numeric JSON is canonical. Typed comparisons use workbook separators first.
+    // Text operators keep the original string.
+    let wb = &s.doc()?.wb;
     let to_operand = |op: &str, v: &Json| {
         let text = crate::cmd::edit::json_to_input(v);
         match v {
-            Json::String(t) if matches!(op, "=" | "<>" | "<" | "<=" | ">" | ">=") && gridcraft_core::parse::parse_number_text(t).is_none() => {
-                gridcraft_core::parse::parse_number_text_in_region(t, gridcraft_core::DateSystem::D1900, region)
+            Json::String(t) if matches!(op, "=" | "<>" | "<" | "<=" | ">" | ">=") => {
+                gridcraft_core::parse::parse_number_text_in_region(t, wb.date_system, wb.region)
                     .map_or(text, |n| crate::cmd::edit::json_to_input(&json!(n)))
             }
             _ => text,
