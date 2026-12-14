@@ -314,6 +314,29 @@ fn a_merged_area_prints_whole_when_one_of_its_cells_prints() {
     assert_eq!(default_area(&s), RangeRef::parse("A1:T60").unwrap(), "centred text across the merge");
 }
 
+/// A sparkline draws in its cell, so the cell prints even when it stores only a number format.
+#[test]
+fn a_sparkline_cell_extends_the_print_range() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [3], [2]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "E30", "code": "0.00"})).unwrap();
+    s.execute("insert.sparkline", json!({"range": "A1:A3", "location": "E30"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:E30").unwrap());
+}
+
+/// A stored empty cell in a banded table row prints the table's fill; an empty table row that
+/// isn't stored still doesn't count.
+#[test]
+fn a_stored_cell_in_a_banded_table_row_prints() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Amount"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B100", "header": true, "style": "TableStyleMedium2"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:B1").unwrap(), "unstored table rows");
+    // The first body row is a filled band in TableStyleMedium2.
+    s.execute("home.numberFormat", json!({"range": "B2", "code": "0.00"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:B2").unwrap());
+}
+
 #[test]
 fn pdf_export_keeps_safe_links_on_their_printed_pages() {
     let mut s = s();

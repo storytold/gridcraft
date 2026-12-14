@@ -5,7 +5,7 @@ use super::{
     Anchor, BorderStyle, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PatternType, PrintSettings,
     RangeRef, Result, Sheet, Value, Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
-use gridcraft_model::Cell;
+use gridcraft_model::{Cell, Style};
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
 pub(super) const DENSE_BLOCK: u64 = 60_000;
@@ -116,11 +116,12 @@ fn split_areas(r: &str) -> Vec<&str> {
 
 /// The range a sheet prints: its print area, else the cells that show something on paper grown
 /// to cover drawing objects that print. `None` when there is nothing to print.
-pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
+pub fn print_range(wb: &Workbook, si: usize) -> Option<RangeRef> {
+    let sh = wb.sheet(si)?;
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
-    let mut r = printed_cells(wb, sh);
+    let mut r = printed_cells(wb, si, sh);
     if sh.print.draft {
         return r;
     }
@@ -149,38 +150,46 @@ pub fn print_range(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
 /// when a sheet has no print area:
 ///
 /// - A stored cell counts when it holds a value, a formula (also one that shows nothing, such
-///   as `=""`) or Python code, or when its own style draws a fill, a border or a checkbox.
+///   as `=""`) or Python code, or when its style draws a fill, a border or a checkbox. Inside a
+///   table that is the style the table gives the cell, so a stored cell in a banded row prints
+///   (an empty table row that isn't stored doesn't count).
 /// - A cell whose style only sets a font, alignment or number format prints nothing and does not
 ///   count, so a sheet formatted down to row 2000 doesn't print blank pages.
 /// - Formatting that isn't stored on the cell doesn't count: a conditional format that fills an
 ///   empty cell leaves the range as it is, as in Excel. Nor does a link or a note on an empty
 ///   cell: the link has no text to print, and notes are not printed.
-/// - A spilled result counts as a whole.
+/// - A spilled result counts as a whole, and a sparkline's cell counts.
 /// - A merged area counts as a whole when one of its cells prints, because it prints as one
 ///   cell: its text is laid out across the area and its border runs around it.
-fn printed_cells(wb: &Workbook, sh: &Sheet) -> Option<RangeRef> {
-    let prints = |cell: &Cell| {
-        let st = wb.styles.get(cell.style);
+fn printed_cells(wb: &Workbook, si: usize, sh: &Sheet) -> Option<RangeRef> {
+    let draws = |st: &Style| {
         let b = &st.borders;
+        st.fill.pattern != PatternType::None
+            || [b.left, b.right, b.top, b.bottom, b.diag_down, b.diag_up].iter().any(|l| l.style != BorderStyle::None)
+            || st.num_fmt.as_str() == "checkbox"
+    };
+    let prints = |at: CellRef, cell: &Cell| {
         cell.formula.is_some()
             || cell.py.is_some()
             || !cell.value.is_empty()
-            || st.fill.pattern != PatternType::None
-            || [b.left, b.right, b.top, b.bottom, b.diag_down, b.diag_up].iter().any(|l| l.style != BorderStyle::None)
-            || st.num_fmt.as_str() == "checkbox"
+            || draws(wb.styles.get(cell.style))
+            || sh.table_at(at).is_some_and(|t| draws(&crate::tables::table_cell_style(wb, si, t, at)))
     };
     let mut r: Option<RangeRef> = None;
     let mut add = |x: RangeRef| r = Some(r.map_or(x, |u| u.union(&x)));
     for (at, cell) in sh.cells.iter() {
-        if prints(cell) {
+        if prints(at, cell) {
             add(RangeRef::cell(at));
         }
     }
     for sr in sh.spill_ranges.values() {
         add(*sr);
     }
+    for sp in &sh.sparklines {
+        add(RangeRef::cell(sp.cell));
+    }
     for m in &sh.merges {
-        if sh.cells.iter_range(*m).any(|(_, cell)| prints(cell)) {
+        if sh.cells.iter_range(*m).any(|(at, cell)| prints(at, cell)) {
             add(*m);
         }
     }
@@ -317,7 +326,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     }
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(wb, sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => print_range(wb, si).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -480,7 +489,7 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
         }
         let areas: Vec<Option<RangeRef>> =
             if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.iter().copied().map(Some).collect() } else { vec![None] };
-        if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(wb, s).is_none()) {
+        if opts.all_sheets && areas == [None] && wb.sheet(si).is_some() && print_range(wb, si).is_none() {
             continue;
         }
         for ovr in areas {
