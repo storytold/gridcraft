@@ -60,28 +60,36 @@ fn area_drop_position(info: &Json, key: &str, drag: &FieldDrag, slot: usize) -> 
         }
         return Some(position);
     }
-    let existing = if key == "values" {
-        drag.from.as_ref().filter(|(from, _)| from == key).map(|(_, index)| *index)
-    } else {
-        items.iter().find(|item| !item.virtual_values && item.source.eq_ignore_ascii_case(&drag.source)).map(|item| item.index)
+    let is_dragged = |item: &AreaField| {
+        if key == "values" {
+            drag.from.as_ref().is_some_and(|(from, index)| from == key && *index == item.index)
+        } else {
+            !item.virtual_values && item.source.eq_ignore_ascii_case(&drag.source)
+        }
     };
-    let position = if key == "filters" {
-        items.get(slot).map_or_else(|| info[key].as_array().map_or(0, Vec::len), |item| item.index)
-    } else {
-        items[..slot].iter().filter(|item| !item.virtual_values).count()
-    };
-    // Moving an ordinary row across Σ Values can leave its ordinary-array index
-    // unchanged. The engine still needs the move to shift valuesPosition.
-    if let Some(old) = existing
-        && matches!(key, "rows" | "columns")
-        && let Some(old_visible) = items.iter().position(|item| !item.virtual_values && item.index == old)
-        && items.iter().any(|item| item.virtual_values)
-        && slot.saturating_sub(usize::from(old_visible < slot)) != old_visible
-        && position.saturating_sub(usize::from(old < position)) == old
+    // Columns keeps Σ Values last, so only Rows counts it when comparing the visible order.
+    let visible = |items: &[AreaField]| items.iter().filter(|item| key == "rows" || !item.virtual_values).count();
+    let shown_at = items.iter().position(is_dragged);
+    // A source-list drop onto the field's own categorical area is also a reorder. One that keeps
+    // the visible order must not refresh the report or touch Undo and Redo.
+    if drag.from.as_ref().is_none_or(|(from, _)| from == key)
+        && let Some(at) = shown_at
     {
-        return Some(old);
+        let (old, target) = (visible(&items[..at]), visible(&items[..slot]));
+        if target == old || target == old + 1 {
+            return None;
+        }
     }
-    drop_position(drag, key, position, existing)
+    let stored = info[key].as_array().map_or(&[][..], Vec::as_slice);
+    let (position, removed) = if key == "filters" {
+        // The engine also takes out a hidden entry of the dragged field before it inserts.
+        let removed = stored.iter().position(|f| f["field"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&drag.source)));
+        (items.get(slot).map_or(stored.len(), |item| item.index), removed)
+    } else {
+        (items[..slot].iter().filter(|item| !item.virtual_values).count(), shown_at.map(|at| items[at].index))
+    };
+    // Slots count the dragged entry; the engine's position counts the list after its removal.
+    Some(position - usize::from(removed.is_some_and(|old| old < position)))
 }
 
 /// Preserve the visible side of Σ Values in the same engine edit as the field drop.
@@ -130,18 +138,6 @@ fn field_source(
         calculated,
         virtual_values,
     });
-}
-
-/// UI insertion slots count the item being dragged; the engine's position counts the list
-/// after removal. Returning None avoids a refresh/undo entry for a no-op reorder.
-fn drop_position(drag: &FieldDrag, area: &str, slot: usize, existing: Option<usize>) -> Option<usize> {
-    if let Some(old) = existing {
-        let position = slot.saturating_sub(usize::from(old < slot));
-        // A source-list drop onto its own categorical role is also a reorder.
-        let reorder = drag.from.as_ref().is_none_or(|(from, _)| from == area);
-        return (!reorder || position != old).then_some(position);
-    }
-    Some(slot)
 }
 
 fn scroll_drag_edge(ui: &Ui) {

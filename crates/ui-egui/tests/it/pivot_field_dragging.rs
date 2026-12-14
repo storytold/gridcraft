@@ -482,3 +482,106 @@ fn cross_area_drop_after_virtual_values_keeps_the_indicated_order_and_one_undo_s
     assert_eq!(pt.rows.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Region", "Units", "Product"]);
     assert_eq!(pt.values_position, Some(1));
 }
+
+fn filter_order(h: &Harness) -> Vec<String> {
+    h.state().session.active().unwrap().wb.active().unwrap().pivots[0].filters.iter().map(|f| f.source_col.clone()).collect()
+}
+
+/// Region stays on Rows with an item selection, which the engine stores as a hidden Filters entry.
+fn harness_with_hidden_region_filter(stored: [&str; 3]) -> Harness {
+    let mut h = harness();
+    for field in stored {
+        if field == "Region" {
+            h.state_mut().session.execute("pivot.filter", json!({"field":"Region","selected":["North"]})).unwrap();
+        } else {
+            h.state_mut().session.execute("pivot.addField", json!({"field":field,"area":"filters"})).unwrap();
+        }
+    }
+    super::support::frames(&mut h, 3);
+    assert_eq!(filter_order(&h), stored);
+    h.state_mut().session.active_mut().unwrap().undo.clear();
+    h
+}
+
+/// Leaves one Undo and one Redo entry without changing the report's layout.
+fn seed_history(h: &mut Harness) {
+    for name in ["First name", "Second name"] {
+        let old = h.state().session.active().unwrap().wb.active().unwrap().pivots[0].values[0].name.clone();
+        h.state_mut().session.execute("pivot.valueSettings", json!({"field":old,"name":name})).unwrap();
+    }
+    h.state_mut().session.execute("edit.undo", json!({})).unwrap();
+    super::support::frames(h, 3);
+    let d = h.state().session.active().unwrap();
+    assert_eq!((d.undo.len(), d.redo.len()), (1, 1));
+}
+
+fn assert_drag_changes_nothing(h: &mut Harness, start: Pos2, end: Pos2) {
+    let before = serde_json::to_value(&h.state().session.active().unwrap().wb.active().unwrap().pivots[0]).unwrap();
+    drag(h, start, end);
+    let d = h.state().session.active().unwrap();
+    assert_eq!(serde_json::to_value(&d.wb.active().unwrap().pivots[0]).unwrap(), before);
+    assert_eq!((d.undo.len(), d.redo.len()), (1, 1), "a no-op drop must leave Undo and Redo alone");
+}
+
+#[test]
+fn filter_drop_lands_at_the_marker_when_the_field_has_a_hidden_entry() {
+    for from_source_list in [true, false] {
+        // The hidden entry before, between and after the visible filters; dropped at each slot.
+        for stored in [["Region", "Product", "Units"], ["Product", "Region", "Units"], ["Product", "Units", "Region"]] {
+            for (slot, expected) in
+                [["Region", "Product", "Units"], ["Product", "Region", "Units"], ["Product", "Units", "Region"]].into_iter().enumerate()
+            {
+                let mut h = harness_with_hidden_region_filter(stored);
+                let start = if from_source_list { h.get_by_label("Region").rect().center() } else { button(&h, "Region") };
+                let end = if slot < 2 {
+                    let r = h.get_by_label(["Product ▾", "Units ▾"][slot]).rect();
+                    pos2(r.center().x, r.top() + 1.0)
+                } else {
+                    let r = h.get_by_label("Units ▾").rect();
+                    pos2(r.center().x, r.bottom() - 1.0)
+                };
+                drag(&mut h, start, end);
+                assert_eq!(filter_order(&h), expected, "source list: {from_source_list}, stored: {stored:?}, slot: {slot}");
+                let d = h.state().session.active().unwrap();
+                assert!(d.wb.active().unwrap().pivots[0].rows.is_empty());
+                assert_eq!(d.undo.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn filter_drop_across_only_a_hidden_entry_is_a_noop() {
+    let mut h = harness_with_hidden_region_filter(["Product", "Region", "Units"]);
+    seed_history(&mut h);
+    let units = h.get_by_label("Units ▾").rect();
+    let before_units = pos2(units.center().x, units.top() + 1.0);
+    let start = button(&h, "Product");
+    assert_drag_changes_nothing(&mut h, start, before_units);
+    // The report's own "Product" filter cell has the same label as the source checkbox.
+    let start = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Product").rect().center();
+    assert_drag_changes_nothing(&mut h, start, before_units);
+    let product = h.get_by_label("Product ▾").rect();
+    let start = button(&h, "Units");
+    assert_drag_changes_nothing(&mut h, start, pos2(product.center().x, product.bottom() - 1.0));
+    // A visible move across the same hidden entry still happens.
+    let start = button(&h, "Product");
+    drag(&mut h, start, pos2(units.center().x, units.bottom() - 1.0));
+    assert_eq!(filter_order(&h), ["Region", "Units", "Product"]);
+    assert_eq!(h.state().session.active().unwrap().undo.len(), 2);
+}
+
+#[test]
+fn column_drop_after_virtual_values_is_a_noop() {
+    let mut h = harness();
+    h.state_mut().session.execute("pivot.addField", json!({"field":"Product","area":"columns"})).unwrap();
+    h.state_mut().session.execute("pivot.addField", json!({"field":"Sales","area":"values","name":"Second sales"})).unwrap();
+    h.state_mut().session.active_mut().unwrap().undo.clear();
+    seed_history(&mut h);
+    let values = h.get_by_label("Σ Values ▾").rect();
+    let after_values = pos2(values.center().x, values.bottom() - 1.0);
+    let start = button(&h, "Product");
+    assert_drag_changes_nothing(&mut h, start, after_values);
+    let start = h.get_by_label("Product").rect().center();
+    assert_drag_changes_nothing(&mut h, start, after_values);
+}
