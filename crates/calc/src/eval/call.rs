@@ -226,7 +226,8 @@ impl<'h> Evaluator<'h> {
             let mut context = FnCtx { ev: self, criteria: None, lambda: None };
             return gridcraft_functions::call(spec, &evaluated, &mut context).pipe(Ev::V);
         }
-        let index = match index.to_number() {
+        let wb = self.host.workbook();
+        let index = match index.to_number_region(wb.date_system, wb.region) {
             Ok(number) => number.trunc() as i64,
             Err(error) => return err(error),
         };
@@ -457,7 +458,8 @@ impl<'h> Evaluator<'h> {
         };
         let args = [Arg { value, from_ref, blank_value: false }];
         if kind != Agg::Count {
-            match gridcraft_functions::numbers(&args) {
+            let numbers = gridcraft_functions::numbers(&args, &FnCtx { ev: self, criteria: None, lambda: None });
+            match numbers {
                 Ok(ns) => ns.into_iter().for_each(|n| acc.add(n)),
                 Err(e) => return Err(err(e)),
             }

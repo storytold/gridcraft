@@ -637,6 +637,17 @@ impl Session {
     pub fn region(&self) -> &'static gridcraft_core::Region {
         self.region.unwrap_or_else(gridcraft_core::region::default_region)
     }
+    /// Checks a region command before the UI commits drafts. `None` follows the system.
+    pub fn region_from_params(p: &Json) -> Result<Option<&'static gridcraft_core::Region>> {
+        let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
+        if tag.eq_ignore_ascii_case("auto") {
+            return Ok(None);
+        }
+        gridcraft_core::region::find(tag).map(Some).ok_or_else(|| {
+            let known: Vec<_> = gridcraft_core::region::all().iter().map(|r| r.tag).collect();
+            cmd::bad("app.region.set", format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
+        })
+    }
     /// Sets the region, applies it to every open document, and opens the next documents in it.
     pub fn set_region(&mut self, region: &'static gridcraft_core::Region) {
         self.region = Some(region);

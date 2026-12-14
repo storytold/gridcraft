@@ -549,7 +549,7 @@ fn validate_entry(wb: &Workbook, sheet: usize, at: CellRef, input: &str, stored:
         &entered
     };
     let eval = |f: &str| gridcraft_calc::evaluate(wb, sheet, at, &formula_at(f, first, at));
-    let num = |f: &str| eval(f).to_number().ok();
+    let num = |f: &str| eval(f).to_number_region(wb.date_system, wb.region).ok();
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
@@ -648,7 +648,7 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             truncated |= r.count() > budget as u64;
             for c in r.iter().take(budget) {
                 budget -= 1;
-                let text = sh.input_text(c);
+                let text = crate::display::regional_input(sh, c, d.wb.region);
                 if !text.is_empty() && validate_entry(&d.wb, sheet, c, &text, Some(sh.value(c))).is_some() {
                     bad_cells.push(c.a1());
                 }

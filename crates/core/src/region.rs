@@ -47,6 +47,18 @@ pub enum Grouping {
     Indian,
 }
 
+impl Grouping {
+    /// Whether a grouping separator goes left of the digit `p` places from the right (`p > 0`):
+    /// every three digits, or in the Indian system after the first three and then every two
+    /// (`12,34,567`).
+    pub fn boundary(self, p: usize) -> bool {
+        match self {
+            Grouping::Thousands => p != 0 && p.is_multiple_of(3),
+            Grouping::Indian => p == 3 || (p > 3 && (p - 3).is_multiple_of(2)),
+        }
+    }
+}
+
 /// The order of the parts of a short date.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DateOrder {

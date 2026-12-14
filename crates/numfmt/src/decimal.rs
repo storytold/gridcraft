@@ -294,6 +294,11 @@ pub fn format_general_fit(n: f64, max_chars: usize) -> Option<String> {
 mod tests {
     use super::*;
 
+    // The en-US entry point, called through its region form with the en-US decimal explicit.
+    fn format_general_fit(n: f64, max_chars: usize) -> Option<String> {
+        format_general_fit_in(n, max_chars, '.')
+    }
+
     #[test]
     fn rounding() {
         assert_eq!(fixed(2.675, 2), ("2".into(), "68".into()));

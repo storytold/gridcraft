@@ -2,8 +2,13 @@
 //! `test-data/spreadsheet/NumberFormatApproxTests.xlsx` (sheet `Tests`: B = format, C = value,
 //! A = `=TEXT(C, B)`). The workbook is not committed; its rows are copied here as data.
 
+use gridcraft_core::CellError;
 use gridcraft_core::{DateSystem, Value};
-use gridcraft_numfmt::text_function;
+
+// The en-US entry point, called through its region form with en-US explicit.
+fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, CellError> {
+    gridcraft_numfmt::text_function_in(v, code, sys, &gridcraft_core::region::EN_US)
+}
 
 /// (format, value, Excel's result).
 // The last row's 3.14159 is the workbook's value, not an approximation of pi.

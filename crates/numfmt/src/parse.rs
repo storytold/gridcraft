@@ -552,9 +552,18 @@ fn date_part(t: &Tok) -> Option<DatePart> {
     if let Tok::Date(d) = t { Some(*d) } else { None }
 }
 
+fn has_date_token(toks: &[Tok]) -> bool {
+    toks.iter().any(|t| matches!(t, Tok::Date(_)))
+}
+
+/// Separators preceding the first date token are also part of the date section.
+pub(crate) fn date_sections(code: &str) -> impl Iterator<Item = bool> {
+    split_sections(code).into_iter().map(|s| has_date_token(&tokenize(&s).toks))
+}
+
 fn analyze(raw: Raw) -> Section {
     let Raw { toks, color, cond, currency, locale, calendar, prefix, invalid } = raw;
-    let is_date = toks.iter().any(|t| matches!(t, Tok::Date(_)));
+    let is_date = has_date_token(&toks);
     let has_general = toks.iter().any(|t| matches!(t, Tok::General));
     let mut sec = Section {
         toks: Vec::new(),

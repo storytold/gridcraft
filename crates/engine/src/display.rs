@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full_in, format_value_in};
 
 /// Parsed number formats are cached by code.
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -83,13 +83,25 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem, regio
     !matches!(gridcraft_core::parse::parse_input_in(t, sys, region).value, Value::Text(ref x) if x.as_ref() == t)
 }
 
+/// Input for commands that read a cell and submit it again through the regional parser.
+pub(crate) fn regional_input(sheet: &Sheet, c: CellRef, region: &gridcraft_core::Region) -> String {
+    let raw = sheet.input_text(c);
+    if region.decimal != '.'
+        && sheet.cell(c).is_some_and(|cell| cell.formula.is_none() && cell.py.is_none() && matches!(cell.value, Value::Number(_)))
+    {
+        raw.replace('.', &region.decimal.to_string())
+    } else {
+        raw
+    }
+}
+
 /// What the cell editor and the formula bar start from. Same as `Cell::input_text`, except that a
 /// constant number in a date or time format is shown as a date (as the grid shows it), not as its
 /// serial. When the formatted text would not read back as the same date (for example
 /// `dddd, mmmm d`), an ISO `yyyy-mm-dd` (with `hh:mm:ss` for a time of day; just `hh:mm:ss`
 /// for a time alone) is used instead, and if even that would not read back, the serial.
 pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    let raw = sheet.input_text(c);
+    let raw = regional_input(sheet, c, wb.region);
     let Some(cell) = sheet.cell(c) else { return raw };
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
@@ -104,9 +116,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if cell.formula.is_some() || cell.py.is_some() {
         return raw;
     }
-    // `raw` writes a constant number with the canonical `.`, while the editor's text is read
-    // back in the workbook's region, so it gets the region's decimal (it has no grouping).
-    let regional = if wb.region.decimal == '.' { raw } else { raw.replace('.', &wb.region.decimal.to_string()) };
+    let regional = raw;
     if !parsed(code).is_date() {
         return regional;
     }
@@ -167,18 +177,29 @@ pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// A cell's value with its number format applied, independent of column width: no `#####`
 /// and no General narrowing (Save As CSV/Text writes this). Formulas give their result. A number
 /// shown as General (also through a coloured or sectioned General, or a Text format) is written
-/// as [`format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
+/// as [`gridcraft_numfmt::format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
 /// 1E+15 (`124412140710`, not `1.24412E+11`), the shortest round-trip digits from 1E+15 (every
 /// integer below 1e16 exactly). Excel writes the cell display.
 pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    value_text_of(wb, sheet, c, &sheet.value(c))
+    value_text_in(wb, sheet, c, &gridcraft_core::region::EN_US)
+}
+
+/// [`value_text`] with the separators of `region` (`1234,5` in `pt-BR`), as Save As CSV/Text
+/// writes a workbook in its region.
+pub fn value_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &gridcraft_core::Region) -> String {
+    value_text_of_in(wb, sheet, c, &sheet.value(c), region)
 }
 
 /// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),
 /// through the cell's number format.
 pub(crate) fn value_text_of(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value) -> String {
+    value_text_of_in(wb, sheet, c, v, &gridcraft_core::region::EN_US)
+}
+
+/// [`value_text_of`] with the separators of `region`.
+fn value_text_of_in(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value, region: &gridcraft_core::Region) -> String {
     let style = wb.styles.get(sheet.style_id(c));
-    with_fill_space(format_value_full(v, &parsed(style.num_fmt.as_str()), wb.date_system))
+    with_fill_space(format_value_full_in(v, &parsed(style.num_fmt.as_str()), wb.date_system, region))
 }
 
 /// A cell's value through its number format, General at the 11-character cell width.
@@ -195,14 +216,14 @@ pub fn value_text_as(wb: &Workbook, v: &Value, code: &str) -> String {
 }
 
 /// A value through a format code given apart from a cell, not narrowed to the cell width: a number
-/// shown as General keeps every digit (`124412140710`, not `1.24412E+11`), as [`format_value_full`]
+/// shown as General keeps every digit (`124412140710`, not `1.24412E+11`), as [`format_value_full_in`]
 /// writes it. For comparing values, where the display text's rounding would merge two of them.
 pub(crate) fn value_text_full_as(wb: &Workbook, v: &Value, code: &str) -> String {
-    with_fill_space(format_value_full(v, &parsed(code), wb.date_system))
+    with_fill_space(format_value_full_in(v, &parsed(code), wb.date_system, wb.region))
 }
 
 /// The formatted text with a single space where a `*x` repeat fill would expand.
-fn with_fill_space(f: Formatted) -> String {
+pub(crate) fn with_fill_space(f: Formatted) -> String {
     match f.fill {
         Some((_, pos)) => {
             let mut t = f.text;
