@@ -84,9 +84,11 @@ fn unexpected_function_argument_start(body: &str, pos: usize, error: &ParseError
     let tokens = formula::lexer::tokenize_locale(body, locale).ok()?;
     let current = tokens.iter().position(|token| token.start == pos)?;
     let offending = tokens[..current].iter().rev().find(|token| !matches!(token.tok, formula::lexer::Tok::Space))?;
+    // The parser names the number as typed, in backticks.
     (matches!(offending.tok, formula::lexer::Tok::Number(_))
-        && format!("{:?}", offending.tok) == found
-        && body.get(offending.start..offending.end).is_some_and(|source| source.starts_with(locale.decimal_separator())))
+        && body
+            .get(offending.start..offending.end)
+            .is_some_and(|source| source.starts_with(locale.decimal_separator()) && found == format!("`{source}`")))
     .then_some(offending.start)
 }
 
