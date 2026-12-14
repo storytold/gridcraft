@@ -93,6 +93,52 @@ fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, val
 
     clip
 }
+/// Tracks only the cell under this frame's pointer click, using the same text
+/// shapes as the paint pass (including their final pane clip and RTL position).
+pub(crate) struct LabelHit {
+    candidate: Option<(CellRef, Pos2)>,
+    text_shapes: Vec<std::ops::Range<usize>>,
+}
+
+impl LabelHit {
+    pub(super) fn new(candidate: Option<(CellRef, Pos2)>) -> Self {
+        Self { candidate, text_shapes: Vec::new() }
+    }
+
+    fn paint(&mut self, cell: CellRef, painter: &Painter, draw: impl FnOnce()) {
+        if self.candidate.is_some_and(|(candidate, _)| cell == candidate) {
+            let count = || painter.ctx().graphics(|g| g.get(painter.layer_id()).map_or(0, |list| list.next_idx().0));
+            let start = count();
+            draw();
+            self.text_shapes.push(start..count());
+        } else {
+            draw();
+        }
+    }
+
+    pub(super) fn hit(&self, painter: &Painter) -> Option<CellRef> {
+        let (cell, pointer) = self.candidate?;
+        painter.ctx().graphics(|g| {
+            let list = g.get(painter.layer_id())?;
+            self.text_shapes
+                .iter()
+                .flat_map(|range| list.all_entries().skip(range.start).take(range.len()))
+                .any(|entry| {
+                    if !entry.clip_rect.contains(pointer) {
+                        return false;
+                    }
+                    let egui::Shape::Text(text) = &entry.shape else { return false };
+                    if !text.visual_bounding_rect().contains(pointer) {
+                        return false;
+                    }
+                    let point = (egui::emath::Rot2::from_angle(-text.angle) * (pointer - text.pos)).to_pos2();
+                    text.galley.rows.iter().any(|row| row.rect().contains(point))
+                })
+                .then_some(cell)
+        })
+    }
+}
+
 pub(crate) struct QuadrantPaint<'a> {
     pub(crate) painter: &'a Painter,
     pub(crate) geo: &'a Geo,
@@ -102,6 +148,7 @@ pub(crate) struct QuadrantPaint<'a> {
     pub(crate) rows: (u32, u32),
     pub(crate) cols: (u32, u32),
     pub(crate) cf: &'a mut CfCache,
+    pub(crate) label_hit: &'a mut LabelHit,
     pub(crate) tokens: &'a Tokens,
     /// The row to tint, when "Highlight the active cell's row" is on.
     pub(crate) active_row: Option<u32>,
@@ -325,7 +372,7 @@ fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
 /// and clipping, while preserving cell decoration and merged-cell constraints.
-fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
+fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
     let (cell, rect, lk, cfl) = painted;
     let c = *cell;
     let p = q.painter;
@@ -415,7 +462,8 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
         let (text_top, text_bottom) = galley_baseline_bounds(&galley);
         let y = wrapped_cell_text_y(st.align.v, *rect, text_bottom - text_top, z) - text_top;
         let text_clip = wrapped_text_clip(p, *rect, &galley, y, st.align.v);
-        paint_cell_galley(&p.with_clip_rect(text_clip), pos2(x, y), galley, color, bold_dx(size));
+        let cp = p.with_clip_rect(text_clip);
+        q.label_hit.paint(c, &cp, || paint_cell_galley(&cp, pos2(x, y), galley, color, bold_dx(size)));
         return;
     }
     // Wrap Text off: Excel ignores the line breaks and draws the whole string on one line.
@@ -534,10 +582,10 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
             galley.clone()
         };
         let pos = rotated_text_pos(*rect, galley.size(), angle, halign, st.align.v, pad, indent);
-        paint_rotated_galley(&cp, pos, galley, color, angle, bold_dx(font.size));
+        q.label_hit.paint(c, &cp, || paint_rotated_galley(&cp, pos, galley, color, angle, bold_dx(font.size)));
     } else {
         let text_x = unwrapped_cell_text_x(x, &galley, geo.rtl);
-        paint_cell_galley(&cp, pos2(text_x, y), galley.clone(), color, bold_dx(font.size));
+        q.label_hit.paint(c, &cp, || paint_cell_galley(&cp, pos2(text_x, y), galley, color, bold_dx(font.size)));
     }
     paint_text_decorations(
         &cp,
