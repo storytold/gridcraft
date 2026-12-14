@@ -4043,3 +4043,18 @@ fn self_spill_read_through_a_precedent_formula_is_circular_and_stays_frozen() {
         assert_eq!(values(&t), frozen, "{precedent}: unchanged after recalc_all");
     }
 }
+
+#[test]
+fn self_spill_frozen_array_stands_when_the_fresh_array_is_blocked() {
+    // The fresh array grows into a blocker outside the frozen one: the loop still stands and its
+    // frozen array still fits, so it keeps spilling, as when the fresh array grows unblocked.
+    let mut t = T::new();
+    t.set("A1", "3");
+    t.set("C5", "blocker");
+    t.set("C1", "=SEQUENCE(A1)+C2");
+    assert_eq!(t.calc.circular, vec![(0, c("C1"))]);
+    let frozen = (t.get("C1"), t.get("C2"), t.get("C3"));
+    t.set("A1", "5");
+    assert_eq!(t.calc.circular, vec![(0, c("C1"))]);
+    assert_eq!((t.get("C1"), t.get("C2"), t.get("C3")), frozen);
+}

@@ -533,7 +533,8 @@ impl PassHost<'_> {
             v => v,
         };
         // An array that can't spill is #SPILL! for the formulas evaluated after it in this pass too.
-        let mut v = match self.spills.get(&k) {
+        let fresh = self.spills.get(&k).cloned();
+        let mut v = match &fresh {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
@@ -544,8 +545,9 @@ impl PassHost<'_> {
         // A formula that reads a spilled cell (not its own anchor) of the array it just spilled is
         // a circular reference in Excel: keep its values and spill rather than `#CIRC!`, and while
         // the loop stands leave the initial value and array frozen across subsequent recalculations.
+        // The fresh array is checked even when blocked: a frozen array that fits still stands.
         if !self.iterate
-            && let Some(a) = self.spills.get(&k)
+            && let Some(a) = fresh
             && (a.rows > 1 || a.cols > 1)
         {
             let spill_range = RangeRef::new(
