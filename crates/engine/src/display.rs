@@ -83,13 +83,25 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem, regio
     !matches!(gridcraft_core::parse::parse_input_in(t, sys, region).value, Value::Text(ref x) if x.as_ref() == t)
 }
 
+/// Input for commands that read a cell and submit it again through the regional parser.
+pub(crate) fn regional_input(sheet: &Sheet, c: CellRef, region: &gridcraft_core::Region) -> String {
+    let raw = sheet.input_text(c);
+    if region.decimal != '.'
+        && sheet.cell(c).is_some_and(|cell| cell.formula.is_none() && cell.py.is_none() && matches!(cell.value, Value::Number(_)))
+    {
+        raw.replace('.', &region.decimal.to_string())
+    } else {
+        raw
+    }
+}
+
 /// What the cell editor and the formula bar start from. Same as `Cell::input_text`, except that a
 /// constant number in a date or time format is shown as a date (as the grid shows it), not as its
 /// serial. When the formatted text would not read back as the same date (for example
 /// `dddd, mmmm d`), an ISO `yyyy-mm-dd` (with `hh:mm:ss` for a time of day; just `hh:mm:ss`
 /// for a time alone) is used instead, and if even that would not read back, the serial.
 pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    let raw = sheet.input_text(c);
+    let raw = regional_input(sheet, c, wb.region);
     let Some(cell) = sheet.cell(c) else { return raw };
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
@@ -104,9 +116,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if cell.formula.is_some() || cell.py.is_some() {
         return raw;
     }
-    // `raw` writes a constant number with the canonical `.`, while the editor's text is read
-    // back in the workbook's region, so it gets the region's decimal (it has no grouping).
-    let regional = if wb.region.decimal == '.' { raw } else { raw.replace('.', &wb.region.decimal.to_string()) };
+    let regional = raw;
     if !parsed(code).is_date() {
         return regional;
     }
@@ -202,7 +212,7 @@ pub(crate) fn value_text_full_as(wb: &Workbook, v: &Value, code: &str) -> String
 }
 
 /// The formatted text with a single space where a `*x` repeat fill would expand.
-fn with_fill_space(f: Formatted) -> String {
+pub(crate) fn with_fill_space(f: Formatted) -> String {
     match f.fill {
         Some((_, pos)) => {
             let mut t = f.text;

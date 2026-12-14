@@ -31,6 +31,19 @@ fn typed_numbers_in_region(app: &SheetApp, rule: &mut Map<String, Json>) {
     }
 }
 
+impl Dialog {
+    /// The OK button and programmatic confirmation share the same regional input rules.
+    pub(crate) fn confirmation_params(&self, app: &SheetApp) -> Json {
+        let mut params = super::build_params(self);
+        if self.name == "cfQuick"
+            && let Some(rule) = params.get_mut("rule").and_then(Json::as_object_mut)
+        {
+            typed_numbers_in_region(app, rule);
+        }
+        params
+    }
+}
+
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
@@ -505,12 +518,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         confirm = false;
     }
     if confirm && let Some(cmd) = d.command {
-        let mut params = build_params(&d);
-        if d.name == "cfQuick"
-            && let Some(rule) = params.get_mut("rule").and_then(Json::as_object_mut)
-        {
-            typed_numbers_in_region(app, rule);
-        }
+        let params = d.confirmation_params(app);
         match d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params)) {
             Ok(r) => {
                 open = false;

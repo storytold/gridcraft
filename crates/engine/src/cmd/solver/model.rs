@@ -238,7 +238,7 @@ fn parse_constraint(wb: &Workbook, sheet: usize, c: &Json) -> Result<Constraint>
             Json::String(t) => {
                 let t = t.trim().trim_start_matches('=').trim();
                 if let Some(v) = typed_num_text(wb, t) {
-                    (Rhs::Const(v), gridcraft_core::number_to_text(v))
+                    (Rhs::Const(v), v.to_string())
                 } else {
                     let (rsi, cells) = cells_of(wb, t, sheet, MAX_CONSTRAINTS)?;
                     if rsi != sheet {

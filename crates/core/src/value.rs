@@ -288,13 +288,19 @@ impl Value {
     }
     /// Coercion to text as `&` does it.
     pub fn to_text(&self) -> Result<String, CellError> {
+        self.to_text_with_decimal('.')
+    }
+
+    /// Convert only the scalar being joined, leaving literal text unchanged.
+    pub fn to_text_with_decimal(&self, decimal: char) -> Result<String, CellError> {
         match self {
             Value::Empty => Ok(String::new()),
+            Value::Number(n) if decimal != '.' => Ok(number_to_text(*n).replace('.', decimal.encode_utf8(&mut [0; 4]))),
             Value::Number(n) => Ok(number_to_text(*n)),
             Value::Bool(b) => Ok(if *b { "TRUE".into() } else { "FALSE".into() }),
             Value::Text(t) => Ok(t.to_string()),
             Value::Error(e) => Err(*e),
-            Value::Array(a) => a.data.first().map(Value::to_text).unwrap_or(Ok(String::new())),
+            Value::Array(a) => a.data.first().map(|v| v.to_text_with_decimal(decimal)).unwrap_or(Ok(String::new())),
         }
     }
     /// Coercion to a boolean as `IF` does it.

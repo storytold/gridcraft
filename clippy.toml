@@ -9,8 +9,8 @@ allow-indexing-slicing-in-tests = true
 disallowed-methods = [
     { path = "std::time::Instant::now", reason = "traps on wasm; read the clock only off wasm" },
     { path = "std::time::SystemTime::now", reason = "traps on wasm; read the clock only off wasm" },
-    # The region-free entry points fix en-US separators. Call the region-aware form, or allow the
-    # lint with `// en-US on purpose: <reason>` (file syntax, canonical formula, API, tests).
+    # Use the regional API with the workbook region. For canonical syntax, pass EN_US
+    # explicitly and explain why the operation must be independent of the workbook.
     { path = "gridcraft_core::parse::parse_input", reason = "fixes en-US; use parse_input_in with the workbook region" },
     { path = "gridcraft_core::parse::parse_number_text", reason = "fixes en-US; use parse_number_text_in_region with the workbook region" },
     { path = "gridcraft_core::parse::parse_number_text_in", reason = "fixes en-US; use parse_number_text_in_region with the workbook region" },

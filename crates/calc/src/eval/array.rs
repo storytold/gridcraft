@@ -184,17 +184,6 @@ pub(super) fn single(v: Value) -> Option<Value> {
 /// error for a result too large to hold, before the rest is built.
 pub(super) const MAX_CONCAT_ARRAY_BYTES: usize = 512 * 1024 * 1024;
 
-/// `v` with each number written as text with `decimal`, the way `&` joins a number in a region
-/// whose decimal is not `.` (`"a"&1.5` is `a1,5` in pt-BR, so `">"&A1` builds a criterion the
-/// region reads). Other values are unchanged.
-pub(super) fn numbers_as_text(v: &Value, decimal: char) -> Value {
-    match v {
-        Value::Number(n) => Value::text(gridcraft_core::number_to_text(*n).replace('.', decimal.encode_utf8(&mut [0u8; 4]))),
-        Value::Array(a) => Value::from(Array { rows: a.rows, cols: a.cols, data: a.data.iter().map(|x| numbers_as_text(x, decimal)).collect() }),
-        other => other.clone(),
-    }
-}
-
 /// `x op y` with numeric text read in `region`.
 pub fn binary_values(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateSystem, region: &Region) -> Value {
     if op == BinOp::Concat && (matches!(x, Value::Array(_)) || matches!(y, Value::Array(_))) {
@@ -257,7 +246,7 @@ fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSyste
                 Value::number(x.powf(y))
             }
         }),
-        BinOp::Concat => match (a.to_text(), b.to_text()) {
+        BinOp::Concat => match (a.to_text_with_decimal(region.decimal), b.to_text_with_decimal(region.decimal)) {
             (Ok(x), Ok(y)) => Value::text(gridcraft_core::cap_text(x + &y)),
             (Err(e), _) | (_, Err(e)) => Value::Error(e),
         },

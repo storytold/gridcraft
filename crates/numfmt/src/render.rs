@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::date::{datetime_from_serial, max_serial};
-use gridcraft_core::region::Grouping;
 use gridcraft_core::{DateSystem, Region};
 
 use crate::calendar::Calendar;
@@ -269,7 +268,7 @@ fn fill_int(toks: &[Tok], idxs: &[usize], digits: &str, thousands: bool, region:
     let mut rem = ds.len();
     let mut pos = 0usize;
     let count = idxs.len();
-    let sep = |p: usize| thousands && p > 0 && group_boundary(p, region.grouping);
+    let sep = |p: usize| thousands && region.grouping.boundary(p);
     for (k, &ti) in idxs.iter().rev().enumerate() {
         let leftmost = k + 1 == count;
         let ph = match toks.get(ti) {
@@ -327,22 +326,12 @@ fn with_commas(digits: &str, thousands: bool, region: &Region) -> String {
     let n = digits.chars().count();
     let mut s = String::with_capacity(n + n / 2);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && group_boundary(n - i, region.grouping) {
+        if i > 0 && region.grouping.boundary(n - i) {
             s.push(region.group);
         }
         s.push(c);
     }
     s
-}
-
-/// Whether a grouping separator goes left of the digit `p` places from the right (`p > 0`):
-/// every three digits, or in the Indian system after the first three and then every two
-/// (`12,34,567`).
-fn group_boundary(p: usize, grouping: Grouping) -> bool {
-    match grouping {
-        Grouping::Thousands => p.is_multiple_of(3),
-        Grouping::Indian => p == 3 || (p > 3 && (p - 3).is_multiple_of(2)),
-    }
 }
 
 /// Fraction-digit placeholders: trailing zeros show as `0`, nothing (`#`) or a space (`?`).

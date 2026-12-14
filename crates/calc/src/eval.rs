@@ -18,7 +18,7 @@ mod lambda;
 mod reference_fns;
 mod special;
 
-use array::{binary_scalar_snapped, map_unary, numbers_as_text};
+use array::{binary_scalar_snapped, map_unary};
 pub use array::{binary_values, zip2};
 pub use format::r1c1_to_a1;
 pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, resized_sum_range};
@@ -815,15 +815,10 @@ impl<'h> Evaluator<'h> {
                     left = l.as_ref();
                 }
                 let mut acc = self.value(left);
-                let decimal = self.host.workbook().region.decimal;
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
                     let wb = self.host.workbook();
-                    acc = if o == BinOp::Concat && decimal != '.' {
-                        binary_values(o, &numbers_as_text(&acc, decimal), &numbers_as_text(&y, decimal), wb.date_system, wb.region)
-                    } else {
-                        binary_values(o, &acc, &y, wb.date_system, wb.region)
-                    };
+                    acc = binary_values(o, &acc, &y, wb.date_system, wb.region);
                 }
                 Ev::V(acc)
             }

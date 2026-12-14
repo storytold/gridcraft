@@ -44,8 +44,7 @@ fn piece(v: &Value, decimal: char) -> R<std::borrow::Cow<'_, str>> {
     match v {
         Value::Text(t) => Ok(std::borrow::Cow::Borrowed(t)),
         Value::Array(a) => a.data.first().map_or(Ok(std::borrow::Cow::Borrowed("")), |x| piece(x, decimal)),
-        Value::Number(n) if decimal != '.' => Ok(std::borrow::Cow::Owned(number_to_text(*n).replace('.', decimal.encode_utf8(&mut [0u8; 4])))),
-        _ => v.to_text().map(std::borrow::Cow::Owned),
+        _ => v.to_text_with_decimal(decimal).map(std::borrow::Cow::Owned),
     }
 }
 
@@ -429,7 +428,7 @@ fn numbervalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
 }
 
 /// Formats `x` (already rounded) with `decimals` places and optional thousands separators.
-fn format_fixed(x: f64, decimals: i64, commas: bool) -> String {
+fn format_fixed(x: f64, decimals: i64, commas: bool, region: &gridcraft_core::Region) -> String {
     let d = decimals.max(0) as usize;
     let s = x.abs().to_string();
     let (int_part, frac) = match s.split_once('.') {
@@ -440,8 +439,8 @@ fn format_fixed(x: f64, decimals: i64, commas: bool) -> String {
         let b = int_part.as_bytes();
         let mut o = String::new();
         for (i, ch) in b.iter().enumerate() {
-            if i > 0 && (b.len() - i) % 3 == 0 {
-                o.push(',');
+            if i > 0 && region.grouping.boundary(b.len() - i) {
+                o.push(region.group);
             }
             o.push(char::from(*ch));
         }
@@ -452,7 +451,7 @@ fn format_fixed(x: f64, decimals: i64, commas: bool) -> String {
     let mut out = int_part;
     if d > 0 {
         let frac_len = frac.len().min(d);
-        out.push('.');
+        out.push(region.decimal);
         out.push_str(&frac[..frac_len]);
         out.extend(std::iter::repeat_n('0', d - frac_len));
     }
@@ -473,21 +472,6 @@ fn rounded(a: &[Arg], default_dec: f64, c: &dyn Ctx) -> R<(f64, i64)> {
     Ok((r, d))
 }
 
-/// `body`, written by [`format_fixed`] with `.` and `,`, with the region's decimal and thousands
-/// separators instead (`1.234,50` in pt-BR), so the region reads the text back as the number.
-fn fixed_in_region(body: String, region: &gridcraft_core::Region) -> String {
-    if region.decimal == '.' && region.group == ',' {
-        return body;
-    }
-    body.chars()
-        .map(|ch| match ch {
-            '.' => region.decimal,
-            ',' => region.group,
-            other => other,
-        })
-        .collect()
-}
-
 /// The text around the amount in the region's currency format: `$` before it in en-US, `R$ `
 /// in pt-BR, ` €` after it in de-DE.
 fn currency_affixes(region: &gridcraft_core::Region) -> (String, String) {
@@ -501,8 +485,8 @@ fn currency_affixes(region: &gridcraft_core::Region) -> (String, String) {
 fn fixed(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let (r, d) = rounded(a, 2.0, c)?;
     let no_commas = opt_bool(a, 2, false)?;
-    let body = fixed_in_region(format_fixed(r, d, !no_commas), c.region());
-    if body.len() + if r < 0.0 { 1 } else { 0 } > 255 {
+    let body = format_fixed(r, d, !no_commas, c.region());
+    if body.chars().count() + usize::from(r < 0.0) > 255 {
         return Err(CellError::Value);
     }
     text_val(if r < 0.0 { format!("-{body}") } else { body })
@@ -511,10 +495,10 @@ fn fixed(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
 fn dollar(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let (r, d) = rounded(a, 2.0, c)?;
     let negative = r < 0.0 || (r == 0.0 && d >= 0 && num(a, 0, c)? < 0.0);
-    let body = fixed_in_region(format_fixed(r, d, true), c.region());
+    let body = format_fixed(r, d, true, c.region());
     let (before, after) = currency_affixes(c.region());
     let out = if negative { format!("({before}{body}{after})") } else { format!("{before}{body}{after}") };
-    if out.len() > 254 {
+    if out.chars().count() > 254 {
         return Err(CellError::Value);
     }
     text_val(out)
