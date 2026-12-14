@@ -61,6 +61,11 @@ pub struct KeptReader {
     pivot_caches: Vec<(String, KeptSource)>,
 }
 
+/// Whether the kept parts still hold the model part `target`.
+fn model_retained(p: &Preserved, target: &str) -> bool {
+    p.rels.iter().any(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH) && r.target == target)
+}
+
 impl KeptReader {
     /// Whether unmodelled content is kept for this package (not for Strict Open XML files).
     pub fn keeps(&self) -> bool {
@@ -100,6 +105,14 @@ impl KeptReader {
             None => k.on = false,
         }
         k
+    }
+
+    /// Clears the drop record once the model part it names is retained again. A record about a
+    /// *different* model part stays: the writer would otherwise save the package without it.
+    fn model_recovered(&mut self, target: &str) {
+        if self.dropped_model.as_ref().is_some_and(|dropped| dropped.name == target) {
+            self.dropped_model = None;
+        }
     }
 
     /// The model database the size limit made the reader drop, if any.
@@ -205,7 +218,7 @@ impl KeptReader {
         Ok(())
     }
 
-    /// Package-root and workbook-level content.
+/// Package-root and workbook-level content.
     #[allow(clippy::cognitive_complexity)] // The kept-part sequence is one ordered pipeline.
     pub fn workbook(
         &mut self,
@@ -300,7 +313,12 @@ impl KeptReader {
                         Some(size) => DroppedReason::TooLarge { size, limit: MAX_KEPT_PART },
                         None => DroppedReason::Unpreservable(why),
                     };
-                    self.dropped_model = Some(DroppedPart { name: r.target.clone(), reason });
+                    // The record names the part it is about: a later pass may recover *another*
+                    // model part and must not clear it. The first unrecoverable target wins, so a
+                    // second failure cannot overwrite a record the save guard still needs.
+                    if self.dropped_model.is_none() {
+                        self.dropped_model = Some(DroppedPart { name: r.target.clone(), reason });
+                    }
                 }
             }
         }
@@ -308,15 +326,17 @@ impl KeptReader {
         // only with them. The workbook-root pass above may already have retained the model part;
         // say that it is retained (not dropped) when only the connections are missing.
         let connections = p.rels.iter().any(|r| is_kind(r, &["connections"]));
-        let model_retained = p.rels.iter().any(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH));
-        for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)).take(1) {
-            if model_retained {
+        // Retention is tracked per target: a workbook can name two model parts, and the root pass
+        // above may have recorded a failure for one of them. Seeing the *other* one retained must
+        // not clear that record, or the save guard would write a package without the failed part.
+        for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)) {
+            if model_retained(&p, &r.target) {
                 if connections {
                     cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
                 } else {
                     cx.warn("the workbook's Data Model part is kept for saving as it is, but its connections were not kept; it can't be viewed, edited or refreshed here");
                 }
-                self.dropped_model = None;
+                self.model_recovered(&r.target);
                 continue;
             }
             let kept = if connections {
@@ -326,7 +346,7 @@ impl KeptReader {
             };
             match kept {
                 Ok(()) => {
-                    self.dropped_model = None;
+                    self.model_recovered(&r.target);
                     cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
                 }
                 Err(why) => cx.warn(format!("the workbook's Data Model was dropped: {why}")),

@@ -15,9 +15,10 @@ pub struct KeptOut {
     /// Written name of every kept part claimed so far, package-wide: a part's relationships may
     /// point at a part another owner holds (a sheet's PivotTable points at the workbook's cache).
     names: NameMap,
-    /// Written names already emitted, package-wide: a shared part can be kept by several sheets,
-    /// and the ZIP entry (and its `Override`) must appear once.
-    written: HashSet<String>,
+    /// Written names already emitted, package-wide, with what was emitted under them: a shared part
+    /// can be kept by several sheets and must appear once, while two *different* parts can share a
+    /// source name (sheets combined from two workbooks) and each needs its own ZIP entry.
+    written: HashMap<String, WrittenPart>,
     /// Names of the workbook's kept parts, which sheets' kept parts can refer to (the cache of a
     /// kept PivotTable).
     pub(super) wb_names: NameMap,
@@ -29,7 +30,33 @@ pub struct KeptOut {
     chart_cache_budget: Option<crate::chart::ChartReadBudget>,
 }
 
+/// What a kept part emitted under a written name carried, so a later part with the same source
+/// name can be told from the same part kept twice.
+struct WrittenPart {
+    content_type: String,
+    data: Arc<[u8]>,
+}
+
 impl KeptOut {
+    /// Whether the part emitted as `name` is this part: the same source part can be kept by several
+    /// owners, while two different parts can reuse a source name when sheets come from different
+    /// workbooks.
+    fn same_part(&self, name: &str, part: &PreservedPart) -> bool {
+        self.written.get(name).is_some_and(|written| {
+            written.content_type.eq_ignore_ascii_case(&part.content_type)
+                && (Arc::ptr_eq(&written.data, &part.data) || written.data == part.data)
+        })
+    }
+
+    /// Records `part` as emitted under `name`; false when that name already holds an equal part.
+    fn write_once(&mut self, name: &str, part: &PreservedPart) -> bool {
+        if self.written.contains_key(name) {
+            return false;
+        }
+        self.written.insert(name.to_string(), WrittenPart { content_type: part.content_type.clone(), data: part.data.clone() });
+        true
+    }
+
     /// Reserves a part name GridCraft writes itself, so kept parts don't take it. False when it is
     /// taken.
     pub fn reserve(&mut self, name: &str) -> bool {
@@ -179,19 +206,31 @@ pub(super) fn write_parts(out: &mut Out, parts: &[PreservedPart]) -> NameMap {
 
 /// [`write_parts`] with some parts' new names already chosen in `names`.
 fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap) -> NameMap {
-    for (k, v) in &out.kept.names {
-        names.entry(k.clone()).or_insert_with(|| v.clone());
-    }
+    // The caller's choices win; every other source name resolves to the part already emitted under
+    // it when that is the same part, and to a fresh name when a different part reuses the name.
     for p in parts {
-        names.entry(normalize(&p.name)).or_insert_with(|| out.kept.claim(&p.name));
+        let key = normalize(&p.name);
+        if names.contains_key(&key) {
+            continue;
+        }
+        let existing = out.kept.names.get(&key).cloned();
+        let name = match existing {
+            Some(existing) if out.kept.same_part(&existing, p) => existing,
+            _ => out.kept.claim(&p.name),
+        };
+        names.insert(key, name);
     }
     for (k, v) in &names {
         out.kept.names.entry(k.clone()).or_insert_with(|| v.clone());
     }
-    let names = out.kept.names.clone();
+    // The owner's relationships may point at a part another owner holds (a sheet's PivotTable at the
+    // workbook's cache), so resolve them through the package-wide map with this call's decisions on
+    // top.
+    let mut resolved = out.kept.names.clone();
+    resolved.extend(names.iter().map(|(k, v)| (k.clone(), v.clone())));
     for p in parts {
-        let Some(new) = names.get(&normalize(&p.name)).cloned() else { continue };
-        if !out.kept.written.insert(new.clone()) {
+        let Some(new) = resolved.get(&normalize(&p.name)).cloned() else { continue };
+        if !out.kept.write_once(&new, p) {
             continue;
         }
         // The model database is found by extension, as Excel writes it (`Default
@@ -210,10 +249,10 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
             out.kept.patches.list.push((new.clone(), p.data.clone(), dxfs, p.num_fmts.clone()));
         }
         if !p.rels.is_empty() {
-            out.part(&rels_part_name(&new), None, part_rels_xml(&p.rels, &names).into_bytes());
+            out.part(&rels_part_name(&new), None, part_rels_xml(&p.rels, &resolved).into_bytes());
         }
     }
-    names
+    resolved
 }
 
 /// Adds the owner's relationships; returns old id → new id.
@@ -512,10 +551,23 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         })
         .flatten()
         .collect();
-    // Pivot caches no kept PivotTable of a sheet uses any more (their sheets were deleted).
-    // The model-file writer keeps its PivotTable parts on the workbook, not on the sheet whose
-    // relationship points at them, so both owners must count as users of a kept cache.
-    let sheet_parts = || p.parts.iter().chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()));
+    // Definitions a live sheet still relates to. The model-file writer keeps its PivotTable parts
+    // on the workbook, not on the sheet whose relationship points at them, so a workbook-owned
+    // definition counts while such a relationship exists — and stops counting once its sheet is
+    // deleted, which is what prunes the definition and its cache below.
+    let live_tables: HashSet<String> = wb
+        .sheets
+        .iter()
+        .flat_map(|s| s.preserved.as_deref().map(|p| p.rels.as_slice()).unwrap_or_default())
+        .filter(|r| !r.external && is_kind(r, &["pivotTable"]))
+        .map(|r| normalize(&r.target))
+        .collect();
+    let pivot_definition = |q: &PreservedPart| {
+        let lower = q.name.to_ascii_lowercase();
+        lower.starts_with("xl/pivottables/") && lower.ends_with(".xml")
+    };
+    let workbook_parts = || p.parts.iter().filter(|q| !pivot_definition(q) || live_tables.contains(&normalize(&q.name)));
+    let sheet_parts = || workbook_parts().chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()));
     let mut used_caches: HashSet<String> = sheet_parts()
         .flat_map(|part| part.rels.iter())
         .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
@@ -537,11 +589,22 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     );
     let unused_caches: Vec<&PreservedRel> =
         p.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]) && !used_caches.contains(&normalize(&r.target))).collect();
+    // A workbook-owned definition no live sheet relates to any more is gone with that sheet: drop
+    // it too, or the package would keep a PivotTable nothing displays.
+    let orphan_tables: Vec<&PreservedPart> =
+        p.parts.iter().filter(|q| pivot_definition(q) && !live_tables.contains(&normalize(&q.name))).collect();
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
     dropped_ids.extend(unused_caches.iter().map(|r| r.id.as_str()));
-    // Parts reached only by dropped chart sheets and pivot caches go with them.
+    dropped_ids.extend(
+        p.rels
+            .iter()
+            .filter(|r| !r.external && is_kind(r, &["pivotTable"]) && orphan_tables.iter().any(|q| q.name.eq_ignore_ascii_case(&r.target)))
+            .map(|r| r.id.as_str()),
+    );
+    // Parts reached only by dropped chart sheets, pivot caches and orphan definitions go with them.
     let mut gone: HashSet<String> =
         dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()).flat_map(|r| reachable(p, r)).collect();
+    gone.extend(orphan_tables.iter().map(|q| normalize(&q.name)));
     if !gone.is_empty() {
         let others = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).flat_map(|r| reachable(p, r));
         for n in others {
