@@ -99,8 +99,11 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 app.grid.filter_buttons = vec![ascending.id, descending.id, clear.id, apply.id];
                 if apply.clicked() || (enter && any) {
                     let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
+                    let visible_ids: std::collections::HashSet<&Option<String>> = visible_checks.iter().map(|c| &c.identity).collect();
                     for c in &mut merged {
-                        c.checked &= matches(&c.label);
+                        if !visible_ids.contains(&c.identity) {
+                            c.checked &= matches(&c.label);
+                        }
                     }
                     let active_checks: Vec<_> = merged.iter().map(|c| (c, c.checked)).collect();
                     let p = gridcraft_engine::cmd::data::filter_choices_params(&col_to_letters(col), &active_checks);
