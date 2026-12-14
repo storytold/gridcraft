@@ -6,7 +6,7 @@ pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog) {
     let lang = crate::i18n::current(ui.ctx());
     ui.horizontal(|ui| {
         for tab in ["About", "Contributors", "Models"] {
-            if ui.selectable_label(d.tab == tab, tab).clicked() {
+            if ui.selectable_label(d.tab == tab, lang.tr(tab)).clicked() {
                 d.tab = tab.to_string();
             }
         }
