@@ -240,7 +240,7 @@ fn filter_case_key(s: &str) -> String {
 /// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)? The criterion is stored with
 /// the separators XLSX writes, so it is read in en-US.
 fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
-    let num = gridcraft_core::parse::parse_number_text(crit);
+    let num = gridcraft_core::parse::parse_number_text_in_region(crit, gridcraft_core::DateSystem::D1900, &gridcraft_core::region::EN_US);
     let cmp = match (v.as_f64(), num) {
         (Some(a), Some(b)) => a.partial_cmp(&b),
         // A numeric ordering comparison only matches numbers; blanks and text never do.
