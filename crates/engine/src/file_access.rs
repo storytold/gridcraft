@@ -270,9 +270,14 @@ pub(crate) fn write_probe(dir: &std::path::Path) -> Result<(), String> {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let text = dir.display().to_string();
     let folder = match current() {
-        Some(roots) => {
-            roots.checked(&text, Access::Write).and_then(|(root, relative)| root.dir.open_dir(&relative).map_err(|e| format!("{text}: {e}")))
-        }
+        Some(roots) => roots.checked(&text, Access::Write).and_then(|(root, relative)| {
+            // The write root itself has an empty relative path; `open_dir("")` rejects it.
+            if relative.as_os_str().is_empty() {
+                root.dir.try_clone().map_err(|e| format!("{text}: {e}"))
+            } else {
+                root.dir.open_dir(&relative).map_err(|e| format!("{text}: {e}"))
+            }
+        }),
         None => cap_std::fs::Dir::open_ambient_dir(dir, cap_std::ambient_authority()).map_err(|e| format!("{text}: {e}")),
     }?;
     for _ in 0..8 {
@@ -304,12 +309,23 @@ pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
     let result = match current() {
         Some(roots) => {
             let (root, relative) = roots.checked(path, Access::Read)?;
-            // Check through the retained authority: a FIFO must not block the GUI thread.
-            // As in ordinary I/O, a type swap between metadata and open still needs O_NONBLOCK.
-            if !root.dir.metadata(&relative).map_err(|e| format!("{path}: {e}"))?.is_file() {
+            // Check through the retained authority: a FIFO must not block the GUI thread. The
+            // open itself is nonblocking and does not follow a final link, as in ordinary I/O,
+            // so a type swapped in after the metadata check cannot hang the open.
+            #[cfg(unix)]
+            let opened = {
+                use cap_std::fs::OpenOptionsExt;
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+                root.dir.open_with(&relative, &options)
+            };
+            #[cfg(not(unix))]
+            let opened = root.dir.open(&relative);
+            let opened = opened.map_err(|e| format!("{path}: {e}"))?;
+            if !opened.metadata().map_err(|e| format!("{path}: {e}"))?.is_file() {
                 return Err(format!("{path}: only regular files can be opened"));
             }
-            root.dir.open(relative).map(cap_std::fs::File::into_std)
+            Ok(opened.into_std())
         }
         None => {
             if !std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file() {

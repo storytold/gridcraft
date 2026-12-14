@@ -150,9 +150,10 @@ touch: `script.list`, `script.run` by id and `script.osts` need read access to t
 `script.save`, `script.delete` and `script.record` need read and write access to it (a save lists
 the folder first); `script.import` needs read access to the source file plus read and write access
 to the folder; `script.export` needs read access to the folder and write access to the
-destination, whose parent it may create inside the write root. Run scripts locally
-(`gridcraft-cli run`, the pane), or give the session roots that contain the scripts folder and the
-paths it reads or writes.
+destination, whose parent it may create inside the write root. These roots enable storage only:
+they do not provide a runtime, and `script.run` still reports no runtime in a confined request.
+Run scripts locally (`gridcraft-cli run`, the pane) with roots that contain the scripts folder and
+the paths it reads or writes.
 
 ## The recorder's command subset
 

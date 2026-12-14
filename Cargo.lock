@@ -3070,6 +3070,7 @@ dependencies = [
  "gridcraft-script",
  "gridcraft-xlsx",
  "image",
+ "libc",
  "log",
  "serde",
  "serde_json",

@@ -203,15 +203,30 @@ pub(crate) fn draft_blocks_close(app: &SheetApp, id: &str, params: &serde_json::
     if params.get("force").and_then(serde_json::Value::as_bool) == Some(true) {
         return None;
     }
-    let window = match id {
-        "file.close" => app.session.active_window(),
-        "window.close" => gridcraft_engine::Target::from_json(params).ok().and_then(|t| app.session.target_window(t).ok()),
-        _ => None,
-    }?;
-    // Before the first swap the active window's state is in the per-window fields themselves.
-    let current = app.ui_window().is_none_or(|shown| shown == window);
-    let pane = if current { &app.office_scripts } else { &app.parked.get(&window)?.office_scripts };
-    pane.dirty.then(|| "This window has an unsaved Office Scripts draft. Save it, or discard it, before closing the window.".to_string())
+    let windows: Vec<u64> = match id {
+        "file.close" => {
+            // A document close takes every window of the workbook with it, so every one of
+            // their drafts must be clean; a window close checks only its own.
+            let active = app.session.active_window()?;
+            if params.get("document").and_then(serde_json::Value::as_bool) == Some(true) {
+                let doc = app.session.active().map(|d| d.uid);
+                app.session.windows().iter().filter(|w| Some(w.doc_uid) == doc).map(|w| w.id).collect()
+            } else {
+                vec![active]
+            }
+        }
+        "window.close" => vec![gridcraft_engine::Target::from_json(params).ok().and_then(|t| app.session.target_window(t).ok())?],
+        _ => return None,
+    };
+    for window in windows {
+        // Before the first swap the active window's state is in the per-window fields themselves.
+        let current = app.ui_window().is_none_or(|shown| shown == window);
+        let Some(pane) = (if current { Some(&app.office_scripts) } else { app.parked.get(&window).map(|w| &w.office_scripts) }) else { continue };
+        if pane.dirty {
+            return Some("This window has an unsaved Office Scripts draft. Save it, or discard it, before closing the window.".to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -257,5 +272,22 @@ mod tests {
             draft_blocks_close(&app, "file.close", &serde_json::json!({"force": true})).is_none(),
             "quitting answers for every unsaved workbook itself"
         );
+    }
+
+    #[test]
+    fn a_document_close_checks_every_window_of_the_workbook() {
+        let mut app = app();
+        let first = app.session.active_window().unwrap();
+        app.session.execute("view.newWindow", serde_json::json!({})).unwrap();
+        let second = app.session.active_window().unwrap();
+        let mut parked = WindowUi::default();
+        parked.office_scripts.dirty = true;
+        app.parked.insert(first, parked);
+        app.ui_window = Some(second);
+        assert!(
+            draft_blocks_close(&app, "file.close", &serde_json::json!({"document": true})).is_some(),
+            "the other window's dirty draft goes with the workbook"
+        );
+        assert!(draft_blocks_close(&app, "file.close", &serde_json::json!({})).is_none(), "a plain file.close only checks the active window");
     }
 }
