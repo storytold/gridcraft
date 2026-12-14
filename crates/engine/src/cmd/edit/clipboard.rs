@@ -389,7 +389,7 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
                 if let Some(cl) = cell.as_mut() {
-                    numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                    numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), sheet, c, &mut cx.wb);
                 }
                 let sh = cx.sheet_mut(sheet)?;
                 match cell {
@@ -410,30 +410,38 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     Ok(json!({"rows": h, "cols": w}))
 }
 
-/// A pasted cell that came out as text ("Rp10,000.00" isn't en-US input) becomes the number the
-/// source recorded for it in its HTML, with a format that shows the same text when one can be
-/// inferred and the cell has none. The HTML cell must show the same text as the tab-separated
-/// field, so HTML that belongs to another copy (or a table laid out differently) changes nothing.
-fn numeric_from_html(cell: &mut Cell, field: &str, html: Option<&crate::clip_html::HtmlCell>, wb: &mut gridcraft_model::Workbook) {
+/// Recover a source number when local input parsing left text or misread foreign separators.
+/// Matching the tab-separated field prevents a stale or misaligned HTML table from changing it.
+fn numeric_from_html(
+    cell: &mut Cell,
+    field: &str,
+    html: Option<&crate::clip_html::HtmlCell>,
+    sheet: usize,
+    at: CellRef,
+    wb: &mut gridcraft_model::Workbook,
+) {
     let Some(hc) = html else { return };
     let Some(n) = hc.num else { return };
-    if cell.formula.is_some() || !matches!(cell.value, Value::Text(_)) || wb.styles.get(cell.style).num_fmt.as_str() == "@" {
+    let text = matches!(cell.value, Value::Text(_));
+    if cell.formula.is_some() || !(text || matches!(cell.value, Value::Number(parsed) if parsed != n)) {
         return;
     }
-    if crate::clip_html::normalized(&hc.text) != crate::clip_html::normalized(field) {
+    // Inspect the destination before automatic grouping or date formats from input_to_cell.
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let style = wb.styles.get(sh.style_id(at));
+    let format = style.num_fmt.as_str();
+    if format == "@" || crate::clip_html::normalized(&hc.text) != crate::clip_html::normalized(field) {
+        return;
+    }
+    // Only override an already numeric interpretation when the source value reproduces the field.
+    let code = crate::clip_html::source_format(field, n, wb.region);
+    if !text && code.is_none() {
         return;
     }
     cell.value = Value::number(n);
-    if wb.styles.get(cell.style).num_fmt.as_str() != "General" {
-        return;
-    }
-    // The source may use canonical separators even when the workbook does not.
-    // Both candidates must reproduce the source text in their own region.
-    let code = crate::clip_html::format_for(field, n, wb.region).or_else(|| {
-        let canonical = &gridcraft_core::region::EN_US;
-        if wb.region == canonical { None } else { crate::clip_html::format_for(field, n, canonical) }
-    });
-    if let Some(code) = code {
+    if format == "General"
+        && let Some(code) = code
+    {
         cell.style = wb.styles.derive(cell.style, |s| s.num_fmt = gridcraft_model::NumFmt::new(&code));
     }
 }

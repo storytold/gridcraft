@@ -336,6 +336,26 @@ pub(crate) fn normalized(s: &str) -> String {
     s.replace('\u{a0}', " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Prefer the workbook's notation. A foreign source may use different separators or digit grouping.
+pub(crate) fn source_format(shown: &str, n: f64, region: &gridcraft_core::Region) -> Option<String> {
+    use gridcraft_core::Region;
+
+    fn notation(r: &Region) -> (char, char, gridcraft_core::region::Grouping) {
+        (r.decimal, r.group, r.grouping)
+    }
+
+    static DISTINCT: std::sync::LazyLock<Vec<&Region>> = std::sync::LazyLock::new(|| {
+        let mut regions: Vec<&Region> = Vec::new();
+        for &candidate in gridcraft_core::region::all() {
+            if !regions.iter().any(|r| notation(r) == notation(candidate)) {
+                regions.push(candidate);
+            }
+        }
+        regions
+    });
+    format_for(shown, n, region).or_else(|| DISTINCT.iter().filter(|r| notation(r) != notation(region)).find_map(|r| format_for(shown, n, r)))
+}
+
 /// A number format that shows `n` exactly as `shown` ("Rp10,000.00" for 10000 →
 /// `"Rp"#,##0.00`), inferred from the text around the digits. `None` unless the format renders
 /// `shown` back character for character in the workbook's `region`.
