@@ -946,7 +946,7 @@ fn an_unreadable_workbook_rels_part_refuses_to_save() {
     // used to treat that as "no model relationship" and the save silently lost the model. An
     // unreadable set cannot rule a model out, so it fails closed through the same save guard.
     let mut rels = String::from(
-        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>"#,
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rIdModel" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="model/item.data"/>"#,
     );
     for n in 0..10_001 {
         rels.push_str(&format!(

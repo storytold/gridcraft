@@ -270,7 +270,23 @@ impl KeptReader {
                 }
             }
         }
-        let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
+        // Same fail-closed rule as the disabled-preservation branch: an unreadable relationship
+        // set cannot rule out a model hiding in it, so it must not look like "no relationships".
+        let (wb_rels, wb_rels_failed) = match raw_rels(cx, wb_part) {
+            Ok(rels) => (rels, false),
+            Err(why) => {
+                cx.warn(format!("workbook relationships in {wb_part} could not be read: {why}"));
+                (Vec::new(), true)
+            }
+        };
+        if wb_rels_failed {
+            self.dropped_model = Some(DroppedPart {
+                name: wb_part.to_string(),
+                reason: DroppedReason::Unpreservable(format!(
+                    "workbook relationships in {wb_part} could not be read, so a data model named there cannot be ruled out"
+                )),
+            });
+        }
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));

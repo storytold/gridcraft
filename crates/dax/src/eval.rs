@@ -157,11 +157,22 @@ impl RelationshipFlow {
     }
 }
 
+/// The row combinations a multi-column table filter keeps. `columns` names the constrained model
+/// columns in tuple order; columns outside the list stay unconstrained.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowFilter {
+    pub columns: Vec<usize>,
+    pub rows: BTreeSet<Vec<ScalarKey>>,
+}
+
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterContext {
     pub filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// Row combinations selected by a multi-column table filter, keyed by table and folded to the
+    /// filter collation. A row must match one combination *and* every column filter.
+    pub tuples: BTreeMap<usize, RowFilter>,
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
@@ -170,6 +181,7 @@ pub struct FilterContext {
 impl FilterContext {
     pub fn clear(&mut self) {
         self.filters.clear();
+        self.tuples.clear();
     }
 
     /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
@@ -181,6 +193,7 @@ impl FilterContext {
 
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
+        self.tuples.remove(&table);
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
@@ -601,6 +614,21 @@ impl<'a> Evaluator<'a> {
             });
         }
         let mut rows = rows.unwrap_or_else(|| (0..table_storage.row_count()).collect());
+        if let Some(tuples) = filters.tuples.get(&table) {
+            rows.retain(|row| {
+                let key: Vec<ScalarKey> = tuples
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        storage
+                            .value(table, *column, *row)
+                            .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
+                            .unwrap_or(ScalarKey::Blank)
+                    })
+                    .collect();
+                tuples.rows.contains(&key)
+            });
+        }
 
         for (index, relationship) in storage.relationships().iter().enumerate() {
             let flow = filters
@@ -699,6 +727,16 @@ impl<'a> Evaluator<'a> {
             .filter(|row| {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
             })
+            .filter(|row| {
+                filters.tuples.get(&table).is_none_or(|tuples| {
+                    let key: Vec<ScalarKey> = tuples
+                        .columns
+                        .iter()
+                        .map(|column| row.get(*column).map(|value| crate::value::folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                        .collect();
+                    tuples.rows.contains(&key)
+                })
+            })
             .collect();
 
         // Propagate filters across active relationships: a filtered related table restricts this
@@ -765,7 +803,7 @@ impl<'a> Evaluator<'a> {
         if !visited.insert(table) {
             return false;
         }
-        if filters.filters.keys().any(|(filtered, _)| *filtered == table) {
+        if filters.filters.keys().any(|(filtered, _)| *filtered == table) || filters.tuples.contains_key(&table) {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
@@ -1672,12 +1710,37 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
                 filters.remove_table(table_index);
-                for (position, column) in table.columns.iter().enumerate() {
-                    // A table expression may expose a subset/reordering of the model columns
-                    // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
-                    let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    filters.set(table_index, model_column, keys);
+                if table.columns.len() > 1 {
+                    // A multi-column table is a set of row combinations, not independent column
+                    // filters: `(East,1)` and `(West,2)` must not also admit `(East,2)`.
+                    let mut columns: Vec<(usize, usize)> = Vec::new();
+                    for (position, column) in table.columns.iter().enumerate() {
+                        // A table expression may expose a subset/reordering of the model
+                        // columns, so map by name, not by position.
+                        if let Some(model_column) = self.model.column_index(table_index, &column.name) {
+                            columns.push((position, model_column));
+                        }
+                    }
+                    let mut tuples = BTreeSet::new();
+                    for row in &table.rows {
+                        let tuple: Vec<ScalarKey> = columns
+                            .iter()
+                            .map(|(position, _)| {
+                                row.get(*position).map(|value| crate::value::folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+                            })
+                            .collect();
+                        tuples.insert(tuple);
+                    }
+                    let constrained = columns.iter().map(|(_, model_column)| *model_column).collect();
+                    filters.tuples.insert(table_index, RowFilter { columns: constrained, rows: tuples });
+                } else {
+                    for (position, column) in table.columns.iter().enumerate() {
+                        // A table expression may expose a subset/reordering of the model columns
+                        // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
+                        let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
+                        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                        filters.set(table_index, model_column, keys);
+                    }
                 }
                 Ok(())
             }

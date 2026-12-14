@@ -650,3 +650,23 @@ fn topn_applies_each_order_pair_and_keeps_ties() {
     let two_keys = eval_table("TOPN(2, Sales, Sales[Region], ASC, Sales[Amount], DESC)").expect("TOPN two keys");
     assert_eq!(column(&two_keys, "Amount"), vec![Scalar::Integer(300), Scalar::Integer(100)]);
 }
+
+#[test]
+fn calculate_table_preserves_multi_column_filter_tuples() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    // A row that shares a value with each selected row on every column, but whose combination is
+    // not selected: independent column filters would wrongly admit it.
+    model.tables[sales].rows.push(vec![
+        Scalar::Integer(2),
+        Scalar::Integer(1),
+        Scalar::String("East".into()),
+        Scalar::Integer(100),
+        Scalar::DateTime(45292.0),
+    ]);
+    let evaluator = evaluator(&model);
+    let expr = parse_expression("CALCULATETABLE(Sales, INDEX(1, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region])))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("CALCULATETABLE");
+    assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)], "only the selected (Region, OrderKey) tuples survive");
+}
