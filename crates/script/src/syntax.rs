@@ -73,6 +73,10 @@ struct Scan {
     ends_before_previous: bool,
     /// The last significant character closed a postfix `++`/`--`: `a++ / b` divides.
     postfix: bool,
+    /// Index of the last significant character in `chars`, so two operators are combined only
+    /// when they are adjacent: whitespace or a comment between them keeps `previous` but means
+    /// `a + + /x/`, not `a++ / x` (the second `+` is unary, and the slash starts an expression).
+    previous_at: Option<usize>,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
     /// Whitespace was seen since the last identifier character: the next one starts a new word.
@@ -103,6 +107,7 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         ends_expression: false,
         ends_before_previous: false,
         postfix: false,
+        previous_at: None,
         word: String::new(),
         word_gap: false,
         saw_code: false,
@@ -129,8 +134,12 @@ impl Scan {
         // then ends one too, so `a++ / b` divides. After an operator it is unary (`a + +b`), which
         // starts an expression.
         // A third `+`/`-` after a postfix pair is a binary operator again (`a++ + /x/`): only the
-        // pair that closes the increment ends an expression.
-        let doubled = matches!(c, '+' | '-') && !self.postfix && self.previous == Some(c) && self.ends_before_previous;
+        // pair that closes the increment ends an expression. The two halves must be adjacent:
+        // whitespace or a comment between them makes the second one unary (`a + + /x/`).
+        let here = self.at.saturating_sub(1);
+        let adjacent = self.previous_at.is_some_and(|at| at.saturating_add(1) == here);
+        let doubled = adjacent && matches!(c, '+' | '-') && !self.postfix && self.previous == Some(c) && self.ends_before_previous;
+        self.previous_at = Some(here);
         self.ends_before_previous = self.ends_expression;
         self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '`' | '\'' | '"' | '/') || doubled;
         self.postfix = doubled;
@@ -410,6 +419,9 @@ mod tests {
         ok("function main() { let i = 0; const r = i++ / 2 + i-- / 2; }");
         // The `+` after the increment is a binary operator: the slash after it starts a regex.
         ok("function main() { let a = 1; const hits = a++ + /x/.test(\"x\"); }");
+        // Whitespace between the operators makes the second one unary: the slash after it starts
+        // a regex, not a division (`a + + /"/.test("x")`).
+        ok("function main() { let a = 1; const t = a + + /\"/.test(\"x\"); }");
         // A regex literal after a real operator is still a regex in the same script.
         ok("function main() { const re = /x/; const b = 2 / 1; }");
     }

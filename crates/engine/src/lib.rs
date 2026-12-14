@@ -532,6 +532,10 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
+    /// Entries dropped from the front of the journal by its caps. With the current length it
+    /// gives an entry's absolute position, so a command that fails can cut back exactly its own
+    /// provisional entries even when the trim ran while it was running.
+    pub(crate) journal_dropped: u64,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -741,6 +745,7 @@ impl Session {
             }
         }
         if n > 0 {
+            self.journal_dropped = self.journal_dropped.saturating_add(n as u64);
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);
             self.sheet_names.drain(..n.min(self.sheet_names.len()));

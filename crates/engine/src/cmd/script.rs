@@ -249,16 +249,33 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         None | Some(Json::Null) => None,
         Some(v) => Some(v.as_u64().ok_or_else(|| bad("script.run", "`timeoutMs` must be a whole number of milliseconds"))?),
     };
+    // A native runtime would act outside the automation roots that confine an MCP session or a
+    // confined request to the window; such a session reports the same no-runtime outcome as a
+    // missing Bun instead of running the script.
+    if crate::file_access::confined() {
+        return Err(EngineError::Other(NO_RUNTIME.into()));
+    }
     let limits = Limits::default().with_timeout(timeout_ms);
     let host = s.script_host.clone().ok_or_else(|| EngineError::Other(NO_RUNTIME.into()))?;
     let label = match &name {
         Some(name) => format!("Run Script: {name}"),
         None => "Run Script".to_string(),
     };
-    let report = s.grouped(&label, |s| {
+    // A script that fails is rolled back; its writes must not stay in the journal either, or a
+    // recording would save steps the workbook no longer holds. Entries trimmed off the front
+    // during the run shift the boundary, so it is kept in absolute positions.
+    let journal_start = s.journal_dropped.saturating_add(s.journal.len() as u64);
+    let report = match s.grouped(&label, |s| {
         let mut exec = crate::script::SessionBridge { session: s };
         host.run(&code, &limits, &mut exec).map_err(|e| EngineError::Other(e.to_string()))
-    })?;
+    }) {
+        Ok(report) => report,
+        Err(error) => {
+            let keep = journal_start.saturating_sub(s.journal_dropped) as usize;
+            s.truncate_journal(keep);
+            return Err(error);
+        }
+    };
     let mut out = json!({
         "calls": report.calls,
         "output": crate::script::capped_output(report.output),
@@ -743,41 +760,16 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
     if !path.is_absolute() {
         return Err(bad("script.folder", "give an absolute folder path, e.g. a synced OneDrive folder"));
     }
-    // A confined session may only point the scripts folder inside its automation roots.
-    crate::file_access::check_write(&path.display().to_string()).map_err(|e| bad("script.folder", e))?;
-    std::fs::create_dir_all(path).map_err(|e| bad("script.folder", format!("the folder cannot be made: {e}")))?;
+    // A confined session may only point the scripts folder inside its automation roots; the
+    // folder and the probe are made through the retained root, not reopened by name.
+    let text = path.display().to_string();
+    crate::file_access::create_dir_all(&text).map_err(|e| bad("script.folder", format!("the folder cannot be made: {e}")))?;
     // Writability: a folder a script cannot be saved in is not a scripts folder. The probe is
     // removed before returning, and a script's own save is the real write.
-    // A name of our own, created exclusively and retried: a symlink planted in a synced folder is
-    // never followed, and a probe a crash left behind never blocks the folder.
-    write_probe(path).map_err(|e| bad("script.folder", format!("the folder is not writable: {e}")))?;
-    let text = path.display().to_string();
+    crate::file_access::write_probe(path).map_err(|e| bad("script.folder", format!("the folder is not writable: {e}")))?;
     s.scripts_dir = Some(text.clone());
     s.prefs.scripts_dir = Some(text.clone());
     Ok(json!({"folder": text, "default": s.scripts_dir_default, "custom": true}))
-}
-
-/// Writes and removes one exclusive probe file in `dir`: `.gridcraft-write-test-<pid>-<n>`. Each
-/// attempt uses a new name, so a leftover from a crashed run (or a pid another process reused) is
-/// skipped instead of making the folder look read-only.
-fn write_probe(dir: &std::path::Path) -> std::result::Result<(), String> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    for _ in 0..8 {
-        let probe = dir.join(format!(".gridcraft-write-test-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-            Ok(mut file) => {
-                let written = file.write_all(b"gridcraft");
-                drop(file);
-                let _ = std::fs::remove_file(&probe);
-                return written.map_err(|e| e.to_string());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("no probe file name could be made".to_string())
 }
 
 fn osts_info(s: &mut Session, p: &Json) -> Result<Json> {
@@ -805,15 +797,29 @@ fn import(s: &mut Session, p: &Json) -> Result<Json> {
     let path = super::str_param(p, "path").ok_or_else(|| bad("script.import", "missing `path`"))?;
     // A confined session may only import a file inside its read root.
     crate::file_access::check_read(path).map_err(|e| bad("script.import", e))?;
+    let path_text = path;
     let path = std::path::Path::new(path);
     // Open the file itself (nonblocking and no-follow on Unix, regular files only) and read through
     // that handle, bounded: a FIFO cannot block the import and a file that grows cannot be read
-    // whole. `MAX_OSTS_BYTES` is the same limit the parser enforces.
+    // whole. A confined session opens through the retained read root, so the checked path is not
+    // reopened by name; `MAX_OSTS_BYTES` is the same limit the parser enforces.
     let mut bytes = Vec::new();
     let limit = gridcraft_script::osts::MAX_OSTS_BYTES as u64 + 1;
-    gridcraft_script::store::open_regular(path)
-        .and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, limit), &mut bytes))
-        .map_err(|e| bad("script.import", format!("{e}")))?;
+    let opened: std::result::Result<std::fs::File, String> = {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::file_access::confined() {
+            crate::file_access::open_read(path_text)
+        } else {
+            gridcraft_script::store::open_regular(path).map_err(|e| e.to_string())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            gridcraft_script::store::open_regular(path).map_err(|e| e.to_string())
+        }
+    };
+    opened
+        .and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, limit), &mut bytes).map_err(|e| e.to_string()))
+        .map_err(|e| bad("script.import", e))?;
     if bytes.len() > gridcraft_script::osts::MAX_OSTS_BYTES {
         return Err(bad("script.import", format!("the file is larger than {} bytes", gridcraft_script::osts::MAX_OSTS_BYTES)));
     }
@@ -840,50 +846,14 @@ fn export(s: &mut Session, p: &Json) -> Result<Json> {
         None => gridcraft_script::OstsFile::for_script(&record.name, &record.code),
     };
     let text = file.without_record().to_json();
-    // A confined session may only export to a path inside its write root; the sibling temporary
-    // file is the target's own name with a suffix, so it lies inside too.
-    crate::file_access::check_write(path).map_err(|e| bad("script.export", e))?;
+    // The parent is made and the file written through the retained write root: validation,
+    // temporary-file creation and rename all happen relative to the pinned directory, so a
+    // folder swapped for an escaping symlink after the check is never followed.
     if let Some(parent) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| bad("script.export", format!("{e}")))?;
+        crate::file_access::create_dir_all(&parent.display().to_string()).map_err(|e| bad("script.export", e))?;
     }
-    // Write beside the target and rename: a sync client or a concurrent `script.list` must never
-    // see a half-written `.osts`, and a failed write must not lose the file that was there.
-    let target = std::path::Path::new(path);
-    let (temp, mut file) = export_temp(target).map_err(|e| bad("script.export", e))?;
-    let written = std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| std::io::Write::flush(&mut file));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&temp);
-        return Err(bad("script.export", format!("{e}")));
-    }
-    drop(file);
-    if let Err(e) = std::fs::rename(&temp, target) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(bad("script.export", format!("{e}")));
-    }
+    crate::io::write_file(path, text.as_bytes()).map_err(|e| bad("script.export", e.to_string()))?;
     Ok(json!({"path": path, "bytes": text.len()}))
-}
-
-/// A sibling temporary file for an export, created exclusively: two exports in one folder never
-/// share a name, so one can never rename the other's content into its own destination.
-fn export_temp(target: &std::path::Path) -> std::result::Result<(std::path::PathBuf, std::fs::File), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    // `with_file_name` panics on a path with no file name (`/`, `..`): a CLI or MCP caller
-    // naming one gets an error, not a crashed host.
-    let Some(base) = target.file_name() else {
-        return Err(format!("{} names no file to export beside", target.display()));
-    };
-    let stem = base.to_str().unwrap_or("script");
-    for _ in 0..8 {
-        let name = format!("{stem}.{}.{}.osts.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-        let temp = target.with_file_name(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => return Ok((temp, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("{e}")),
-        }
-    }
-    Err("could not make a temporary file beside the export".to_string())
 }
 
 #[cfg(test)]
@@ -1109,13 +1079,13 @@ mod tests {
 
     #[test]
     fn an_export_path_with_no_file_name_is_an_error_not_a_panic() {
-        // `Path::with_file_name` panics for `/` and `..`: a CLI or MCP caller naming one gets an
-        // error back instead of taking the host down.
+        // A path with no file name (`/`, `..`) is refused by the save-parent split: a CLI or MCP
+        // caller naming one gets an error back instead of taking the host down.
         let mut s = session("export-no-file");
         let record = s.execute("script.save", json!({"name": "One", "code": SCRIPT})).unwrap();
         for path in ["/", ".."] {
             let error = s.execute("script.export", json!({"id": record["id"], "path": path})).unwrap_err().to_string();
-            assert!(error.contains("names no file"), "{error}");
+            assert!(error.contains("not a file path"), "{error}");
         }
     }
 
@@ -1137,11 +1107,17 @@ mod tests {
         let mut s = session("failing");
         let host = FakeHost::failing_after(1, vec![set_call("A1", json!(1)), set_call("A2", json!(2))], ScriptError::runtime("boom"));
         s.script_host = Some(Arc::new(host) as Arc<dyn ScriptHost>);
+        // The writes the rolled-back run made must not reach a recording either: the workbook no
+        // longer holds them, so a later replay would write values that never stuck.
+        s.execute("script.record", json!({"on": true})).unwrap();
         let error = s.execute("script.run", json!({"code": SCRIPT})).unwrap_err().to_string();
         assert!(error.contains("boom"), "{error}");
         assert_eq!(value(&s, 0, "A1"), Value::Empty);
         assert_eq!(value(&s, 0, "A2"), Value::Empty);
         assert_eq!(s.doc().unwrap().undo.len(), 0);
+        let stopped = s.execute("script.record", json!({"on": false})).unwrap();
+        assert_eq!(stopped["steps"], 0, "the failed run's steps are gone from the journal");
+        assert!(!stopped["code"].as_str().unwrap_or_default().contains("setValue"));
     }
 
     #[test]
@@ -1833,6 +1809,25 @@ mod tests {
         let inside_target = inside.join("out.osts");
         run(&mut s, "script.export", json!({"id": id, "path": inside_target.display().to_string()})).unwrap();
         assert!(inside_target.is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_confined_session_runs_no_script_even_with_a_host() {
+        use crate::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("gridcraft-script-confined-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let roots = AutomationRoots::new(Some(&base), Some(&base)).unwrap().unwrap();
+        let mut s = session("confined-run");
+        s.scripts_dir = Some(base.display().to_string());
+        calls(&mut s, vec![set_call("A1", json!(1))]);
+        let error = confine(Some(&roots), || s.execute("script.run", json!({"code": SCRIPT}))).unwrap_err().to_string();
+        assert!(error.contains("Bun"), "{error}");
+        assert_eq!(value(&s, 0, "A1"), Value::Empty, "the host never ran");
+        // Without roots the same session runs it: the app and `gridcraft-cli run` are unconfined.
+        s.execute("script.run", json!({"code": SCRIPT})).unwrap();
+        assert_eq!(value(&s, 0, "A1"), Value::Number(1.0));
         let _ = std::fs::remove_dir_all(&base);
     }
 

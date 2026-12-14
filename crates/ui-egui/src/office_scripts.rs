@@ -34,7 +34,25 @@ pub struct Pane {
     pub status: Option<Status>,
     pub error_line: Option<u32>,
     /// The list and runtime have been read at least once.
-    loaded: bool,
+    pub(crate) loaded: bool,
+}
+
+impl Pane {
+    /// Drops the folder-bound selection and makes the list refresh next time it is shown, after
+    /// the session's scripts folder changed. A dirty draft is the person's work, not the
+    /// folder's: it stays, so a window cannot save or delete another folder's script through a
+    /// stale id.
+    pub(crate) fn forget_folder_bound(&mut self) {
+        self.selected = None;
+        self.loaded = false;
+        if !self.dirty {
+            self.name.clear();
+            self.code.clear();
+            self.error_line = None;
+            self.output.clear();
+            self.calls = 0;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +265,9 @@ fn editor(app: &mut SheetApp, ui: &mut Ui, open: &mut bool) {
         if ui.button(lang.tr("Save")).clicked() {
             save(app);
         }
+        if ui.add_enabled(app.office_scripts.dirty, egui::Button::new(lang.tr("Discard"))).clicked() {
+            discard(app);
+        }
         let runnable = app.office_scripts.runtime.as_ref().is_some_and(|r| r.found);
         if ui.add_enabled(runnable, egui::Button::new(lang.tr("Run Script"))).clicked() {
             run(app);
@@ -421,15 +442,23 @@ fn folder_row(app: &mut SheetApp, ui: &mut Ui) {
 /// After the folder changes, the ids in the list mean different scripts: drop the selection (and
 /// the editor with it, unless the draft is dirty — that work is the person's).
 fn forget_selection(app: &mut SheetApp) {
+    // Every window's pane holds its own selection: a stale id from the old folder must not be
+    // able to save, delete or export over the new folder's script with the same id.
+    app.forget_scripts_selection();
+}
+
+/// Clears the editor: the draft is discarded on purpose, so a closing window or a new script
+/// does not keep it. The list and runtime stay.
+fn discard(app: &mut SheetApp) {
     let pane = &mut app.office_scripts;
     pane.selected = None;
-    if !pane.dirty {
-        pane.name.clear();
-        pane.code.clear();
-        pane.error_line = None;
-        pane.output.clear();
-        pane.calls = 0;
-    }
+    pane.name.clear();
+    pane.code.clear();
+    pane.dirty = false;
+    pane.error_line = None;
+    pane.output.clear();
+    pane.calls = 0;
+    pane.status = Some(Status::ok("Draft discarded."));
 }
 
 fn download_bun(app: &mut SheetApp) {

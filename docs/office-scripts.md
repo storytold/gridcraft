@@ -142,12 +142,17 @@ A script only runs when the person clicks Run (or an agent calls `script.run`). 
 `script.import`, or from a custom scripts folder, has exactly the same access as one written in the
 pane: treat a shared `.osts` like a macro from someone else.
 
-For the same reason a confined session runs no script: `gridcraft-cli mcp` confines file access to
-its `--automation-read-root`/`--automation-write-root` (or to the agent folders), and a native
-runtime would act outside that policy, so `script.run` there reports no runtime while the scripts
-folder itself follows the roots — `script.list`, `script.save`, `script.delete`, `script.import`
-and `script.export` work only inside them. Run scripts locally (`gridcraft-cli run`, the pane), or
-give the session roots that contain the scripts folder for the storage commands.
+For the same reason a confined request runs no script: `gridcraft-cli mcp` confines file access to
+its `--automation-read-root`/`--automation-write-root`, and a request to an open, agent-enabled
+window runs under the same agent folders, so `script.run` reports no runtime on either route while
+the scripts folder itself follows the roots. The storage commands need roots that cover what they
+touch: `script.list`, `script.run` by id and `script.osts` need read access to the scripts folder;
+`script.save`, `script.delete` and `script.record` need read and write access to it (a save lists
+the folder first); `script.import` needs read access to the source file plus read and write access
+to the folder; `script.export` needs read access to the folder and write access to the
+destination, whose parent it may create inside the write root. Run scripts locally
+(`gridcraft-cli run`, the pane), or give the session roots that contain the scripts folder and the
+paths it reads or writes.
 
 ## The recorder's command subset
 

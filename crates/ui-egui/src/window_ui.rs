@@ -102,6 +102,16 @@ impl SheetApp {
         self.ui_window
     }
 
+    /// Clears the folder-bound Office Scripts selection in every window after the session's
+    /// scripts folder changed: a stale id must not save, delete or export over the new folder's
+    /// script with the same id. Each pane refreshes when shown; a dirty draft stays.
+    pub(crate) fn forget_scripts_selection(&mut self) {
+        for w in self.parked.values_mut() {
+            w.office_scripts.forget_folder_bound();
+        }
+        self.office_scripts.forget_folder_bound();
+    }
+
     /// Brings the per-window fields in line with the engine's active window, after a command (or
     /// a script) switched windows: the previous window's state is parked, the active one's swapped
     /// in (a window never seen before starts fresh). A closed window's state is dropped.
@@ -183,5 +193,69 @@ impl SheetApp {
     /// Whether a window other than the current one has a cell or text-box draft open.
     pub fn parked_window_with_draft(&self) -> Option<u64> {
         self.parked.iter().filter(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some()).map(|(id, _)| *id).min()
+    }
+}
+
+/// Whether closing the window `id` names would drop an unsaved Office Scripts draft. The pane is
+/// per window, so the close would discard its only copy: the person saves or discards the draft
+/// in the pane first. `force` (quitting asks about every workbook itself) goes through.
+pub(crate) fn draft_blocks_close(app: &SheetApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    if params.get("force").and_then(serde_json::Value::as_bool) == Some(true) {
+        return None;
+    }
+    let window = match id {
+        "file.close" => app.session.active_window(),
+        "window.close" => gridcraft_engine::Target::from_json(params).ok().and_then(|t| app.session.target_window(t).ok()),
+        _ => None,
+    }?;
+    // Before the first swap the active window's state is in the per-window fields themselves.
+    let current = app.ui_window().is_none_or(|shown| shown == window);
+    let pane = if current { &app.office_scripts } else { &app.parked.get(&window)?.office_scripts };
+    pane.dirty.then(|| "This window has an unsaved Office Scripts draft. Save it, or discard it, before closing the window.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_engine::Session;
+
+    fn app() -> SheetApp {
+        let mut session = Session::new();
+        session.new_workbook();
+        SheetApp::new(session, crate::Services::default())
+    }
+
+    #[test]
+    fn a_folder_change_clears_every_windows_script_selection_but_keeps_drafts() {
+        let mut app = app();
+        let mut parked = WindowUi::default();
+        parked.office_scripts.selected = Some("report".into());
+        parked.office_scripts.loaded = true;
+        parked.office_scripts.name = "Draft".into();
+        parked.office_scripts.code = "function main(workbook: ExcelScript.Workbook) {}".into();
+        parked.office_scripts.dirty = true;
+        app.parked.insert(7, parked);
+        app.office_scripts.selected = Some("report".into());
+        app.office_scripts.loaded = true;
+        app.forget_scripts_selection();
+        assert_eq!(app.office_scripts.selected, None, "the active window's stale id is gone");
+        assert!(!app.office_scripts.loaded, "the active window refreshes its new folder");
+        let parked = &app.parked[&7].office_scripts;
+        assert_eq!(parked.selected, None, "the parked window's stale id is gone");
+        assert!(!parked.loaded, "the parked window refreshes when it is shown");
+        assert_eq!(parked.name, "Draft", "the unsaved draft stays");
+        assert!(parked.code.contains("function main"), "the unsaved code stays");
+    }
+
+    #[test]
+    fn a_dirty_script_draft_holds_the_close_until_saved_or_discarded() {
+        let mut app = app();
+        assert!(draft_blocks_close(&app, "file.close", &serde_json::json!({})).is_none(), "a clean draft does not block");
+        app.office_scripts.dirty = true;
+        assert!(draft_blocks_close(&app, "file.close", &serde_json::json!({})).is_some(), "the draft is the only copy");
+        assert!(
+            draft_blocks_close(&app, "file.close", &serde_json::json!({"force": true})).is_none(),
+            "quitting answers for every unsaved workbook itself"
+        );
     }
 }

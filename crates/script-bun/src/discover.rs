@@ -103,7 +103,9 @@ pub fn version_of(exe: &Path, timeout: Duration) -> Option<String> {
 /// must also see Bun's own global, which Node and Deno do not have. Import Bun checks this before
 /// replacing a working runtime, so a wrapper or a different runtime can never take its place.
 pub fn bun_capable(exe: &Path, timeout: Duration) -> bool {
-    version_of(exe, timeout).is_some() && eval(exe, "typeof Bun", timeout).as_deref() == Some("object")
+    // `bun -e` evaluates without printing: `console.log` is what puts the global's type on
+    // stdout, so a real Bun answers here where a version-only program does not.
+    version_of(exe, timeout).is_some() && eval(exe, "console.log(typeof Bun)", timeout).as_deref() == Some("object")
 }
 
 /// What `exe -e <code>` printed, when it exits successfully within `timeout`.
@@ -199,6 +201,26 @@ mod tests {
         if let Some(sh) = sh.filter(|p| p.is_file()) {
             assert!(!bun_capable(sh, Duration::from_millis(2_000)), "a shell is not Bun");
         }
+    }
+
+    /// The capability check reads Bun's answer through `console.log`: a runtime that evaluates
+    /// but prints nothing (the old `-e 'typeof Bun'` probe) is not accepted, and the result the
+    /// probe does print is.
+    #[cfg(unix)]
+    #[test]
+    fn the_capability_check_captures_the_console_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("gridcraft-fake-bun-{}", std::process::id()));
+        std::fs::write(
+            &path,
+            b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.4.5; exit 0; fi\nif [ \"$1\" = \"-e\" ] && [ \"$2\" = \"console.log(typeof Bun)\" ]; then echo object; exit 0; fi\nexit 1\n",
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert!(bun_capable(&path, Duration::from_secs(2)), "the printed Bun global is the capability");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

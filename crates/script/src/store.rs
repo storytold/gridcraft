@@ -185,7 +185,15 @@ impl ScriptStore {
             // A `.osts` file in the folder (from Excel) is a script too; its id is its slug.
             return self.list()?.into_iter().find(|r| r.id == id).ok_or_else(|| StoreError::NotFound(id.to_string()));
         }
-        read_record(&path)
+        match read_record(&path) {
+            Ok(record) => Ok(record),
+            // `list` skips a damaged record and may list the `.osts` file beside it; load the
+            // record the list shows rather than the damage.
+            Err(error) => match self.list()?.into_iter().find(|r| r.id == id) {
+                Some(record) => Ok(record),
+                None => Err(error),
+            },
+        }
     }
 
     /// Saves `code` under `name`: an existing script with that name (ignoring case) is replaced
@@ -569,6 +577,22 @@ mod tests {
         let error = s.save("From Excel", &code("1")).unwrap_err().to_string();
         assert!(error.contains("remove the file itself"), "{error}");
         assert!(!std::fs::read_to_string(s.root().join("excel-script.json")).unwrap_or_default().contains("setValue"));
+    }
+
+    #[test]
+    fn load_falls_back_to_the_osts_record_beside_a_damaged_json() {
+        // `list` shows the `.osts` file when the JSON record beside it is damaged; `load` must
+        // resolve that same record so `script.run` and `script.export` work for a listed script.
+        let s = store("load-osts-damaged");
+        std::fs::create_dir_all(s.root()).unwrap();
+        std::fs::write(s.root().join("Excel Script.osts"), osts_text("From Excel")).unwrap();
+        std::fs::write(s.root().join("excel-script.json"), b"{ not json").unwrap();
+        let record = s.load("excel-script").unwrap();
+        assert_eq!(record.name, "From Excel");
+        assert!(record.code.contains("function main"), "{}", record.code);
+        // Without an `.osts` file the damaged record is still the error the caller must see.
+        std::fs::remove_file(s.root().join("Excel Script.osts")).unwrap();
+        assert!(matches!(s.load("excel-script"), Err(StoreError::Damaged(_))));
     }
 
     #[test]
