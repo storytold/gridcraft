@@ -167,7 +167,11 @@ impl SheetApp {
         }
         // Open uses the session region. Saves use the active workbook region; programmatic
         // callers of `run` (scripts, the control channel) stay canonical en-US unless they name one.
-        let params = if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.exportCsv") { self.with_file_region(params, id == "file.open") } else { params };
+        let params = if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.exportCsv") {
+            self.with_file_region(params, id == "file.open")
+        } else {
+            params
+        };
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {

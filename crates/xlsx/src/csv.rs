@@ -474,7 +474,13 @@ pub fn write_csv_with_min_columns(
 
 /// [`write_csv`] for a file that is read again in `region`: a `;` file of a region whose decimal
 /// is a comma (`pt-BR`) needs no `sep=` line, because detection in that region picks `;`.
-pub fn write_csv_in(sheet: &Sheet, delimiter: u8, region: &Region, min_columns: u32, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
+pub fn write_csv_in(
+    sheet: &Sheet,
+    delimiter: u8,
+    region: &Region,
+    min_columns: u32,
+    cell_text: impl FnMut(CellRef) -> String,
+) -> Result<Vec<u8>, IoError> {
     write_delimited(sheet, delimiter, MAX_CSV_BYTES, Some(region), min_columns.min(MAX_COLS), cell_text)
 }
 
