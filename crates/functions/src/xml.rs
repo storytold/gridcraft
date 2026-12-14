@@ -65,6 +65,7 @@ pub(crate) fn parse(src: &str) -> Option<Dom> {
         open: vec![0],
         default_ns: vec![false],
         roots: 0,
+        split: false,
     };
     p.document()?;
     Some(p.dom)
@@ -79,6 +80,9 @@ struct Parser<'a> {
     /// Whether a non-empty default namespace is in scope, per open element.
     default_ns: Vec<bool>,
     roots: usize,
+    /// A comment or processing instruction came after the last child, so text that follows it is a
+    /// new text node, not a continuation of the one before.
+    split: bool,
 }
 
 fn is_name_start(c: char) -> bool {
@@ -149,11 +153,13 @@ impl<'a> Parser<'a> {
     fn markup(&mut self) -> Option<()> {
         if self.eat("<!--") {
             self.until("-->")?;
+            self.split = true;
         } else if self.eat("<![CDATA[") {
             let data = self.until("]]>")?.to_string();
             self.add_text(&data, true)?;
         } else if self.eat("<?") {
             self.until("?>")?;
+            self.split = true;
         } else if self.rest().starts_with("<!") {
             // DOCTYPE (and with it, entity declarations) is not accepted.
             return None;
@@ -256,13 +262,16 @@ impl<'a> Parser<'a> {
         if text.is_empty() {
             return Some(());
         }
-        // Text and CDATA next to each other are one text node.
-        if let Some(&last) = self.dom.node(parent)?.children.last()
+        // Text and CDATA next to each other are one text node; a comment or processing instruction
+        // between them keeps them apart.
+        if !self.split
+            && let Some(&last) = self.dom.node(parent)?.children.last()
             && let Some(Node { kind: Kind::Text(t), .. }) = self.dom.nodes.get_mut(last)
         {
             t.push_str(text);
             return Some(());
         }
+        self.split = false;
         if self.dom.nodes.len() >= MAX_NODES {
             return None;
         }

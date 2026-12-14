@@ -3,7 +3,8 @@
 //! Supported: absolute and relative location paths, every axis except `following`, `preceding` and
 //! `namespace`, name / `*` / `prefix:*` / `text()` / `node()` tests, predicates (numeric position or
 //! boolean), unions, the arithmetic, comparison and boolean operators with XPath's node-set
-//! comparison rules, and the XPath 1.0 core function library except `id` and `lang`. Names match
+//! comparison rules, and the XPath 1.0 core function library except `id`, `lang` and
+//! `namespace-uri` (namespace URIs are not kept, only whether a default namespace is in scope). Names match
 //! as written, prefix included; a name without a prefix does not select an element that is inside a
 //! default namespace (use `*[local-name()='x']`). Namespace declarations are not attributes.
 //!
@@ -884,7 +885,8 @@ impl Eval<'_> {
                 }
             }
             Axis::Attribute if on_element => out.extend(visible_attrs(self.dom, i).map(|(k, _)| (i, k + 1))),
-            Axis::FollowingSibling | Axis::PrecedingSibling if on_element => {
+            // The root node has no siblings.
+            Axis::FollowingSibling | Axis::PrecedingSibling if on_element && node.parent.is_some() => {
                 let siblings = &self.dom.node(node.parent?)?.children;
                 let at = siblings.iter().position(|&s| s == i)?;
                 if axis == Axis::FollowingSibling {
@@ -1149,6 +1151,44 @@ mod tests {
         assert_eq!(texts(BOOKS, "//book[@missing]/t"), Vec::<String>::new());
         assert_eq!(texts(BOOKS, "//book[p]/t"), ["A", "B", "C"]);
         assert_eq!(texts(BOOKS, "//book[15<p]/t"), ["B"]);
+    }
+
+    #[test]
+    fn a_comment_or_instruction_splits_text_but_cdata_does_not() {
+        assert_eq!(texts("<a>x<!--c-->y</a>", "count(//a/text())"), ["#2"]);
+        assert_eq!(texts("<a>x<!--c-->y</a>", "//a/text()"), ["x", "y"]);
+        assert_eq!(texts("<a>x<?p q?>y</a>", "count(//a/text())"), ["#2"]);
+        assert_eq!(texts("<a>x<![CDATA[y]]>z</a>", "count(//a/text())"), ["#1"]);
+        assert_eq!(texts("<a>x<![CDATA[y]]><!--c-->z</a>", "//a/text()"), ["xy", "z"]);
+        assert_eq!(texts("<a>x<!--c--><b/>y<!--d-->z</a>", "count(//a/text())"), ["#3"]);
+        // The string value still joins them.
+        assert_eq!(texts("<a>x<!--c-->y</a>", "string(//a)"), ["xy"]);
+    }
+
+    #[test]
+    fn the_root_node_has_no_siblings() {
+        assert_eq!(texts(BOOKS, "count(/following-sibling::*)"), ["#0"]);
+        assert_eq!(texts(BOOKS, "count(/preceding-sibling::node())"), ["#0"]);
+        assert_eq!(texts(BOOKS, "boolean(/following-sibling::*)"), ["false"]);
+        assert_eq!(texts(BOOKS, "count(/lib/following-sibling::*)"), ["#0"]);
+    }
+
+    /// XPath 1.0 §3.4: a node-set compared with a boolean is converted with `boolean()` first, for
+    /// every operator, and the two booleans then compare as numbers.
+    #[test]
+    fn a_node_set_against_a_boolean_goes_through_boolean() {
+        assert_eq!(texts("<a>0</a>", "//a > false()"), ["true"]);
+        assert_eq!(texts("<a>0</a>", "//a = true()"), ["true"]);
+        assert_eq!(texts("<a>0</a>", "//a < true()"), ["false"]);
+        assert_eq!(texts("<a/>", "//zzz < true()"), ["true"]);
+        assert_eq!(texts("<a/>", "//zzz > true()"), ["false"]);
+        assert_eq!(texts("<a/>", "false() < //a"), ["true"]);
+        assert_eq!(texts("<a/>", "false() < //zzz"), ["false"]);
+    }
+
+    #[test]
+    fn namespace_uri_is_not_supported() {
+        assert!(run("<a xmlns='u'/>", "namespace-uri(/*)").is_none());
     }
 
     #[test]
