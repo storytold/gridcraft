@@ -17,6 +17,9 @@ const MAX_ITERATION_WORK: usize = 10_000_000;
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
+/// What a formula read: ranges that may lie in a spill, and formulas that have such an entry.
+type Reads = (Vec<(usize, RangeRef)>, Vec<Key>);
+
 pub(super) struct PassHost<'a> {
     wb: &'a Workbook,
     exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
@@ -40,6 +43,12 @@ pub(super) struct PassHost<'a> {
     pub(super) self_spills: HashSet<Key>,
     /// Sheet ranges read directly while evaluating the innermost formula on the stack.
     reads: Vec<(usize, RangeRef)>,
+    /// Formulas of this pass read while evaluating the innermost formula on the stack.
+    read_formulas: Vec<Key>,
+    /// Per formula calculated in this pass: the ranges it read that may lie in a spill (cells
+    /// with content of their own can't) and the formulas it read that have an entry here, so a
+    /// spilling formula finds what it read through other formulas.
+    read_by: HashMap<Key, Reads>,
     now: f64,
     cycle: bool,
     pub(super) cycles: Vec<Key>,
@@ -115,6 +124,8 @@ impl<'a> PassHost<'a> {
             frozen_self_spills: None,
             self_spills: HashSet::default(),
             reads: Vec::new(),
+            read_formulas: Vec::new(),
+            read_by: HashMap::default(),
             now,
             cycle: false,
             cycles: vec![],
@@ -263,6 +274,39 @@ impl PassHost<'_> {
         self.reads.push((sheet, range));
     }
 
+    /// Keeps what `k` read for the formulas calculated after it (see `read_by`).
+    fn remember_reads(&mut self, k: Key, reads: Vec<(usize, RangeRef)>, formulas: Vec<Key>) {
+        let wb = self.wb;
+        let reads: Vec<(usize, RangeRef)> = reads
+            .into_iter()
+            .filter(|&(s, r)| {
+                r.start != r.end || !wb.sheet(s).and_then(|sh| sh.cells.get(r.start)).is_some_and(|c| !c.value.is_empty() || c.formula.is_some())
+            })
+            .collect();
+        let formulas: Vec<Key> = formulas.into_iter().filter(|f| self.read_by.contains_key(f)).collect();
+        if !reads.is_empty() || !formulas.is_empty() {
+            self.read_by.insert(k, (reads, formulas));
+        }
+    }
+
+    /// Whether one of `formulas`, or a formula they read in turn, read a range that `hit` accepts.
+    fn read_through(&self, formulas: &[Key], hit: impl Fn(usize, RangeRef) -> bool) -> bool {
+        let mut seen: HashSet<Key> = HashSet::default();
+        let mut stack = formulas.to_vec();
+        while let Some(f) = stack.pop() {
+            if !seen.insert(f) {
+                continue;
+            }
+            if let Some((reads, more)) = self.read_by.get(&f) {
+                if reads.iter().any(|&(s, r)| hit(s, r)) {
+                    return true;
+                }
+                stack.extend(more.iter().copied());
+            }
+        }
+        false
+    }
+
     /// Whether `(sheet, c)` is a spilled cell (not the anchor) of an `in_progress` formula's
     /// pre-pass spill on `self.wb`, which must read as blank while that formula recalculates.
     fn is_own_in_progress_spill(&self, sheet: usize, c: CellRef) -> bool {
@@ -340,6 +384,9 @@ impl PassHost<'_> {
     }
 
     fn compute(&mut self, k: Key) -> Value {
+        if self.depth > 0 && !self.iterate && self.exprs.contains_key(&k) {
+            self.read_formulas.push(k);
+        }
         if let Some(v) = self.results.get(&k) {
             let v = v.clone();
             if self.iterate && self.tainted.contains(&k) {
@@ -388,6 +435,7 @@ impl PassHost<'_> {
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
         let outer_reads = std::mem::take(&mut self.reads);
+        let outer_formulas = std::mem::take(&mut self.read_formulas);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
@@ -404,6 +452,7 @@ impl PassHost<'_> {
             }
             self.taint = outer_taint;
             self.reads = outer_reads;
+            self.read_formulas = outer_formulas;
             return Value::Error(CellError::Calc);
         }
         if self.suspend.is_some() {
@@ -416,9 +465,11 @@ impl PassHost<'_> {
             }
             self.taint = outer_taint;
             self.reads = outer_reads;
+            self.read_formulas = outer_formulas;
             return Value::Error(CellError::Calc);
         }
         let own_reads = std::mem::replace(&mut self.reads, outer_reads);
+        let own_formulas = std::mem::replace(&mut self.read_formulas, outer_formulas);
         // A legacy array formula fills the range it was entered in.
         let legacy = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.array);
         let v = match legacy {
@@ -501,8 +552,8 @@ impl PassHost<'_> {
                 k.1,
                 CellRef::new(k.1.row.saturating_add((a.rows as u32).saturating_sub(1)), k.1.col.saturating_add((a.cols as u32).saturating_sub(1))),
             );
-            let reads_own_spill =
-                own_reads.iter().any(|&(s, r)| s == k.0 && r.intersection(&spill_range).is_some_and(|ov| ov.start != k.1 || ov.end != k.1));
+            let in_spill = |s: usize, r: RangeRef| s == k.0 && r.intersection(&spill_range).is_some_and(|ov| ov.start != k.1 || ov.end != k.1);
+            let reads_own_spill = own_reads.iter().any(|&(s, r)| in_spill(s, r)) || self.read_through(&own_formulas, in_spill);
             if reads_own_spill {
                 self.self_spills.insert(k);
                 if let Some(frozen) = self.frozen_self_spills.and_then(|m| m.get(&k))
@@ -516,6 +567,9 @@ impl PassHost<'_> {
                     v = frozen.value.clone();
                 }
             }
+        }
+        if !self.iterate {
+            self.remember_reads(k, own_reads, own_formulas);
         }
         self.results.insert(k, v.clone());
         v
