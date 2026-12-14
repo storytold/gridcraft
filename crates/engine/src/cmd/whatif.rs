@@ -168,13 +168,13 @@ fn cell_list(wb: &Workbook, t: &str, cmd: &str, cap: usize) -> Result<(usize, Ve
 }
 
 /// What a JSON value typed into a cell is, as a constant.
-fn json_value(v: &Json, wb: &Workbook) -> Value {
+fn json_value(v: &Json, wb: &Workbook, style: StyleId) -> Value {
     match v {
         Json::Null => Value::Empty,
         Json::Bool(b) => Value::Bool(*b),
         Json::Number(n) => n.as_f64().map(Value::number).unwrap_or_default(),
         Json::String(s) if s.is_empty() => Value::Empty,
-        Json::String(s) => gridcraft_core::parse::parse_input_in(s, wb.date_system, wb.region).value,
+        Json::String(s) => crate::cmd::edit::typed_constant(s, wb, style).value,
         other => Value::text(other.to_string()),
     }
 }

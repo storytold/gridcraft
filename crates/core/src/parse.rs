@@ -195,7 +195,10 @@ fn parse_plain(t: &str, region: &Region) -> Option<(f64, Option<&'static str>)> 
     let digits: String = if has_sep {
         // Thousands separators must be in groups of three before the decimal point, or in the
         // Indian system a last group of three after groups of two (`12,34,567`).
-        let (int, frac) = s.split_once('.').map_or((s, None), |(a, b)| (a, Some(b)));
+        let (int, tail) = s.split_at(s.find(['.', 'e', 'E']).unwrap_or(s.len()));
+        if !int.bytes().all(|b| b == b',' || b.is_ascii_digit()) {
+            return None;
+        }
         let groups: Vec<&str> = int.split(',').collect();
         let (first, rest) = groups.split_first()?;
         let grouped = match region.grouping {
@@ -209,10 +212,7 @@ fn parse_plain(t: &str, region: &Region) -> Option<(f64, Option<&'static str>)> 
             return None;
         }
         let mut d = groups.concat();
-        if let Some(f) = frac {
-            d.push('.');
-            d.push_str(f);
-        }
+        d.push_str(tail);
         d
     } else {
         s.to_string()

@@ -356,6 +356,7 @@ impl DocState {
         let _ = gridcraft_model::PIVOT_INDEXER.set(pivot::index_cells);
         let mut calc = Calc::new();
         calc.recalc_all(&mut wb);
+        cmd::controls::sync_linked_values(&mut wb);
         Self::with_calc(wb, calc, path, title, trust)
     }
     /// A workbook as its file saved it: the dependency graph is built but nothing is
@@ -418,6 +419,7 @@ impl DocState {
         wb.region = region;
         if wb.calc.mode != gridcraft_model::CalcMode::Manual {
             self.calc.recalc_all(&mut wb);
+            cmd::controls::sync_linked_values(&mut wb);
         }
         self.wb = Arc::new(wb);
         self.revision += 1;

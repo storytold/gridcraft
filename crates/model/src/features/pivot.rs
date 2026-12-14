@@ -279,9 +279,17 @@ pub fn pivot_key(data_field: &str, items: &[(&str, &str, bool)]) -> String {
 }
 
 #[derive(Default)]
+struct LookupKeys {
+    by_label: std::collections::HashMap<String, usize>,
+    // Regional date groups show text such as Trim1 while files use Qtr1. Store each
+    // field's aliases once rather than indexing every combination of translated items.
+    aliases: std::collections::HashMap<(String, String), String>,
+}
+
+#[derive(Default)]
 struct LookupInner {
     cells: std::sync::OnceLock<Vec<PivotDataCell>>,
-    keys: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
+    keys: std::sync::OnceLock<LookupKeys>,
 }
 
 /// A PivotTable's GETPIVOTDATA index. Clones share it, so `Workbook` clones per command stay
@@ -305,16 +313,39 @@ impl PivotLookup {
     pub fn find(&self, data_field: &str, items: &[(&str, &str, bool)]) -> Option<&PivotDataCell> {
         let cells = self.0.cells.get()?;
         let keys = self.0.keys.get_or_init(|| {
-            let mut m = std::collections::HashMap::with_capacity(cells.len());
+            let mut by_label = std::collections::HashMap::with_capacity(cells.len());
+            let mut aliases = std::collections::HashMap::new();
             for (i, c) in cells.iter().enumerate() {
-                let items: Vec<(&str, &str, bool)> =
-                    c.items.iter().map(|it| (it.field.as_str(), it.label.as_str(), matches!(it.value, Value::Bool(_)))).collect();
-                m.entry(pivot_key(&c.data_field, &items)).or_insert(i);
-                m.entry(pivot_key(&c.source_col, &items)).or_insert(i);
+                let items: Vec<_> = c
+                    .items
+                    .iter()
+                    .map(|it| {
+                        if let Some(shown) = it.value.as_text()
+                            && shown != it.label
+                        {
+                            aliases.entry((norm(&it.field), norm(shown))).or_insert_with(|| it.label.clone());
+                        }
+                        (it.field.as_str(), it.label.as_str(), matches!(it.value, Value::Bool(_)))
+                    })
+                    .collect();
+                by_label.entry(pivot_key(&c.data_field, &items)).or_insert(i);
+                by_label.entry(pivot_key(&c.source_col, &items)).or_insert(i);
             }
-            m
+            LookupKeys { by_label, aliases }
         });
-        keys.get(&pivot_key(data_field, items)).and_then(|i| cells.get(*i))
+        if let Some(&i) = keys.by_label.get(&pivot_key(data_field, items)) {
+            return cells.get(i);
+        }
+        if keys.aliases.is_empty() {
+            return None;
+        }
+        let mut canonical = items.to_vec();
+        for (field, label, is_bool) in &mut canonical {
+            if !*is_bool && let Some(name) = keys.aliases.get(&(norm(field), norm(label))) {
+                *label = name;
+            }
+        }
+        keys.by_label.get(&pivot_key(data_field, &canonical)).and_then(|i| cells.get(*i))
     }
 }
 

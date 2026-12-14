@@ -389,11 +389,20 @@ pub(crate) fn format_for(shown: &str, n: f64, region: &gridcraft_core::Region) -
         code.push('.');
         code.push_str(&"0".repeat(decimals.min(30)));
     }
+    // Prefer percentage scaling over a literal suffix, but only when it reproduces the source.
+    let matches_source = |candidate: &str| {
+        let fmt = gridcraft_numfmt::NumberFormat::parse(candidate);
+        let rendered = gridcraft_numfmt::format_value_in(&gridcraft_core::Value::number(n), &fmt, gridcraft_core::date::DateSystem::D1900, region);
+        normalized(&rendered.text) == shown
+    };
+    if suffix.trim_start() == "%" {
+        let percent = format!("{code}{suffix}");
+        if matches_source(&percent) {
+            return Some(percent);
+        }
+    }
     code.push_str(&quote(suffix));
-    // `code` is canonical (what the cell stores); the check renders it as the workbook shows it.
-    let fmt = gridcraft_numfmt::NumberFormat::parse(&code);
-    let rendered = gridcraft_numfmt::format_value_in(&gridcraft_core::Value::number(n), &fmt, gridcraft_core::date::DateSystem::D1900, region);
-    (normalized(&rendered.text) == shown).then_some(code)
+    matches_source(&code).then_some(code)
 }
 
 #[cfg(test)]

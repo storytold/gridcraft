@@ -516,8 +516,12 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"items": out, "truncated": truncated}))
 }
 
-/// Checks typed input against the validation of a cell. `Ok(None)` = valid.
+/// Checks typed input against the validation of a cell. `None` means valid.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
+    validate_entry(wb, sheet, at, input, None)
+}
+
+fn validate_entry(wb: &Workbook, sheet: usize, at: CellRef, input: &str, stored: Option<Value>) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?;
     if dv.kind == ValidationKind::Any || !dv.show_error {
@@ -526,7 +530,8 @@ pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -
     if input.is_empty() && dv.allow_blank {
         return None;
     }
-    let v = gridcraft_core::parse::parse_input_in(input, wb.date_system, wb.region).value;
+    // Stored values have already undergone regional and percentage conversion.
+    let v = stored.unwrap_or_else(|| crate::cmd::edit::typed_constant(input, wb, sh.style_id(at)).value);
     // The formulas are written for the top-left cell of all the areas and see the value being entered,
     // as in Excel (a custom `=A1>10` on A1:A9 checks A5's new value at A5).
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
@@ -644,7 +649,7 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             for c in r.iter().take(budget) {
                 budget -= 1;
                 let text = sh.input_text(c);
-                if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
+                if !text.is_empty() && validate_entry(&d.wb, sheet, c, &text, Some(sh.value(c))).is_some() {
                     bad_cells.push(c.a1());
                 }
             }
