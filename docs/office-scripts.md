@@ -152,8 +152,8 @@ the folder first); `script.import` needs read access to the source file plus rea
 to the folder; `script.export` needs read access to the folder and write access to the
 destination, whose parent it may create inside the write root. These roots enable storage only:
 they do not provide a runtime, and `script.run` still reports no runtime in a confined request.
-Run scripts locally (`gridcraft-cli run`, the pane) with roots that contain the scripts folder and
-the paths it reads or writes.
+Run scripts locally (`gridcraft-cli run`, the pane): local runs are unconfined, the agent roots
+are not enforced there, and a script can read and write files outside them.
 
 ## The recorder's command subset
 
