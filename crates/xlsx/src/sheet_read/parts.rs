@@ -154,7 +154,7 @@ const GC_FILTER_EXT_URI: &str = "{D7C4E9A1-2943-4B8E-9A11-6F8B2C4D5E01}";
 /// Parses an `<autoFilter>` element into model criteria, restoring any GridCraft checklist identity extension.
 pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
     let range = e.attr("ref").and_then(RangeRef::parse)?;
-    let mut ext_identities: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut ext_columns = HashMap::new();
     for col_el in e
         .kids("extLst")
         .flat_map(|ext_lst| ext_lst.kids("ext"))
@@ -163,10 +163,7 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
         .flat_map(|ids| ids.kids("col"))
     {
         if let Some(col_id) = col_el.attr_u32("colId") {
-            let ids: Vec<String> = col_el.kids("i").filter_map(|item| item.attr("v")).map(str::to_string).collect();
-            if !ids.is_empty() {
-                ext_identities.insert(col_id, ids);
-            }
+            ext_columns.insert(col_id, col_el);
         }
     }
     let mut criteria = vec![];
@@ -176,12 +173,24 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
             FilterCriterion::Values {
                 values: f.kids("filter").filter_map(|x| x.attr("val")).map(str::to_string).collect(),
                 blanks: f.flag("blank", false),
-                identities: ext_identities.remove(&col).unwrap_or_default(),
+                identities: ext_columns.remove(&col).into_iter().flat_map(|e| e.kids("i")).filter_map(|i| i.attr("v")).map(str::to_string).collect(),
             }
         } else if let Some(cf) = fc.child("customFilters") {
             let mut it = cf.kids("customFilter").map(|c| (filter_op(c.attr("operator")).to_string(), c.attr("val").unwrap_or("").to_string()));
             let Some(a) = it.next() else { continue };
-            FilterCriterion::Custom { a, b: it.next(), and: cf.flag("and", false) }
+            let b = it.next();
+            let mut literals = [None, None];
+            if let Some(ext) = ext_columns.remove(&col) {
+                for operand in ext.kids("operand") {
+                    // Ignore stale text after another application edits the standard criterion.
+                    let Some(i) = operand.attr_u32("index").map(|n| n as usize) else { continue };
+                    let Some((op, value)) = std::iter::once(&a).chain(b.iter()).nth(i) else { continue };
+                    if matches!(op.as_str(), "=" | "<>") && operand.attr("val") == Some(value.as_str()) {
+                        literals[i] = operand.attr("text").map(str::to_string);
+                    }
+                }
+            }
+            FilterCriterion::custom(a, b, cf.flag("and", false), literals)
         } else if let Some(t) = fc.child("top10") {
             FilterCriterion::Top10 {
                 bottom: !t.flag("top", true),
