@@ -391,6 +391,10 @@ fn parse_date(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, &'stati
         }
         s.parse::<i64>().ok()
     };
+    let month_day = |first, second| match region.date_order {
+        crate::region::DateOrder::Dmy => (second, first),
+        _ => (first, second),
+    };
     // ISO yyyy-mm-dd or yyyy/mm/dd
     let seps: &[char] = &['/', '-', '.'];
     let parts: Vec<&str> = t.split(seps).collect();
@@ -403,7 +407,8 @@ fn parse_date(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, &'stati
         }
         if let (Some(m), Some(d), Some(y)) = (num(a), num(b), num(c)) {
             let y = if c.len() <= 2 { if y < 30 { 2000 + y } else { 1900 + y } } else { y };
-            return valid_ymd(sys, y, m, d).map(|s| (s, "m/d/yyyy"));
+            let (m, d) = month_day(m, d);
+            return valid_ymd(sys, y, m, d).map(|s| (s, region.short_date));
         }
         // 4-Mar-2026
         if let (Some(d), Some(m), Some(y)) = (num(a), month_from_name(b, region), num(c)) {
@@ -416,13 +421,13 @@ fn parse_date(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, &'stati
         // m/d in the current year is ambiguous without a clock; use month/day of 2026? Excel uses
         // the current year. We accept d-mmm / mmm-d only with month names, and m/d → current year.
         if let (Some(m), Some(d)) = (num(a), num(b)) {
+            if b.len() == 4 {
+                return valid_ymd(sys, d, m, 1).map(|s| (s, "mmm-yy"));
+            }
+            let (m, d) = month_day(m, d);
             let y = current_year();
             if (1..=12).contains(&m) && (1..=31).contains(&d) {
                 return valid_ymd(sys, y, m, d).map(|s| (s, "d-mmm"));
-            }
-            // m/yyyy
-            if (1..=12).contains(&m) && b.len() == 4 {
-                return valid_ymd(sys, d, m, 1).map(|s| (s, "mmm-yy"));
             }
         }
         if let (Some(d), Some(m)) = (num(a), month_from_name(b, region)) {
@@ -497,7 +502,12 @@ fn parse_datetime(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, Opt
             continue;
         }
         if let (Some((d, _)), Some((tf, _, _))) = (t.get(..i).and_then(|a| parse_date(a, sys, region)), parse_time(b, region)) {
-            return Some((d + tf, Some("m/d/yyyy h:mm")));
+            let format = match region.date_order {
+                crate::region::DateOrder::Dmy => "dd/mm/yyyy h:mm",
+                crate::region::DateOrder::Ymd => "yyyy/mm/dd h:mm",
+                crate::region::DateOrder::Mdy => "m/d/yyyy h:mm",
+            };
+            return Some((d + tf, Some(format)));
         }
     }
     None
