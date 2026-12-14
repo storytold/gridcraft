@@ -16,13 +16,11 @@ use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
 use gridcraft_engine::model::PageOrder;
 
-/// The Conditional Formatting value fields as numbers when the text is one in the session's
-/// region (`1,234` is 1.234 in pt-BR): the command reads text parameters en-US first, as the
-/// automation interface sends them, so the dialog sends what the user typed as a number.
-fn typed_numbers_in_region(app: &SheetApp, rule: &mut Map<String, Json>) {
+/// Send numbers entered in the session's region as numbers before the command's canonical parser runs.
+fn typed_numbers_in_region(app: &SheetApp, rule: &mut Map<String, Json>, keys: &[&str]) {
     let region = app.session.region();
     let sys = app.session.active().map(|doc| doc.wb.date_system).unwrap_or_default();
-    for key in ["value", "value2"] {
+    for &key in keys {
         let typed =
             rule.get(key).and_then(Json::as_str).and_then(|t| gridcraft_engine::core::parse::parse_number_text_in_region(t.trim(), sys, region));
         if let Some(n) = typed {
@@ -38,7 +36,11 @@ impl Dialog {
         if self.name == "cfQuick"
             && let Some(rule) = params.get_mut("rule").and_then(Json::as_object_mut)
         {
-            typed_numbers_in_region(app, rule);
+            typed_numbers_in_region(app, rule, &["value", "value2"]);
+        } else if self.name == "forecastSheet"
+            && let Some(fields) = params.as_object_mut()
+        {
+            typed_numbers_in_region(app, fields, &["end", "forecastStart"]);
         }
         params
     }

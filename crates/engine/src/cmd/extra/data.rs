@@ -215,12 +215,12 @@ pub(super) fn from_csv(s: &mut Session, p: &Json, cmd: &str) -> Result<Json> {
         return Err(too_many_cells());
     }
     if let Some((sheet, cell)) = at {
-        let range = write_parsed(s, sheet, cell, &wb, src)?;
+        let range = write_parsed(s, sheet, cell, &wb, 0, src)?;
         return pasted(s, sheet, range);
     }
     let name = new_sheet(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
-    write_parsed(s, sheet, CellRef::new(0, 0), &wb, src)?;
+    write_parsed(s, sheet, CellRef::new(0, 0), &wb, 0, src)?;
     Ok(as_table(s, name, src.height(), src.width()))
 }
 
@@ -318,29 +318,31 @@ fn write_json_rows(s: &mut Session, p: &Json, at: Option<(usize, CellRef)>, rows
     Ok(as_table(s, name, h, w))
 }
 
-/// Writes the CSV reader's cells in `src` to `sheet` from `at`, as a paste replaces cells: each
-/// value as the reader typed it, with the number format it gave (a date stays a date, text it
-/// kept as text stays text), and a blank field clearing its cell. Returns the range written.
-fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src: RangeRef) -> Result<RangeRef> {
-    let end = at.offset(i64::from(src.height()) - 1, i64::from(src.width()) - 1).ok_or_else(doesnt_fit)?;
-    let from = read.sheet(0).ok_or(EngineError::NoDocument)?;
+/// Copy visible rows as typed values with their number formats. Blanks clear the destination.
+fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, source: usize, src: RangeRef) -> Result<RangeRef> {
+    let from = read.sheet(source).ok_or(EngineError::NoDocument)?;
+    let rows = (src.start.row..=src.end.row).filter(|&row| !from.is_row_hidden(row));
+    let end = at.offset(rows.clone().count() as i64 - 1, i64::from(src.width()) - 1).ok_or_else(doesnt_fit)?;
     edit(s, |cx| {
-        for c in src.iter() {
-            let dest = CellRef::new(at.row + (c.row - src.start.row), at.col + (c.col - src.start.col));
-            match from.cell(c).filter(|cell| cell.value != Value::Empty) {
-                Some(cell) => {
-                    let format = &read.styles.get(cell.style).num_fmt;
-                    let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
-                    if format.as_str() != "General" {
-                        style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
+        for (i, row) in rows.enumerate() {
+            for col in src.start.col..=src.end.col {
+                let c = CellRef::new(row, col);
+                let dest = CellRef::new(at.row + i as u32, at.col + (col - src.start.col));
+                match from.value_ref(c).filter(|value| !value.is_empty()) {
+                    Some(value) => {
+                        let format = &read.styles.get(from.style_id(c)).num_fmt;
+                        let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
+                        if format.as_str() != "General" {
+                            style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
+                        }
+                        cx.sheet_mut(sheet)?.set_cell(dest, Cell::styled(value.clone(), style));
                     }
-                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value: cell.value.clone(), formula: None, style, py: None });
+                    None => {
+                        cx.sheet_mut(sheet)?.remove_cell(dest);
+                    }
                 }
-                None => {
-                    cx.sheet_mut(sheet)?.remove_cell(dest);
-                }
+                cx.changed.push((sheet, dest));
             }
-            cx.changed.push((sheet, dest));
         }
         Ok(())
     })?;
@@ -379,14 +381,19 @@ pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let r = if r.is_single() { crate::selection::current_region(sh, r.start) } else { r };
-    let text = crate::display::range_text(&d.wb, d.wb.active_sheet(), r);
-    // The copied text is shown in the workbook's region, so it is read back in it.
-    let region = d.wb.region.tag;
-    from_csv(
-        s,
-        &json!({"text": text, "delimiter": "\t", "region": region, "sheet": format!("{} (2)", sh.name).chars().take(31).collect::<String>()}),
-        "data.fromTableRange",
-    )
+    if r.count() > MAX_IMPORT_CELLS {
+        return Err(too_many_cells());
+    }
+    if !r.iter().any(|c| !sh.is_row_hidden(c.row) && sh.value_ref(c).is_some_and(|v| !v.is_empty())) {
+        return Err(EngineError::Other("The file is empty.".into()));
+    }
+    // A custom display order can differ from the workbook's date order. Keep the stored serial.
+    let read = d.wb.clone();
+    let title = format!("{} (2)", sh.name).chars().take(31).collect::<String>();
+    let name = new_sheet(s, &json!({"sheet": title}))?;
+    let sheet = s.doc()?.wb.active_sheet();
+    let written = write_parsed(s, sheet, CellRef::new(0, 0), &read, read.active_sheet(), r)?;
+    Ok(as_table(s, name, written.height(), written.width()))
 }
 
 pub(super) fn queries(s: &mut Session, _: &Json) -> Result<Json> {

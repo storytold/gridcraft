@@ -99,6 +99,11 @@ pub(crate) fn text(args: &[Arg], i: usize) -> R<String> {
     scalar(a).to_text()
 }
 
+/// Coerce numbers as the workbook displays them, preserving literal text.
+pub(crate) fn text_in(args: &[Arg], i: usize, c: &dyn Ctx) -> R<String> {
+    scalar(arg(args, i)?).to_text_with_decimal(c.region().decimal)
+}
+
 /// Boolean coercion for a scalar parameter.
 pub(crate) fn boolean(args: &[Arg], i: usize) -> R<bool> {
     let a = arg(args, i)?;

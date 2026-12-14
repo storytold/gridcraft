@@ -345,7 +345,27 @@ impl PivotLookup {
                 *label = name;
             }
         }
-        keys.by_label.get(&pivot_key(data_field, &canonical)).and_then(|i| cells.get(*i))
+        if canonical == items {
+            return None;
+        }
+        if let Some(&i) = keys.by_label.get(&pivot_key(data_field, &canonical)) {
+            return cells.get(i);
+        }
+        // A literal item can also be a date alias, such as "abr" and April in pt-BR.
+        // A mixed key may need the literal in one field and an alias in another.
+        let field = norm(data_field);
+        let requested: Vec<_> = items.iter().map(|(f, label, boolean)| (norm(f), norm(label), *boolean)).collect();
+        cells.iter().find(|cell| {
+            cell.items.len() == requested.len()
+                && (norm(&cell.data_field) == field || norm(&cell.source_col) == field)
+                && requested.iter().all(|(f, label, boolean)| {
+                    cell.items.iter().any(|item| {
+                        matches!(item.value, Value::Bool(_)) == *boolean
+                            && norm(&item.field) == *f
+                            && (norm(&item.label) == *label || item.value.as_text().is_some_and(|shown| norm(shown) == *label))
+                    })
+                })
+        })
     }
 }
 

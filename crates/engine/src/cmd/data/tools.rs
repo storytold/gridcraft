@@ -130,9 +130,14 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
     let dest = cell_param_on(s, p, "destination", sheet)?.unwrap_or(r.start);
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
-        let mut out: Vec<(CellRef, String)> = Vec::new();
+        enum Field {
+            Number(f64),
+            Text(String),
+        }
+        let mut out = Vec::new();
         for (i, row) in (r.start.row..=r.end.row).enumerate() {
-            let text = sh.value(CellRef::new(row, r.start.col)).display();
+            let value = sh.value(CellRef::new(row, r.start.col));
+            let text = value.display();
             let parts: Vec<String> = match &fixed {
                 Some(w) => {
                     let chars: Vec<char> = text.chars().collect();
@@ -148,20 +153,34 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
                 }
                 None => split_delimited(&text, &delims, consecutive, quote),
             };
+            // An unsplit number is already typed. Its canonical decimal point can be a group separator here.
+            if let gridcraft_core::Value::Number(n) = value
+                && parts.len() == 1
+                && parts.first() == Some(&text)
+            {
+                out.push((CellRef::new(dest.row + i as u32, dest.col), Field::Number(n)));
+                continue;
+            }
             for (j, part) in parts.into_iter().enumerate() {
-                out.push((CellRef::new(dest.row + i as u32, dest.col + j as u32), part));
+                out.push((CellRef::new(dest.row + i as u32, dest.col + j as u32), Field::Text(part)));
             }
         }
-        for (c, t) in out {
-            let cell = match crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb) {
-                Ok(cell) => cell,
-                // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
-                // as text rather than lost.
-                Err(_) if gridcraft_model::python::is_py_formula(&t) => {
+        for (c, field) in out {
+            let cell = match field {
+                Field::Number(n) => {
                     let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
-                    Some(Cell { value: gridcraft_core::Value::text(t.as_str()), formula: None, style, py: None })
+                    Some(Cell::styled(gridcraft_core::Value::number(n), style))
                 }
-                Err(_) => None,
+                Field::Text(t) => match crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb) {
+                    Ok(cell) => cell,
+                    // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
+                    // as text rather than lost.
+                    Err(_) if gridcraft_model::python::is_py_formula(&t) => {
+                        let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
+                        Some(Cell { value: gridcraft_core::Value::text(t.as_str()), formula: None, style, py: None })
+                    }
+                    Err(_) => None,
+                },
             };
             let shm = cx.sheet_mut(sheet)?;
             match cell {

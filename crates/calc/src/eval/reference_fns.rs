@@ -94,7 +94,7 @@ impl<'h> Evaluator<'h> {
 
     fn indirect_ref_syntax(&mut self, flag: Option<&Expr>) -> Result<ReferenceTextSyntax, CellError> {
         let workbook = self.host.workbook();
-        let date_system = workbook.date_system;
+        let (date_system, region) = (workbook.date_system, workbook.region);
         let Some(syntax) = workbook.calc.indirect_reference_syntax else {
             // Preserve GridCraft's existing Excel behavior for workbooks without the extension.
             let a1 = match flag {
@@ -108,7 +108,7 @@ impl<'h> Evaluator<'h> {
         let force_r1c1 = match flag {
             None => false,
             Some(Expr::Missing) => true,
-            Some(expr) => self.value(expr).scalar().to_number_in(date_system)? == 0.0,
+            Some(expr) => self.value(expr).scalar().to_number_region(date_system, region)? == 0.0,
         };
         if force_r1c1 {
             return Ok(ReferenceTextSyntax::ExcelR1C1);

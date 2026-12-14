@@ -413,9 +413,20 @@ fn parse_date(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, &'stati
         DateOrder::Dmy => (second, first),
         DateOrder::Mdy | DateOrder::Ymd => (first, second),
     };
-    // ISO yyyy-mm-dd or yyyy/mm/dd
+    // Keep a month's abbreviation period when another separator follows it
+    // (4-janv.-26) or it ends the date (4-janv.). A numeric dot still separates fields.
     let seps: &[char] = &['/', '-', '.'];
-    let parts: Vec<&str> = t.split(seps).collect();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (at, separator) in t.match_indices(seps) {
+        let next = at + separator.len();
+        if separator == "." && (next == t.len() || t.get(next..)?.starts_with(seps)) && t.get(start..at)?.ends_with(char::is_alphabetic) {
+            continue;
+        }
+        parts.push(t.get(start..at)?);
+        start = next;
+    }
+    parts.push(t.get(start..)?);
     if parts.len() == 3 {
         let (a, b, c) = (parts[0].trim(), parts[1].trim(), parts[2].trim());
         if (a.len() == 4 || region.date_order == DateOrder::Ymd)
