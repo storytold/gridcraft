@@ -641,7 +641,17 @@ impl<'a> Container<'a> {
                 if (lower.contains("mdxscript") || lower.ends_with(".scr.xml"))
                     && let Some(index) = self.entries.iter().position(|entry| entry.path == storage)
                 {
-                    return Some(index);
+                    // The name alone is not enough: a later `MdxScript-notes.xml` entry would
+                    // otherwise win, report no measures, and prevent the real script (and the
+                    // exact-element scan below) from being used.
+                    let is_script = self
+                        .entries
+                        .get(index)
+                        .and_then(|entry| self.decode_entry(entry).ok())
+                        .is_some_and(|content| parse_xml(&content_text(&content)).is_ok_and(|root| root.find_descendant("MdxScript").is_some()));
+                    if is_script {
+                        return Some(index);
+                    }
                 }
             }
             stack.extend(node.children.iter());
@@ -704,6 +714,33 @@ fn log_text(content: &[u8]) -> Result<String> {
 // ---------------------------------------------------------------------------------------------
 // Measure parsing
 // ---------------------------------------------------------------------------------------------
+
+/// Whether an MDX command still contains executable text after its measure statements were
+/// removed. Comment banners (`-- ...`, `----`) and semicolons alone are not executable.
+fn has_executable_mdx(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                    index += 1;
+                }
+                index = index.saturating_add(2).min(bytes.len());
+            }
+            byte if byte.is_ascii_whitespace() || byte == b';' => index += 1,
+            _ => return true,
+        }
+    }
+    false
+}
 
 fn normalize_reference(reference: &str) -> String {
     let mut value = reference.trim();
@@ -1193,7 +1230,7 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
                     cursor = span.end;
                 }
                 remaining.push_str(&text[cursor..]);
-                if remaining.trim().is_empty() {
+                if !has_executable_mdx(&remaining) {
                     continue;
                 }
                 for node in &mut child.children {
@@ -1341,8 +1378,9 @@ fn rebuild(header: &Header, entries: &[VdirEntry], blobs: &[Vec<u8>]) -> Result<
     Ok(output)
 }
 
-fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Option<Vec<u8>> {
-    let text = decode_utf16(content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(content), true).ok()?;
+fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Result<Option<Vec<u8>>> {
+    let text = decode_utf16(content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(content), true)
+        .map_err(|error| ModelFileError::Corrupt(format!("backup log: {error}")))?;
     let mut changed = false;
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0usize;
@@ -1352,29 +1390,33 @@ fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Op
             break;
         };
         let end = start + end_relative + "</BackupFile>".len();
-        let block = text.get(start..end)?;
+        let block = text.get(start..end).ok_or_else(|| ModelFileError::Corrupt("backup log block is out of range".into()))?;
         let is_target = block
             .find("<StoragePath>")
             .and_then(|index| block.get(index + "<StoragePath>".len()..))
             .and_then(|rest| rest.find("</StoragePath>").map(|close| (rest, close)))
-            .is_some_and(|(rest, close)| rest.get(..close) == Some(storage_path));
-        if is_target && let Ok(updated) = replace_tag_text(block, "Size", &new_size.to_string()) {
-            output.push_str(text.get(cursor..start)?);
+            // Script lookup trims the logged value; the size update must match that same path.
+            .is_some_and(|(rest, close)| rest.get(..close).is_some_and(|value| value.trim() == storage_path.trim()));
+        if is_target {
+            // A mapped entry must get its new size: silently keeping the stale size makes
+            // read_measures disagree with the script the same stream contains.
+            let updated = replace_tag_text(block, "Size", &new_size.to_string())?;
+            output.push_str(text.get(cursor..start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
             output.push_str(&updated);
             cursor = end;
             changed = true;
             continue;
         }
-        output.push_str(text.get(cursor..end)?);
+        output.push_str(text.get(cursor..end).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
         cursor = end;
     }
-    output.push_str(text.get(cursor..)?);
+    output.push_str(text.get(cursor..).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
     if !changed {
-        return None;
+        return Ok(None);
     }
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend_from_slice(&encode_utf16(&output));
-    Some(bytes)
+    Ok(Some(bytes))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1425,6 +1467,11 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
     let script_content = container.decode_entry(script_entry)?;
     let script_text = content_text(&script_content);
     let new_xml = rewrite_script(&script_text, measures)?;
+    // The decoded size limit is enforced when reading; enforce it before encoding too, or a
+    // stream can be written that the reader then refuses as TooLarge.
+    if new_xml.len() > MAX_FILE_CONTENT {
+        return Err(ModelFileError::TooLarge);
+    }
     let new_script_blob = encode_file(new_xml.as_bytes(), container.header.apply_compression, container.header.error_code)?;
 
     let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(container.entries.len());
@@ -1437,13 +1484,13 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
     }
 
     // Keep the backup log's per-file Size in sync with the rewritten script.
-    if let Some(log_index) = container.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG"))
-        && let Ok(log_content) = container.decode_entry(&container.entries[log_index])
-        && let Some(updated) = update_log_content(&log_content, &script_entry.path, new_xml.len())
-    {
-        let blob = encode_file(&updated, false, container.header.error_code)?;
-        if let Some(slot) = blobs.get_mut(log_index) {
-            *slot = blob;
+    if let Some(log_index) = container.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG")) {
+        let log_content = container.decode_entry(&container.entries[log_index])?;
+        if let Some(updated) = update_log_content(&log_content, &script_entry.path, new_xml.len())? {
+            let blob = encode_file(&updated, false, container.header.error_code)?;
+            if let Some(slot) = blobs.get_mut(log_index) {
+                *slot = blob;
+            }
         }
     }
 
@@ -1582,6 +1629,76 @@ mod tests {
         // A second cycle must be a no-op, not another appended terminator.
         let twice = write_measures(&updated, std::slice::from_ref(&measure))?;
         assert_eq!(read_measures(&twice)?, vec![measure]);
+        Ok(())
+    }
+
+    #[test]
+    fn rewriting_the_same_measure_does_not_accumulate_commands() -> Result<()> {
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CALCULATE;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let container = synthetic_container(script)?;
+        let measure =
+            ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "SUM(Sales[Amount])".to_string(), format: String::new() };
+        let count_commands = |data: &[u8]| -> Result<usize> {
+            let parsed = Container::parse(data)?;
+            let index = parsed.measure_script_index()?.ok_or(ModelFileError::NoMeasureScript)?;
+            let entry = parsed.entries.get(index).ok_or_else(|| ModelFileError::Corrupt("script index".into()))?;
+            Ok(content_text(&parsed.decode_entry(entry)?).matches("<Command>").count())
+        };
+        let first = write_measures(&container, std::slice::from_ref(&measure))?;
+        let second = write_measures(&first, std::slice::from_ref(&measure))?;
+        // One CALCULATE command plus the rewritten measure; the obsolete banner-only command from
+        // the first write must not survive as a third one.
+        assert_eq!(count_commands(&first)?, 2);
+        assert_eq!(count_commands(&second)?, 2);
+        assert_eq!(read_measures(&second)?, vec![measure]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_logged_script_name_needs_the_mdxscript_element() -> Result<()> {
+        let log_xml = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>DECOY</StoragePath></BackupFile>\
+             <BackupFile><Path>MdxScript-notes.xml</Path><StoragePath>NOTES</StoragePath></BackupFile></BackupLog>";
+        let mut log = vec![0xFF, 0xFE];
+        log.extend_from_slice(&encode_utf16(log_xml));
+        let crc = crc32(&log);
+        log.extend_from_slice(&crc.to_le_bytes());
+        let decoy = encode_file("<Load><MdxScriptID>1</MdxScriptID></Load>".as_bytes(), true, true)?;
+        let notes = encode_file("<Load><MdxScriptID>2</MdxScriptID></Load>".as_bytes(), true, true)?;
+        let script = encode_file(
+            "<Load><MdxScript><Commands><Command><Text>CREATE MEASURE 'Sales'[Net]=SUM(Sales[Amount]);</Text></Command></Commands></MdxScript></Load>"
+                .as_bytes(),
+            true,
+            true,
+        )?;
+        let entries = vec![entry("LOG"), entry("DECOY"), entry("NOTES"), entry("SCRIPT")];
+        let blobs = vec![log, decoy, notes, script];
+        let mut offsets = Vec::with_capacity(blobs.len());
+        let mut cursor = PAGE_SIZE;
+        for blob in &blobs {
+            offsets.push(cursor);
+            cursor += blob.len();
+        }
+        let container = assembled_container(&synthetic_header(4), &entries, &blobs, &offsets)?;
+        // The log's names point at documents without `<MdxScript>`; the exact-element scan must
+        // still find the real script instead of returning an empty measure list.
+        assert_eq!(read_measures(&container)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn log_size_update_trims_the_storage_path_and_rejects_a_missing_size() -> Result<()> {
+        let log =
+            "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath> SCRIPT </StoragePath><Size>10</Size></BackupFile></BackupLog>";
+        let mut content = vec![0xFF, 0xFE];
+        content.extend_from_slice(&encode_utf16(log));
+        let updated = update_log_content(&content, "SCRIPT", 42)?.ok_or_else(|| ModelFileError::Corrupt("no update".into()))?;
+        let text = decode_utf16(updated.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&updated), true)?;
+        assert!(text.contains("<StoragePath> SCRIPT </StoragePath><Size>42</Size>"), "{text}");
+
+        let missing = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath> SCRIPT </StoragePath></BackupFile></BackupLog>";
+        let mut content = vec![0xFF, 0xFE];
+        content.extend_from_slice(&encode_utf16(missing));
+        assert!(update_log_content(&content, "SCRIPT", 42).is_err(), "a mapped entry without <Size> must fail");
         Ok(())
     }
 

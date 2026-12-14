@@ -101,6 +101,11 @@ fn generate_with_an_empty_first_table_keeps_the_second_tables_columns() {
     let result = table("GENERATE ( FILTER ( Sales, FALSE () ), VALUES ( Product[Category] ) )");
     assert!(result.rows.is_empty());
     assert_eq!(names(&result), vec!["Region", "Amount", "ProductKey", "Category"]);
+    // A ROW expression that reads the left table's row context still names its column: the schema
+    // is resolved without evaluating the row expression.
+    let result = table("GENERATE ( FILTER ( Sales, FALSE () ), ROW ( \"Tag\", Sales[Region] ) )");
+    assert!(result.rows.is_empty());
+    assert_eq!(names(&result), vec!["Region", "Amount", "ProductKey", "Tag"]);
     // A duplicate name is still rejected even though no row evaluated the second table.
     let message = error("GENERATE ( FILTER ( Sales, FALSE () ), Product )");
     assert!(message.contains("both tables"), "{message}");
@@ -161,6 +166,23 @@ fn natural_join_uses_strict_comparison() {
 }
 
 #[test]
+fn natural_join_pads_ragged_left_rows_before_appending_right_cells() {
+    let left = "UNION ( ROW ( \"K\", 1, \"A\", 10, \"B\", 20 ), ROW ( \"K\", 2, \"A\", 30 ) )";
+    let right = "ROW ( \"K\", 2, \"C\", 99 )";
+    let inner = table(&format!("NATURALINNERJOIN ( {left}, {right} )"));
+    assert_eq!(names(&inner), vec!["K", "A", "B", "C"]);
+    assert_eq!(inner.rows, vec![vec![Scalar::Integer(2), Scalar::Integer(30), Scalar::Blank, Scalar::Integer(99)]]);
+    let outer = table(&format!("NATURALLEFTOUTERJOIN ( {left}, {right} )"));
+    assert_eq!(
+        outer.rows,
+        vec![
+            vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(20), Scalar::Blank],
+            vec![Scalar::Integer(2), Scalar::Integer(30), Scalar::Blank, Scalar::Integer(99)],
+        ]
+    );
+}
+
+#[test]
 fn natural_join_usage_returns_its_table() {
     assert_eq!(eval("COUNTROWS ( NATURALJOINUSAGE ( Product ) )"), Ok(Scalar::Integer(3)));
     let result = table("NATURALJOINUSAGE ( Product )");
@@ -174,6 +196,11 @@ fn generate_series_integer_and_boundaries() {
     assert_eq!(names(&result), vec!["Value"]);
     let values: Vec<Scalar> = result.rows.iter().map(|row| row[0].clone()).collect();
     assert_eq!(values, vec![Scalar::Integer(1), Scalar::Integer(3), Scalar::Integer(5), Scalar::Integer(7), Scalar::Integer(9)]);
+
+    // Both endpoints fit in i64 but not exactly in f64; integer arithmetic keeps the second one.
+    let result = table("GENERATESERIES ( 9007199254740992, 9007199254740993 )");
+    let values: Vec<Scalar> = result.rows.iter().map(|row| row[0].clone()).collect();
+    assert_eq!(values, vec![Scalar::Integer(9007199254740992), Scalar::Integer(9007199254740993)]);
 
     let single = table("GENERATESERIES ( 5, 5 )");
     assert_eq!(single.rows, vec![vec![Scalar::Integer(5)]]);
@@ -211,6 +238,8 @@ fn filters_returns_direct_filter_values() {
     assert_eq!(direct.rows[0], vec![Scalar::String("East".into())]);
 
     assert_eq!(eval("CALCULATE ( COUNTROWS ( FILTERS ( Sales[Region] ) ), Sales[Region] = \"East\" )"), Ok(Scalar::Integer(1)));
+    // The direct-key comparison uses the filter collation: "east" keeps the stored "East".
+    assert_eq!(eval("CALCULATE ( COUNTROWS ( FILTERS ( Sales[Region] ) ), Sales[Region] = \"east\" )"), Ok(Scalar::Integer(1)));
     // A value that does not exist in the model is not a filter.
     assert_eq!(eval("CALCULATE ( COUNTROWS ( FILTERS ( Sales[Region] ) ), Sales[Region] = \"South\" )"), Ok(Scalar::Blank));
 }
@@ -270,6 +299,18 @@ fn sample_axis_validates_arguments() {
     assert!(error(&format!("SAMPLEAXISWITHLOCALMINMAX ( 0, {POINTS}, [X], [Y], 1 )")).contains("positive"));
     assert!(error(&format!("SAMPLEAXISWITHLOCALMINMAX ( 2, {POINTS}, [X], [Y], 0 )")).contains("MinResolution"));
     assert!(error(&format!("SAMPLEAXISWITHLOCALMINMAX ( 2, {POINTS}, [X], [Y], 5, [Y], \"ALPHABETICAL\", 1, 1 )")).contains("MaxResolution"));
+}
+
+#[test]
+fn sample_axis_finds_an_intermediate_bin_count() {
+    // Two bins select three points and four bins select five; the valid three-bin sample (four
+    // points) lies between them. The old halving loop alternated and returned the three-point
+    // sample as if it met MinResolution 4.
+    let points = "UNION ( \
+        ROW ( \"X\", 0, \"Y\", 0 ), ROW ( \"X\", 1, \"Y\", 1 ), ROW ( \"X\", 2, \"Y\", 2 ), \
+        ROW ( \"X\", 3, \"Y\", 3 ), ROW ( \"X\", 7, \"Y\", 4 ) )";
+    let result = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 2, {points}, [X], [Y], 4, BLANK(), BLANK(), 4 )"));
+    assert_eq!(result.rows.len(), 4, "{:?}", result.rows);
 }
 
 #[test]

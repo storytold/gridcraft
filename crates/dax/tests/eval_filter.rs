@@ -394,8 +394,23 @@ fn lookup_accepts_the_associated_columns_behaviour_and_errors_on_misses() {
 #[test]
 fn lookup_by_a_related_column_and_with_totals() {
     assert_eq!(eval("LOOKUP(Products[Name], Sales[ProductKey], 3)"), Ok(Scalar::String("Doohickey".into())));
+    // Several sales that identify the same related cell still return that cell.
+    assert_eq!(eval("LOOKUP(Products[Name], Sales[ProductKey], 1)"), Ok(Scalar::String("Widget".into())));
     // LOOKUPWITHTOTALS resets the non-search columns, so the outer East filter is ignored.
     assert_eq!(eval_east("LOOKUPWITHTOTALS([Total Amount], Sales[ProductKey], 1)"), Ok(Scalar::Decimal(300.0)));
+}
+
+#[test]
+fn lookup_rejects_ambiguous_related_cells_and_surviving_filters() {
+    // The two East sales identify different products, so the related cell is ambiguous.
+    let error = eval("LOOKUP(Products[Name], Sales[Region], \"East\")").expect_err("ambiguous related cell");
+    assert!(error.contains("more than one related row"), "{error}");
+
+    // Order 2 is a West row; the East filter must exclude it instead of returning 200.
+    let error =
+        eval("CALCULATE(LOOKUP(Sales[Amount], Sales[OrderKey], 2), Sales[Region] = \"East\")").expect_err("surviving filter excludes the row");
+    assert!(error.contains("did not match any row"), "{error}");
+    assert_eq!(eval("LOOKUP(Sales[Amount], Sales[OrderKey], 2)"), Ok(Scalar::Integer(200)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -429,6 +444,67 @@ fn allcrossfiltered_removes_the_table_filters_as_a_modifier() {
     assert_eq!(eval_east("CALCULATE([Total Amount], ALLCROSSFILTERED(Sales))"), Ok(Scalar::Decimal(1000.0)));
     let error = eval("ALLCROSSFILTERED(Sales)").expect_err("modifier only");
     assert!(error.contains("CALCULATE"), "{error}");
+    // The catalog says it never materialises a table, even through the table evaluator.
+    let error = eval_table("ALLCROSSFILTERED(Sales)").expect_err("not a table expression");
+    assert!(error.contains("CALCULATE"), "{error}");
+}
+
+#[test]
+fn allcrossfiltered_clears_a_bidirectional_cross_filter() {
+    let mut model = model();
+    model.relationships[0].bidirectional = true;
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let eval = |src: &str| {
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate(&bound).map_err(|error| error.to_string())
+    };
+    // Red products identify Sales rows 1..=3, total 700. The filter is in the outer context;
+    // ALLCROSSFILTERED removes it through the bidirectional relationship and restores 1000.
+    let products = model.table_index("Products").expect("Products");
+    let color = model.column_index(products, "Color").expect("Color");
+    let mut filters = FilterContext::default();
+    filters.set(products, color, [ScalarKey::from(&Scalar::String("Red".into()))]);
+    assert_eq!(eval("CALCULATE([Total Amount], Products[Color] = \"Red\")"), Ok(Scalar::Decimal(700.0)));
+    let expr = parse_expression("CALCULATE([Total Amount], ALLCROSSFILTERED(Sales))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate_with(&bound, filters), Ok(Scalar::Decimal(1000.0)));
+}
+
+#[test]
+fn index_partition_selection_uses_the_filter_collation() {
+    // The partition is keyed "East"; the filter spelling "east" still selects it.
+    let table =
+        eval_table("CALCULATETABLE(INDEX(1, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region])), Sales[Region] = \"east\")").expect("INDEX");
+    assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1)]);
+}
+
+#[test]
+fn offset_anchors_inside_the_current_partition() {
+    // East order 1 and West order 2 share ProductKey 1: the MATCHBY key alone is ambiguous across
+    // partitions, so the anchor must also match the current row's partition.
+    let table = eval_table(
+        "ADDCOLUMNS(Sales, \"Anchor\", MAXX(OFFSET(0, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region]), MATCHBY(Sales[ProductKey])), Sales[Amount]))",
+    )
+    .expect("ADDCOLUMNS");
+    let order = column(&table, "OrderKey");
+    let anchored = column(&table, "Anchor");
+    assert_eq!(order, vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(3), Scalar::Integer(4)]);
+    assert_eq!(anchored, vec![Scalar::Integer(100), Scalar::Integer(200), Scalar::Integer(300), Scalar::Integer(400)]);
+}
+
+#[test]
+fn group_filters_intersect_with_the_group_key() {
+    // ALWAYSAPPLY keeps its empty Region set active, so both groups evaluate over no rows.
+    let empty = eval_table("GROUPCROSSAPPLY(Sales[Region], ALWAYSAPPLY(FILTER(VALUES(Sales[Region]), FALSE())), \"Amount\", [Total Amount])")
+        .expect("GROUPCROSSAPPLY");
+    assert!(empty.rows.is_empty(), "{:?}", empty.rows);
+
+    // ALL(Sales) covers every region, so the intersection still selects each group.
+    let all = eval_table("GROUPCROSSAPPLY(Sales[Region], ALL(Sales), \"Amount\", [Total Amount])").expect("GROUPCROSSAPPLY");
+    assert_eq!(column(&all, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
+    assert_eq!(column(&all, "Amount"), vec![Scalar::Decimal(400.0), Scalar::Decimal(600.0)]);
 }
 
 #[test]

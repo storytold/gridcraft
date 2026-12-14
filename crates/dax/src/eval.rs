@@ -892,6 +892,13 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
+                // Relationship overrides first: a removal modifier must see the effective
+                // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
+                for arg in &args[1..] {
+                    if is_relationship_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, ctx)?;
+                    }
+                }
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -900,7 +907,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
@@ -1020,6 +1027,13 @@ impl<'a> Evaluator<'a> {
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
+                // Relationship overrides first: a removal modifier must see the effective
+                // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
+                for arg in &args[1..] {
+                    if is_relationship_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, ctx)?;
+                    }
+                }
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -1028,7 +1042,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
@@ -1572,6 +1586,13 @@ impl<'a> Evaluator<'a> {
                 self.apply_relationship_modifier(spec.name, args, filters)?;
                 Ok(())
             }
+            BoundExpr::Call { spec, args } if spec.name == "ALLCROSSFILTERED" => {
+                let Some(BoundExpr::Table(table)) = args.first() else {
+                    return Err(EvalError::new("ALLCROSSFILTERED needs a table reference"));
+                };
+                self.clear_cross_filters(*table, filters);
+                Ok(())
+            }
             BoundExpr::Call { spec, args } if spec.name == "TREATAS" => {
                 // TREATAS maps its source columns onto the target columns it names; the filter
                 // must land on the target, not on the table the values came from.
@@ -1659,6 +1680,41 @@ impl<'a> Evaluator<'a> {
                     filters.set(table_index, model_column, keys);
                 }
                 Ok(())
+            }
+        }
+    }
+
+    /// Removes every filter that reaches `table`: its own and the filters on tables that
+    /// cross-filter it under the effective relationship direction. A default one-to-many
+    /// relationship therefore removes the one-side filter that reaches the many side, while a
+    /// bidirectional (or `CROSSFILTER(..., BOTH)`) relationship removes both sides.
+    fn clear_cross_filters(&self, table: usize, filters: &mut FilterContext) {
+        filters.remove_table(table);
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            if flow == RelationshipFlow::NONE {
+                continue;
+            }
+            let from = self.model.table_index(&relationship.from_table);
+            let to = self.model.table_index(&relationship.to_table);
+            // The many side (`from`) is cross-filtered by the one side (`to`) when filters flow
+            // one-to-many; the one side is cross-filtered by the many side only for the reverse
+            // direction.
+            if from == Some(table)
+                && flow.one_to_many
+                && let Some(other) = to
+            {
+                filters.remove_table(other);
+            }
+            if to == Some(table)
+                && flow.many_to_one
+                && let Some(other) = from
+            {
+                filters.remove_table(other);
             }
         }
     }
@@ -1923,7 +1979,13 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, .. }
         if spec.name.eq_ignore_ascii_case("ALL")
             || spec.name.eq_ignore_ascii_case("REMOVEFILTERS")
-            || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
+            || spec.name.eq_ignore_ascii_case("ALLEXCEPT")
+            || spec.name.eq_ignore_ascii_case("ALLCROSSFILTERED"))
+}
+
+fn is_relationship_modifier(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, .. }
+        if spec.name.eq_ignore_ascii_case("USERELATIONSHIP") || spec.name.eq_ignore_ascii_case("CROSSFILTER"))
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`

@@ -88,11 +88,94 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let rows = source
         .column(*column)
         .into_iter()
-        .filter(|value| direct.is_none_or(|keys| keys.contains(&ScalarKey::from(value))))
+        .filter(|value| {
+            // Filters match with the model's collation: a key set from `"east"` keeps `"East"`.
+            direct.is_none_or(|keys| {
+                let wanted = ScalarKey::from(value);
+                keys.contains(&wanted) || keys.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&wanted))
+            })
+        })
         .filter(|value| seen.insert(ScalarKey::from(value)))
         .map(|value| vec![value])
         .collect();
     Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table))
+}
+
+/// The columns a table expression produces, when they can be read without evaluating it.
+///
+/// Only the shapes that carry their schema in the expression are handled; everything else falls
+/// back to the blank-frame probe in [`generate_schema`].
+fn static_table_schema(ev: &Evaluator<'_>, expr: &BoundExpr) -> Option<Vec<TableColumn>> {
+    match expr {
+        BoundExpr::Table(table) => {
+            ev.model().tables.get(*table).map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
+        }
+        BoundExpr::TableConstructor(_) => Some(vec![TableColumn { name: "Value".into() }]),
+        BoundExpr::Call { spec, args } => match spec.name.to_ascii_uppercase().as_str() {
+            "ROW" => {
+                let mut columns = Vec::new();
+                for pair in args.chunks(2) {
+                    match pair.first() {
+                        Some(BoundExpr::Literal(Literal::String(name))) => columns.push(TableColumn { name: name.clone() }),
+                        _ => return None,
+                    }
+                }
+                Some(columns)
+            }
+            "ADDCOLUMNS" => {
+                let mut columns = static_table_schema(ev, args.first()?)?;
+                for pair in args[1..].chunks(2) {
+                    match pair.first() {
+                        Some(BoundExpr::Literal(Literal::String(name))) => columns.push(TableColumn { name: name.clone() }),
+                        _ => return None,
+                    }
+                }
+                Some(columns)
+            }
+            "SELECTCOLUMNS" => {
+                let mut columns = Vec::new();
+                for pair in args[1..].chunks(2) {
+                    let name = match pair.first() {
+                        Some(BoundExpr::Literal(Literal::String(name))) => name.clone(),
+                        Some(expr) => column_name(ev, expr)?,
+                        None => return None,
+                    };
+                    columns.push(TableColumn { name });
+                }
+                Some(columns)
+            }
+            // These return the source table's columns unchanged (or a subset of its rows).
+            "FILTER"
+            | "ALL"
+            | "ALLEXCEPT"
+            | "ALLNOBLANKROW"
+            | "ALLSELECTED"
+            | "CALCULATETABLE"
+            | "DISTINCT"
+            | "VALUES"
+            | "TOPNSKIP"
+            | "TOPNPERLEVEL"
+            | "SAMPLEAXISWITHLOCALMINMAX" => static_table_schema(ev, args.first()?),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The schema of GENERATE's second expression for an empty first table.
+///
+/// The static route never evaluates `second`. When the expression's shape is unknown, evaluate it
+/// once with a blank frame for the empty left table so a column reference still resolves; the
+/// result itself is discarded.
+fn generate_schema(ev: &Evaluator<'_>, left: &TableValue, second: &BoundExpr, ctx: &mut Context) -> Option<Vec<TableColumn>> {
+    if let Some(schema) = static_table_schema(ev, second) {
+        return Some(schema);
+    }
+    let blank = vec![Scalar::Blank; left.columns.len()];
+    ctx.rows.push(frame_for(ev, left, &blank));
+    let right = ev.eval_table(second, ctx);
+    ctx.rows.pop();
+    right.ok().map(|table| table.columns).filter(|columns| !columns.is_empty())
 }
 
 /// `GENERATE`/`GENERATEALL`: evaluates the second table expression in the row context of every
@@ -142,18 +225,20 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
 
     // An empty first table never evaluated the second expression, so its columns were unknown.
-    // Probe it once in the outer context: an expression independent of the row context (a table
-    // reference, constructor or call) still names the result's columns.
+    // Resolve them from the expression's shape first: a ROW/ADDCOLUMNS/FILTER over columns names
+    // its schema without evaluating row expressions (which need a row frame), and a table
+    // reference is not materialized. Only an expression whose schema cannot be read statically is
+    // probed once with a blank frame for the empty left table.
     if evaluated.is_empty()
-        && let Ok(right) = ev.eval_table(second, ctx)
-        && !right.columns.is_empty()
+        && let Some(schema_columns) = generate_schema(ev, &left, second, ctx)
+        && !schema_columns.is_empty()
     {
-        for column in &right.columns {
+        for column in &schema_columns {
             if left.columns.iter().any(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)) {
                 return Err(EvalError::new(format!("GENERATE column `{}` appears in both tables", column.name)));
             }
         }
-        schema = Some(right.columns);
+        schema = Some(schema_columns);
     }
 
     let fill = schema.as_ref().map_or(0, Vec::len);
@@ -215,16 +300,41 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     let integer = matches!(values.first(), Some(Scalar::Integer(_)))
         && matches!(values.get(1), Some(Scalar::Integer(_)))
         && values.get(2).is_none_or(|value| matches!(value, Scalar::Integer(_)));
+    if integer {
+        // `i64` bounds are exact; going through `f64` collapses 9007199254740992 and
+        // 9007199254740993 onto the same value and loses the endpoint.
+        let (Some(Scalar::Integer(start)), Some(Scalar::Integer(end))) = (values.first(), values.get(1)) else {
+            return Err(EvalError::new("GENERATESERIES arguments must be numbers"));
+        };
+        let step = match values.get(2) {
+            Some(Scalar::Integer(step)) => *step,
+            None => 1,
+            _ => return Err(EvalError::new("GENERATESERIES increment must be an integer")),
+        };
+        if step <= 0 {
+            return Err(EvalError::new("GENERATESERIES increment must be a positive value"));
+        }
+        let columns = vec![TableColumn { name: "Value".into() }];
+        if end < start {
+            return Ok(TableValue::new(columns, Vec::new()));
+        }
+        let span = i128::from(*end) - i128::from(*start);
+        let count = span / i128::from(step) + 1;
+        if count > MAX_GENERATED_ROWS as i128 {
+            return Err(EvalError::new("GENERATESERIES result is too large"));
+        }
+        let mut rows = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let value = i128::from(*start) + index * i128::from(step);
+            let value = i64::try_from(value).map_err(|_| EvalError::new("GENERATESERIES value is out of range"))?;
+            rows.push(vec![Scalar::Integer(value)]);
+        }
+        return Ok(TableValue::new(columns, rows));
+    }
     let mut rows = Vec::with_capacity(count);
     for step in 0..count {
         let value = start + step as f64 * increment;
-        let scalar = if date {
-            Scalar::DateTime(value)
-        } else if integer {
-            Scalar::Integer(value.round() as i64)
-        } else {
-            Scalar::Decimal(value)
-        };
+        let scalar = if date { Scalar::DateTime(value) } else { Scalar::Decimal(value) };
         rows.push(vec![scalar]);
     }
     Ok(TableValue::new(columns, rows))
@@ -288,21 +398,31 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             common.iter().map(|(left_column, _)| left_row.get(*left_column).map(ScalarKey::from).unwrap_or(ScalarKey::Blank)).collect();
         match matches.get(&key) {
             Some(indices) => {
+                // The bucket is known before it is copied: refuse it as a whole instead of
+                // overshooting the cap row by row.
+                if rows.len().saturating_add(indices.len()) > MAX_GENERATED_ROWS {
+                    return Err(EvalError::new("natural join result is too large"));
+                }
                 for index in indices {
                     let mut row = left_row.clone();
+                    // A ragged source row (UNION keeps the first row's width) must be padded to
+                    // the declared left schema before right cells are appended.
+                    if row.len() < left.columns.len() {
+                        row.resize(left.columns.len(), Scalar::Blank);
+                    }
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
                     rows.push(row);
                 }
             }
             None if outer => {
                 let mut row = left_row.clone();
+                if row.len() < left.columns.len() {
+                    row.resize(left.columns.len(), Scalar::Blank);
+                }
                 row.extend(vec![Scalar::Blank; right_only.len()]);
                 rows.push(row);
             }
             None => {}
-        }
-        if rows.len() > MAX_GENERATED_ROWS {
-            return Err(EvalError::new("natural join result is too large"));
         }
     }
     Ok(TableValue::new(columns, rows))
@@ -403,7 +523,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     let mut ascending = true;
     let mut max_resolution: Option<usize> = None;
     let mut max_series: Option<usize> = None;
-    let mut max_iterations = 10usize;
+    let mut max_iterations = 32usize;
 
     if let Some(value) = take_option(ctx) {
         let value = value?;
@@ -501,23 +621,46 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     };
 
     let row_total: usize = groups.iter().map(Vec::len).sum();
-    let mut bin_count = size.min(row_total.max(1)).max(1);
-    let mut selected = sample_bins(&groups, bin_count, min_axis, max_axis);
-    for _ in 0..max_iterations {
-        let counts: Vec<usize> = selected.iter().map(Vec::len).collect();
-        let smallest = counts.iter().copied().min().unwrap_or(0);
-        let largest = counts.iter().copied().max().unwrap_or(0);
-        if smallest < min_resolution && bin_count < row_total {
-            bin_count = bin_count.saturating_mul(2).min(row_total);
-            selected = sample_bins(&groups, bin_count, min_axis, max_axis);
-            continue;
+    let initial_bins = size.min(row_total.max(1)).max(1);
+    let mut selected = sample_bins(&groups, initial_bins, min_axis, max_axis);
+    let resolution_counts = |selected: &[Vec<usize>]| {
+        let counts = selected.iter().map(Vec::len);
+        (counts.clone().min().unwrap_or(0), counts.max().unwrap_or(0))
+    };
+    let (mut smallest, mut largest) = resolution_counts(&selected);
+    let in_bounds = |smallest: usize, largest: usize| smallest >= min_resolution && max_resolution.is_none_or(|limit| largest <= limit);
+    if !in_bounds(smallest, largest) {
+        // The number of selected points is monotone in the bin count: splitting a bin can only
+        // keep or add points. Find the fewest bins whose smallest series meets MinResolution;
+        // that count also minimizes the largest series, so it is the only candidate for a sample
+        // inside both bounds. Halving/doubling used to alternate between two out-of-range counts
+        // and never tried the valid count between them.
+        let mut low = 1usize;
+        let mut high = row_total;
+        let mut best: Option<(usize, Vec<Vec<usize>>)> = None;
+        for _ in 0..max_iterations.max(1) {
+            if low > high {
+                break;
+            }
+            let mid = low + (high - low) / 2;
+            let candidate = sample_bins(&groups, mid, min_axis, max_axis);
+            let (candidate_smallest, candidate_largest) = resolution_counts(&candidate);
+            if candidate_smallest >= min_resolution {
+                best = Some((mid, candidate));
+                high = mid.saturating_sub(1);
+                smallest = candidate_smallest;
+                largest = candidate_largest;
+            } else {
+                low = mid.saturating_add(1);
+            }
         }
-        if max_resolution.is_some_and(|limit| largest > limit) && bin_count > 1 {
-            bin_count /= 2;
-            selected = sample_bins(&groups, bin_count, min_axis, max_axis);
-            continue;
+        let Some((_candidate_bins, candidate)) = best else {
+            return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX cannot satisfy the resolution bounds"));
+        };
+        if !in_bounds(smallest, largest) {
+            return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX cannot satisfy the resolution bounds"));
         }
-        break;
+        selected = candidate;
     }
 
     let mut rows: Vec<usize> = selected.into_iter().flatten().collect();
