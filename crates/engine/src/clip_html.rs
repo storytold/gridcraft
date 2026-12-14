@@ -337,7 +337,7 @@ pub(crate) fn normalized(s: &str) -> String {
 }
 
 /// Prefer the workbook's notation. A foreign source may use different separators or digit grouping.
-pub(crate) fn source_format(shown: &str, n: f64, region: &gridcraft_core::Region) -> Option<String> {
+pub(crate) fn source_format(shown: &str, n: f64, region: &gridcraft_core::Region, accept_local: bool) -> Option<String> {
     use gridcraft_core::Region;
 
     fn notation(r: &Region) -> (char, char, gridcraft_core::region::Grouping) {
@@ -353,7 +353,10 @@ pub(crate) fn source_format(shown: &str, n: f64, region: &gridcraft_core::Region
         }
         regions
     });
-    format_for(shown, n, region).or_else(|| DISTINCT.iter().filter(|r| notation(r) != notation(region)).find_map(|r| format_for(shown, n, r)))
+    if let Some(code) = format_for(shown, n, region) {
+        return accept_local.then_some(code);
+    }
+    DISTINCT.iter().filter(|r| notation(r) != notation(region)).find_map(|r| format_for(shown, n, r))
 }
 
 /// A number format that shows `n` exactly as `shown` ("Rp10,000.00" for 10000 →
