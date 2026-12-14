@@ -73,6 +73,7 @@ pub(crate) mod info;
 pub(crate) mod lift;
 pub(crate) mod lookup;
 pub(crate) mod math;
+pub mod params;
 pub(crate) mod special;
 pub(crate) mod stat;
 pub(crate) mod text;
@@ -84,6 +85,12 @@ pub(crate) mod xpath;
 pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
 pub use web::WebFetcher;
+
+/// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
+/// reference or array count, text and booleans there are skipped, a typed scalar is coerced.
+pub fn numbers(args: &[Arg]) -> Result<Vec<f64>, gridcraft_core::CellError> {
+    util::numbers(args)
+}
 
 /// An evaluated argument. Ranges arrive as `Value::Array` (blank cells = `Value::Empty`) with
 /// `from_ref = true`.
