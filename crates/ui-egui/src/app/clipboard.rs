@@ -151,13 +151,7 @@ impl SheetApp {
     /// Whether two clipboard texts are the same copy: trailing line breaks don't count, as in the
     /// engine's `edit.paste`, and CRLF matches LF (egui's `Event::Paste` text may keep the host's).
     fn same_clipboard_text(a: Option<&str>, b: Option<&str>) -> bool {
-        fn chars(t: &str) -> impl Iterator<Item = char> + '_ {
-            t.trim_end_matches(['\r', '\n']).chars().filter(|c| *c != '\r')
-        }
-        match (a, b) {
-            (Some(a), Some(b)) => chars(a).eq(chars(b)),
-            _ => false,
-        }
+        a.zip(b).is_some_and(|(a, b)| gridcraft_engine::cmd::edit::same_clipboard_text(a, b))
     }
 }
 

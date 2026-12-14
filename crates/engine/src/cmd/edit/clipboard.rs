@@ -326,9 +326,13 @@ pub(super) enum What {
     ValuesAndNumberFormats,
 }
 
+/// Match host CRLF and LF line endings without discarding carriage returns inside fields.
+pub fn same_clipboard_text(a: &str, b: &str) -> bool {
+    a.trim_end_matches(['\r', '\n']).lines().eq(b.trim_end_matches(['\r', '\n']).lines())
+}
+
 pub(super) fn external_text<'a>(s: &Session, p: &'a Json) -> Option<&'a str> {
-    str_param(p, "text")
-        .filter(|text| s.clipboard.as_ref().is_none_or(|c| c.text.trim_end_matches(['\r', '\n']) != text.trim_end_matches(['\r', '\n'])))
+    str_param(p, "text").filter(|text| s.clipboard.as_ref().is_none_or(|c| !same_clipboard_text(&c.text, text)))
 }
 
 pub(super) fn paste(s: &mut Session, p: &Json) -> Result<Json> {

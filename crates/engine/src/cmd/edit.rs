@@ -13,6 +13,7 @@ use crate::{Clipboard, Session};
 
 mod cell;
 mod clipboard;
+pub use clipboard::same_clipboard_text;
 mod fill;
 mod find;
 mod go_to;
