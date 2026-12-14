@@ -1,5 +1,5 @@
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Color, Fill};
+use gridcraft_model::{BorderLine, BorderStyle, Color, Fill, PatternType};
 
 use crate::{package::Package, read_xlsx, write_xlsx};
 
@@ -152,4 +152,59 @@ fn assert_table_style_roundtrip(input_main: &str, inline_code: Option<&str>) {
     let rule = sheet_xml.path(&["conditionalFormatting", "cfRule"]).unwrap();
     let cf_dxf = dxfs[rule.attr_u32("dxfId").unwrap() as usize];
     assert_eq!(cf_dxf.path(&["fill", "patternFill", "bgColor"]).unwrap().attr("rgb"), Some("FFAA2233"));
+}
+
+#[test]
+fn automatic_cell_colours_stay_automatic_beside_an_indexed_table_style() {
+    // The source lists two colours past the 64 palette entries, where the system colours are.
+    let source_palette: Vec<u32> = (0..66).map(|i| 0x10_2030 + i).collect();
+    let colors: String = source_palette.iter().map(|color| format!(r#"<rgbColor rgb="FF{color:06X}"/>"#)).collect();
+    let styles = format!(
+        r#"<styleSheet xmlns="{MAIN}">
+        <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+          <fill><patternFill patternType="lightGrid"><fgColor auto="1"/><bgColor auto="1"/></patternFill></fill></fills>
+        <borders count="2"><border/><border><left style="thin"><color auto="1"/></left></border></borders>
+        <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+          <xf numFmtId="0" fontId="0" fillId="2" borderId="1" applyFill="1" applyBorder="1"/></cellXfs>
+        <dxfs count="1"><dxf><fill><patternFill><bgColor indexed="63"/></patternFill></fill></dxf></dxfs>
+        <tableStyles count="1"><tableStyle name="IndexedAccent" table="1" pivot="0" count="1">
+          <tableStyleElement type="wholeTable" dxfId="0"/></tableStyle></tableStyles>
+        <colors><indexedColors>{colors}</indexedColors></colors></styleSheet>"#
+    );
+    let input = super::minimal(
+        r#"<sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>
+          <row r="2"><c r="B2"><v>17</v></c><c r="F2" s="1"><v>11.5</v></c></row></sheetData>
+        <tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#,
+        &[
+            ("xl/styles.xml", &styles),
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                &format!(
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1" Type="{REL}/table" Target="../tables/table1.xml"/></Relationships>"#
+                ),
+            ),
+            ("xl/tables/table1.xml", &table(1, "IndexedTable", "B1:B2", "IndexedAccent")),
+        ],
+        &format!(r#"<Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/>"#),
+        "",
+    );
+
+    let (book, _) = read_xlsx(&input).unwrap();
+    let saved = write_xlsx(&book).unwrap();
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    for (stage, workbook) in [("opened", &book), ("reopened", &reopened)] {
+        let sheet = workbook.sheet(0).unwrap();
+        let style = workbook.styles.get(sheet.cell(CellRef::new(1, 5)).unwrap().style);
+        assert_eq!(style.borders.left, BorderLine { style: BorderStyle::Thin, color: Color::Auto }, "{stage}");
+        assert_eq!(style.fill, Fill { pattern: PatternType::LightGrid, fg: Color::Auto, bg: Color::Auto }, "{stage}");
+        assert_eq!(sheet.tables[0].style, "IndexedAccent", "{stage}");
+    }
+
+    let bytes = Package::open(&saved).unwrap().read("xl/styles.xml").unwrap().unwrap();
+    let styles = craft_xml::parse(&bytes).unwrap();
+    let element = styles.path(&["tableStyles", "tableStyle", "tableStyleElement"]).unwrap();
+    let dxf = styles.child("dxfs").unwrap().children("dxf").nth(element.attr_u32("dxfId").unwrap() as usize).unwrap();
+    assert_eq!(dxf.path(&["fill", "patternFill", "bgColor"]).unwrap().attr("indexed"), Some("63"));
+    assert_eq!(reopened.preserved_table_styles.as_ref().unwrap().indexed_colors, source_palette[..64]);
 }

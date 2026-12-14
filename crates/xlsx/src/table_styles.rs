@@ -7,7 +7,7 @@ use gridcraft_model::NumFmt;
 use gridcraft_model::preserved::{PreservedTableStyle, PreservedTableStyleElement, PreservedTableStyles};
 
 use crate::styles::NumFmts;
-use crate::tables::builtin_format;
+use crate::tables::{INDEXED, builtin_format};
 use crate::xml::esc_attr;
 
 fn namespace<'a>(element: &'a El, prefix: &str) -> Option<&'a str> {
@@ -181,10 +181,12 @@ pub(super) fn write(styles: &PreservedTableStyles, first_dxf: usize, xml: &mut S
         xml.push_str("</tableStyle>");
     }
     xml.push_str("</tableStyles>");
-    // Kept differential formats may still refer to their source palette by index.
+    // Kept differential formats may still refer to their source palette by index. The indices after
+    // the palette are system colours: a longer source list would give automatic cell colours, written
+    // as index 64, a fixed colour.
     if !styles.indexed_colors.is_empty() {
         xml.push_str("<colors><indexedColors>");
-        for color in &styles.indexed_colors {
+        for color in styles.indexed_colors.iter().take(INDEXED.len()) {
             let _ = write!(xml, "<rgbColor rgb=\"FF{color:06X}\"/>");
         }
         xml.push_str("</indexedColors></colors>");
