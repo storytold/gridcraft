@@ -1,12 +1,12 @@
 //! Pivot field arrangement driven by pointer input, rather than direct move commands.
 
+use crate::common::Harness;
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
-fn harness() -> egui_kittest::Harness<'static, SheetApp> {
+fn harness() -> Harness {
     let mut session = Session::new();
     session.new_workbook();
     session
@@ -21,43 +21,36 @@ fn harness() -> egui_kittest::Harness<'static, SheetApp> {
         )
         .unwrap();
     session.execute("insert.pivotTable", json!({"source":"Sheet1!A1:D7","rows":["Region"],"values":["Sales"]})).unwrap();
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 800.0)).build_ui_state(
-        |ui, app: &mut SheetApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        SheetApp::new(session, Default::default()),
-    );
-    h.run_steps(6);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(vec2(1000.0, 800.0)), crate::common::app(session), 6);
     h.state_mut().session.active_mut().unwrap().undo.clear();
     h.state_mut().session.journal.clear();
     h
 }
 
-fn button(h: &egui_kittest::Harness<'_, SheetApp>, field: &str) -> Pos2 {
+fn button(h: &Harness, field: &str) -> Pos2 {
     h.get_by_label(&format!("{field} ▾")).rect().center()
 }
 
-fn empty_area(h: &egui_kittest::Harness<'_, SheetApp>, label: &str) -> Pos2 {
+fn empty_area(h: &Harness, label: &str) -> Pos2 {
     let r = h.get_by_label(label).rect();
     pos2(r.center().x, r.bottom() + 30.0)
 }
 
-fn pointer(h: &mut egui_kittest::Harness<'_, SheetApp>, pos: Pos2, pressed: bool) {
+fn pointer(h: &mut Harness, pos: Pos2, pressed: bool) {
     h.input_mut()
         .events
         .extend([Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
-    h.step();
+    super::support::frames(h, 1);
 }
 
-fn drag(h: &mut egui_kittest::Harness<'_, SheetApp>, start: Pos2, end: Pos2) {
+fn drag(h: &mut Harness, start: Pos2, end: Pos2) {
     pointer(h, start, true);
     h.input_mut().events.push(Event::PointerMoved(start + vec2(12.0, 0.0)));
-    h.step();
+    super::support::frames(h, 1);
     h.input_mut().events.push(Event::PointerMoved(end));
-    h.step();
+    super::support::frames(h, 1);
     pointer(h, end, false);
-    h.run_steps(2);
+    super::support::frames(h, 2);
 }
 
 #[test]
@@ -117,11 +110,11 @@ fn escape_and_pane_whitespace_cancel_without_mutation() {
     let end = empty_area(&h, "Columns");
     pointer(&mut h, start, true);
     h.input_mut().events.push(Event::PointerMoved(end));
-    h.step();
+    super::support::frames(&mut h, 1);
     h.input_mut().events.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    h.step();
+    super::support::frames(&mut h, 1);
     pointer(&mut h, end, false);
-    h.run_steps(2);
+    super::support::frames(&mut h, 2);
     let title = h.get_by_label("PivotTable Fields").rect().center();
     let start = button(&h, "Region");
     drag(&mut h, start, title);
@@ -134,8 +127,24 @@ fn escape_and_pane_whitespace_cancel_without_mutation() {
 fn clicking_still_opens_the_field_menu() {
     let mut h = harness();
     h.get_by_label("Region ▾").click();
-    h.run_steps(2);
+    super::support::frames(&mut h, 2);
     assert!(h.query_by_label("Move to Column Labels").is_some());
+}
+
+#[test]
+fn a_dragged_summary_keeps_the_upstream_distinct_count_menu() {
+    let mut h = harness();
+    let start = h.get_by_label("Product").rect().center();
+    let target = h.get_by_label("Sum of Sales ▾").rect();
+    drag(&mut h, start, pos2(target.center().x, target.bottom() + 4.0));
+    h.get_by_label("Count of Product ▾").click();
+    super::support::frames(&mut h, 3);
+    h.get_by_label("Summarize by Distinct Count").click();
+    super::support::frames(&mut h, 3);
+    let pt = &h.state().session.active().unwrap().wb.active().unwrap().pivots[0];
+    let summary = pt.values.iter().find(|v| v.source_col == "Product").unwrap();
+    assert_eq!(summary.func, gridcraft_engine::model::PivotFunc::DistinctCount);
+    assert!(h.state().message.is_none());
 }
 
 #[test]
@@ -146,7 +155,7 @@ fn duplicate_values_reorder_preserves_the_exact_summary_and_settings() {
         .session
         .execute("pivot.valueSettings", json!({"field":"Mean sales","numberFormat":"0.000","showAs":"percentOfGrandTotal"}))
         .unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     let original = h.state().session.active().unwrap().wb.active().unwrap().pivots[0].values.clone();
     h.state_mut().session.active_mut().unwrap().undo.clear();
     let start = button(&h, "Mean sales");
@@ -171,12 +180,12 @@ fn dragging_does_not_mutate_until_release_and_same_slot_is_a_noop() {
     let end = empty_area(&h, "Columns");
     pointer(&mut h, start, true);
     h.input_mut().events.push(Event::PointerMoved(end));
-    h.step();
+    super::support::frames(&mut h, 1);
     let d = h.state().session.active().unwrap();
     assert_eq!(d.wb.active().unwrap().pivots[0].rows[0].source_col, "Region");
     assert!(d.undo.is_empty());
     pointer(&mut h, end, false);
-    h.run_steps(2);
+    super::support::frames(&mut h, 2);
     assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().pivots[0].columns[0].source_col, "Region");
     h.state_mut().session.active_mut().unwrap().undo.clear();
     let start = button(&h, "Region");
@@ -190,8 +199,8 @@ fn drag_label_has_room_for_an_ordinary_field_caption() {
     let start = button(&h, "Sum of Sales");
     pointer(&mut h, start, true);
     h.input_mut().events.push(Event::PointerMoved(start + vec2(20.0, 0.0)));
-    h.step();
-    h.run_steps(2);
+    super::support::frames(&mut h, 1);
+    super::support::frames(&mut h, 2);
     let label = h.get_by_label("Sum of Sales").rect();
     assert!(label.height() <= 24.0, "drag label wrapped: {label:?}");
     pointer(&mut h, start, false);
@@ -201,7 +210,7 @@ fn drag_label_has_room_for_an_ordinary_field_caption() {
 fn dropping_one_summary_outside_removes_only_that_instance() {
     let mut h = harness();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Sales","area":"values","func":"average","name":"Mean sales"})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     let start = button(&h, "Mean sales");
     drag(&mut h, start, pos2(400.0, 300.0));
     let pt = &h.state().session.active().unwrap().wb.active().unwrap().pivots[0];
@@ -218,16 +227,16 @@ fn changed_document_or_revision_cannot_receive_an_old_drag() {
         let end = empty_area(&h, "Columns");
         pointer(&mut h, start, true);
         h.input_mut().events.push(Event::PointerMoved(end));
-        h.step();
+        super::support::frames(&mut h, 1);
         if new_document {
             h.state_mut().session.new_workbook();
         } else {
             h.state_mut().session.execute("pivot.valueSettings", json!({"field":"Sum of Sales","name":"Total sales"})).unwrap();
         }
-        h.run_steps(2);
+        super::support::frames(&mut h, 2);
         h.state_mut().session.active_mut().unwrap().undo.clear();
         pointer(&mut h, end, false);
-        h.run_steps(2);
+        super::support::frames(&mut h, 2);
         let d = h.state().session.active().unwrap();
         assert!(d.undo.is_empty());
         if !new_document {
@@ -240,7 +249,7 @@ fn changed_document_or_revision_cannot_receive_an_old_drag() {
 fn calculated_summary_cannot_be_dropped_into_rows() {
     let mut h = harness();
     h.state_mut().session.execute("pivot.calculatedField", json!({"name":"Double sales","formula":"=Sales*2"})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     let caption = h.state().session.active().unwrap().wb.active().unwrap().pivots[0].values.last().unwrap().name.clone();
     let original = serde_json::to_value(&h.state().session.active().unwrap().wb.active().unwrap().pivots[0]).unwrap();
     h.state_mut().session.active_mut().unwrap().undo.clear();
@@ -263,7 +272,7 @@ fn all_cross_area_directions_work() {
             let mut h = harness();
             if from != "rows" {
                 h.state_mut().session.execute("pivot.moveField", json!({"field":"Region","from":"rows","to":from})).unwrap();
-                h.run_steps(3);
+                super::support::frames(&mut h, 3);
             }
             let caption = if from == "values" { "Count of Region" } else { "Region" };
             let start = button(&h, caption);
@@ -285,11 +294,11 @@ fn all_cross_area_directions_work() {
 fn source_checkboxes_keep_their_click_behaviour() {
     let mut h = harness();
     h.get_by_label("Product").click();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     let pt = &h.state().session.active().unwrap().wb.active().unwrap().pivots[0];
     assert_eq!(pt.rows[1].source_col, "Product");
     h.get_by_label("Product").click();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     let pt = &h.state().session.active().unwrap().wb.active().unwrap().pivots[0];
     assert_eq!(pt.rows.len(), 1);
     assert_eq!(pt.rows[0].source_col, "Region");
@@ -299,7 +308,7 @@ fn source_checkboxes_keep_their_click_behaviour() {
 fn dropping_source_before_its_existing_neighbour_does_not_move_it_past_that_neighbour() {
     let mut h = harness();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Product","area":"rows"})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     h.state_mut().session.active_mut().unwrap().undo.clear();
     let start = h.get_by_label("Region").rect().center();
     let neighbour = h.get_by_label("Product ▾").rect();
@@ -320,7 +329,7 @@ fn moving_a_summary_to_its_existing_categorical_role_removes_only_the_summary() 
     let mut h = harness();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Product","area":"rows"})).unwrap();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Region","area":"values"})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     let start = button(&h, "Count of Region");
     let neighbour = h.get_by_label("Product ▾").rect();
     drag(&mut h, start, pos2(neighbour.center().x, neighbour.top() + 1.0));
@@ -334,7 +343,7 @@ fn moving_a_summary_to_its_existing_categorical_role_removes_only_the_summary() 
 fn a_short_window_keeps_the_pane_footer_above_the_sheet_tabs() {
     let mut h = harness();
     h.set_size(vec2(1000.0, 600.0));
-    h.run_steps(5);
+    super::support::frames(&mut h, 5);
     let bottom = h.state().grid.rect.unwrap().bottom();
     assert!(h.get_by_label("Refresh").rect().bottom() <= bottom);
     assert!(h.get_by_label("Calculated Field…").rect().bottom() <= bottom);
@@ -346,18 +355,18 @@ fn holding_a_drag_near_the_area_edge_scrolls_to_later_fields() {
     for index in 0..10 {
         h.state_mut().session.execute("pivot.addField", json!({"field":"Sales","area":"values","name":format!("Extra {index}")})).unwrap();
     }
-    h.run_steps(4);
+    super::support::frames(&mut h, 4);
     let start = button(&h, "Sum of Sales");
     let edge = pos2(start.x, h.get_by_label("Refresh").rect().top() - 20.0);
     pointer(&mut h, start, true);
     h.input_mut().events.push(Event::PointerMoved(start + vec2(12.0, 0.0)));
-    h.step();
+    super::support::frames(&mut h, 1);
     assert!(egui::DragAndDrop::has_any_payload(&h.ctx));
     h.input_mut().events.push(Event::PointerMoved(edge));
-    h.step();
-    h.run_steps(90);
+    super::support::frames(&mut h, 1);
+    super::support::frames(&mut h, 90);
     pointer(&mut h, edge, false);
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     let pt = &h.state().session.active().unwrap().wb.active().unwrap().pivots[0];
     assert!(pt.values.iter().position(|v| v.name == "Sum of Sales").unwrap() > 4);
     assert_eq!(pt.values.len(), 11);
@@ -367,7 +376,7 @@ fn holding_a_drag_near_the_area_edge_scrolls_to_later_fields() {
 fn virtual_values_moves_between_axes_but_not_into_values_or_outside() {
     let mut h = harness();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Sales","area":"values","name":"Second sales"})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     assert!(h.query_by_label("Σ Values ▾").is_some());
     let start = button(&h, "Σ Values");
     let end = empty_area(&h, "Rows");
@@ -401,7 +410,7 @@ fn ordinary_row_drag_across_virtual_values_updates_its_visible_order() {
     h.state_mut().session.execute("pivot.addField", json!({"field":"Product","area":"rows"})).unwrap();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Sales","area":"values","name":"Second sales"})).unwrap();
     h.state_mut().session.execute("pivot.moveField", json!({"field":"Σ Values","from":"columns","to":"rows","position":0})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     h.state_mut().session.active_mut().unwrap().undo.clear();
     let virtual_rect = h.get_by_label("Σ Values ▾").rect();
     let start = button(&h, "Region");
@@ -424,7 +433,7 @@ fn source_drop_after_virtual_values_keeps_the_indicated_order_and_one_undo_step(
     h.state_mut().session.execute("pivot.addField", json!({"field":"Product","area":"rows"})).unwrap();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Sales","area":"values","name":"Second sales"})).unwrap();
     h.state_mut().session.execute("pivot.moveField", json!({"field":"Σ Values","from":"columns","to":"rows","position":1})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     h.state_mut().session.active_mut().unwrap().undo.clear();
     let start = h.get_by_label("Units").rect().center();
     let target = h.get_by_label("Σ Values ▾").rect();
@@ -454,7 +463,7 @@ fn cross_area_drop_after_virtual_values_keeps_the_indicated_order_and_one_undo_s
     h.state_mut().session.execute("pivot.addField", json!({"field":"Sales","area":"values","name":"Second sales"})).unwrap();
     h.state_mut().session.execute("pivot.moveField", json!({"field":"Σ Values","from":"columns","to":"rows","position":1})).unwrap();
     h.state_mut().session.execute("pivot.addField", json!({"field":"Units","area":"columns"})).unwrap();
-    h.run_steps(3);
+    super::support::frames(&mut h, 3);
     h.state_mut().session.active_mut().unwrap().undo.clear();
     let start = button(&h, "Units");
     let target = h.get_by_label("Σ Values ▾").rect();
