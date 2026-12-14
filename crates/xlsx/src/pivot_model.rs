@@ -1985,9 +1985,7 @@ fn attach_model_pivot_view(
     let taken = kept_part_names(wb, &staged);
     let (cache_part, table_part) = match &reused {
         Some((table_part, cache_part, _)) if !shared => (cache_part.clone(), table_part.clone()),
-        Some((table_part, _, _)) => {
-            (fresh_part_name(&taken, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?, table_part.clone())
-        }
+        Some((table_part, _, _)) => (fresh_part_name(&taken, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?, table_part.clone()),
         None => (
             fresh_part_name(&taken, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
             fresh_part_name(&taken, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,

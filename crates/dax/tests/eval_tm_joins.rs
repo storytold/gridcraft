@@ -387,10 +387,7 @@ fn generate_pads_a_ragged_left_row_before_appending() {
     assert_eq!(names(&result), vec!["K", "A", "X"]);
     assert_eq!(
         result.rows,
-        vec![
-            vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(99)],
-            vec![Scalar::Integer(2), Scalar::Blank, Scalar::Integer(99)],
-        ]
+        vec![vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(99)], vec![Scalar::Integer(2), Scalar::Blank, Scalar::Integer(99)],]
     );
 }
 

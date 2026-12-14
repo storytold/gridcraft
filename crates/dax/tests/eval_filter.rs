@@ -718,10 +718,7 @@ fn allcrossfiltered_clears_filters_that_reach_the_table_through_a_chain() {
     // A filter on a table with no path to Sales is untouched.
     assert_eq!(eval_with("CALCULATE(COUNTROWS(Notes), ALLCROSSFILTERED(Sales))"), Ok(Scalar::Integer(2)));
     // CALCULATETABLE takes the same path.
-    assert_eq!(
-        eval("CALCULATE(COUNTROWS(CALCULATETABLE(Sales, ALLCROSSFILTERED(Sales))), Categories[Category] = \"A\")"),
-        Ok(Scalar::Integer(4))
-    );
+    assert_eq!(eval("CALCULATE(COUNTROWS(CALCULATETABLE(Sales, ALLCROSSFILTERED(Sales))), Categories[Category] = \"A\")"), Ok(Scalar::Integer(4)));
 }
 
 #[test]
@@ -787,8 +784,8 @@ fn nonfilter_tables_are_not_installed_as_filters() {
     assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
     assert_eq!(column(&table, "Amount"), vec![Scalar::Decimal(400.0), Scalar::Decimal(600.0)]);
     // The cluster form shares the filter-table collection.
-    let clustered =
-        eval_table("FILTERCLUSTER(Sales[Region], NONFILTER(FILTER(Sales, Sales[OrderKey] = 1)), \"\", VALUES(Sales[ProductKey]))").expect("FILTERCLUSTER");
+    let clustered = eval_table("FILTERCLUSTER(Sales[Region], NONFILTER(FILTER(Sales, Sales[OrderKey] = 1)), \"\", VALUES(Sales[ProductKey]))")
+        .expect("FILTERCLUSTER");
     assert_eq!(clustered.rows.len(), 4, "{:?}", clustered.rows);
 }
 

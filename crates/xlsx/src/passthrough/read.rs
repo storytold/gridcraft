@@ -218,7 +218,7 @@ impl KeptReader {
         Ok(())
     }
 
-/// Package-root and workbook-level content.
+    /// Package-root and workbook-level content.
     #[allow(clippy::cognitive_complexity)] // The kept-part sequence is one ordered pipeline.
     pub fn workbook(
         &mut self,

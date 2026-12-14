@@ -1493,8 +1493,8 @@ fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Re
         if element_text(entry, "StoragePath").is_some_and(|value| value == storage_path.trim()) {
             // A mapped entry must get its new size: silently keeping the stale size makes
             // read_measures disagree with the script the same stream contains.
-            let size = element_span(entry, "Size", 0)
-                .ok_or_else(|| ModelFileError::Corrupt(format!("the backup log has no <Size> for {storage_path}")))?;
+            let size =
+                element_span(entry, "Size", 0).ok_or_else(|| ModelFileError::Corrupt(format!("the backup log has no <Size> for {storage_path}")))?;
             output.push_str(entry.get(..size.content_start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
             output.push_str(&new_size.to_string());
             output.push_str(entry.get(size.content_end..).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);

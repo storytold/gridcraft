@@ -43,8 +43,7 @@ impl KeptOut {
     /// workbooks.
     fn same_part(&self, name: &str, part: &PreservedPart) -> bool {
         self.written.get(name).is_some_and(|written| {
-            written.content_type.eq_ignore_ascii_case(&part.content_type)
-                && (Arc::ptr_eq(&written.data, &part.data) || written.data == part.data)
+            written.content_type.eq_ignore_ascii_case(&part.content_type) && (Arc::ptr_eq(&written.data, &part.data) || written.data == part.data)
         })
     }
 
@@ -591,8 +590,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         p.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]) && !used_caches.contains(&normalize(&r.target))).collect();
     // A workbook-owned definition no live sheet relates to any more is gone with that sheet: drop
     // it too, or the package would keep a PivotTable nothing displays.
-    let orphan_tables: Vec<&PreservedPart> =
-        p.parts.iter().filter(|q| pivot_definition(q) && !live_tables.contains(&normalize(&q.name))).collect();
+    let orphan_tables: Vec<&PreservedPart> = p.parts.iter().filter(|q| pivot_definition(q) && !live_tables.contains(&normalize(&q.name))).collect();
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
     dropped_ids.extend(unused_caches.iter().map(|r| r.id.as_str()));
     dropped_ids.extend(

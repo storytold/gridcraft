@@ -1877,13 +1877,11 @@ fn a_structured_blank_member_uses_its_own_shared_item() {
 /// A kept PivotTable definition naming its cache only by `cacheId`, as a workbook that was
 /// reopened and saved keeps it.
 fn kept_pivot_parts(definitions: &[(&str, &str)]) -> Vec<PreservedPart> {
-    let cache_rel = || {
-        gridcraft_model::preserved::PreservedRel {
-            id: "rId1".into(),
-            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
-            target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
-            external: false,
-        }
+    let cache_rel = || gridcraft_model::preserved::PreservedRel {
+        id: "rId1".into(),
+        rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
+        target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+        external: false,
     };
     let mut parts: Vec<PreservedPart> = definitions
         .iter()
@@ -1898,7 +1896,10 @@ fn kept_pivot_parts(definitions: &[(&str, &str)]) -> Vec<PreservedPart> {
     parts.push(PreservedPart {
         name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
         content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
-        data: Arc::from(br#"<pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#.as_slice()),
+        data: Arc::from(
+            br#"<pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#
+                .as_slice(),
+        ),
         ..Default::default()
     });
     parts
@@ -1956,7 +1957,8 @@ fn a_shared_pivot_cache_is_not_rewritten_in_place() {
         data: Arc::from(data),
         ..Default::default()
     };
-    let kept_cache: &'static [u8] = br#"<pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let kept_cache: &'static [u8] =
+        br#"<pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
     wb.preserved = Some(Arc::new(Preserved {
         parts: {
             let mut parts = kept_pivot_parts(&[
