@@ -417,7 +417,11 @@ fn numbervalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     if out.contains('$') {
         return Err(CellError::Value);
     }
-    let mut n = if out.is_empty() { 0.0 } else { parse_number_text_in_region(&out, c.date_system(), &gridcraft_core::region::EN_US).ok_or(CellError::Value)? };
+    let mut n = if out.is_empty() {
+        0.0
+    } else {
+        parse_number_text_in_region(&out, c.date_system(), &gridcraft_core::region::EN_US).ok_or(CellError::Value)?
+    };
     for _ in 0..pct {
         n /= 100.0;
     }
