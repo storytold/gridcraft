@@ -59,9 +59,11 @@ struct App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let zoom = ctx.zoom_factor();
-        ctx.input(|i| self.window.update(i.viewport(), zoom));
+        // Native macOS Zoom can change without updating the cached egui maximized flag.
+        let live = if cfg!(target_os = "macos") { frame.winit_window().map(|w| w.is_maximized()) } else { None };
+        ctx.input(|i| self.window.update_geometry(i.viewport(), zoom, i.content_rect().size(), live));
         if prefs_enabled() {
             self.checkpoint.tick(ctx, &self.app, self.window);
         }
@@ -255,50 +257,64 @@ impl Checkpoint {
                 Err(_) => return None,
             }
         }
+        // Keep each successful baseline even if the sibling file is unavailable.
+        let mut written = previous.cloned().unwrap_or_default();
         for (index, name) in ["ui.json", "prefs.json"].into_iter().enumerate() {
-            let path = dir.join(name);
             let bytes = &data[index];
             let before = previous.map(|p| &p[index]);
             if before == Some(bytes) {
                 continue;
             }
-            let mut current: serde_json::Value = match std::fs::read(&path) {
-                Ok(raw) => {
-                    let valid = if index == 0 {
-                        serde_json::from_slice::<gridcraft_ui_egui::UiState>(&raw).is_ok()
-                    } else {
-                        serde_json::from_slice::<gridcraft_engine::Prefs>(&raw).is_ok()
-                    };
-                    if valid && let Ok(value @ serde_json::Value::Object(_)) = serde_json::from_slice(&raw) {
-                        value
-                    } else {
-                        use std::io::Write;
-                        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-                        let mut backup = std::fs::File::create_new(dir.join(format!("{name}.{stamp}.bak"))).ok()?;
-                        backup.write_all(&raw).ok()?;
-                        backup.sync_all().ok()?;
-                        craft_atomic::atomic_write(&path, bytes).ok()?;
-                        continue;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-                _ => return None,
-            };
-            let old = before.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or(json!({}));
-            let next: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-            for (key, value) in next.as_object()? {
-                if old.get(key) != Some(value) {
-                    current.as_object_mut()?.insert(key.clone(), value.clone());
-                }
+            if Self::write_file(dir, name, bytes, before.map(Vec::as_slice)).is_some() {
+                written[index].clone_from(bytes);
+            } else {
+                log::warn!("Unable to save {name}");
             }
-            for key in old.as_object()?.keys() {
-                if next.get(key).is_none() {
-                    current.as_object_mut()?.remove(key);
-                }
-            }
-            craft_atomic::atomic_write(&path, &serde_json::to_vec_pretty(&current).ok()?).ok()?;
         }
-        Some(data)
+        Some(written)
+    }
+
+    fn write_file(dir: &std::path::Path, name: &str, bytes: &[u8], before: Option<&[u8]>) -> Option<()> {
+        let path = &dir.join(name);
+        let mut current: serde_json::Value = match std::fs::read(path) {
+            Ok(raw) => {
+                let valid = if name == "ui.json" {
+                    serde_json::from_slice::<gridcraft_ui_egui::UiState>(&raw).is_ok()
+                } else {
+                    serde_json::from_slice::<gridcraft_engine::Prefs>(&raw).is_ok()
+                };
+                if valid && let Ok(value @ serde_json::Value::Object(_)) = serde_json::from_slice(&raw) {
+                    value
+                } else {
+                    use std::io::Write;
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+                    let mut backup = std::fs::File::create_new(dir.join(format!("{name}.{stamp}.bak"))).ok()?;
+                    backup.write_all(&raw).ok()?;
+                    backup.sync_all().ok()?;
+                    craft_atomic::atomic_write(path, bytes).ok()?;
+                    return Some(());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A first write needs every default, including systemTheme.
+                return craft_atomic::atomic_write(path, bytes).ok();
+            }
+            _ => return None,
+        };
+        let old = before.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or(json!({}));
+        let next: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        for (key, value) in next.as_object()? {
+            if old.get(key) != Some(value) {
+                current.as_object_mut()?.insert(key.clone(), value.clone());
+            }
+        }
+        for key in old.as_object()?.keys() {
+            if next.get(key).is_none() {
+                current.as_object_mut()?.remove(key);
+            }
+        }
+        craft_atomic::atomic_write(path, &serde_json::to_vec_pretty(&current).ok()?).ok()?;
+        Some(())
     }
 
     fn join(&mut self) {
@@ -1015,4 +1031,55 @@ fn stale_window_does_not_reset_another_sessions_zoom() {
     let loaded: gridcraft_engine::Prefs = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
     assert_eq!(loaded.worksheet_zoom, Some(160));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+mod review5394 {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    fn fixture(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("gridcraft-checkpoint-{}-{name}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+    fn snapshot(scale: u32, zoom: u32) -> Snapshot {
+        [
+            serde_json::to_vec(&json!({"systemTheme":true,"interfaceScale":scale})).unwrap(),
+            serde_json::to_vec(&json!({"worksheetZoom":zoom,"r1c1":true})).unwrap(),
+        ]
+    }
+    #[test]
+    fn first_save_keeps_unchanged_defaults() {
+        let dir = fixture("fresh");
+        Checkpoint::write(&dir, snapshot(110, 120), Some(&snapshot(100, 100))).unwrap();
+        let ui: gridcraft_ui_egui::UiState = serde_json::from_slice(&std::fs::read(dir.join("ui.json")).unwrap()).unwrap();
+        let prefs: gridcraft_engine::Prefs = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(ui.system_theme && prefs.r1c1);
+    }
+    #[test]
+    fn retry_does_not_replay_successful_files() {
+        for blocked in 0..2 {
+            let dir = fixture(&format!("blocked-{blocked}"));
+            let paths = [dir.join("ui.json"), dir.join("prefs.json")];
+            let first = snapshot(100, 100);
+            let pending = snapshot(110, 120);
+            std::fs::create_dir(&paths[blocked]).unwrap();
+            let mut state = Checkpoint { written: Some(first.clone()), ..Default::default() };
+            let folder = dir.clone();
+            let data = pending.clone();
+            state.pending = Some(std::thread::spawn(move || Checkpoint::write(&folder, data, Some(&first))));
+            state.join();
+            let good = 1 - blocked;
+            assert_eq!(std::fs::read(&paths[good]).unwrap(), pending[good]);
+            let other = snapshot(130, 150);
+            std::fs::write(&paths[good], &other[good]).unwrap();
+            std::fs::remove_dir(&paths[blocked]).unwrap();
+            Checkpoint::write(&dir, pending.clone(), state.written.as_ref()).unwrap();
+            let unchanged = std::fs::read(&paths[good]).unwrap();
+            assert_eq!(std::fs::read(&paths[blocked]).unwrap(), pending[blocked]);
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(unchanged, other[good]);
+        }
+    }
 }

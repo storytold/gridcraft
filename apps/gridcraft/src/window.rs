@@ -27,20 +27,23 @@ impl WindowState {
         }
     }
 
-    pub fn update(&mut self, info: &ViewportInfo, zoom_factor: f32) {
+    #[cfg(test)]
+    fn update(&mut self, info: &ViewportInfo, zoom_factor: f32) {
+        self.update_geometry(info, zoom_factor, Vec2::ZERO, None);
+    }
+
+    pub fn update_geometry(&mut self, info: &ViewportInfo, zoom_factor: f32, content: Vec2, live_maximized: Option<bool>) {
         if info.minimized == Some(true) || info.fullscreen == Some(true) || !zoom_factor.is_finite() || zoom_factor <= 0.0 {
             return;
         }
-        self.maximized = info.maximized.unwrap_or(self.maximized);
+        self.maximized = live_maximized.or(info.maximized).unwrap_or(self.maximized);
         if self.maximized {
             return;
         }
-        if let Some(rect) = info.inner_rect {
-            // ViewportInfo is in scaled UI points; the startup builder takes native window points.
-            let size = rect.size() * zoom_factor;
-            if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 && size.x <= 16384.0 && size.y <= 16384.0 {
-                self.size = Some(size);
-            }
+        // Wayland can supply a content size without a desktop position.
+        let size = info.inner_rect.map_or(content, |rect| rect.size()) * zoom_factor;
+        if size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0 && size.x <= 16384.0 && size.y <= 16384.0 {
+            self.size = Some(size);
         }
         if let Some(rect) = info.outer_rect {
             let position = rect.min * zoom_factor;
@@ -169,5 +172,26 @@ mod tests {
         let viewport = WindowState::from_prefs(&prefs).apply(ViewportBuilder::default());
         assert_eq!(viewport.inner_size, Some(vec2(1100.0, 700.0)));
         assert_eq!(viewport.position, Some(pos2(-1208.0, 150.0)));
+    }
+    #[test]
+    fn review5394_size_without_position() {
+        let mut w = WindowState::default();
+        w.update_geometry(&ViewportInfo::default(), 2.0, vec2(550.0, 350.0), None);
+        assert_eq!(w.size, Some(vec2(1100.0, 700.0)));
+        assert_eq!(w.position, None);
+    }
+    #[test]
+    fn review5394_live_zoom_wins_over_stale_state() {
+        let mut w = WindowState::default();
+        w.update_geometry(&normal(), 1.0, Vec2::ZERO, None);
+        let mut i = normal();
+        i.inner_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1900.0, 1000.0)));
+        w.update_geometry(&i, 1.0, Vec2::ZERO, Some(true));
+        assert!(w.maximized);
+        assert_eq!(w.size, Some(vec2(1100.0, 700.0)));
+        i.maximized = Some(true);
+        w.update_geometry(&i, 1.0, Vec2::ZERO, Some(false));
+        assert!(!w.maximized);
+        assert_eq!(w.size, Some(vec2(1900.0, 1000.0)));
     }
 }

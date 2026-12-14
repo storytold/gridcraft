@@ -962,6 +962,23 @@ mod desktop_zoom_tests {
     }
 
     #[test]
+    fn review5394_custom_views_respect_personal_zoom() {
+        let mut app = app();
+        app.run("view.zoom", json!({"percent":85})).unwrap();
+        app.run("view.customViews", json!({"save":"Legacy"})).unwrap();
+        app.session.remember_worksheet_zoom = true;
+        app.run("view.zoom", json!({"percent":120})).unwrap();
+        app.run("view.customViews", json!({"show":"Legacy"})).unwrap();
+        assert_eq!(app.session.prefs.worksheet_zoom, Some(120));
+        let views = app.session.execute("view.customViews", json!({"save":"Personal"})).unwrap();
+        assert!(views["Personal"].is_object() && views["Personal"].get("zoom").is_none());
+        assert_eq!(views["Legacy"]["zoom"], 85);
+        app.run("view.zoom", json!({"percent":135})).unwrap();
+        app.run("view.customViews", json!({"show":"Personal"})).unwrap();
+        assert_eq!(app.session.prefs.worksheet_zoom, Some(135));
+        assert_eq!(app.session.doc().unwrap().wb.active().unwrap().zoom, 85);
+    }
+    #[test]
     fn desktop_zoom_survives_restart_and_leaves_file_zoom_untouched() {
         let mut first = app();
         first.session.remember_worksheet_zoom = true;
