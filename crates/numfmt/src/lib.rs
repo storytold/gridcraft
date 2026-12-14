@@ -467,7 +467,7 @@ pub fn canonical_code(code: &str, region: &Region) -> String {
 }
 
 /// Translate separators between canonical and regional format codes. In a number section,
-/// decimal points count next to a digit placeholder (`0`, `#`, `?`) or after a scaling separator.
+/// decimal points count after a digit placeholder, even across literals, or just before a digit.
 /// Group separators count after the first digit, including runs for grouping or scaling. Date
 /// sections keep their punctuation, including separators before the first date token.
 /// Quoted text, `[...]` tags and `\` escapes are copied untouched because theirs belong to the
@@ -501,8 +501,7 @@ fn remap_separators(code: &str, region: &Region, escape_literals: bool) -> Strin
     let mut condition = false;
     for (i, &c) in chars.iter().enumerate() {
         let next = chars.get(i + 1).copied();
-        let decimal_position =
-            prev.is_some_and(is_digit_placeholder) || next.is_some_and(is_digit_placeholder) || (seen_digit && prev == Some(from_group));
+        let decimal_position = seen_digit || next.is_some_and(is_digit_placeholder);
         let between_digits = prev.is_some_and(is_digit_placeholder) && next.is_some_and(is_digit_placeholder);
         // Accept typed group aliases only between digits. A space before a fraction
         // numerator (`# ??/??`) separates the whole part, and trailing aliases must not scale.
