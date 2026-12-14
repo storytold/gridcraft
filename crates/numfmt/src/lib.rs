@@ -418,7 +418,7 @@ impl NumberFormat {
 /// Quoted text, bracket tags and escaped characters keep their own separators. A region that
 /// writes the canonical characters gets the code back unchanged.
 pub fn regional_code(code: &str, region: &Region) -> String {
-    remap_separators(code, '.', region.decimal, ',', region.group, true)
+    remap_separators(code, region, true)
 }
 
 /// `code` with the region's separators replaced by the canonical `,` thousands and `.` decimal,
@@ -426,10 +426,10 @@ pub fn regional_code(code: &str, region: &Region) -> String {
 /// [`regional_code`] cannot: a region whose thousands separator is not `,` (fr-FR writes a
 /// non-breaking space) needs one function for showing a code and another for reading it back.
 pub fn canonical_code(code: &str, region: &Region) -> String {
-    remap_separators(code, region.decimal, '.', region.group, ',', false)
+    remap_separators(code, region, false)
 }
 
-/// `code` with `from_decimal`/`from_group` written as `to_decimal`/`to_group`. A decimal counts
+/// Translate separators between canonical and regional format codes. A decimal counts
 /// next to a digit placeholder (`0`, `#`, `?`): between two of them, and in a number section also
 /// at its edges (`0.` and `.00`) and right after a scaling separator (`0,.`). A grouping
 /// separator also counts after the section's first digit when no digit follows it, where the
@@ -442,7 +442,12 @@ pub fn canonical_code(code: &str, region: &Region) -> String {
 /// With `escape_literals`, a character copied unconverted that the reverse translation would
 /// read as a separator (a literal `,` before the digits, shown in a region whose decimal is `,`)
 /// is escaped with `\`, so reading the shown code back keeps it a literal.
-fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group: char, to_group: char, escape_literals: bool) -> String {
+fn remap_separators(code: &str, region: &Region, escape_literals: bool) -> String {
+    let (from_decimal, to_decimal, from_group, to_group) = if escape_literals {
+        ('.', region.decimal, ',', region.group)
+    } else {
+        (region.decimal, '.', region.group, ',')
+    };
     if from_decimal == to_decimal && from_group == to_group {
         return code.to_string();
     }
@@ -485,6 +490,14 @@ fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group
     for (i, &c) in chars.iter().enumerate() {
         let next = chars.get(i + 1).copied();
         let no_digit_after = !digit_after_from.get(i).copied().unwrap_or(false);
+        let between_digits = prev.is_some_and(is_digit_placeholder) && next.is_some_and(is_digit_placeholder);
+        // Accept typed group aliases only between digits. A space before a fraction
+        // numerator (`# ??/??`) separates the whole part, and trailing aliases must not scale.
+        let group_alias = between_digits
+            && !date
+            && c != region.group
+            && region.is_group(c)
+            && chars.iter().skip(i + 1).find(|&&d| !is_digit_placeholder(d)) != Some(&'/');
         match c {
             _ if escaped => {
                 escaped = false;
@@ -547,7 +560,7 @@ fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group
                 prev = Some(c);
                 scaling = false;
             }
-            _ if (c == from_decimal || c == from_group) && prev.is_some_and(is_digit_placeholder) && next.is_some_and(is_digit_placeholder) => {
+            _ if ((c == from_decimal || c == from_group) && between_digits) || (!escape_literals && group_alias) => {
                 out.push(if c == from_decimal { to_decimal } else { to_group });
                 prev = Some(c);
                 scaling = false;
@@ -573,10 +586,10 @@ fn remap_separators(code: &str, from_decimal: char, to_decimal: char, from_group
             _ => {
                 let digit_ahead = next.is_some_and(is_digit_placeholder);
                 let reads_back = (c == to_decimal || c == to_group)
-                    && ((prev.is_some_and(is_digit_placeholder) && digit_ahead)
+                    && (between_digits
                         || (c == to_group && !date && seen_digit && !digit_after_to.get(i).copied().unwrap_or(false))
                         || (c == to_decimal && !date && (prev.is_some_and(is_digit_placeholder) || scaling || digit_ahead)));
-                if escape_literals && reads_back {
+                if escape_literals && (reads_back || group_alias) {
                     out.push('\\');
                 }
                 date |= matches!(c.to_ascii_lowercase(), 'd' | 'm' | 'y' | 'h' | 's');
