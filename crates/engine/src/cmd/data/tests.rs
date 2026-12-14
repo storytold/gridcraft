@@ -871,3 +871,72 @@ fn subtotal_refuses_partial_table_overlaps_and_accepts_a_disjoint_range() {
     assert_eq!(total["formula"], formula);
     assert_eq!(total["value"].as_f64(), Some(50.0));
 }
+
+#[test]
+fn subtotal_refuses_a_planned_whole_row_insert_through_an_adjacent_table_without_writes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Area", "Count"], ["Pine", 8], ["Pine", 12], ["Ash", 30], ["Ash", 40]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C1", "values": [["Item", "Count"], ["a", 1], ["b", 2], ["c", 3], ["d", 4]]})).unwrap();
+    s.execute("insert.table", json!({"range": "C1:D5", "header": true, "name": "Adjacent"})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SUM(Adjacent[Count])"})).unwrap();
+    s.execute("data.outlineSettings", json!({"summaryBelow": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let area = json!({"range": "A1:H8"});
+    let before = s.execute("sheet.read", area.clone()).unwrap()["values"].clone();
+    let d = s.doc().unwrap();
+    let (undo, redo) = (d.undo.len(), d.redo.len());
+    let rows = d.wb.active().unwrap().rows.clone();
+    let error = s.execute("data.subtotal", json!({"range": "A1:B5", "groupBy": "A", "columns": ["B"]})).unwrap_err();
+    assert!(error.to_string().contains("Convert to Range"), "{error}");
+
+    assert_eq!(s.execute("sheet.read", area).unwrap()["values"], before);
+    let d = s.doc().unwrap();
+    assert_eq!((d.undo.len(), d.redo.len()), (undo, redo));
+    let sh = d.wb.active().unwrap();
+    assert_eq!(sh.rows, rows);
+    assert!(!sh.summary_below);
+    assert_eq!(sh.tables.len(), 1);
+    assert_eq!(sh.tables[0].name, "Adjacent");
+    assert_eq!(sh.tables[0].range.a1(), "C1:D5");
+    let total = s.execute("cell.get", json!({"cell": "F1"})).unwrap();
+    assert_eq!(total["formula"], "=SUM(Adjacent[Count])");
+    assert_eq!(total["value"].as_f64(), Some(10.0));
+}
+
+#[test]
+fn subtotal_keeps_tables_at_valid_row_boundaries_and_preserves_their_metadata() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Area", "Count"], ["Pine", 8], ["Pine", 12]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D4", "values": [["Item", "Amount"], ["below", 3]]})).unwrap();
+    s.execute("insert.table", json!({"range": "D4:E5", "header": true, "name": "BelowSource"})).unwrap();
+    s.execute("range.setValues", json!({"range": "G1", "values": [["Item", "Amount"], ["above", 7]]})).unwrap();
+    s.execute("insert.table", json!({"range": "G1:H2", "header": true, "name": "AboveSource"})).unwrap();
+    s.execute("cell.set", json!({"cell": "I1", "input": "=SUM(BelowSource[Amount])"})).unwrap();
+    s.execute("cell.set", json!({"cell": "I2", "input": "=SUM(AboveSource[Amount])"})).unwrap();
+    s.execute("data.outlineSettings", json!({"summaryBelow": false})).unwrap();
+
+    let result = s.execute("data.subtotal", json!({"range": "A1:B3", "groupBy": "A", "columns": ["B"]})).unwrap();
+    assert_eq!(result["groups"], json!(1));
+    assert_eq!(s.execute("cell.get", json!({"cell": "B4"})).unwrap()["value"].as_f64(), Some(20.0));
+    assert_eq!(s.execute("cell.get", json!({"cell": "B5"})).unwrap()["value"].as_f64(), Some(20.0));
+    assert!(s.doc().unwrap().wb.active().unwrap().summary_below);
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables.len(), 2);
+    let below_table = sh.tables.iter().find(|table| table.name == "BelowSource").unwrap();
+    assert_eq!(below_table.range.a1(), "D6:E7");
+    assert_eq!(below_table.columns.len(), 2);
+    let above_table = sh.tables.iter().find(|table| table.name == "AboveSource").unwrap();
+    assert_eq!(above_table.range.a1(), "G1:H2");
+    assert_eq!(above_table.columns.len(), 2);
+    let below = s.execute("cell.get", json!({"cell": "I1"})).unwrap();
+    assert_eq!(below["formula"], "=SUM(BelowSource[Amount])");
+    assert_eq!(below["value"].as_f64(), Some(3.0));
+    let above = s.execute("cell.get", json!({"cell": "I2"})).unwrap();
+    assert_eq!(above["formula"], "=SUM(AboveSource[Amount])");
+    assert_eq!(above["value"].as_f64(), Some(7.0));
+}

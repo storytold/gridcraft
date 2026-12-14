@@ -255,6 +255,21 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
             start = row;
         }
     }
+    // Whole-row inserts can expand a table in adjacent columns even when the source rectangle is
+    // disjoint. Simulate the bottom-up insert sequence before changing outline or inserting rows.
+    let mut table_ranges: Vec<RangeRef> = sh.tables.iter().map(|table| table.range).collect();
+    let grand_total_insert = r.end.row + groups.len() as u32 + 1;
+    for at in groups.iter().rev().map(|(_, g1, _)| *g1 + 1).chain(std::iter::once(grand_total_insert)) {
+        if table_ranges.iter().any(|table| table.start.row < at && at <= table.end.row) {
+            return Err(bad("data.subtotal", "Subtotals cannot be inserted into a table. Use Convert to Range first."));
+        }
+        for table in &mut table_ranges {
+            if at <= table.start.row {
+                table.start.row += 1;
+                table.end.row += 1;
+            }
+        }
+    }
     // The totals go below each group, so the outline puts summary rows below their detail (the
     // Subtotal dialog's "Summary below data"), in the same undo step.
     if !sh.summary_below {
