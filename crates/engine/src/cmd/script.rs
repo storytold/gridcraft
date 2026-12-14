@@ -1793,6 +1793,9 @@ mod tests {
         let error = run(&mut s, "script.folder", json!({"path": outside.join("scripts").display().to_string()})).unwrap_err().to_string();
         assert!(error.contains("outside the write root"), "{error}");
         run(&mut s, "script.folder", json!({"path": folder})).unwrap();
+        // The write root itself is a valid scripts folder: its relative path is empty, which
+        // the probe must accept instead of failing `open_dir("")`.
+        run(&mut s, "script.folder", json!({"path": inside.display().to_string()})).unwrap();
         let body = "function main(workbook: ExcelScript.Workbook) {\r\n  workbook.getActiveWorksheet().getRange(\"A1\").setValue(7);\r\n}\r\n";
         let source = outside.join("From Excel.osts");
         std::fs::write(&source, json!({"version": "0.3.0", "body": body, "description": "From Excel"}).to_string()).unwrap();
