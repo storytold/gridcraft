@@ -381,30 +381,53 @@ fn cell_base_token(v: &Value, shown: &str) -> String {
     format!("{typed}:{}", pct_encode(&eff))
 }
 
-/// Keep checklist identifiers stable when the same workbook is shown in another region.
-/// Legacy files may contain the local display instead of the canonical one.
+/// A checklist groups equal values by the display the user selected. Persist the region
+/// with numeric keys so that switching regions does not reinterpret that display.
+fn regional_base(v: &Value, shown: &str, region: &gridcraft_core::Region) -> String {
+    let key = cell_base_token(v, shown);
+    // en-US on purpose: keep the original XLSX key spelling for legacy checklists.
+    if region.tag != gridcraft_core::region::EN_US.tag
+        && let Some(number) = key.strip_prefix("n:")
+    {
+        return format!("n@{}:{number}", region.tag);
+    }
+    key
+}
+
+/// All entries from the same dropdown use the same region. Untagged numbers predate regional formatting.
+fn checklist_region(criterion: &FilterCriterion) -> Option<&'static gridcraft_core::Region> {
+    let FilterCriterion::Values { identities, .. } = criterion else { return None };
+    identities.iter().find_map(|id| {
+        let (mode, rest) = id.split_once(':')?;
+        if !matches!(mode, "d" | "f" | "c" | "w") {
+            return None;
+        }
+        let (kind, _) = rest.split_once(':')?;
+        if kind == "n" {
+            return Some(&gridcraft_core::region::EN_US);
+        }
+        gridcraft_core::region::find(kind.strip_prefix("n@")?)
+    })
+}
+
 struct ChecklistBase {
-    canonical: String,
-    legacy: Option<String>,
+    local: String,
+    original: Option<String>,
 }
 
 impl ChecklistBase {
-    fn new(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str) -> Self {
-        // en-US on purpose: preserve the original XLSX identity spelling across regions,
-        // including the distinction between different formats for the same numeric value.
-        let region = &gridcraft_core::region::EN_US;
-        if matches!(v, Value::Number(_)) && wb.region.tag != region.tag {
+    fn new(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str, source: Option<&gridcraft_core::Region>) -> Self {
+        let local = regional_base(v, shown, wb.region);
+        let original = source.filter(|r| matches!(v, Value::Number(_)) && r.tag != wb.region.tag).map(|region| {
             let format = crate::display::parsed(wb.styles.get(sh.style_id(c)).num_fmt.as_str());
-            let canonical = crate::display::with_fill_space(gridcraft_numfmt::format_value_in(v, &format, wb.date_system, region));
-            if canonical != shown {
-                return Self { canonical: cell_base_token(v, &canonical), legacy: Some(cell_base_token(v, shown)) };
-            }
-        }
-        Self { canonical: cell_base_token(v, shown), legacy: None }
+            let text = crate::display::with_fill_space(gridcraft_numfmt::format_value_in(v, &format, wb.date_system, region));
+            regional_base(v, &text, region)
+        });
+        Self { local, original }
     }
 
     fn matches(&self, key: &str) -> bool {
-        self.canonical == key || self.legacy.as_deref() == Some(key)
+        self.local == key || self.original.as_deref() == Some(key)
     }
 }
 
@@ -507,6 +530,7 @@ struct PreparedFilter<'a> {
     range: RangeRef,
     criteria: &'a [(u32, FilterCriterion)],
     criterion_blanks: Vec<bool>,
+    checklist_regions: Vec<Option<&'static gridcraft_core::Region>>,
     criterion_values: HashMap<usize, HashSet<String>>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
 }
@@ -551,7 +575,8 @@ impl<'a> PreparedFilter<'a> {
                 col_stats.insert(i, (thr, avg));
             }
         }
-        Self { range, criteria, criterion_blanks, criterion_values, col_stats }
+        let checklist_regions = criteria.iter().map(|(_, criterion)| checklist_region(criterion)).collect();
+        Self { range, criteria, criterion_blanks, checklist_regions, criterion_values, col_stats }
     }
 
     /// Evaluates a single criterion `(i, off, crit)` on `row`. Reuse the dropdown's display and
@@ -594,7 +619,7 @@ impl<'a> PreparedFilter<'a> {
                         let key = if let Some((_, key)) = known {
                             key
                         } else {
-                            base = ChecklistBase::new(wb, sh, c, &v, shown);
+                            base = ChecklistBase::new(wb, sh, c, &v, shown, self.checklist_regions[i]);
                             &base
                         };
                         row_matches_primary_identities(wb, sh, c, &v, shown, key, identities)
@@ -876,8 +901,8 @@ pub fn filter_by_cell_params(wb: &Workbook, sh: &Sheet, c: CellRef, col: &str) -
     let t = display_text(wb, sh, c, &shown);
     let has_visible_formula = sh.show_formulas && visible_formula_text(wb, sh, c).is_some();
     let raw = if has_visible_formula || t.trim().is_empty() { v.display().trim().to_string() } else { t.trim().to_string() };
-    let base = ChecklistBase::new(wb, sh, c, &v, &shown);
-    let id = cell_identity_token(wb, sh, c, &base.canonical, &shown, sh.show_formulas, false);
+    let base = regional_base(&v, &shown, wb.region);
+    let id = cell_identity_token(wb, sh, c, &base, &shown, sh.show_formulas, false);
     json!({"column": col, "values": [raw], "identities": [id], "blanks": false})
 }
 
@@ -940,6 +965,7 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
         _ => None,
     };
     let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
+    let source = selected.and_then(|(i, _)| prepared.checklist_regions[i]);
     type ChoiceBucket = ((u8, i64, String), FilterChoice, (String, &'static str));
     let mut seen: std::collections::BTreeMap<Option<String>, ChoiceBucket> = std::collections::BTreeMap::new();
     // Imported end rows cannot add choices beyond the grid either.
@@ -963,12 +989,12 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
         // The checkbox and label share the same local display and stable identity.
         let shown = formatted_value(wb, sh, c, &v);
         let t = display_text(wb, sh, c, &shown);
-        let base = ChecklistBase::new(wb, sh, c, &v, &shown);
+        let base = ChecklistBase::new(wb, sh, c, &v, &shown, source);
         let on = selected
             .is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some((&shown, &base))));
         let split_formulas = sh.show_formulas || selected_identities.is_some_and(|ids| ids.iter().any(|id| id_splits_base(id, &base)));
         let split_fmtws = true;
-        let id = cell_identity_token(wb, sh, c, &base.canonical, &shown, split_formulas, split_fmtws);
+        let id = cell_identity_token(wb, sh, c, &base.local, &shown, split_formulas, split_fmtws);
         let val_trimmed = v.display().trim().to_string();
         let formula_src = visible_formula_text(wb, sh, c);
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
