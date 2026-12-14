@@ -1371,10 +1371,10 @@ fn multiple_values_name_their_data_field_on_column_items() {
     let report = vec![
         vec![
             Value::text("Region"),
-            Value::text("Hardware Amount"),
-            Value::text("Hardware Quantity"),
-            Value::text("Software Amount"),
-            Value::text("Software Quantity"),
+            Value::text("Hardware | Amount"),
+            Value::text("Hardware | Quantity"),
+            Value::text("Software | Amount"),
+            Value::text("Software | Quantity"),
             Value::text("Grand Total | Amount"),
             Value::text("Grand Total | Quantity"),
         ],
@@ -1393,8 +1393,20 @@ fn multiple_values_name_their_data_field_on_column_items() {
     let body = table.split("<colItems count=\"").nth(1).unwrap();
     let count: usize = body.split('>').next().unwrap().trim_end_matches('"').parse().unwrap();
     assert_eq!(count, 6, "six physical columns including two grand totals: {table}");
-    assert!(body.contains("<i i=\"0\">") && body.contains("<i i=\"1\">"), "each column names its data field: {body}");
-    assert!(body.contains("<i t=\"grand\" i=\"1\">"), "grand-total columns name their data field too: {body}");
+    // Each physical column is one item naming its member and, because two values share the axis,
+    // the data field it renders. `Hardware | Amount` names the member `Hardware` and the measure
+    // `Amount`: a label the shared items do not name would emit the `u32::MAX` fallback instead.
+    for (data_field, item) in [
+        (0, "<i i=\"0\"><x/></i>"),
+        (1, "<i i=\"1\"><x v=\"0\"/></i>"),
+        (0, "<i i=\"0\"><x v=\"1\"/></i>"),
+        (1, "<i i=\"1\"><x v=\"1\"/></i>"),
+        (0, "<i t=\"grand\" i=\"0\"><x v=\"0\"/></i>"),
+        (1, "<i t=\"grand\" i=\"1\"><x v=\"0\"/></i>"),
+    ] {
+        assert!(body.contains(item), "data field {data_field} column item {item}: {body}");
+    }
+    assert!(!body.contains(&u32::MAX.to_string()), "every column names a known member: {body}");
 }
 
 #[test]
