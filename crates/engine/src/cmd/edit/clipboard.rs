@@ -433,8 +433,9 @@ fn numeric_from_html(
     if format == "@" || crate::clip_html::normalized(&hc.text) != crate::clip_html::normalized(field) {
         return;
     }
-    // Only override an already numeric interpretation when the source value reproduces the field.
-    let code = crate::clip_html::source_format(field, n, wb.region);
+    // Only foreign notation can override a parsed number. Local input keeps the destination's
+    // conversion, such as entering 3 into a percentage cell as 3%.
+    let code = crate::clip_html::source_format(field, n, wb.region, text);
     if !text && code.is_none() {
         return;
     }
