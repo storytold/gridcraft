@@ -456,18 +456,22 @@ fn parse_date(t: &str, sys: DateSystem, region: &Region) -> Option<(f64, &'stati
             return valid_ymd(sys, y, m as i64, 1).map(|s| (s, "mmm-yy"));
         }
     }
-    // "Mar 4, 2026" / "March 4 2026" / "4 March 2026"
-    let words: Vec<&str> = t.split([' ', ',']).filter(|w| !w.is_empty()).collect();
-    let (first, second, last) = match words.as_slice() {
-        [a, b, c] => (*a, *b, *c),
-        [d, left, month, right, y] if region.long_date.contains("\"de\"") && left.eq_ignore_ascii_case("de") && right.eq_ignore_ascii_case("de") => {
-            (*d, *month, *y)
-        }
-        _ => return None,
-    };
-    let day = if region.date_sep == '.' { first.strip_suffix('.').unwrap_or(first) } else { first };
-    let (m, d) = if let Some(m) = month_from_name(first, region) { (m, num(second)?) } else { (month_from_name(second, region)?, num(day)?) };
-    valid_ymd(sys, year(last)?, i64::from(m), d).map(|s| (s, "d-mmm-yy"))
+    // Long dates allow local connectors between fields and a Russian year suffix.
+    let mut words = t.split([' ', ',']).filter(|w| !w.is_empty());
+    let connector = |w: &str| matches!(region.tag, "es-ES" | "pt-BR" | "pt-PT") && (w.eq_ignore_ascii_case("de") || w.eq_ignore_ascii_case("del"));
+    let first = words.next()?;
+    let mut next_field = || words.next().and_then(|w| if connector(w) { words.next() } else { Some(w) });
+    let second = next_field()?;
+    let last = next_field()?;
+    if let Some(suffix) = words.next()
+        && (region.tag != "ru-RU" || !matches!(suffix, "г" | "г." | "Г" | "Г.") || words.next().is_some())
+    {
+        return None;
+    }
+    let (m, day) = if let Some(m) = month_from_name(first, region) { (m, second) } else { (month_from_name(second, region)?, first) };
+    let (day, last) =
+        if region.date_sep == '.' { (day.strip_suffix('.').unwrap_or(day), last.strip_suffix('.').unwrap_or(last)) } else { (day, last) };
+    valid_ymd(sys, year(last)?, i64::from(m), num(day)?).map(|s| (s, "d-mmm-yy"))
 }
 
 fn valid_ymd(sys: DateSystem, y: i64, m: i64, d: i64) -> Option<f64> {
