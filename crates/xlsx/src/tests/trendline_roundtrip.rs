@@ -131,7 +131,8 @@ fn trendline_label_number_format_survives_chart_conversion() {
         1,
     );
     let root = crate::xml::parse(source.as_bytes()).unwrap();
-    wb.sheet_mut(0).unwrap().charts = vec![crate::chart::read_chart(&root).unwrap()];
+    let (chart, _) = crate::chart::read_chart(&root).unwrap();
+    wb.sheet_mut(0).unwrap().charts = vec![chart];
 
     let saved = chart_parts(&write_xlsx(&wb).unwrap()).remove(0);
     assert!(saved.contains(r#"<c:trendlineLbl><c:numFmt formatCode="0.000000&quot; units&quot;" sourceLinked="0"/>"#), "{saved}");
