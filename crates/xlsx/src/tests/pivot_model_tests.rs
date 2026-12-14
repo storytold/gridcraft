@@ -1224,6 +1224,105 @@ fn multi_field_axis_items_have_one_x_per_field_and_subtotals() {
 }
 
 #[test]
+fn compact_layout_reads_one_label_per_row_field_from_the_combined_cell() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Products", "Category")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.row_subtotals = false;
+    spec.layout = ModelPivotLayout::Compact;
+    let report = vec![
+        vec![Value::text("Region | Category"), Value::text("Total Amount")],
+        vec![Value::text("East | Hardware"), Value::number(10.0)],
+        vec![Value::text("West | Software"), Value::number(20.0)],
+        vec![Value::text("Grand Total"), Value::number(30.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table
+        .split("<rowItems count=\"3\">")
+        .nth(1)
+        .expect("three body rows have items")
+        .split("</rowItems>")
+        .next()
+        .expect("row items end");
+    // East is Region 0 and Hardware is Category 0; West/Software are both member 1. Reading the
+    // report's second column would have taken `10` for the Category label and emitted no member.
+    assert!(body.starts_with("<i><x/><x v=\"0\"/></i>"), "the first row names member 0 of both fields: {body}");
+    assert!(body.contains("<i><x v=\"1\"/><x v=\"1\"/></i>"), "the second row names member 1 of both fields: {body}");
+    assert!(body.contains("<i t=\"grand\">"), "the grand total row keeps its item: {body}");
+}
+
+#[test]
+fn a_member_named_grand_total_with_a_measure_suffix_is_a_data_item() {
+    let mut spec = spec();
+    spec.row_members = vec![vec![ModelPivotScalar::Text("Grand Total | Amount".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Total Amount")],
+        vec![Value::text("Grand Total | Amount"), Value::number(10.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table
+        .split("<rowItems count=\"1\">")
+        .nth(1)
+        .expect("the member row has one item")
+        .split("</rowItems>")
+        .next()
+        .expect("row items end");
+    assert!(body.contains("<i><x/></i>"), "the member keeps its index instead of t=grand: {body}");
+    assert!(!body.contains("t=\"grand\""), "a known member is not a generated total: {body}");
+}
+
+#[test]
+fn a_single_page_filter_escapes_its_member_once() {
+    let mut spec = spec();
+    spec.row_fields.clear();
+    spec.row_members.clear();
+    spec.filters =
+        vec![ModelPivotFilter { field: field("Sales", "Region"), allowed: vec![ModelPivotScalar::Text("A & B".into())], include_blank: false, all: false }];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("[Sales].[Region].&amp;[A &amp; B]"), "the member is escaped once: {table}");
+    assert!(!table.contains("&amp;amp;"), "the value is not escaped twice: {table}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("A & B".into())]);
+}
+
+#[test]
+fn updating_a_pivot_owned_by_a_sheet_keeps_it_on_that_sheet() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    // A reopened workbook keeps the definition on the sheet that owns it, not in workbook
+    // content. Updating must overwrite that part instead of adding a duplicate to the workbook.
+    let part = {
+        let p = Arc::make_mut(wb.preserved.as_mut().expect("the workbook keeps content"));
+        let index = p.parts.iter().position(|q| q.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")).expect("pivot part");
+        p.parts.remove(index)
+    };
+    let sheet = wb.sheet_mut(1).expect("Pivot sheet");
+    Arc::make_mut(sheet.preserved.get_or_insert_with(|| Arc::new(Preserved::default()))).parts.push(part);
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec_with_fields("Sales", "Product"), &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    assert_eq!(pivot_parts(&parts, "xl/pivotTables", "pivotTable"), vec!["xl/pivotTables/pivotTable1.xml"]);
+    assert_package_is_consistent(&bytes);
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "the sheet part was updated, not duplicated: {:?}", report.warnings);
+    assert_eq!(pivots[0].spec.row_fields, vec![field("Sales", "Product")]);
+}
+
+#[test]
 fn typed_named_page_filters_round_trip_without_shared_items() {
     let mut spec = spec();
     spec.filters =

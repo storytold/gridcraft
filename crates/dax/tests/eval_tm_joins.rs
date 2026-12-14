@@ -95,6 +95,18 @@ fn generate_drops_rows_with_an_empty_second_table() {
 }
 
 #[test]
+fn generate_with_an_empty_first_table_keeps_the_second_tables_columns() {
+    // No first-table row means the second expression is never evaluated in a row context. Its
+    // columns are still part of the empty result's schema instead of disappearing.
+    let result = table("GENERATE ( FILTER ( Sales, FALSE () ), VALUES ( Product[Category] ) )");
+    assert!(result.rows.is_empty());
+    assert_eq!(names(&result), vec!["Region", "Amount", "ProductKey", "Category"]);
+    // A duplicate name is still rejected even though no row evaluated the second table.
+    let message = error("GENERATE ( FILTER ( Sales, FALSE () ), Product )");
+    assert!(message.contains("both tables"), "{message}");
+}
+
+#[test]
 fn generateall_keeps_rows_with_blanks() {
     let result = table("GENERATEALL ( Sales, FILTER ( ROW ( \"X\", 1 ), Sales[Amount] > 100 ) )");
     assert_eq!(names(&result), vec!["Region", "Amount", "ProductKey", "X"]);

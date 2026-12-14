@@ -831,7 +831,19 @@ fn axis_item_cache(
     };
     for (position, row) in labels.iter().enumerate() {
         let first = row.first().and_then(Option::as_deref).unwrap_or("");
-        let grand = first.eq_ignore_ascii_case("Grand Total") || first.to_ascii_lowercase().starts_with("grand total | ");
+        // A member may itself be named `Grand Total` or `Grand Total | Amount`: a label a shared
+        // item names exactly is that member, never the generated total. The generated multi-value
+        // headers (`Grand Total | <measure>`) name no member, so they keep their total item.
+        let named = row.iter().enumerate().any(|(field, label)| {
+            let Some(label) = label.as_deref() else { return false };
+            let list = members
+                .get(field)
+                .filter(|list| !list.is_empty())
+                .map(Vec::as_slice)
+                .or_else(|| field_indices.get(field).and_then(|index| fields.get(*index)).map(|field| field.items.as_slice()));
+            list.unwrap_or(&[]).iter().any(|member| member.label() == label)
+        });
+        let grand = !named && (first.eq_ignore_ascii_case("Grand Total") || first.to_ascii_lowercase().starts_with("grand total | "));
         let indexes: Vec<u32> = (0..field_indices.len())
             .map(|field| {
                 let list = members
@@ -1005,13 +1017,28 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
     let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
     let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
 
+    // A compact report shows every row field in one combined label (`East | Widget`); outline and
+    // tabular reports give each field its own column. Reading `cells.get(field)` in compact layout
+    // read the first data value as the second field's label.
+    let compact = spec.layout == ModelPivotLayout::Compact;
+    let field_labels = |cells: &[Value]| -> Vec<Option<String>> {
+        if !compact {
+            return (0..row_x.len()).map(|field| report_label(cells.get(field))).collect();
+        }
+        let Some(combined) = report_label(cells.first()) else { return vec![None; row_x.len()] };
+        if row_x.len() <= 1 {
+            return vec![Some(combined); row_x.len()];
+        }
+        let parts: Vec<&str> = combined.split('|').map(str::trim).filter(|part| !part.is_empty()).collect();
+        (0..row_x.len()).map(|field| parts.get(field).map(|part| (*part).to_string())).collect()
+    };
     // Page and column-header rows precede the body. A body row names a member of the first row
     // field (or the grand total), while a caption names a field, not a member.
     let first_members = spec.row_members.first().map(Vec::as_slice).unwrap_or(&[]);
     let data_start = report
         .iter()
         .position(|cells| {
-            let Some(label) = report_label(cells.first()) else { return false };
+            let Some(label) = field_labels(cells).into_iter().next().flatten() else { return false };
             if label.eq_ignore_ascii_case("Grand Total") {
                 return true;
             }
@@ -1021,8 +1048,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
             first_members.is_empty() || first_members.iter().any(|member| member.label() == label)
         })
         .unwrap_or(first_data_row.min(report.len()));
-    let row_labels: Vec<Vec<Option<String>>> =
-        report.iter().skip(data_start).map(|cells| (0..row_x.len()).map(|field| report_label(cells.get(field))).collect()).collect();
+    let row_labels: Vec<Vec<Option<String>>> = report.iter().skip(data_start).map(|cells| field_labels(cells)).collect();
     let col_labels: Vec<Vec<Option<String>>> = report
         .get(data_start.saturating_sub(1))
         .map(|header| {
@@ -1073,7 +1099,9 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
                 Some(v) => {
                     // No `item` attribute: the member is named by `name`, as Excel writes it. An
                     // `item` index would point into `<items>`, which a single-value filter has none of.
-                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_attr(&esc_scalar(v)));
+                    // The value is escaped once, when the member string is written as an
+                    // attribute; escaping it here too wrote `&amp;amp;` for a literal `&`.
+                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_scalar(v));
                     let _ = write!(s, " name=\"{}\" cap=\"{}\"", esc_attr(&member), esc_attr(&v.label()));
                 }
                 None => {
@@ -1141,6 +1169,34 @@ fn rel_uri(kind: &str) -> String {
 /// The workbook's pass-through content, created (empty) when the workbook has none yet.
 fn preserved(wb: &mut Workbook) -> &mut Preserved {
     Arc::make_mut(wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default())))
+}
+
+/// The kept part named `name` and its owner: workbook content or a sheet's own preserved parts.
+/// A save puts PivotTable definitions on their owning sheets, so an update must find them there.
+fn preserved_part<'a>(wb: &'a Workbook, name: &str) -> Option<&'a PreservedPart> {
+    if let Some(part) = wb.preserved.as_deref().and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(name))) {
+        return Some(part);
+    }
+    wb.sheets.iter().find_map(|sheet| {
+        sheet.preserved.as_deref().and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(name)))
+    })
+}
+
+fn preserved_part_mut<'a>(wb: &'a mut Workbook, name: &str) -> Option<&'a mut PreservedPart> {
+    if let Some(p) = wb.preserved.as_mut().map(Arc::make_mut)
+        && let Some(index) = p.parts.iter().position(|q| q.name.eq_ignore_ascii_case(name))
+    {
+        return Some(&mut p.parts[index]);
+    }
+    for sheet in &mut wb.sheets {
+        let sheet = Arc::make_mut(sheet);
+        if let Some(p) = sheet.preserved.as_mut().map(Arc::make_mut)
+            && let Some(index) = p.parts.iter().position(|q| q.name.eq_ignore_ascii_case(name))
+        {
+            return Some(&mut p.parts[index]);
+        }
+    }
+    None
 }
 
 /// A relationship id that no kept relationship of `p` uses. The writer reassigns every id, so it
@@ -1411,10 +1467,7 @@ fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
 /// every relationship or `<pivotCaches>` entry that named either of them, so the recreated pivot
 /// leaves neither a duplicate name nor a dangling relationship behind.
 fn drop_stale_pivot(wb: &mut Workbook, table_part: &str) {
-    let cache_part = wb
-        .preserved
-        .as_deref()
-        .and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(table_part)))
+    let cache_part = preserved_part(wb, table_part)
         .and_then(|part| part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)))
         .map(|r| r.target.clone());
     if let (Some(p), Some(cache)) = (wb.preserved.as_mut().map(Arc::make_mut), cache_part.as_deref()) {
@@ -1448,6 +1501,9 @@ fn drop_stale_pivot(wb: &mut Workbook, table_part: &str) {
         let Some(sheet) = wb.sheet_mut(i) else { continue };
         if let Some(preserved) = sheet.preserved.as_mut().map(Arc::make_mut) {
             preserved.rels.retain(|r| !targets_part(r));
+            // A stale definition that lives on a sheet must be removed there too; leaving its bytes
+            // under the same name would duplicate the part the recreated pivot writes.
+            preserved.parts.retain(|q| !q.name.eq_ignore_ascii_case(table_part));
         }
     }
 }
@@ -1574,16 +1630,15 @@ pub fn attach_model_pivot(
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         drop_stale_pivot(wb, table_part);
     }
-    let p = preserved(wb);
     // Use the names allocated on the staged state: allocating again after the stale cleanup would
     // pick a different free part and leave the staged `<pivotCaches>` entry pointing elsewhere
     // (CodeRabbit, #3422 follow-up).
-    match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&cache_part)) {
+    match preserved(wb).parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&cache_part)) {
         Some(part) => {
             part.content_type = CT_PIVOT_CACHE_DEF.to_string();
             part.data = Arc::from(cache_xml.into_bytes());
         }
-        None => p.parts.push(PreservedPart {
+        None => preserved(wb).parts.push(PreservedPart {
             name: cache_part.clone(),
             content_type: CT_PIVOT_CACHE_DEF.to_string(),
             data: Arc::from(cache_xml.into_bytes()),
@@ -1591,7 +1646,9 @@ pub fn attach_model_pivot(
         }),
     }
     let cache_rel = PreservedRel { id: "rId1".to_string(), rel_type: rel_uri(REL_PIVOT_CACHE), target: cache_part.clone(), external: false };
-    match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&table_part)) {
+    // A reopened workbook keeps its PivotTable definitions on their owning sheets, so an update
+    // must overwrite that part in place rather than add a second workbook part with the same name.
+    match preserved_part_mut(wb, &table_part) {
         Some(part) => {
             part.content_type = CT_PIVOT_TABLE.to_string();
             part.data = Arc::from(table_xml.into_bytes());
@@ -1601,7 +1658,7 @@ pub fn attach_model_pivot(
                 None => part.rels.push(cache_rel),
             }
         }
-        None => p.parts.push(PreservedPart {
+        None => preserved(wb).parts.push(PreservedPart {
             name: table_part.clone(),
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
@@ -1609,6 +1666,7 @@ pub fn attach_model_pivot(
             ..Default::default()
         }),
     }
+    let p = preserved(wb);
     if let Some(data) = model_data {
         match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(MODEL_DATA_PART)) {
             // A kept part holds the model as read; the caller's bytes carry the session's measures,

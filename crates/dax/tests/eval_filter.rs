@@ -313,6 +313,17 @@ fn window_runs_relative_to_the_current_row() {
 }
 
 #[test]
+fn window_accepts_quoted_boundary_types() {
+    let keyword = eval_table("WINDOW(1, ABS, 2, ABS, Sales, ORDERBY(Sales[OrderKey]))").expect("keyword types");
+    let quoted = eval_table("WINDOW(1, \"ABS\", 2, \"ABS\", Sales, ORDERBY(Sales[OrderKey]))").expect("quoted types");
+    assert_eq!(quoted.rows, keyword.rows);
+    // A call in the end-boundary position must not hide the quoted type: without it the quoted
+    // type is read as the numeric end boundary and the call becomes the relation.
+    let rows = eval_table("WINDOW(1, \"ABS\", COUNTROWS(Sales), \"ABS\", Sales, ORDERBY(Sales[OrderKey]))").expect("quoted types with a call end");
+    assert_eq!(rows.rows.len(), 4);
+}
+
+#[test]
 fn window_partitions_the_relation() {
     let table = eval_table("WINDOW(1, ABS, 1, ABS, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region]))").expect("WINDOW");
     assert_eq!(column(&table, "Amount"), vec![Scalar::Integer(100), Scalar::Integer(200)]);

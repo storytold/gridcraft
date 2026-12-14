@@ -141,6 +141,21 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         }
     }
 
+    // An empty first table never evaluated the second expression, so its columns were unknown.
+    // Probe it once in the outer context: an expression independent of the row context (a table
+    // reference, constructor or call) still names the result's columns.
+    if evaluated.is_empty()
+        && let Ok(right) = ev.eval_table(second, ctx)
+        && !right.columns.is_empty()
+    {
+        for column in &right.columns {
+            if left.columns.iter().any(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)) {
+                return Err(EvalError::new(format!("GENERATE column `{}` appears in both tables", column.name)));
+            }
+        }
+        schema = Some(right.columns);
+    }
+
     let fill = schema.as_ref().map_or(0, Vec::len);
     let mut columns = left.columns.clone();
     if let Some(schema) = &schema {

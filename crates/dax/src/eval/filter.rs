@@ -153,8 +153,9 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     // a non-keyword in a type position is then rejected with the documented error.
     let is_relation =
         |expr: &BoundExpr| matches!(expr, BoundExpr::Table(_) | BoundExpr::Call { .. } | BoundExpr::Variable { .. } | BoundExpr::TableConstructor(_));
+    // The type word may be a keyword or a quoted string (`"ABS"`); both name a boundary type.
     let typed = args.len() >= 3
-        && (matches!(args.get(1), Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("ABS") || word.eq_ignore_ascii_case("REL"))
+        && (window_type_word(&args[1]).is_some_and(|word| word.eq_ignore_ascii_case("ABS") || word.eq_ignore_ascii_case("REL"))
             || !args.get(2).is_some_and(is_relation));
     if typed && args.len() < 4 {
         return Err(EvalError::new("WINDOW needs an end boundary after its start type"));
@@ -207,6 +208,15 @@ const MAX_APPLY_ROWS: usize = 1_000_000;
 enum BoundaryType {
     Abs,
     Rel,
+}
+
+/// The word in a WINDOW boundary-type position: an unquoted keyword or a quoted string.
+fn window_type_word(expr: &BoundExpr) -> Option<&str> {
+    match expr {
+        BoundExpr::Keyword(word) => Some(word.as_str()),
+        BoundExpr::Literal(Literal::String(word)) => Some(word.as_str()),
+        _ => None,
+    }
 }
 
 fn boundary_type(expr: &BoundExpr) -> Result<BoundaryType, EvalError> {

@@ -716,17 +716,6 @@ fn normalize_reference(reference: &str) -> String {
     value.replace("]]", "]").trim().to_string()
 }
 
-fn find_ci(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if needle.is_empty() || from >= haystack.len() {
-        return None;
-    }
-    let rest = haystack.get(from..)?;
-    if needle.len() > rest.len() {
-        return None;
-    }
-    rest.windows(needle.len()).position(|window| window.eq_ignore_ascii_case(needle)).map(|index| index + from)
-}
-
 fn skip_ws(bytes: &[u8], mut index: usize) -> usize {
     while bytes.get(index).is_some_and(|byte| byte.is_ascii_whitespace()) {
         index += 1;
@@ -760,12 +749,94 @@ fn parse_quoted_table(bytes: &[u8], start: usize) -> Option<(String, usize)> {
 }
 
 fn parse_measure_statements(text: &str) -> Result<Vec<ModelMeasure>> {
+    Ok(measure_statements(text)?.into_iter().map(|(measure, _)| measure).collect())
+}
+
+const MEASURE_KEYWORD: &[u8] = b"CREATE MEASURE";
+
+/// The next `CREATE MEASURE` keyword outside a comment or a quoted string.
+fn find_measure_keyword(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut index = from;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut in_bracket = false;
+    let mut line_comment = false;
+    let mut block_comment = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let next = bytes.get(index + 1).copied();
+        if line_comment {
+            if byte == b'\n' || byte == b'\r' {
+                line_comment = false;
+            }
+            index += 1;
+            continue;
+        }
+        if block_comment {
+            if byte == b'*' && next == Some(b'/') {
+                block_comment = false;
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if in_double || in_single || in_bracket {
+            let (quote, doubled) = if in_double { (b'"', b'"') } else if in_single { (b'\'', b'\'') } else { (b']', b']') };
+            if byte == quote {
+                if next == Some(doubled) {
+                    index += 2;
+                } else {
+                    in_double = false;
+                    in_single = false;
+                    in_bracket = false;
+                    index += 1;
+                }
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => {
+                in_double = true;
+                index += 1;
+            }
+            b'\'' => {
+                in_single = true;
+                index += 1;
+            }
+            b'[' => {
+                in_bracket = true;
+                index += 1;
+            }
+            b'/' if next == Some(b'/') => {
+                line_comment = true;
+                index += 2;
+            }
+            b'/' if next == Some(b'*') => {
+                block_comment = true;
+                index += 2;
+            }
+            _ => {
+                if bytes.get(index..index + MEASURE_KEYWORD.len()).is_some_and(|slice| slice.eq_ignore_ascii_case(MEASURE_KEYWORD)) {
+                    return Some(index);
+                }
+                index += 1;
+            }
+        }
+    }
+    None
+}
+
+/// Every `CREATE MEASURE` statement in a command, with the byte span it occupies (keyword through
+/// its terminating `;`). A mention inside a comment or a quoted string is not a statement.
+fn measure_statements(text: &str) -> Result<Vec<(ModelMeasure, std::ops::Range<usize>)>> {
     let bytes = text.as_bytes();
     let mut measures = Vec::new();
     let mut cursor = 0usize;
-    const KEYWORD: &[u8] = b"CREATE MEASURE";
-    while let Some(position) = find_ci(bytes, KEYWORD, cursor) {
-        let mut index = position + KEYWORD.len();
+    while let Some(position) = find_measure_keyword(bytes, cursor) {
+        let mut index = position + MEASURE_KEYWORD.len();
         index = skip_ws(bytes, index);
         let (table, after_table) = parse_quoted_table(bytes, index).ok_or_else(|| {
             ModelFileError::Corrupt(format!(
@@ -788,8 +859,9 @@ fn parse_measure_statements(text: &str) -> Result<Vec<ModelMeasure>> {
         let formula_start = index;
         let end = find_statement_end(bytes, formula_start);
         let formula = text.get(formula_start..end).ok_or_else(|| ModelFileError::Corrupt("measure formula bounds".into()))?.trim().to_string();
-        measures.push(ModelMeasure { table, name, formula, format: String::new() });
-        cursor = if end < bytes.len() { end + 1 } else { bytes.len() };
+        let statement_end = if end < bytes.len() { end + 1 } else { end };
+        measures.push((ModelMeasure { table, name, formula, format: String::new() }, position..statement_end));
+        cursor = statement_end;
     }
     Ok(measures)
 }
@@ -914,7 +986,7 @@ fn measures_from_script(xml: &str) -> Result<Vec<ModelMeasure>> {
         return Ok(measures);
     };
     if let Some(commands) = script.child("Commands") {
-        for command in commands.children.iter().filter(|child| child.local_name() == "Command") {
+        for command in commands.children.iter().filter(|child| child.local_name() == "Command" && is_measure_command(child)) {
             let Some(text) = command.child("Text").map(|node| node.text.as_str()) else {
                 continue;
             };
@@ -1100,9 +1172,29 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
     {
         let commands = ensure_child(&mut *script, "Commands");
         let mut kept = Vec::new();
-        for child in commands.children.drain(..) {
-            if child.local_name() == "Command" && is_measure_command(&child) {
-                continue;
+        for mut child in commands.children.drain(..) {
+            // A command may hold measure statements and other MDX (`CALCULATE;`) side by side:
+            // remove only the measures and keep the rest instead of dropping the whole command.
+            if child.local_name() == "Command"
+                && let Ok(statements) = measure_statements(command_text(&child))
+                && !statements.is_empty()
+            {
+                let text = command_text(&child).to_string();
+                let mut remaining = String::new();
+                let mut cursor = 0usize;
+                for (_, span) in &statements {
+                    remaining.push_str(&text[cursor..span.start]);
+                    cursor = span.end;
+                }
+                remaining.push_str(&text[cursor..]);
+                if remaining.trim().is_empty() {
+                    continue;
+                }
+                for node in &mut child.children {
+                    if node.local_name() == "Text" {
+                        node.text = remaining.clone();
+                    }
+                }
             }
             kept.push(child);
         }
@@ -1432,6 +1524,37 @@ mod tests {
         let updated = write_measures(&container, std::slice::from_ref(&measure))?;
         let measures = read_measures(&updated)?;
         assert_eq!(measures, vec![measure]);
+        Ok(())
+    }
+
+    #[test]
+    fn create_measure_in_a_comment_or_string_is_not_a_statement() -> Result<()> {
+        let text = "CALCULATE;\n// CREATE MEASURE 'Sales'[Comment] = 1;\n/* CREATE MEASURE 'Sales'[Block] = 2; */\nSELECT \"CREATE MEASURE 'Sales'[Text] = 3;\";\n";
+        assert!(parse_measure_statements(text)?.is_empty());
+        let mixed = "CALCULATE;\nCREATE MEASURE 'Sales'[Net] = SUM(Sales[Amount]);\nFOO;";
+        let parsed = parse_measure_statements(mixed)?;
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Net");
+        Ok(())
+    }
+
+    #[test]
+    fn read_measures_skips_commands_that_mention_create_measure_in_a_comment() -> Result<()> {
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CALCULATE;\n// CREATE MEASURE 'Sales'[Comment] = 1;\n</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let container = synthetic_container(script)?;
+        assert!(read_measures(&container)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rewriting_a_mixed_command_keeps_its_other_statements() -> Result<()> {
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CALCULATE;\nCREATE MEASURE 'Sales'[Old] = 1;\nFOO;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let measure = ModelMeasure { table: "Sales".into(), name: "New".into(), formula: "2".into(), format: String::new() };
+        let updated = rewrite_script(script, std::slice::from_ref(&measure))?;
+        assert!(updated.contains("CALCULATE;"), "non-measure statements survive: {updated}");
+        assert!(updated.contains("FOO;"), "non-measure statements survive: {updated}");
+        assert!(!updated.contains("[Old]"), "the old measure statement is removed: {updated}");
+        assert!(updated.contains("[New]"), "the new measure is written: {updated}");
         Ok(())
     }
 

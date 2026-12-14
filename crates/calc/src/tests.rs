@@ -46,9 +46,9 @@ fn spill_range_operator() {
     assert_eq!((t.num("C1"), t.num("C2")), (15.0, 5.0));
     t.set("A1", "2");
     assert_eq!((t.num("C1"), t.num("C2")), (3.0, 2.0));
-    // A blocked spill, or a cell that doesn't spill, gives #REF!.
+    // A blocked spill gives the anchor's #SPILL!, and a cell that doesn't spill gives #REF!.
     t.set("B2", "x");
-    assert_eq!(t.get("C1"), Value::Error(CellError::Ref));
+    assert_eq!(t.get("C1"), Value::Error(CellError::Spill));
     t.set("B2", "");
     assert_eq!(t.num("C1"), 3.0);
     t.set("D1", "=SUM(A1#)");
@@ -65,6 +65,39 @@ fn spill_range_operator() {
     assert_eq!(t.num("E1"), 30.0);
     t.set("A1", "4");
     assert_eq!(t.num("E1"), 100.0);
+}
+
+#[test]
+fn spill_reference_passes_on_an_anchor_error() {
+    let mut t = T::new();
+    t.set("A1", "=1/0");
+    t.set("B1", "=SUM(A1#)");
+    t.set("C1", "=ROWS(A1#)");
+    t.set("D1", "=ISREF(A1#)");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Div0), Value::Error(CellError::Div0), Value::Bool(false)));
+    t.set("A1", "=NA()");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::NA), Value::Error(CellError::NA), Value::Bool(false)));
+    // A literal error constant (not a formula) and an ordinary value are still #REF!.
+    t.set("A1", "#N/A");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Ref), Value::Error(CellError::Ref), Value::Bool(false)));
+    t.set("A1", "7");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Ref), Value::Error(CellError::Ref), Value::Bool(false)));
+    // A blocked spill reads as #SPILL!, and an unblocked one still spills and sums.
+    t.set("A2", "9");
+    t.set("A1", "=SEQUENCE(2)");
+    assert_eq!((t.get("B1"), t.get("C1"), t.get("D1")), (Value::Error(CellError::Spill), Value::Error(CellError::Spill), Value::Bool(false)));
+    t.set("A2", "");
+    assert_eq!((t.num("B1"), t.num("C1"), t.get("D1")), (3.0, 2.0, Value::Bool(true)));
+    // A live 1x1 or multi-cell spill whose elements are errors still keeps its reference.
+    t.set("A1", "=SEQUENCE(1)/0");
+    assert_eq!((t.get("B1"), t.num("C1"), t.get("D1")), (Value::Error(CellError::Div0), 1.0, Value::Bool(true)));
+    t.set("A1", "=SEQUENCE(3)/0");
+    t.set("E1", "=SUM(A2#)");
+    t.set("F1", "=ROWS(A2#)");
+    t.set("G1", "=ISREF(A2#)");
+    assert_eq!((t.get("B1"), t.num("C1"), t.get("D1")), (Value::Error(CellError::Div0), 3.0, Value::Bool(true)));
+    // A spilled child cell is not an anchor, so # on it gives #REF!.
+    assert_eq!((t.get("E1"), t.get("F1"), t.get("G1")), (Value::Error(CellError::Ref), Value::Error(CellError::Ref), Value::Bool(false)));
 }
 
 #[test]
@@ -787,7 +820,7 @@ fn formulas_reading_an_array_that_loses_a_spill_conflict_read_spill_errors() {
     t.calc.recalc_all(&mut t.wb);
     let spill = Value::Error(CellError::Spill);
     assert_eq!((t.num("B2"), t.get("A2"), t.get("D2")), (2.0, spill.clone(), spill));
-    assert_eq!((t.get("C2"), t.num("E2"), t.get("F2"), t.num("G2")), (Value::Empty, 0.0, Value::Error(CellError::Ref), 0.0));
+    assert_eq!((t.get("C2"), t.num("E2"), t.get("F2"), t.num("G2")), (Value::Empty, 0.0, Value::Error(CellError::Spill), 0.0));
 }
 
 #[test]
@@ -958,6 +991,78 @@ fn indirect_r1c1_valid_references() {
     for (reference, expected) in [("R[1]C[1]", 11.0), ("R1C1", 22.0), ("R[-1]C", 33.0)] {
         t.set("D5", &format!("=INDIRECT(\"{reference}\",FALSE)"));
         assert_eq!(t.num("D5"), expected, "{reference}");
+    }
+}
+
+#[test]
+fn indirect_uses_the_workbook_convention_and_distinguishes_omission_from_a_gap() {
+    use gridcraft_model::IndirectReferenceSyntax::{ExcelA1, ExcelR1C1};
+
+    let mut t = T::new();
+    t.set("A1", "41");
+    let bad_ref = Value::Error(CellError::Ref);
+    let value = Value::Number(41.0);
+    for (setting, a1, r1c1, missing) in
+        [(None, &value, &bad_ref, &bad_ref), (Some(ExcelA1), &value, &bad_ref, &value), (Some(ExcelR1C1), &bad_ref, &value, &value)]
+    {
+        t.wb.calc.indirect_reference_syntax = setting;
+        t.wb.calc.r1c1 = setting == Some(ExcelA1);
+        for (formula, expected) in [
+            (r#"=INDIRECT("A1")"#, a1),
+            (r#"=INDIRECT("R1C1")"#, r1c1),
+            (r#"=INDIRECT("R1C1",)"#, missing),
+            (r#"=INDIRECT("R1C1",FALSE)"#, &value),
+            (r#"=INDIRECT("A1",TRUE)"#, a1),
+        ] {
+            t.set("B2", formula);
+            assert_eq!(&t.get("B2"), expected, "{setting:?} {formula}");
+        }
+    }
+    t.wb.calc.indirect_reference_syntax = Some(ExcelA1);
+    for (formula, expected) in [
+        (r#"=INDIRECT("R1C1","0")"#, value),
+        (r#"=INDIRECT("R1C1",A2)"#, Value::Number(41.0)),
+        (r#"=INDIRECT("R1C1","")"#, Value::Error(CellError::Value)),
+        (r#"=INDIRECT("R1C1","x")"#, Value::Error(CellError::Value)),
+        (r#"=INDIRECT("R1C1",1/0)"#, Value::Error(CellError::Div0)),
+    ] {
+        t.set("B2", formula);
+        assert_eq!(t.get("B2"), expected, "{formula}");
+    }
+}
+
+#[test]
+fn indirect_calc_qualifiers_resolve_quotes_and_ranges_in_the_selected_dialect() {
+    use gridcraft_model::IndirectReferenceSyntax::{CalcA1, CalcA1ExcelA1, ExcelA1, Unspecified};
+
+    let mut t = T::new();
+    t.set("A1", "41");
+    let mut sheet = gridcraft_model::Sheet::new("O'Brien.Q1");
+    sheet.set_value(c("A1"), Value::Number(71.0));
+    sheet.set_value(c("A2"), Value::Number(3.0));
+    t.wb.sheets.push(sheet.into());
+    let bad_ref = Value::Error(CellError::Ref);
+    for (setting, dot, bang, range) in [
+        (CalcA1, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
+        (CalcA1ExcelA1, Value::Number(71.0), Value::Number(71.0), Value::Number(74.0)),
+        (ExcelA1, bad_ref.clone(), Value::Number(71.0), bad_ref.clone()),
+        (Unspecified, Value::Number(71.0), bad_ref.clone(), Value::Number(74.0)),
+    ] {
+        t.wb.calc.indirect_reference_syntax = Some(setting);
+        let calc_range = |sum| if setting == ExcelA1 { bad_ref.clone() } else { Value::Number(sum) };
+        for (formula, expected) in [
+            (r#"=INDIRECT("'O''Brien.Q1'.A1")"#, dot),
+            (r#"=INDIRECT("'O''Brien.Q1'!A1")"#, bang),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'.A2"))"#, range),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:'O''Brien.Q1'!A2"))"#, bad_ref.clone()),
+            (r#"=SUM(INDIRECT("A1:Sheet1.A2"))"#, calc_range(41.0)),
+            (r#"=SUM(INDIRECT("A1:$'O''Brien.Q1'.$A$2"))"#, calc_range(115.0)),
+            (r#"=SUM(INDIRECT("'O''Brien.Q1'.A1:A2"))"#, calc_range(74.0)),
+            (r#"=SUM(INDIRECT("A1:Missing.A2"))"#, bad_ref.clone()),
+        ] {
+            t.set("B1", formula);
+            assert_eq!(t.get("B1"), expected, "{setting:?} {formula}");
+        }
     }
 }
 
