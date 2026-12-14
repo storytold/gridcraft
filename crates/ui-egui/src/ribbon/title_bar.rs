@@ -60,13 +60,22 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
             let show_quick = available >= quick_width + more_width;
             let show_tools = available >= quick_width + more_width + tools_width;
             let show_autosave = available >= quick_width + more_width + tools_width + autosave_width;
+            let action = |ui: &mut Ui, icon, label: &str, width, visible, enabled| {
+                if visible {
+                    let response = icon_button(ui, icon, if enabled { t.text_dim } else { t.text_disabled }, label, vec2(width, ch));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, lang.tr(label)));
+                    response
+                } else {
+                    ui.add_enabled(enabled, egui::Button::new(lang.tr(label)))
+                }
+            };
             let quick_actions = |app: &mut SheetApp, ui: &mut Ui| {
-                let __k = icon_button(ui, Icon::Home, t.text_dim, "Home", vec2(26.0, ch));
+                let __k = action(ui, Icon::Home, "Home", 26.0, show_quick, true);
                 control_keytip(app, ui, &__k, "start");
                 if __k.clicked() {
                     app.open_dialog("start", json!({}));
                 }
-                if icon_button(ui, Icon::Save, t.text_dim, "Save", vec2(26.0, ch)).clicked()
+                if action(ui, Icon::Save, "Save", 26.0, show_quick, true).clicked()
                 // File operations must include the cell the user is still editing (as the File > Save menu item already does).
                 && app.commit_edit(0, 0, false, false)
                 {
@@ -77,13 +86,11 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 let can_undo = gridcraft_engine::cmd::can_undo(&app.session).is_ok();
                 let can_redo = gridcraft_engine::cmd::can_redo(&app.session).is_ok();
                 // Named and marked enabled or not for assistive technology (and the UI tests).
-                let undo = icon_button(ui, Icon::Undo, if can_undo { t.text_dim } else { t.text_disabled }, "Undo", vec2(26.0, ch));
-                undo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_undo, lang.tr("Undo")));
+                let undo = action(ui, Icon::Undo, "Undo", 26.0, show_quick, can_undo);
                 if undo.clicked() && can_undo {
                     app.run_or_alert("edit.undo", json!({}));
                 }
-                let undo_list = icon_button(ui, Icon::Chevron, t.text_dim, "Undo list", vec2(14.0, ch));
-                egui::Popup::menu(&undo_list).show(|ui| {
+                let actions = |ui: &mut Ui| {
                     let labels: Vec<String> = if can_undo {
                         app.session.active().map(|d| d.undo.iter().rev().take(20).map(|e| e.label.clone()).collect()).unwrap_or_default()
                     } else {
@@ -93,25 +100,29 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                         ui.label(lang.tr("Can't Undo"));
                     }
                     for (i, l) in labels.iter().enumerate() {
-                        if ui.button(format!("Undo {l}")).clicked() {
+                        if ui.button(format!("{} {l}", lang.tr("Undo"))).clicked() {
                             app.run_or_alert("edit.undo", json!({"steps": i + 1}));
                         }
                     }
-                });
-                let redo = icon_button(ui, Icon::Redo, if can_redo { t.text_dim } else { t.text_disabled }, "Redo", vec2(26.0, ch));
-                redo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_redo, lang.tr("Redo")));
+                };
+                if show_quick {
+                    let undo_list = icon_button(ui, Icon::Chevron, t.text_dim, "Undo list", vec2(14.0, ch));
+                    egui::Popup::menu(&undo_list).show(actions);
+                } else {
+                    ui.menu_button(lang.tr("Undo list"), actions);
+                }
+                let redo = action(ui, Icon::Redo, "Redo", 26.0, show_quick, can_redo);
                 if redo.clicked() && can_redo {
                     app.run_or_alert("edit.redo", json!({}));
                 }
             };
             let tools = |app: &mut SheetApp, ui: &mut Ui| {
-                let __k = icon_button(ui, Icon::Search, t.text_dim, "Search commands", vec2(28.0, ch));
+                let __k = action(ui, Icon::Search, "Search commands", 28.0, show_tools, true);
                 control_keytip(app, ui, &__k, "commandSearch");
                 if __k.clicked() {
                     app.open_dialog("commandSearch", json!({}));
                 }
-                let share = small_button(ui, Icon::Share, "Share", "Share: export or save a copy", true);
-                egui::Popup::menu(&share).show(|ui| {
+                let actions = |ui: &mut Ui| {
                     if ui.button(lang.tr("Export as PDF…")).clicked() {
                         app.run_or_alert("file.exportPdf", json!({}));
                     }
@@ -122,8 +133,14 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                             app.open_dialog("saveCopy", json!({"format": fmt}));
                         }
                     }
-                });
-                let __k = icon_button(ui, Icon::Comment, t.text_dim, "Comments", vec2(28.0, ch));
+                };
+                if show_tools {
+                    let share = small_button(ui, Icon::Share, "Share", "Share: export or save a copy", true);
+                    egui::Popup::menu(&share).show(actions);
+                } else {
+                    ui.menu_button(lang.tr("Share"), actions);
+                }
+                let __k = action(ui, Icon::Comment, "Comments", 28.0, show_tools, true);
                 control_keytip(app, ui, &__k, "comments");
                 if __k.clicked() {
                     app.open_dialog("comments", json!({}));
@@ -131,13 +148,17 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 // Quick light/dark switch (#194); right-click offers System as well. The same
                 // choice lives in File › Display theme and the View tab.
                 let lang = app.ui.language;
-                let theme = icon_button(ui, Icon::Appearance, t.text_dim, "Dark Mode", vec2(28.0, 26.0));
-                let dark = ui.ctx().theme() == egui::Theme::Dark;
-                theme.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, dark, lang.tr("Dark Mode")));
-                if theme.clicked() {
-                    act(app, "view.darkMode", json!({}));
+                if show_tools {
+                    let theme = icon_button(ui, Icon::Appearance, t.text_dim, "Dark Mode", vec2(28.0, 26.0));
+                    let dark = ui.ctx().theme() == egui::Theme::Dark;
+                    theme.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, dark, lang.tr("Dark Mode")));
+                    if theme.clicked() {
+                        act(app, "view.darkMode", json!({}));
+                    }
+                    theme.context_menu(|ui| theme_choices(app, ui));
+                } else {
+                    ui.menu_button(lang.tr("Display theme"), |ui| theme_choices(app, ui));
                 }
-                theme.context_menu(|ui| theme_choices(app, ui));
             };
             if show_autosave {
                 // AutoSave toggle (saves after each change when the workbook has a file).
@@ -158,15 +179,16 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 quick_actions(app, ui);
             }
             let more = icon_button(ui, Icon::More, t.text_dim, "More commands", vec2(26.0, ch));
+            more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("More commands")));
             egui::Popup::menu(&more).show(|ui| {
                 if !show_autosave && ui.selectable_label(app.ui.autosave, lang.tr("AutoSave")).clicked() {
                     app.toggle_autosave();
                 }
                 if !show_quick {
-                    ui.horizontal(|ui| quick_actions(app, ui));
+                    quick_actions(app, ui);
                 }
                 if !show_tools {
-                    ui.horizontal(|ui| tools(app, ui));
+                    tools(app, ui);
                 }
                 for (label, id) in [
                     ("New Workbook", "file.new"),
@@ -228,11 +250,14 @@ fn title_max_width(center_x: f32, left_end: f32, right_start: f32) -> f32 {
 }
 
 /// Paint the workbook title centred on `center`, truncated with "…" to `max_w`. The unsaved
-/// marker stays visible however short the title gets.
+/// marker is kept when the space available can accommodate it.
 fn paint_title(ui: &Ui, center: egui::Pos2, title: &str, dirty: bool, max_w: f32, color: Color32) {
     let (galley, dot) = title_galleys(ui.painter(), title, dirty, max_w, color);
     let dot_w = dot.as_ref().map_or(0.0, |g| g.size().x);
     let w = galley.size().x + dot_w;
+    if w > max_w {
+        return;
+    }
     let left = center.x - w / 2.0;
     let top = center.y - galley.size().y / 2.0;
     let galley_w = galley.size().x;
