@@ -48,83 +48,63 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
         }
         ui.horizontal_centered(|ui| {
             ui.add_space(TITLE_LEFT_PAD);
-            // AutoSave toggle (saves after each change when the workbook has a file).
-            ui.label(egui::RichText::new(app.ui.language.tr("AutoSave")).font(theme::ui_font(12.5)).color(t.text_dim));
-            let on = app.ui.autosave;
-            let (r, resp) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
-            ui.painter().rect_filled(r, 8.0, if on { t.accent } else { Color32::TRANSPARENT });
-            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, if on { t.accent } else { t.text_dim }), StrokeKind::Inside);
-            let knob = if on { pos2(r.right() - 8.0, r.center().y) } else { pos2(r.left() + 8.0, r.center().y) };
-            ui.painter().circle_filled(knob, 5.0, if on { t.on_accent } else { t.text_dim });
-            if resp.on_hover_text(app.ui.language.tr("AutoSave: save after every change (workbooks saved to a file)")).clicked() {
-                app.toggle_autosave();
-            }
-            ui.add_space(6.0);
-            let __k = icon_button(ui, Icon::Home, t.text_dim, "Home", vec2(26.0, ch));
-            control_keytip(app, ui, &__k, "start");
-            if __k.clicked() {
-                app.open_dialog("start", json!({}));
-            }
-            if icon_button(ui, Icon::Save, t.text_dim, "Save", vec2(26.0, ch)).clicked()
+            let gap = ui.spacing().item_spacing.x;
+            let controls = if app.window_controls { 3.0 * CONTROL_W } else { 0.0 };
+            let available = rect.width() - TITLE_LEFT_PAD - controls - 8.0;
+            // Keep the window controls and More reachable even when translated labels grow.
+            let quick_width = 4.0 * (26.0 + gap) + 14.0 + gap;
+            let more_width = 26.0 + gap;
+            let tools_width = 3.0 * (28.0 + gap) + crate::widgets::small_button_width(ui, lang.tr("Share"), true) + gap;
+            let autosave_width =
+                ui.painter().layout_no_wrap(lang.tr("AutoSave").to_owned(), theme::ui_font(12.5), t.text_dim).size().x + 30.0 + 6.0 + 2.0 * gap;
+            let show_quick = available >= quick_width + more_width;
+            let show_tools = available >= quick_width + more_width + tools_width;
+            let show_autosave = available >= quick_width + more_width + tools_width + autosave_width;
+            let quick_actions = |app: &mut SheetApp, ui: &mut Ui| {
+                let __k = icon_button(ui, Icon::Home, t.text_dim, "Home", vec2(26.0, ch));
+                control_keytip(app, ui, &__k, "start");
+                if __k.clicked() {
+                    app.open_dialog("start", json!({}));
+                }
+                if icon_button(ui, Icon::Save, t.text_dim, "Save", vec2(26.0, ch)).clicked()
                 // File operations must include the cell the user is still editing (as the File > Save menu item already does).
                 && app.commit_edit(0, 0, false, false)
-            {
-                app.run_or_alert("file.save", json!({}));
-            }
-            // The commands' own availability: there must be a step, and no undo group may be open on
-            // the document (an action that spans several calls is still running).
-            let can_undo = gridcraft_engine::cmd::can_undo(&app.session).is_ok();
-            let can_redo = gridcraft_engine::cmd::can_redo(&app.session).is_ok();
-            // Named and marked enabled or not for assistive technology (and the UI tests).
-            let undo = icon_button(ui, Icon::Undo, if can_undo { t.text_dim } else { t.text_disabled }, "Undo", vec2(26.0, ch));
-            undo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_undo, "Undo"));
-            if undo.clicked() && can_undo {
-                app.run_or_alert("edit.undo", json!({}));
-            }
-            let undo_list = icon_button(ui, Icon::Chevron, t.text_dim, "Undo list", vec2(14.0, ch));
-            egui::Popup::menu(&undo_list).show(|ui| {
-                let labels: Vec<String> = if can_undo {
-                    app.session.active().map(|d| d.undo.iter().rev().take(20).map(|e| e.label.clone()).collect()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                if labels.is_empty() {
-                    ui.label(lang.tr("Can't Undo"));
+                {
+                    app.run_or_alert("file.save", json!({}));
                 }
-                for (i, l) in labels.iter().enumerate() {
-                    if ui.button(format!("Undo {l}")).clicked() {
-                        app.run_or_alert("edit.undo", json!({"steps": i + 1}));
+                // The commands' own availability: there must be a step, and no undo group may be open on
+                // the document (an action that spans several calls is still running).
+                let can_undo = gridcraft_engine::cmd::can_undo(&app.session).is_ok();
+                let can_redo = gridcraft_engine::cmd::can_redo(&app.session).is_ok();
+                // Named and marked enabled or not for assistive technology (and the UI tests).
+                let undo = icon_button(ui, Icon::Undo, if can_undo { t.text_dim } else { t.text_disabled }, "Undo", vec2(26.0, ch));
+                undo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_undo, lang.tr("Undo")));
+                if undo.clicked() && can_undo {
+                    app.run_or_alert("edit.undo", json!({}));
+                }
+                let undo_list = icon_button(ui, Icon::Chevron, t.text_dim, "Undo list", vec2(14.0, ch));
+                egui::Popup::menu(&undo_list).show(|ui| {
+                    let labels: Vec<String> = if can_undo {
+                        app.session.active().map(|d| d.undo.iter().rev().take(20).map(|e| e.label.clone()).collect()).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    if labels.is_empty() {
+                        ui.label(lang.tr("Can't Undo"));
                     }
-                }
-            });
-            let redo = icon_button(ui, Icon::Redo, if can_redo { t.text_dim } else { t.text_disabled }, "Redo", vec2(26.0, ch));
-            redo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_redo, "Redo"));
-            if redo.clicked() && can_redo {
-                app.run_or_alert("edit.redo", json!({}));
-            }
-            let more = icon_button(ui, Icon::More, t.text_dim, "More commands", vec2(26.0, ch));
-            egui::Popup::menu(&more).show(|ui| {
-                for (label, id) in [
-                    ("New Workbook", "file.new"),
-                    ("Open…", "file.open"),
-                    ("Save As…", "file.saveAs"),
-                    ("Sort A to Z", "data.sortAscending"),
-                    ("Calculate Now", "formulas.calculateNow"),
-                ] {
-                    if ui.button(app.ui.language.tr(label)).clicked() {
-                        app.run_or_alert(id, json!({}));
+                    for (i, l) in labels.iter().enumerate() {
+                        if ui.button(format!("Undo {l}")).clicked() {
+                            app.run_or_alert("edit.undo", json!({"steps": i + 1}));
+                        }
                     }
+                });
+                let redo = icon_button(ui, Icon::Redo, if can_redo { t.text_dim } else { t.text_disabled }, "Redo", vec2(26.0, ch));
+                redo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_redo, lang.tr("Redo")));
+                if redo.clicked() && can_redo {
+                    app.run_or_alert("edit.redo", json!({}));
                 }
-                if ui.button(lang.tr("Print…")).clicked() {
-                    app.print_now(json!({}));
-                }
-            });
-            let left_end = ui.min_rect().right();
-            let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if app.window_controls {
-                    ui.add_space(3.0 * CONTROL_W);
-                }
-                ui.add_space(8.0);
+            };
+            let tools = |app: &mut SheetApp, ui: &mut Ui| {
                 let __k = icon_button(ui, Icon::Search, t.text_dim, "Search commands", vec2(28.0, ch));
                 control_keytip(app, ui, &__k, "commandSearch");
                 if __k.clicked() {
@@ -158,6 +138,58 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                     act(app, "view.darkMode", json!({}));
                 }
                 theme.context_menu(|ui| theme_choices(app, ui));
+            };
+            if show_autosave {
+                // AutoSave toggle (saves after each change when the workbook has a file).
+                ui.label(egui::RichText::new(app.ui.language.tr("AutoSave")).font(theme::ui_font(12.5)).color(t.text_dim));
+                let on = app.ui.autosave;
+                let (r, resp) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, lang.tr("AutoSave")));
+                ui.painter().rect_filled(r, 8.0, if on { t.accent } else { Color32::TRANSPARENT });
+                ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, if on { t.accent } else { t.text_dim }), StrokeKind::Inside);
+                let knob = if on { pos2(r.right() - 8.0, r.center().y) } else { pos2(r.left() + 8.0, r.center().y) };
+                ui.painter().circle_filled(knob, 5.0, if on { t.on_accent } else { t.text_dim });
+                if resp.on_hover_text(app.ui.language.tr("AutoSave: save after every change (workbooks saved to a file)")).clicked() {
+                    app.toggle_autosave();
+                }
+                ui.add_space(6.0);
+            }
+            if show_quick {
+                quick_actions(app, ui);
+            }
+            let more = icon_button(ui, Icon::More, t.text_dim, "More commands", vec2(26.0, ch));
+            egui::Popup::menu(&more).show(|ui| {
+                if !show_autosave && ui.selectable_label(app.ui.autosave, lang.tr("AutoSave")).clicked() {
+                    app.toggle_autosave();
+                }
+                if !show_quick {
+                    ui.horizontal(|ui| quick_actions(app, ui));
+                }
+                if !show_tools {
+                    ui.horizontal(|ui| tools(app, ui));
+                }
+                for (label, id) in [
+                    ("New Workbook", "file.new"),
+                    ("Open…", "file.open"),
+                    ("Save As…", "file.saveAs"),
+                    ("Sort A to Z", "data.sortAscending"),
+                    ("Calculate Now", "formulas.calculateNow"),
+                ] {
+                    if ui.button(app.ui.language.tr(label)).clicked() {
+                        app.run_or_alert(id, json!({}));
+                    }
+                }
+                if ui.button(lang.tr("Print…")).clicked() {
+                    app.print_now(json!({}));
+                }
+            });
+            let left_end = ui.min_rect().right();
+            let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(controls);
+                ui.add_space(8.0);
+                if show_tools {
+                    tools(app, ui);
+                }
                 ui.min_rect().left()
             });
             // Centred title, cut with "…" so it never runs under the controls on either side.

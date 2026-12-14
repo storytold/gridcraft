@@ -184,6 +184,11 @@ fn paint_big_label(ui: &Ui, rect: Rect, lines: &[std::sync::Arc<egui::Galley>], 
     }
 }
 
+pub(crate) fn small_button_width(ui: &Ui, label: &str, dropdown: bool) -> f32 {
+    let tw = if label.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(label.to_string(), theme::ui_font(12.5), Color32::WHITE).size().x + 6.0 };
+    24.0 + tw + if dropdown { 12.0 } else { 0.0 }
+}
+
 /// Small ribbon button: 16px icon with optional label to the right.
 pub fn small_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dropdown: bool) -> Response {
     small_button_accent(ui, icon, None, label, tip, dropdown)
@@ -195,8 +200,7 @@ pub fn small_button_accent(ui: &mut Ui, icon: Icon, accent: Option<Color32>, lab
     let t = Tokens::get(ui.ctx());
     let font = theme::ui_font(12.5);
     let label = tr(ui, label);
-    let tw = if label.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x + 6.0 };
-    let w = 24.0 + tw + if dropdown { 12.0 } else { 0.0 };
+    let w = small_button_width(ui, label, dropdown);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 23.0), Sense::click());
     if resp.is_pointer_button_down_on() {
         ui.painter().rect_filled(rect, 4.0, t.pressed);
