@@ -330,3 +330,47 @@ fn rotated_shape_at_freeze_edge_does_not_bleed_into_frozen_pane() {
     assert_eq!(chartview::selected_handle(app, geo, sh, in_frozen_col), None);
     assert_eq!(chartview::selected_rotate(app, geo, sh, in_frozen_row), None);
 }
+
+/// A vertical slider anchored in a frozen row and pressed on its scrolled part keeps that pane's
+/// projection while held, so a still pointer leaves its value and linked cell unchanged.
+#[test]
+fn a_slider_held_in_the_scrolling_pane_keeps_its_value_under_a_still_pointer() {
+    let mut h = harness();
+    let id = h
+        .state_mut()
+        .run("insert.slider", json!({"at": "A1", "width": 20, "height": 200, "horizontal": false, "value": 50, "link": "D1"}))
+        .unwrap()["control"]
+        .as_u64()
+        .unwrap() as u32;
+    h.state_mut().run("view.freezePanes", json!({"cell": "A2"})).unwrap();
+    h.run_steps(4);
+    h.state_mut().view_mut().unwrap().scroll.y = 40.0;
+    h.run_steps(4);
+    let control = |h: &egui_kittest::Harness<'static, SheetApp>| {
+        h.state().session.active().unwrap().wb.active().unwrap().controls.iter().find(|c| c.id == id).cloned().unwrap()
+    };
+    let thumb = {
+        let app = h.state();
+        let sh = app.session.active().unwrap().wb.active().unwrap();
+        let geo = app.grid.geo.as_ref().unwrap();
+        // The scrolling pane shows the slider shifted up by the scroll.
+        let r = chartview::object_rect(geo, sh, ObjRef::new(ObjKind::Control, id)).unwrap().translate(vec2(0.0, -40.0 * geo.z));
+        gridcraft_ui_egui::form_controls::slider_parts(r, &control(&h), geo.z).1.center()
+    };
+    assert!(thumb.y > split_pos(&h).y, "the thumb shows in the scrolling pane: {thumb:?}");
+    assert_eq!(control(&h).value, 50);
+    let d1 =
+        |h: &egui_kittest::Harness<'static, SheetApp>| h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("D1").unwrap());
+    let linked = d1(&h);
+
+    h.run_steps(30);
+    h.input_mut().events.push(Event::PointerMoved(thumb));
+    h.input_mut().events.push(Event::PointerButton { pos: thumb, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(h.state().grid.control.is_some(), "the press works the slider");
+    assert_eq!(control(&h).value, 50, "a still pointer doesn't move the thumb");
+    assert_eq!(d1(&h), linked, "the linked cell keeps its value");
+    h.input_mut().events.push(Event::PointerButton { pos: thumb, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(control(&h).value, 50);
+}

@@ -12,7 +12,7 @@ use gridcraft_engine::model::{ControlKind, FormControl, ObjKind, ObjRef, Sheet};
 use serde_json::json;
 
 use crate::SheetApp;
-use crate::grid::Geo;
+use crate::grid::{Geo, Pane};
 use crate::theme::{self, Tokens};
 
 /// How long an arrow or the track waits before it repeats, and then between repeats (seconds).
@@ -45,6 +45,9 @@ pub struct Gesture {
     pub undo_start: usize,
     /// When a held arrow or track repeats next (egui time, seconds).
     pub next_repeat: f64,
+    /// The pane the press landed in: the control keeps that pane's projection while held, so a
+    /// control straddling a freeze line doesn't jump under a still pointer.
+    pub(crate) pane: Option<Pane>,
 }
 
 /// What a control looks like this frame.
@@ -271,7 +274,10 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
             app.grid.control = None;
             return true;
         };
-        let r = crate::chartview::anchor_rect(geo, sh, &c.anchor);
+        let r = g
+            .pane
+            .and_then(|pane| crate::chartview::pane_anchor_rect(geo, sh, &c.anchor, pane))
+            .unwrap_or_else(|| crate::chartview::anchor_rect(geo, sh, &c.anchor));
         if pointer.primary_down() {
             match g.part {
                 Part::Thumb => {
@@ -325,6 +331,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
         return false;
     };
     let Some(c) = find(sh, o.id).cloned() else { return false };
+    let pane = geo.pane_at(p);
     let p = inner(geo, r, p);
     let Some(part) = part_at(r, &c, geo.z, p) else { return false };
     app.selected_object = None;
@@ -336,7 +343,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
     } else {
         0.0
     };
-    app.grid.control = Some(Gesture { id: c.id, part, grab, undo_start, next_repeat: time + REPEAT_DELAY });
+    app.grid.control = Some(Gesture { id: c.id, part, grab, undo_start, next_repeat: time + REPEAT_DELAY, pane });
     if !matches!(part, Part::Button | Part::Thumb) {
         step_part(app, &c, part);
     }

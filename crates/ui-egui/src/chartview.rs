@@ -283,7 +283,7 @@ pub(crate) fn anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor) -> Rect {
 
 /// Screen rectangle of `a` as projected into `pane`, or `None` when `a` is anchored in a
 /// scrolling row/column that cannot appear in a frozen pane on that axis.
-fn pane_anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor, pane: Pane) -> Option<Rect> {
+pub(crate) fn pane_anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor, pane: Pane) -> Option<Rect> {
     if (pane.frozen_rows && a.cell.row >= geo.fr) || (pane.frozen_cols && a.cell.col >= geo.fc) {
         return None;
     }
