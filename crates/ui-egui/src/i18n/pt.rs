@@ -32,7 +32,22 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Unmerge Cells" => "Desmesclar Células",
         "Fill Color" => "Cor de Preenchimento",
         "Font Color" => "Cor da Fonte",
+        "Hex" => "Hexadecimal",
         "Borders" => "Bordas",
+        "All Borders" => "Todas as Bordas",
+        "Bottom Border" => "Borda Inferior",
+        "Bottom Double Border" => "Borda Inferior Dupla",
+        "Inside Borders" => "Bordas Internas",
+        "Left Border" => "Borda Esquerda",
+        "No Border" => "Sem Borda",
+        "Outside Borders" => "Bordas Externas",
+        "Right Border" => "Borda Direita",
+        "Thick Bottom Border" => "Borda Inferior Espessa",
+        "Thick Outside Borders" => "Bordas Externas Espessas",
+        "Top Border" => "Borda Superior",
+        "Top and Bottom Border" => "Bordas Superior e Inferior",
+        "Top and Double Bottom Border" => "Borda Superior e Borda Inferior Dupla",
+        "Top and Thick Bottom Border" => "Borda Superior e Borda Inferior Espessa",
         "Top\nAlign" => "Alinhar\nno Topo",
         "Middle\nAlign" => "Alinhar\nno Meio",
         "Bottom\nAlign" => "Alinhar\nem Baixo",
@@ -228,6 +243,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Page Break\nPreview" => "Visualização\nde Quebras de Página",
         "Page\nLayout" => "Layout\nde Página",
         "Formula Bar" => "Barra de Fórmulas",
+        "Formula Builder" => "Construtor de Fórmulas",
         "Name Box" => "Caixa de nome",
         "Cell Editor" => "Editor de célula",
         "Font Size" => "Tamanho da fonte",
@@ -518,6 +534,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Name Manager" => "Gerenciador de Nomes",
         "Conditional Formatting Rules Manager" => "Gerenciador de Regras de Formatação Condicional",
         "Search Commands" => "Pesquisar Comandos",
+        "Search" => "Pesquisar",
         "Agent Control" => "Controle por Agentes",
         "About GridCraft" => "Sobre o GridCraft",
         "Insert Chart" => "Inserir Gráfico",
@@ -786,6 +803,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Web" => "Web",
         "Cube" => "Cubo",
         "Add-in and Automation" => "Suplemento e Automação",
+        "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
+            "Automação nesta pasta de trabalho. O GridCraft executa seus próprios scripts. O projeto VBA do arquivo é preservado, mas não é executado."
+        }
         "Find" => "Localizar",
         "Replace" => "Substituir",
         "Find what:" => "Localizar:",
@@ -808,6 +828,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "A to Z" => "De A a Z",
         "Z to A" => "De Z a A",
         "Add Level" => "Adicionar Nível",
+        "+ Add Level" => "+ Adicionar Nível",
         "Delete Level" => "Excluir Nível",
         "Copy Level" => "Copiar Nível",
         "Move Up" => "Mover para Cima",
@@ -1067,9 +1088,18 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Width: {chars} ({pixels} pixels)" => "Largura: {chars} ({pixels} pixels)",
         "Height: {points} ({pixels} pixels)" => "Altura: {points} ({pixels} pixels)",
         "Picture in cell" => "Imagem na célula",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "Volte à planilha original para inserir esta imagem ou cancele e escolha outra célula."
+        }
         "Picture: {alt}" => "Imagem: {alt}",
         "Format Control: {name}" => "Formatar Controle: {name}",
         "Error at character {position}: {message}" => "Erro no caractere {position}: {message}",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "Há um problema com a fórmula “{formula}”. No caractere {position}, use “{separator}” entre os argumentos da função."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "Há um problema com a fórmula “{formula}”. Verifique a fórmula perto do caractere {position}."
+        }
         "Macro definitions are not supported in equations." => "Definições de macro não são compatíveis com equações.",
         "A % can't be combined with a link in an equation." => "Um % não pode ser combinado com um link em uma equação.",
         "Equations can nest at most 32 levels deep." => "As equações podem ter no máximo 32 níveis de aninhamento.",
