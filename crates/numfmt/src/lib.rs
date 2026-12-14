@@ -463,11 +463,8 @@ pub fn canonical_code(code: &str, region: &Region) -> String {
 /// read as a separator (a literal `,` before the digits, shown in a region whose decimal is `,`)
 /// is escaped with `\`, so reading the shown code back keeps it a literal.
 fn remap_separators(code: &str, region: &Region, escape_literals: bool) -> String {
-    let (from_decimal, to_decimal, from_group, to_group) = if escape_literals {
-        ('.', region.decimal, ',', region.group)
-    } else {
-        (region.decimal, '.', region.group, ',')
-    };
+    let (from_decimal, to_decimal, from_group, to_group) =
+        if escape_literals { ('.', region.decimal, ',', region.group) } else { (region.decimal, '.', region.group, ',') };
     if from_decimal == to_decimal && from_group == to_group {
         return code.to_string();
     }

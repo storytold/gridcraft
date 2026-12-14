@@ -333,7 +333,9 @@ impl SheetApp {
                 // `{"region": "pt-BR"}`; `tag` is accepted as an alias. The region is what typed
                 // numbers and displayed number formats use, and documents opened later inherit it.
                 let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
-                match gridcraft_engine::core::region::find(tag) {
+                let automatic = tag.eq_ignore_ascii_case("auto");
+                let selected = if automatic { Some(gridcraft_engine::core::region::system()) } else { gridcraft_engine::core::region::find(tag) };
+                match selected {
                     Some(region) => {
                         // An open draft is read in the region it was typed in.
                         self.settle_drafts().map(|()| {
@@ -343,7 +345,7 @@ impl SheetApp {
                     }
                     None => {
                         let known: Vec<&str> = gridcraft_engine::core::region::all().iter().map(|r| r.tag).collect();
-                        Err(format!("unknown region {tag:?} (use one of {})", known.join(", ")))
+                        Err(format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
                     }
                 }
             }
