@@ -90,6 +90,72 @@ fn native_save_warns_about_an_unsupported_imported_chart_and_keeps_the_rest() {
     assert_eq!(chart_names(&session.doc().unwrap().wb), [unsupported_name, "Kept"]);
 }
 
+#[test]
+fn native_save_omits_unsupported_external_chart_graph_with_warning_and_keeps_sibling() {
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let mut source = Workbook::new();
+    let mut charts = Preserved::default();
+    for (i, name) in ["Omitted", "Kept"].into_iter().enumerate() {
+        let id = format!("chart{}", i + 1);
+        let target = format!("xl/chartsheets/sheet{}.xml", i + 1);
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: i as u32 + 2, ..Default::default() });
+        charts.rels.push(PreservedRel {
+            id,
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: target.clone(),
+            external: false,
+        });
+        let mut part = PreservedPart {
+            name: target,
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from(&br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#[..]),
+            ..Default::default()
+        };
+        if i == 0 {
+            // The opaque owner XML references this unsupported external relationship. Dropping
+            // only the relationship would leave a dangling r:id, so native save omits this graph.
+            part.data = Arc::from(
+                &br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><extLst><ext uri="urn:example:inert"><future r:id="unsupportedExternal"/></ext></extLst></chartsheet>"#[..],
+            );
+            part.rels.push(PreservedRel {
+                id: "unsupportedExternal".into(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalData".into(),
+                target: "https://example.invalid/opaque".into(),
+                external: true,
+            });
+        }
+        charts.parts.push(part);
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    for format in ["json", "scjson"] {
+        let mut session = crate::Session::new();
+        session.execute("file.open", json!({"name": "mixed.xlsx", "base64": super::base64_encode(&xlsx)})).unwrap();
+        let original_names: Vec<_> = session.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(original_names, ["Omitted", "Kept"]);
+
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("unsupported external relationships"));
+        assert!(warnings[0].as_str().unwrap().contains("Omitted"));
+        assert!(warnings[0].as_str().unwrap().contains("Other valid chart sheets"));
+
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("mixed.{format}"), "base64": saved["base64"]})).unwrap();
+        let names: Vec<_> = reopened.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(names, ["Kept"]);
+        assert_eq!(
+            session.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect::<Vec<_>>(),
+            ["Omitted", "Kept"],
+            "the source workbook remains intact after the native copy"
+        );
+    }
+}
+
 /// Isolate each native save fixture and clean it on normal return or unwinding. Set
 /// `GRIDCRAFT_RETAIN_TEST_FIXTURES` to retain diagnostics on workstations that forbid cleanup.
 #[cfg(not(target_arch = "wasm32"))]

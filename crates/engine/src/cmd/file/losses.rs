@@ -17,6 +17,8 @@ pub struct SaveLosses {
     excluded: Vec<(u64, String)>,
     /// Source sheet id and name of each chart sheet the native format cannot retain.
     omitted_charts: Vec<(u64, String)>,
+    /// Omitted chart sheets whose opaque graphs contain unsupported external relationships.
+    unsupported_external_charts: Vec<(u64, String)>,
     native_alternative: bool,
 }
 
@@ -26,12 +28,14 @@ impl PartialEq for SaveLosses {
         worksheets(&self.excluded) == worksheets(&other.excluded)
             && self.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
                 == other.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
+            && self.unsupported_external_charts.iter().collect::<std::collections::BTreeSet<_>>()
+                == other.unsupported_external_charts.iter().collect::<std::collections::BTreeSet<_>>()
     }
 }
 
 impl SaveLosses {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_empty() && self.omitted_charts.is_empty()
+        self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty()
     }
 
     /// Whether a native copy avoids this XLSX loss without omitting chart sheets.
@@ -49,8 +53,17 @@ impl SaveLosses {
             ));
         }
         if !self.omitted_charts.is_empty() {
-            let list = sheet_list(&self.omitted_charts);
-            messages.push(format!("The native workbook format cannot keep these chart sheets: {list}. Keep the original .xlsx file to retain them."));
+            let unsupported_ids = self.unsupported_external_charts.iter().map(|(id, _)| *id).collect::<std::collections::BTreeSet<_>>();
+            if !self.unsupported_external_charts.is_empty() {
+                let list = sheet_list(&self.unsupported_external_charts);
+                messages.push(format!("These chart sheets contain unsupported external relationships and will be omitted from the GridCraft workbook: {list}. Other valid chart sheets and workbook content are kept. Keep the original .xlsx file to retain them."));
+            }
+            let remaining = self.omitted_charts.iter().filter(|(id, _)| !unsupported_ids.contains(id)).cloned().collect::<Vec<_>>();
+            if !remaining.is_empty() {
+                let list = sheet_list(&remaining);
+                messages
+                    .push(format!("The native workbook format cannot keep these chart sheets: {list}. Keep the original .xlsx file to retain them."));
+            }
         }
         messages
     }
@@ -98,6 +111,12 @@ fn format_losses(wb: &gridcraft_model::Workbook, kind: Option<FileKind>) -> Save
         Some(FileKind::Json) => SaveLosses {
             omitted_charts: wb.preserved.as_ref().map_or_else(Vec::new, |p| {
                 p.native_chart_sheet_omissions().into_iter().map(|sheet| (u64::from(sheet.sheet_id), sheet.name.clone())).collect()
+            }),
+            unsupported_external_charts: wb.preserved.as_ref().map_or_else(Vec::new, |p| {
+                p.native_chart_sheet_unsupported_external_relationships()
+                    .into_iter()
+                    .map(|sheet| (u64::from(sheet.sheet_id), sheet.name.clone()))
+                    .collect()
             }),
             ..SaveLosses::default()
         },

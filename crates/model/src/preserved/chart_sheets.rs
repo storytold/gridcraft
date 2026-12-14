@@ -246,8 +246,18 @@ impl ChartSheets {
                 return Err("chart-sheet relationships are nested too deeply");
             }
             let part = by_name.get(&name).ok_or("chart-sheet relationship leaves its graph")?;
-            for rel in part.rels.iter().filter(|r| !r.external) {
-                queue.push_back((chart_target(rel, &by_name)?, depth + 1));
+            for rel in &part.rels {
+                if rel.external {
+                    // Chart parts are kept as opaque XML. An unsupported external edge may be
+                    // referenced by an r:id in that XML; retaining the owner after dropping the
+                    // edge would make a dangling relationship. Hyperlinks are the supported
+                    // external chart-sheet relationship and are never followed here.
+                    if office_kind(&rel.rel_type) != Some("hyperlink") {
+                        return Err("unsupported external chart-sheet relationship");
+                    }
+                } else {
+                    queue.push_back((chart_target(rel, &by_name)?, depth + 1));
+                }
             }
         }
         if seen.len() != self.parts.len() {
@@ -380,6 +390,17 @@ impl Preserved {
     pub fn native_chart_sheet_omissions(&self) -> Vec<&PreservedSheet> {
         if self.sheets.is_empty() { vec![] } else { select(self, MAX_PRESERVED_BYTES).1 }
     }
+
+    /// Chart sheets omitted because their opaque graphs contain unsupported external edges.
+    pub fn native_chart_sheet_unsupported_external_relationships(&self) -> Vec<&PreservedSheet> {
+        let source = ChartSource::new(self);
+        self.sheets
+            .iter()
+            .filter(|sheet| {
+                matches!(source.select(std::slice::from_ref(*sheet), MAX_PRESERVED_BYTES), Err("unsupported external chart-sheet relationship"))
+            })
+            .collect()
+    }
 }
 
 pub(crate) fn is_empty(preserved: &Option<Arc<Preserved>>) -> bool {
@@ -503,8 +524,16 @@ mod tests {
         // An external relationship stays opaque; it is not mistaken for a missing package part.
         book["chart_sheets"]["parts"][0]["rels"].as_array_mut().ok_or("rels")?.push(json!({
             "id": "rId2", "rel_type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
-            "target": "https://example.test/chart?view=1&label=two", "external": true
+            "target": "https://example.invalid/chart?view=1&label=two", "external": true
         }));
+        let linked_chart_sheet = br#"<chartsheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><extLst><ext uri="urn:example:inert"><future r:id="rId2"/></ext></extLst></chartsheet>"#;
+        book["chart_sheets"]["parts"][0]["data"] = json!(crate::b64::encode(linked_chart_sheet));
+        let mut unsupported = book.clone();
+        unsupported["chart_sheets"]["parts"][0]["rels"].as_array_mut().ok_or("rels")?.push(json!({
+            "id": "rId3", "rel_type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalData",
+            "target": "https://example.invalid/source", "external": true
+        }));
+        assert!(serde_json::from_value::<Workbook>(unsupported).is_err());
         let mut alias = book["chart_sheets"]["sheets"][0].clone();
         alias["name"] = json!("Another chart");
         book["chart_sheets"]["sheets"].as_array_mut().ok_or("sheets")?.push(alias);
@@ -513,6 +542,15 @@ mod tests {
         let preserved = Arc::make_mut(external.preserved.as_mut().ok_or("preserved")?);
         preserved.parts.push(PreservedPart { name: "docProps/custom.xml".into(), data: Arc::from(&b"<private/>"[..]), ..Default::default() });
         let saved = serde_json::to_value(&external)?;
+        assert!(saved["chart_sheets"]["parts"].as_array().ok_or("parts")?.iter().any(|part| {
+            part["rels"].as_array().is_some_and(|rels| {
+                rels.iter().any(|rel| {
+                    rel["external"] == true
+                        && rel["rel_type"] == "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                        && rel["target"] == "https://example.invalid/chart?view=1&label=two"
+                })
+            })
+        }));
         assert!(saved["chart_sheets"]["parts"].as_array().ok_or("parts")?.iter().all(|p| p["name"] != "docProps/custom.xml"));
         Ok(())
     }
