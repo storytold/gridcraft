@@ -3900,3 +3900,17 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
 }
+
+/// #4469: an INDIRECT reader of a spilled range updates when the source stops spilling.
+#[test]
+fn indirect_reader_updates_when_spill_clears() {
+    let mut t = T::new();
+    t.set("Z1", "1");
+    t.set("A1", "=IF(Z1=1,SEQUENCE(3),0)");
+    t.set("C5", "=N(INDIRECT(\"A2\"))+N(INDIRECT(\"A3\"))");
+    assert_eq!(t.num("C5"), 5.0);
+
+    t.set("Z1", "0");
+    assert_eq!(t.num("A1"), 0.0);
+    assert_eq!(t.num("C5"), 0.0, "INDIRECT reader must re-evaluate after spill clears");
+}

@@ -621,10 +621,10 @@ impl Calc {
                 self.circular.retain(|k| !evaluated.contains(k));
             }
             self.circular.extend(cycles);
-            let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
+            let (mut spill_changes, spill_layout_changed) = self.write_back(wb, &dirty, results, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
-            // a spill area before it was laid out: they are evaluated once more.
-            if dynamic_again && !spills.is_empty() {
+            // a spill area before it was laid out or cleared: they are evaluated once more.
+            if dynamic_again && (!spills.is_empty() || spill_layout_changed) {
                 dynamic_again = false;
                 spill_changes.extend(self.graph.dynamic.iter().copied());
             }
@@ -656,8 +656,9 @@ impl Calc {
         dirty: &[Key],
         results: HashMap<Key, Value>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
-    ) -> Vec<Key> {
+    ) -> (Vec<Key>, bool) {
         let mut spill_changes = Vec::new();
+        let mut spill_layout_changed = false;
         let mut freed = Vec::new();
         for (key, value) in results {
             let Some(sheet) = wb.sheet_mut(key.0) else { continue };
@@ -748,6 +749,7 @@ impl Calc {
                 }
             }
             if let Some(range) = changed_range {
+                spill_layout_changed = true;
                 let mut dependents = Vec::new();
                 self.graph.dependents_of_range(key.0, range, &mut dependents);
                 let freed_old_range = match (old, sheet.spill_ranges.get(&key.1)) {
@@ -766,7 +768,7 @@ impl Calc {
         for (sheet_index, range) in freed {
             spill_changes.extend(self.unblock_candidates(wb, sheet_index, range.end));
         }
-        spill_changes
+        (spill_changes, spill_layout_changed)
     }
 }
 
