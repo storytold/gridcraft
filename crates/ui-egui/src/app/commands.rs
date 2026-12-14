@@ -18,8 +18,7 @@ impl SheetApp {
 
     /// Confirm a dialog using the same clipboard policy in the window and control channel.
     pub(crate) fn run_dialog_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        // Explicit clipboard payloads belong to the engine. Only supply a fallback for bare UI requests.
-        if id == "edit.pasteSpecial" && params.get("text").is_none() && params.get("html").is_none() && self.paste_special_external(&params)? {
+        if id == "edit.pasteSpecial" && self.paste_special_external(&params)? {
             return Ok(json!({"pasted": "text"}));
         }
         self.run(id, params)

@@ -93,24 +93,33 @@ impl SheetApp {
         })
     }
 
-    /// Paste Special OK (`params` as the dialog's command gets them): the system clipboard's text,
-    /// chosen as Cmd/Ctrl+V chooses it, is pasted as text read in the workbook region, as Excel's
-    /// Text paste format does. `Ok(false)` when GridCraft's own clipboard is pasted instead. Text
-    /// has no formats, formulas or cells to link to, so any option other than All (or All except borders), no operation and
-    /// no box ticked is refused rather than silently ignored.
+    /// Prefer an explicit dialog payload. An absent payload may use the system clipboard.
+    /// Return false only when the engine should use the internal copy.
     pub(super) fn paste_special_external(&mut self, params: &Json) -> Result<bool, String> {
-        let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t)) else { return Ok(false) };
+        let mut payload = params.clone();
+        if let Some(value) = params.get("text") {
+            let text = value.as_str().filter(|t| !t.is_empty()).ok_or_else(|| "Nothing to paste.".to_string())?;
+            if self.session.clipboard.as_ref().is_some_and(|clip| Self::same_clipboard_text(Some(text), Some(&clip.text))) {
+                return Ok(false);
+            }
+        } else {
+            if params.get("html").is_some() {
+                return Err("Nothing to paste.".into());
+            }
+            let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t)) else { return Ok(false) };
+            if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
+                return Ok(false);
+            }
+            payload["text"] = Json::String(text);
+        }
         let is = |key: &str, allowed: &[&str]| params.get(key).and_then(Json::as_str).is_none_or(|v| allowed.contains(&v));
         let ticked = ["skipBlanks", "transpose", "link"].iter().any(|key| params.get(*key).and_then(Json::as_bool) == Some(true));
         // Text has no borders, so All except borders pastes the same as All.
         if !is("what", &["all", "allExceptBorders"]) || !is("operation", &["none"]) || ticked {
             return Err(EXTERNAL_PASTE_SPECIAL.into());
         }
-        if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
-            return Ok(false);
-        }
+        self.run("edit.paste", payload)?;
         self.cut_text = None;
-        self.run("edit.paste", json!({"text": text}))?;
         Ok(true)
     }
 
