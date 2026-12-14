@@ -165,9 +165,9 @@ impl SheetApp {
             self.open_switch_windows = true;
             return;
         }
-        // A menu-style open or save reads and writes CSV text in the session region; programmatic
+        // Open uses the session region. Saves use the active workbook region; programmatic
         // callers of `run` (scripts, the control channel) stay canonical en-US unless they name one.
-        let params = if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.exportCsv") { self.in_session_region(params) } else { params };
+        let params = if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.exportCsv") { self.with_file_region(params, id == "file.open") } else { params };
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
@@ -181,13 +181,14 @@ impl SheetApp {
         }
     }
 
-    /// `params` with the session region as `region`, unless they name one.
-    pub(crate) fn in_session_region(&self, params: Json) -> Json {
+    /// Preserve explicit regions and distinguish opening from exporting.
+    pub(crate) fn with_file_region(&self, params: Json, opening: bool) -> Json {
         let mut params = if params.is_object() { params } else { json!({}) };
         if let Some(map) = params.as_object_mut()
             && !map.contains_key("region")
         {
-            map.insert("region".into(), json!(self.session.region().tag));
+            let region = if opening { self.session.region() } else { self.session.active().map_or_else(|| self.session.region(), |d| d.wb.region) };
+            map.insert("region".into(), json!(region.tag));
         }
         params
     }
