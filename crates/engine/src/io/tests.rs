@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn imported_indirect_convention_applies_after_xlsx_reopen() {
+    use gridcraft_core::Value;
+    use gridcraft_model::IndirectReferenceSyntax;
+    use serde_json::json;
+
+    let mut book = Workbook::new();
+    book.calc.indirect_reference_syntax = Some(IndirectReferenceSyntax::ExcelR1C1);
+    let a1 = CellRef::parse("A1").unwrap();
+    let b1 = CellRef::parse("B1").unwrap();
+    book.sheet_mut(0).unwrap().set_value(a1, Value::Number(41.0));
+    let bytes = gridcraft_xlsx::write_xlsx(&book).unwrap();
+
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "refs.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": r#"=INDIRECT("R1C1")"#})).unwrap();
+    assert_eq!(session.doc().unwrap().wb.sheet(0).unwrap().value(b1), Value::Number(41.0));
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "refs.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A1", "input": "73"})).unwrap();
+    let book = &reopened.doc().unwrap().wb;
+    assert!(!book.calc.r1c1);
+    assert_eq!(book.calc.indirect_reference_syntax, Some(IndirectReferenceSyntax::ExcelR1C1));
+    assert_eq!(book.sheet(0).unwrap().value(b1), Value::Number(73.0));
+}
+
 fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlign)]) -> Workbook {
     let mut wb = Workbook::new();
     let ids: Vec<_> = cells.iter().map(|(_, _, h)| wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.align.h = *h)).collect();
@@ -1100,6 +1128,43 @@ fn sylk_rejects_other_files_and_survives_damage() {
     assert_eq!(warnings.len(), 1, "skipped records are reported: {warnings:?}");
 }
 
+/// #4360: Excel marks a SYLK file written with the 1904 date system in the options record's `V`
+/// field (`V4`; `V0` is the 1900 system). Reading that field keeps the dates the file shows, and
+/// saving as XLSX keeps the calendar, instead of moving every date back 1,462 days.
+#[test]
+fn sylk_options_record_keeps_the_1904_calendar() {
+    // A1 is 2020-02-29 12:00 in the 1904 system; B1 is a plain number beside it.
+    let text = b"ID;P\r\nO;L;D;V4;K47;G100 0.001\r\nB;Y1;X5\r\nP;Pyyyy\\-mm\\-dd hh:mm\r\nF;P0;Y1;X1\r\n\
+C;Y1;X1;K42428.5\r\nC;X2;K17.5\r\nC;X3;EYEAR(RC[-2])\r\nC;X4;EMONTH(RC[-3])\r\nC;X5;EDAY(RC[-4])\r\nE\r\n";
+    let (mut wb, warnings) = open_bytes("1904.slk", text).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(wb.date_system, gridcraft_core::DateSystem::D1904);
+    gridcraft_calc::Calc::new().recalc_all(&mut wb);
+    let sh = wb.sheet(0).unwrap();
+    let at = |a: &str| CellRef::parse(a).unwrap();
+    assert_eq!(sh.value(at("A1")), gridcraft_core::Value::Number(42428.5), "the serial is kept");
+    let fmt = wb.styles.get(sh.style_id(at("A1"))).num_fmt.0.to_string();
+    assert_eq!(crate::display::format(&sh.value(at("A1")), &fmt, &wb).text, "2020-02-29 12:00");
+    assert_eq!(sh.value(at("C1")), gridcraft_core::Value::Number(2020.0));
+    assert_eq!(sh.value(at("D1")), gridcraft_core::Value::Number(2.0));
+    assert_eq!(sh.value(at("E1")), gridcraft_core::Value::Number(29.0));
+    // Saving as XLSX keeps the calendar, so Excel reopens the represented date.
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let (back, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    assert_eq!(back.date_system, gridcraft_core::DateSystem::D1904);
+
+    // A UTF-8 BOM before the ID record doesn't hide the option.
+    let mut bom = b"\xEF\xBB\xBF".to_vec();
+    bom.extend_from_slice(text);
+    let (wb, _) = open_bytes("bom.slk", &bom).unwrap();
+    assert_eq!(wb.date_system, gridcraft_core::DateSystem::D1904);
+
+    // The 1900 control record (`V0`) keeps the default calendar.
+    let text_1900 = String::from_utf8_lossy(text).replace("V4", "V0");
+    let (wb, _) = open_bytes("1900.slk", text_1900.as_bytes()).unwrap();
+    assert_eq!(wb.date_system, gridcraft_core::DateSystem::D1900);
+}
+
 #[test]
 fn sylk_survives_huge_relative_offsets_and_width_floods() {
     // Relative offsets at the edge of i64 fall off the sheet instead of overflowing.
@@ -1264,6 +1329,49 @@ fn failed_destination_metadata_does_not_widen_a_saved_copy() {
 }
 
 #[test]
+fn json_import_normalizes_iteration_settings_and_warns_about_changes() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // A synthetic blank workbook exercises the import without evaluating any formulas.
+    let mut json = serde_json::to_value(Workbook::new())?;
+    let max = CalcSettings::MAX_ITERATIONS;
+    let cases = [(0, -0.5, 1, 0.5), (max + 1, 0.25, max, 0.25), (u32::MAX, 0.5, max, 0.5), (1, 0.0, 1, 0.0), (max, 0.25, max, 0.25)];
+    for name in ["book.json", "book.scjson"] {
+        for (iterations, change, expected_iterations, expected_change) in cases {
+            json["calc"]["max_iterations"] = serde_json::json!(iterations);
+            json["calc"]["max_change"] = serde_json::json!(change);
+            let (wb, warnings) = open_bytes(name, &serde_json::to_vec(&json)?)?;
+
+            assert_eq!(wb.calc.max_iterations, expected_iterations);
+            assert_eq!(wb.calc.max_change, expected_change);
+            assert_eq!(warnings.len(), usize::from(iterations != expected_iterations) + usize::from(change != expected_change));
+            if iterations != expected_iterations {
+                let detail = format!("Maximum Iterations changed from {iterations} to {expected_iterations}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+            if change != expected_change {
+                let detail = format!("Maximum Change changed from {change} to {expected_change}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn json_import_rejects_mistyped_iteration_settings() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    for name in ["book.json", "book.scjson"] {
+        for (field, wrong_value) in [("max_iterations", "100"), ("max_change", "0.001")] {
+            let mut json = serde_json::to_value(Workbook::new())?;
+            json["calc"][field] = serde_json::json!(wrong_value);
+            let Err(EngineError::Other(message)) = open_bytes(name, &serde_json::to_vec(&json)?) else {
+                panic!("{name} accepted or misreported a string for {field}");
+            };
+            assert!(message.contains("invalid type"), "{message}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Saved and opened as GridCraft JSON, with the sheet list emptied in between: the reset to a
     // new workbook carries the text defaults across with the macros.
@@ -1283,4 +1391,97 @@ fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<
     assert_eq!(wb.text_defaults, saved.text_defaults);
     assert_eq!(wb.macros, saved.macros);
     Ok(())
+}
+
+#[test]
+fn text_named_xlsx_opens_with_a_warning_but_real_csv_does_not() {
+    // #3975: a ".xlsx" that isn't a ZIP package was read as a one-cell text file without a word.
+    let (wb, warnings) = open_bytes("broken.xlsx", b"kein zip\n").unwrap();
+    assert_eq!(wb.sheets.len(), 1);
+    assert!(warnings.iter().any(|w| w.contains("broken.xlsx") && w.contains("isn't a valid .xlsx package")), "{warnings:?}");
+    // Text under an honest name opens as before, with no warning.
+    let (_, warnings) = open_bytes("book.csv", b"a,b\n1,2\n").unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// Where a browser's table layout puts each cell: the table row and column it starts at and its
+/// text, with a merged cell's other slots marked as taken.
+fn table_slots(html: &str) -> Vec<(usize, usize, String)> {
+    let body = html.split("<table").nth(1).and_then(|t| t.split("</table>").next()).unwrap();
+    let mut taken: Vec<Vec<bool>> = Vec::new();
+    let mut slots = Vec::new();
+    for (row, tr) in body.split("<tr").skip(1).enumerate() {
+        while taken.len() <= row {
+            taken.push(Vec::new());
+        }
+        let mut col = 0;
+        for cell in tr.split("<td").skip(1) {
+            let attrs = cell.split('>').next().unwrap_or_default();
+            let span = |name: &str| -> usize {
+                attrs.split(&format!(" {name}=\"")).nth(1).and_then(|s| s.split('"').next()).and_then(|s| s.parse().ok()).unwrap_or(1)
+            };
+            let (rowspan, colspan) = (span("rowspan"), span("colspan"));
+            let text = cell.split_once('>').map_or("", |(_, rest)| rest.split("</td>").next().unwrap_or_default()).to_string();
+            while taken.get(row).and_then(|r| r.get(col)).copied().unwrap_or(false) {
+                col += 1;
+            }
+            slots.push((row, col, text));
+            for r in row..row + rowspan {
+                while taken.len() <= r {
+                    taken.push(Vec::new());
+                }
+                for c in col..col + colspan {
+                    if taken[r].len() <= c {
+                        taken[r].resize(c + 1, false);
+                    }
+                    taken[r][c] = true;
+                }
+            }
+            col += colspan;
+        }
+    }
+    slots
+}
+
+/// #4356: a merge spans the rows the table keeps, so the cells after it stay in their columns.
+#[test]
+fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
+    let book = |hidden_row: bool| {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("label"));
+        for row in 0..3 {
+            sh.set_value(CellRef::new(row, 1), gridcraft_core::Value::Number(f64::from(row + 1)));
+        }
+        sh.set_value(CellRef::new(3, 0), gridcraft_core::Value::text("AFTER_A"));
+        sh.set_value(CellRef::new(3, 1), gridcraft_core::Value::text("AFTER_B"));
+        sh.merges.push(RangeRef::parse("A1:A3").unwrap());
+        if hidden_row {
+            sh.rows.insert(1, gridcraft_model::LineInfo { hidden: true, ..Default::default() });
+        }
+        wb
+    };
+    let after = |row: usize| [(row, 0, "AFTER_A".to_string()), (row, 1, "AFTER_B".to_string())];
+
+    // Row 2 hidden: the merge spans rows 1 and 3 of the sheet, the two rows the table keeps.
+    let mut hidden = table_slots(&to_html(&book(true), 0).unwrap());
+    assert_eq!(hidden.split_off(3), after(2), "{hidden:?}");
+    assert_eq!(hidden, [(0, 0, "label".to_string()), (0, 1, "1".to_string()), (1, 1, "3".to_string())]);
+
+    // A sheet with a picture takes the fixed-layout export, which already counted visible rows.
+    let mut wb = book(true);
+    wb.sheet_mut(0).unwrap().images.push(gridcraft_model::Image {
+        id: 1,
+        anchor: gridcraft_model::Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 10.0, height: 10.0, mode: Default::default() },
+        data: vec![1].into(),
+        mime: "image/png".into(),
+        alt: String::new(),
+    });
+    let mut fixed = table_slots(&to_html(&wb, 0).unwrap());
+    assert_eq!(fixed.split_off(3), after(2), "{fixed:?}");
+
+    // Shown rows keep their three-row merge and their sentinels on the fourth row.
+    let mut shown = table_slots(&to_html(&book(false), 0).unwrap());
+    assert_eq!(shown.split_off(4), after(3), "{shown:?}");
+    assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
 }

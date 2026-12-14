@@ -82,7 +82,18 @@ impl WorkbookView {
     }
 }
 
-/// File › Options › Formulas › Calculation options, stored per workbook (`<calcPr>`).
+/// The workbook's imported convention for cell references supplied as text to INDIRECT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndirectReferenceSyntax {
+    ExcelA1,
+    ExcelR1C1,
+    CalcA1,
+    CalcA1ExcelA1,
+    Unspecified,
+}
+
+/// File › Options › Formulas › Calculation options, stored per workbook.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalcSettings {
     pub mode: CalcMode,
@@ -99,6 +110,9 @@ pub struct CalcSettings {
     /// GridCraft itself shows and takes A1 references.
     #[serde(default)]
     pub r1c1: bool,
+    /// The separate LibreOffice reference-string setting. Absent in ordinary Excel workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indirect_reference_syntax: Option<IndirectReferenceSyntax>,
 }
 
 impl Default for CalcSettings {
@@ -110,6 +124,7 @@ impl Default for CalcSettings {
             max_change: Self::DEFAULT_CHANGE,
             precision_as_displayed: false,
             r1c1: false,
+            indirect_reference_syntax: None,
         }
     }
 }

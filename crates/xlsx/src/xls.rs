@@ -130,7 +130,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     if unparsed {
         report.warn("Some formulas use syntax GridCraft can't parse yet; their saved results were kept as values.");
     }
-    wb.calc = calc_of(&book.calc);
+    wb.calc = calc_of(&book.calc, &mut report);
     wb.calc.precision_as_displayed = book.precision_as_displayed;
     for n in &book.names {
         wb.names.push(DefinedName { name: n.name.clone(), scope: n.scope, formula: n.formula.clone(), comment: String::new(), hidden: n.hidden });
@@ -174,7 +174,7 @@ fn value(v: &x::Value) -> Value {
     }
 }
 
-fn calc_of(c: &x::Calc) -> CalcSettings {
+fn calc_of(c: &x::Calc, report: &mut ReadReport) -> CalcSettings {
     let mut calc = CalcSettings::default();
     if let Some(mode) = c.mode {
         calc.mode = match mode {
@@ -183,15 +183,10 @@ fn calc_of(c: &x::Calc) -> CalcSettings {
             _ => CalcMode::Automatic,
         };
     }
-    if let Some(n) = c.max_iterations {
-        calc.set_max_iterations(u32::from(n));
-    }
     if let Some(on) = c.iterative {
         calc.iterative = on;
     }
-    if let Some(d) = c.max_change {
-        calc.set_max_change(d);
-    }
+    crate::import_iteration_limits(&mut calc, c.max_iterations.map(u32::from), c.max_change, report);
     calc
 }
 
