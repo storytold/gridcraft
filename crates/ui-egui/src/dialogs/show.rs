@@ -496,7 +496,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     }
     if confirm && let Some(cmd) = d.command {
         let params = build_params(&d);
-        match d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params)) {
+        match d.validate_page_setup_target(app).and_then(|()| app.run_dialog_command(cmd, params)) {
             Ok(r) => {
                 open = false;
                 if d.name == "solver" {
