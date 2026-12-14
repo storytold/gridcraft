@@ -58,3 +58,56 @@ fn find_all_with_a_range_selected_searches_only_the_range() {
         assert_eq!(count, Some(json!(expected)), "{range} selected");
     }
 }
+
+fn press(h: &mut Harness, k: Key, modifiers: Modifiers) {
+    h.input_mut().events.push(Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers });
+    h.input_mut().events.push(Event::Key { key: k, physical_key: Some(k), pressed: false, repeat: false, modifiers });
+    h.run_steps(6);
+}
+
+fn type_text(h: &mut Harness, text: &str) {
+    h.input_mut().events.push(Event::Text(text.into()));
+    h.run_steps(6);
+}
+
+/// Enter in a box runs Find Next. A search that finds nothing says so, and the same Enter press
+/// doesn't dismiss the message. Once the message is closed, the cursor is back in the box Enter
+/// was pressed in, so a mistyped search can be corrected without clicking (#5412).
+fn enter_then_fix(open: Key, field: Option<&str>, typed: &str, fix: &str) -> serde_json::Value {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    // Driven by a script, the window is in the background: the cursor must still come back.
+    h.input_mut().focused = false;
+    press(&mut h, open, CTRL);
+    if let Some(label) = field {
+        h.get_by_label(label).click();
+        h.run_steps(4);
+    }
+    type_text(&mut h, typed);
+    press(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().message.is_some(), "the no-match message stays up after the Enter that opened it");
+    press(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().message.is_none(), "Enter closes the message");
+    press(&mut h, Key::Backspace, Modifiers::NONE);
+    type_text(&mut h, fix);
+    // Once back, the box lets go again: Tab moves on and typing no longer lands in it.
+    let before = json!(h.state().dialog.as_ref().expect("find dialog is open").values);
+    press(&mut h, Key::Tab, Modifiers::NONE);
+    type_text(&mut h, "zz");
+    let after = json!(h.state().dialog.as_ref().expect("find dialog is open").values);
+    assert_eq!((&after["what"], &after["with"]), (&before["what"], &before["with"]), "Tab took the cursor out of the box");
+    before
+}
+
+#[test]
+fn enter_in_find_what_keeps_the_cursor_there() {
+    let v = enter_then_fix(Key::F, None, "dragn", "on");
+    assert_eq!(v["what"], json!("dragon"));
+}
+
+#[test]
+fn enter_in_replace_with_keeps_the_cursor_there() {
+    let v = enter_then_fix(Key::H, Some("Replace with:"), "wyrn", "m");
+    assert_eq!(v["with"], json!("wyrm"));
+    assert_eq!(v["what"], json!(""), "the typing stayed in Replace with");
+}
