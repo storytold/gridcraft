@@ -606,12 +606,7 @@ impl<'a> Container<'a> {
     /// names such as `MdxScript.1.scr.xml`. If the log cannot be read, the files are scanned for
     /// an XML document containing `<MdxScript>`.
     fn measure_script_index(&self) -> Result<Option<usize>> {
-        if let Some(log_index) = self.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG"))
-            && let Ok(log_content) = self.decode_entry(&self.entries[log_index])
-            && let Ok(text) = log_text(&log_content)
-            && let Ok(root) = parse_xml(&text)
-            && let Some(index) = self.script_from_log(&root)
-        {
+        if let Some(index) = self.script_from_log_entries() {
             return Ok(Some(index));
         }
         for (index, entry) in self.entries.iter().enumerate() {
@@ -629,6 +624,18 @@ impl<'a> Container<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// The script entry the backup log maps to, when the log is readable.
+    ///
+    /// Separate from [`Self::measure_script_index`] so the writer can tell a script the log
+    /// selected (whose `Size` it must update) from one found by scanning the entries.
+    fn script_from_log_entries(&self) -> Option<usize> {
+        let log_index = self.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG"))?;
+        let log_content = self.decode_entry(self.entries.get(log_index)?).ok()?;
+        let text = log_text(&log_content).ok()?;
+        let root = parse_xml(&text).ok()?;
+        self.script_from_log(&root)
     }
 
     fn script_from_log(&self, root: &XmlNode) -> Option<usize> {
@@ -1029,11 +1036,17 @@ fn measures_from_script(xml: &str) -> Result<Vec<ModelMeasure>> {
         return Ok(measures);
     };
     if let Some(commands) = script.child("Commands") {
-        for command in commands.children.iter().filter(|child| child.local_name() == "Command" && is_measure_command(child)) {
+        for command in commands.children.iter().filter(|child| child.local_name() == "Command") {
             let Some(text) = command.child("Text").map(|node| node.text.as_str()) else {
                 continue;
             };
+            // A malformed `CREATE MEASURE` is an error, not a command without measures: skipping
+            // the command reported a partial list and let the writer append duplicates beside the
+            // broken definition.
             let mut parsed = parse_measure_statements(text)?;
+            if parsed.is_empty() {
+                continue;
+            }
             for measure in &mut parsed {
                 if let Some((_, format)) = properties.iter().find(|(reference, _)| reference == &measure.name) {
                     measure.format = format.clone();
@@ -1174,13 +1187,6 @@ fn command_text(node: &XmlNode) -> &str {
     node.child("Text").map(|text| text.text.as_str()).unwrap_or("")
 }
 
-fn is_measure_command(node: &XmlNode) -> bool {
-    // A command is a measure command when it holds actual `CREATE MEASURE` statements, not when
-    // its text merely contains the words: a `CALCULATE;` command with `// CREATE MEASURE` notes
-    // must survive a rewrite, and a substring match would delete it whole.
-    parse_measure_statements(command_text(node)).is_ok_and(|measures| !measures.is_empty())
-}
-
 fn ensure_child<'a>(parent: &'a mut XmlNode, name: &str) -> &'a mut XmlNode {
     if let Some(index) = parent.children.iter().position(|child| child.local_name() == name) {
         &mut parent.children[index]
@@ -1197,8 +1203,10 @@ fn rewrite_script(xml: &str, measures: &[ModelMeasure]) -> Result<String> {
     {
         let script = root.find_descendant_mut("MdxScript").ok_or(ModelFileError::NoMeasureScript)?;
         if let Some(commands) = script.child("Commands") {
-            for command in commands.children.iter().filter(|child| child.local_name() == "Command" && is_measure_command(child)) {
-                for measure in parse_measure_statements(command_text(command)).unwrap_or_default() {
+            for command in commands.children.iter().filter(|child| child.local_name() == "Command") {
+                // The parse error propagates: the rewrite cannot replace measures it cannot read,
+                // and reporting success would leave the old definition in place.
+                for measure in parse_measure_statements(command_text(command))? {
                     old_names.push(measure.name);
                 }
             }
@@ -1218,24 +1226,27 @@ fn apply_script_edits(root: &mut XmlNode, old_names: &[String], measures: &[Mode
         for mut child in commands.children.drain(..) {
             // A command may hold measure statements and other MDX (`CALCULATE;`) side by side:
             // remove only the measures and keep the rest instead of dropping the whole command.
-            if child.local_name() == "Command"
-                && let Ok(statements) = measure_statements(command_text(&child))
-                && !statements.is_empty()
-            {
-                let text = command_text(&child).to_string();
-                let mut remaining = String::new();
-                let mut cursor = 0usize;
-                for (_, span) in &statements {
-                    remaining.push_str(&text[cursor..span.start]);
-                    cursor = span.end;
-                }
-                remaining.push_str(&text[cursor..]);
-                if !has_executable_mdx(&remaining) {
-                    continue;
-                }
-                for node in &mut child.children {
-                    if node.local_name() == "Text" {
-                        node.text = remaining.clone();
+            // A command that fails to parse fails the rewrite: appending the requested measures
+            // beside a definition that could not be removed reported a replacement that did not
+            // happen.
+            if child.local_name() == "Command" {
+                let statements = measure_statements(command_text(&child))?;
+                if !statements.is_empty() {
+                    let text = command_text(&child).to_string();
+                    let mut remaining = String::new();
+                    let mut cursor = 0usize;
+                    for (_, span) in &statements {
+                        remaining.push_str(&text[cursor..span.start]);
+                        cursor = span.end;
+                    }
+                    remaining.push_str(&text[cursor..]);
+                    if !has_executable_mdx(&remaining) {
+                        continue;
+                    }
+                    for node in &mut child.children {
+                        if node.local_name() == "Text" {
+                            node.text = remaining.clone();
+                        }
                     }
                 }
             }
@@ -1378,37 +1389,120 @@ fn rebuild(header: &Header, entries: &[VdirEntry], blobs: &[Vec<u8>]) -> Result<
     Ok(output)
 }
 
+/// One element's byte span in serialized XML: the start tag, its text content and the end tag.
+struct ElementSpan {
+    start: usize,
+    content_start: usize,
+    content_end: usize,
+    end: usize,
+}
+
+/// The index just past the `>` closing the tag that starts at `open`, skipping quoted attribute
+/// values (a `>` may appear inside one).
+fn tag_end(bytes: &[u8], open: usize) -> Option<usize> {
+    let mut index = open + 1;
+    let mut closing: Option<u8> = None;
+    while let Some(byte) = bytes.get(index).copied() {
+        match closing {
+            Some(quote) if byte == quote => closing = None,
+            Some(_) => {}
+            None => match byte {
+                b'"' | b'\'' => closing = Some(byte),
+                b'>' => return Some(index + 1),
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The end of the `</name>` tag matching an element whose content starts at `from`.
+fn end_tag(text: &str, name: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut index = from;
+    while index < bytes.len() {
+        let close = index + text.get(index..)?.find("</")?;
+        let tail = text.get(close + 2..)?;
+        let name_end = close + 2 + tail.find(|c: char| c.is_whitespace() || c == '>')?;
+        let end = tag_end(bytes, close)?;
+        if local_name(text.get(close + 2..name_end)?) == name {
+            return Some((close, end));
+        }
+        index = end;
+    }
+    None
+}
+
+/// The first `<name>` element at or after `from`, matched by local name so a namespace-prefixed
+/// tag names the same element and attribute quoting does not matter.
+fn element_span(text: &str, name: &str, from: usize) -> Option<ElementSpan> {
+    let bytes = text.as_bytes();
+    let mut index = from;
+    while index < bytes.len() {
+        let open = index + text.get(index..)?.find('<')?;
+        let tail = text.get(open + 1..)?;
+        if tail.starts_with("!--") {
+            index = open + text.get(open..)?.find("-->")? + 3;
+            continue;
+        }
+        if tail.starts_with("![CDATA[") {
+            index = open + text.get(open..)?.find("]]>")? + 3;
+            continue;
+        }
+        // Declarations, doctypes and end tags carry no element to match.
+        if tail.starts_with('?') || tail.starts_with('!') || tail.starts_with('/') {
+            index = tag_end(bytes, open)?;
+            continue;
+        }
+        let name_end = open + 1 + tail.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
+        let start_tag_end = tag_end(bytes, open)?;
+        if local_name(text.get(open + 1..name_end)?) != name {
+            index = start_tag_end;
+            continue;
+        }
+        // A self-closing tag has no content and no end tag.
+        if bytes.get(start_tag_end.checked_sub(2)?) == Some(&b'/') {
+            return Some(ElementSpan { start: open, content_start: start_tag_end, content_end: start_tag_end, end: start_tag_end });
+        }
+        let (content_end, end) = end_tag(text, name, start_tag_end)?;
+        return Some(ElementSpan { start: open, content_start: start_tag_end, content_end, end });
+    }
+    None
+}
+
+/// The decoded, trimmed text of `text`'s first `name` element.
+fn element_text(text: &str, name: &str) -> Option<String> {
+    let span = element_span(text, name, 0)?;
+    let raw = text.get(span.content_start..span.content_end)?;
+    Some(unescape(raw).ok()?.trim().to_string())
+}
+
 fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Result<Option<Vec<u8>>> {
     let text = decode_utf16(content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(content), true)
         .map_err(|error| ModelFileError::Corrupt(format!("backup log: {error}")))?;
     let mut changed = false;
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    while let Some(start_relative) = text.get(cursor..).and_then(|rest| rest.find("<BackupFile>")) {
-        let start = cursor + start_relative;
-        let Some(end_relative) = text.get(start..).and_then(|rest| rest.find("</BackupFile>")) else {
-            break;
-        };
-        let end = start + end_relative + "</BackupFile>".len();
-        let block = text.get(start..end).ok_or_else(|| ModelFileError::Corrupt("backup log block is out of range".into()))?;
-        let is_target = block
-            .find("<StoragePath>")
-            .and_then(|index| block.get(index + "<StoragePath>".len()..))
-            .and_then(|rest| rest.find("</StoragePath>").map(|close| (rest, close)))
-            // Script lookup trims the logged value; the size update must match that same path.
-            .is_some_and(|(rest, close)| rest.get(..close).is_some_and(|value| value.trim() == storage_path.trim()));
-        if is_target {
+    while let Some(block) = element_span(&text, "BackupFile", cursor) {
+        let entry = text.get(block.start..block.end).ok_or_else(|| ModelFileError::Corrupt("backup log block is out of range".into()))?;
+        output.push_str(text.get(cursor..block.start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
+        // Match the same decoded `StoragePath` the script lookup used: a raw `<StoragePath>`
+        // search misses an escaped value (`A&amp;B`) and a namespace-prefixed tag, and would keep
+        // the old size while reporting the rewrite as done.
+        if element_text(entry, "StoragePath").is_some_and(|value| value == storage_path.trim()) {
             // A mapped entry must get its new size: silently keeping the stale size makes
             // read_measures disagree with the script the same stream contains.
-            let updated = replace_tag_text(block, "Size", &new_size.to_string())?;
-            output.push_str(text.get(cursor..start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
-            output.push_str(&updated);
-            cursor = end;
+            let size = element_span(entry, "Size", 0)
+                .ok_or_else(|| ModelFileError::Corrupt(format!("the backup log has no <Size> for {storage_path}")))?;
+            output.push_str(entry.get(..size.content_start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
+            output.push_str(&new_size.to_string());
+            output.push_str(entry.get(size.content_end..).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
             changed = true;
-            continue;
+        } else {
+            output.push_str(entry);
         }
-        output.push_str(text.get(cursor..end).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
-        cursor = end;
+        cursor = block.end;
     }
     output.push_str(text.get(cursor..).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
     if !changed {
@@ -1486,11 +1580,20 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
     // Keep the backup log's per-file Size in sync with the rewritten script.
     if let Some(log_index) = container.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG")) {
         let log_content = container.decode_entry(&container.entries[log_index])?;
-        if let Some(updated) = update_log_content(&log_content, &script_entry.path, new_xml.len())? {
-            let blob = encode_file(&updated, false, container.header.error_code)?;
-            if let Some(slot) = blobs.get_mut(log_index) {
-                *slot = blob;
+        match update_log_content(&log_content, &script_entry.path, new_xml.len())? {
+            Some(updated) => {
+                let blob = encode_file(&updated, false, container.header.error_code)?;
+                if let Some(slot) = blobs.get_mut(log_index) {
+                    *slot = blob;
+                }
             }
+            // The log selected this script, so its entry must have been updated: a stream whose
+            // log still holds the old size makes `read_measures` disagree with the script it
+            // contains.
+            None if container.script_from_log_entries() == Some(script_index) => {
+                return Err(ModelFileError::Corrupt("the backup log's script entry was not updated".into()));
+            }
+            None => {}
         }
     }
 
@@ -1915,6 +2018,43 @@ mod tests {
         assert!(text.contains("CALCULATE;"), "{text}");
         assert!(text.contains("[New]"), "the genuine measure command is replaced: {text}");
         assert!(!text.contains("[Old]"), "the old measure command is gone: {text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_measure_statement_fails_the_read_and_the_rewrite() -> Result<()> {
+        // A valid statement followed by one without `=` used to look like a command with no
+        // measures: the read returned a partial list and the rewrite appended the requested
+        // measures beside the broken definition it could not remove.
+        let script = "<Load><MdxScript><Commands><Command><Text>CREATE MEASURE 'Sales'[Good] = 1;\n\
+                      CREATE MEASURE 'Sales'[Bad]</Text></Command></Commands><CalculationProperties/></MdxScript></Load>";
+        let container = synthetic_container(script)?;
+        let error = read_measures(&container).expect_err("the malformed statement is reported");
+        assert!(error.to_string().contains("CREATE MEASURE"), "{error}");
+        let measure = ModelMeasure { table: "Sales".to_string(), name: "New".to_string(), formula: "2".to_string(), format: String::new() };
+        assert!(write_measures(&container, std::slice::from_ref(&measure)).is_err(), "the rewrite refuses");
+        Ok(())
+    }
+
+    #[test]
+    fn log_size_update_matches_the_decoded_storage_path() -> Result<()> {
+        // The script lookup decodes the XML text, so the size update must too: a raw
+        // `<StoragePath>` scan found no entry for an escaped name and kept the old size.
+        let log = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>A&amp;B</StoragePath><Size>10</Size></BackupFile></BackupLog>";
+        let mut content = vec![0xFF, 0xFE];
+        content.extend_from_slice(&encode_utf16(log));
+        let updated = update_log_content(&content, "A&B", 42)?.ok_or_else(|| ModelFileError::Corrupt("no update".into()))?;
+        let text = decode_utf16(updated.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&updated), true)?;
+        assert!(text.contains("<StoragePath>A&amp;B</StoragePath><Size>42</Size>"), "{text}");
+
+        // A namespace-prefixed element names the same entry.
+        let log = "<x:BackupLog><x:BackupFile><x:Path>MdxScript.1.scr.xml</x:Path><x:StoragePath>A&amp;B</x:StoragePath>\
+                   <x:Size>10</x:Size></x:BackupFile></x:BackupLog>";
+        let mut content = vec![0xFF, 0xFE];
+        content.extend_from_slice(&encode_utf16(log));
+        let updated = update_log_content(&content, "A&B", 42)?.ok_or_else(|| ModelFileError::Corrupt("no update".into()))?;
+        let text = decode_utf16(updated.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&updated), true)?;
+        assert!(text.contains("<x:StoragePath>A&amp;B</x:StoragePath><x:Size>42</x:Size>"), "{text}");
         Ok(())
     }
 
