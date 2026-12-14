@@ -406,7 +406,7 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Language, D::Er
 /// to tell "saved English" from "nothing usable saved" (first run, an older file, an unknown
 /// value), which starts from [`Language::system`] instead.
 pub fn saved_language(ui_json: &serde_json::Value) -> Option<Language> {
-    if ui_json.get("system_language").and_then(serde_json::Value::as_bool) == Some(true) {
+    if ui_json.get("systemLanguage").and_then(serde_json::Value::as_bool) == Some(true) {
         return None;
     }
     ui_json.get("language").and_then(serde_json::Value::as_str).and_then(Language::parse)
