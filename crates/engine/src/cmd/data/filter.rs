@@ -239,7 +239,8 @@ fn filter_case_key(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
-/// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)?
+/// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)? The criterion is stored with
+/// the separators XLSX writes, so it is read in en-US.
 fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
     let num = gridcraft_core::parse::parse_number_text(crit);
     let cmp = match (v.as_f64(), num) {
