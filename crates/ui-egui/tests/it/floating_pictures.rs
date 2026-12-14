@@ -3,7 +3,7 @@
 use std::io::Cursor;
 
 use egui::{Color32, Event, Modifiers, PointerButton, Pos2, Rect, Shape, TextureId, pos2, vec2};
-use gridcraft_engine::core::CellRef;
+use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_engine::model::{ObjKind, ObjRef};
 use gridcraft_ui_egui::objects::Handle;
 use gridcraft_ui_egui::{SheetApp, chartview};
@@ -401,4 +401,57 @@ fn a_text_box_editor_in_frozen_rows_stops_at_the_freeze_line_once_scrolled() {
     h.run_steps(4);
     click(&mut h, below);
     assert!(h.state().text_box_editor.is_none(), "a press on the scrolling cells commits the edit");
+}
+
+/// A button and a spin button anchored in a frozen row and pressed on their scrolled part: their
+/// projection in the scrolling pane reaches up under the column headers, but a release or a held
+/// arrow there doesn't work them. Only the pane the press landed in counts.
+#[test]
+fn a_held_control_does_not_work_from_under_the_column_headers() {
+    type H = egui_kittest::Harness<'static, SheetApp>;
+    let mut h = harness();
+    let macro_steps = json!([{"command": "cell.set", "params": {"cell": "H1", "input": "pressed"}}]);
+    h.state_mut().run("macro.save", json!({"name": "Mark", "steps": macro_steps})).unwrap();
+    let id = |v: serde_json::Value| v["control"].as_u64().unwrap() as u32;
+    let button = id(h.state_mut().run("insert.button", json!({"at": "A1", "width": 60, "height": 200, "macro": "Mark"})).unwrap());
+    let spin = id(h.state_mut().run("insert.spinButton", json!({"at": "C1", "width": 20, "height": 200, "max": 100, "value": 50})).unwrap());
+    h.state_mut().run("view.freezePanes", json!({"cell": "A2"})).unwrap();
+    h.run_steps(4);
+    h.state_mut().view_mut().unwrap().scroll.y = 40.0;
+    h.run_steps(30);
+    // Just below the freeze line (the scrolled part) and just above the cells (the column header).
+    let points = |h: &H, id: u32| {
+        let geo = h.state().grid.geo.as_ref().unwrap();
+        let sh = h.state().session.active().unwrap().wb.active().unwrap();
+        let x = chartview::object_rect(geo, sh, ObjRef::new(ObjKind::Control, id)).unwrap().center().x;
+        (pos2(x, split_pos(h).y + 10.0), pos2(x, geo.cells.top() - 10.0))
+    };
+    let press = |h: &mut H, p: Pos2, pressed: bool| {
+        h.input_mut().events.push(Event::PointerMoved(p));
+        h.input_mut().events.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    };
+    let h1 = |h: &H| h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("H1").unwrap());
+    let value = |h: &H| h.state().session.active().unwrap().wb.active().unwrap().controls.iter().find(|c| c.id == spin).unwrap().value;
+
+    // The button: released over the column header, it doesn't run; released on it, it does.
+    let (on, header) = points(&h, button);
+    press(&mut h, on, true);
+    assert_eq!(h.state().grid.control.as_ref().map(|g| g.id), Some(button), "the press works the button");
+    press(&mut h, header, false);
+    assert_eq!(h1(&h), Value::Empty, "a release over the column header doesn't press the button");
+    press(&mut h, on, true);
+    press(&mut h, on, false);
+    assert_eq!(h1(&h), Value::text("pressed"), "a release on the button presses it");
+
+    // The spin button's up arrow: one step on the press, no repeats while held over the header.
+    let (on, header) = points(&h, spin);
+    press(&mut h, on, true);
+    assert_eq!(h.state().grid.control.as_ref().map(|g| g.id), Some(spin), "the press works the spin button");
+    let stepped = value(&h);
+    assert_ne!(stepped, 50, "the press steps the spin button once");
+    h.input_mut().events.push(Event::PointerMoved(header));
+    h.run_steps(60);
+    assert_eq!(value(&h), stepped, "a held arrow doesn't repeat over the column header");
+    press(&mut h, header, false);
 }

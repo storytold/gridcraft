@@ -278,6 +278,11 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
             .pane
             .and_then(|pane| crate::chartview::pane_anchor_rect(geo, sh, &c.anchor, pane))
             .unwrap_or_else(|| crate::chartview::anchor_rect(geo, sh, &c.anchor));
+        // The projection reaches past its pane (under the headers or another pane): only a pointer
+        // inside the pane the press landed in releases a button or repeats an arrow or the track.
+        let in_pane = pos.filter(|&p| {
+            g.pane.is_none_or(|pane| geo.pane_at(p).is_some_and(|q| (q.frozen_rows, q.frozen_cols) == (pane.frozen_rows, pane.frozen_cols)))
+        });
         if pointer.primary_down() {
             match g.part {
                 Part::Thumb => {
@@ -291,7 +296,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
                 Part::Button => {}
                 part => {
                     // Held arrows and track repeat while the pointer stays on them.
-                    let over = pos.and_then(|p| part_at(r, &c, geo.z, inner(geo, r, p))) == Some(part);
+                    let over = in_pane.and_then(|p| part_at(r, &c, geo.z, inner(geo, r, p))) == Some(part);
                     if over && time >= g.next_repeat {
                         step_part(app, &c, part);
                         if let Some(gg) = app.grid.control.as_mut() {
@@ -305,7 +310,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
         }
         // Released: a button runs when the pointer is still on it.
         app.grid.control = None;
-        if g.part == Part::Button && pos.is_some_and(|p| r.contains(p)) {
+        if g.part == Part::Button && in_pane.is_some_and(|p| r.contains(p)) {
             app.press_button(c.id);
         }
         resp.request_focus();
