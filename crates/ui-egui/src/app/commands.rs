@@ -336,6 +336,9 @@ impl SheetApp {
                 let automatic = tag.eq_ignore_ascii_case("auto");
                 let selected = if automatic { Some(gridcraft_engine::core::region::system()) } else { gridcraft_engine::core::region::find(tag) };
                 match selected {
+                    Some(region) if region.tag != self.session.region().tag && self.parked_window_with_draft().is_some() => {
+                        Err(self.ui.language.tr("Finish or cancel the edit in the other window before changing the region.").to_string())
+                    }
                     Some(region) => {
                         // An open draft is read in the region it was typed in.
                         self.settle_drafts().map(|()| {
