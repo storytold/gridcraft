@@ -208,3 +208,53 @@ fn automatic_cell_colours_stay_automatic_beside_an_indexed_table_style() {
     assert_eq!(dxf.path(&["fill", "patternFill", "bgColor"]).unwrap().attr("indexed"), Some("63"));
     assert_eq!(reopened.preserved_table_styles.as_ref().unwrap().indexed_colors, source_palette[..64]);
 }
+
+#[test]
+fn locale_number_formats_without_a_code_keep_their_id_in_table_styles() {
+    // (source numFmt attributes, saved id, saved code). Excel's East Asian builds resolve 27 and 58 themselves.
+    let cases = [
+        (r#"numFmtId="27""#, "27", None),
+        (r#"numFmtId="58""#, "58", None),
+        // Controls: a code in the file, for an ordinary and for a locale id, goes through the allocator.
+        (r#"numFmtId="177""#, "164", Some("0.000")),
+        (r#"numFmtId="30""#, "165", Some("yyyy/m/d")),
+        (r#"numFmtId="57" formatCode="0.0000""#, "166", Some("0.0000")),
+        (r#"numFmtId="10""#, "10", Some("0.00%")),
+        // Ids outside the locale ranges that nothing resolves still become General.
+        (r#"numFmtId="26""#, "0", Some("General")),
+        (r#"numFmtId="190""#, "0", Some("General")),
+    ];
+    let dxfs: String = cases.iter().map(|(attrs, ..)| format!("<dxf><numFmt {attrs}/></dxf>")).collect();
+    let elements: String = (0..cases.len()).map(|i| format!(r#"<tableStyleElement type="wholeTable" dxfId="{i}"/>"#)).collect();
+    let styles = format!(
+        r#"<styleSheet xmlns="{MAIN}">
+        <numFmts count="2"><numFmt numFmtId="177" formatCode="0.000"/><numFmt numFmtId="30" formatCode="yyyy/m/d"/></numFmts>
+        <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs>
+        <dxfs count="{0}">{dxfs}</dxfs>
+        <tableStyles count="1"><tableStyle name="LocaleDates" count="{0}">{elements}</tableStyle></tableStyles></styleSheet>"#,
+        cases.len()
+    );
+    let mut bytes = super::minimal(
+        "<sheetData/>",
+        &[("xl/styles.xml", &styles)],
+        &format!(r#"<Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/>"#),
+        "",
+    );
+
+    // The second save starts from the file the first one wrote.
+    for save in ["first save", "second save"] {
+        bytes = write_xlsx(&read_xlsx(&bytes).unwrap().0).unwrap();
+        let xml = Package::open(&bytes).unwrap().read("xl/styles.xml").unwrap().unwrap();
+        let styles = craft_xml::parse(&xml).unwrap();
+        let dxfs: Vec<_> = styles.child("dxfs").unwrap().children("dxf").collect();
+        let elements: Vec<_> = styles.path(&["tableStyles", "tableStyle"]).unwrap().children("tableStyleElement").collect();
+        assert_eq!(elements.len(), cases.len(), "{save}");
+        for (element, (source, id, code)) in elements.iter().zip(cases) {
+            let num_fmt = dxfs[element.attr_u32("dxfId").unwrap() as usize].child("numFmt").unwrap();
+            assert_eq!((num_fmt.attr("numFmtId"), num_fmt.attr("formatCode")), (Some(id), code), "{save}: {source}");
+        }
+        let declared: Vec<_> =
+            styles.child("numFmts").unwrap().children("numFmt").map(|f| (f.attr("numFmtId").unwrap(), f.attr("formatCode").unwrap())).collect();
+        assert_eq!(declared, [("164", "0.000"), ("165", "yyyy/m/d"), ("166", "0.0000")], "{save}");
+    }
+}

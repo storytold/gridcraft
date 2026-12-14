@@ -7,7 +7,7 @@ use gridcraft_model::NumFmt;
 use gridcraft_model::preserved::{PreservedTableStyle, PreservedTableStyleElement, PreservedTableStyles};
 
 use crate::styles::NumFmts;
-use crate::tables::{INDEXED, builtin_format};
+use crate::tables::{INDEXED, builtin_format, is_locale_format};
 use crate::xml::esc_attr;
 
 fn namespace<'a>(element: &'a El, prefix: &str) -> Option<&'a str> {
@@ -76,15 +76,16 @@ pub(super) fn read(bytes: &[u8], palette: &[u32]) -> Result<Option<PreservedTabl
                     let Some(dxf) = source_dxfs.get(id as usize) else { continue };
                     Some(*local_ids.entry(id).or_insert_with(|| {
                         let num_fmt = dxf.elements().find(|e| spreadsheet_name(e, "numFmt", |p| namespace(dxf, p).or_else(|| dxf_ns(p))));
-                        let number_format = num_fmt.map(|e| {
-                            let code = e
-                                .attr("formatCode")
-                                .or_else(|| {
-                                    let id = e.attr_u32("numFmtId")?;
-                                    custom_formats.get(&id).copied().or_else(|| builtin_format(id))
-                                })
-                                .unwrap_or("General");
-                            codes.entry(code).or_insert_with(|| NumFmt::new(code)).clone()
+                        let number_format = num_fmt.and_then(|e| {
+                            let id = e.attr_u32("numFmtId");
+                            let code =
+                                e.attr("formatCode").or_else(|| id.and_then(|id| custom_formats.get(&id).copied().or_else(|| builtin_format(id))));
+                            // The reader's locale gives this id its code: the fragment keeps it as it is.
+                            if code.is_none() && id.is_some_and(is_locale_format) {
+                                return None;
+                            }
+                            let code = code.unwrap_or("General");
+                            Some(codes.entry(code).or_insert_with(|| NumFmt::new(code)).clone())
                         });
                         // The new list has SpreadsheetML as its default. Keep a different source default on this fragment.
                         let mut fragment = (*dxf).clone();

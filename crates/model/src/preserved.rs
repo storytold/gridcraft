@@ -92,6 +92,7 @@ pub struct PreservedTableStyles {
     pub default_pivot: Option<String>,
     pub styles: Vec<PreservedTableStyle>,
     /// XML for each referenced differential format, with its resolved number format if stated.
+    /// A locale-dependent built-in number format without a code has none: its XML is written as is.
     pub dxfs: Vec<(String, Option<crate::NumFmt>)>,
     /// Prefixed namespace declarations inherited from the source style sheet and DXF list.
     pub dxf_namespaces: Vec<(String, String)>,
