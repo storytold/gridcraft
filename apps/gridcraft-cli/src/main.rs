@@ -422,15 +422,24 @@ fn eval(args: &[String]) -> Result<(), String> {
 }
 
 /// Prints `range` of the active (or `sheet`) sheet as an aligned table or CSV.
-fn print_range(s: &mut Session, range: Option<&str>, sheet: Option<&str>, formulas: bool, csv: bool) -> Result<(), String> {
+fn print_range(s: &mut Session, range: Option<&str>, a: &Args) -> Result<(), String> {
+    let formulas = a.has("formulas");
+    let csv = a.has("csv");
     let mut p = json!({});
     if let Some(r) = range {
         p["range"] = json!(r);
     }
-    if let Some(sh) = sheet {
+    if let Some(sh) = a.opt("sheet") {
         p["sheet"] = json!(sh);
     }
-    let raw = exec(s, "sheet.read", p.clone())?;
+    let raw = if csv {
+        // CSV has its own output region. Only the aligned table needs raw values for alignment.
+        let region = csv_region(a)?.unwrap_or_else(gridcraft_engine::core::region::default_region);
+        p["region"] = json!(region.tag);
+        Value::Null
+    } else {
+        exec(s, "sheet.read", p.clone())?
+    };
     p["formatted"] = json!(true);
     p["formulas"] = json!(formulas);
     let shown = exec(s, "sheet.read", p)?;
@@ -473,7 +482,7 @@ fn cat(args: &[String]) -> Result<(), String> {
     let path = a.pos(0, "<file>")?;
     a.no_extra(1)?;
     let mut s = open_in(path, csv_region(&a)?)?;
-    print_range(&mut s, a.opt("range"), a.opt("sheet"), a.has("formulas"), a.has("csv"))
+    print_range(&mut s, a.opt("range"), &a)
 }
 
 /// One command from `id={json}`, `id {json}`, `id` or `{"command": id, "params": {..}}`.
@@ -547,7 +556,7 @@ fn run(args: &[String]) -> Result<(), String> {
     for (name, range) in &a.opts {
         if name == "print" {
             let range = if range.is_empty() || range == "used" { None } else { Some(range.as_str()) };
-            print_range(&mut s, range, a.opt("sheet"), a.has("formulas"), a.has("csv"))?;
+            print_range(&mut s, range, &a)?;
         }
     }
     Ok(())

@@ -8,7 +8,7 @@ use super::{CommandSpec, EngineError, Result, Session, always, bad, bool_param, 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "document.inspect", "Inspect Workbook", [], None, "{} → sheets, selection, names, tables, charts, dirty, trust (local|fromFile), history", has_doc, inspect),
-        cmd!(query "sheet.read", "Read Range", [], None, "{range?: \"A1:D10\" (default: used range), sheet?, formulas?: bool, formatted?: bool} → rows of values", has_doc, read),
+        cmd!(query "sheet.read", "Read Range", [], None, "{range?: \"A1:D10\" (default: used range), sheet?, formulas?: bool, formatted?: bool, region?: tag (with formatted: true, use full CSV formatting in this region instead of grid display)} → rows of values", has_doc, read),
         cmd!(query "cell.get", "Get Cell", [], None, "{cell?, sheet?} → value, formula, display text, style, comment, link, python {code, output, typeName, preview, stale}", has_doc, cell_get),
         cmd!(query "selection.stats", "Selection Statistics", [], None, "{} → count, sum, average, min, max", has_doc, sel_stats),
         cmd!(query "history.list", "Undo History", [], None, "{} → undo/redo labels, grouping (an undo group is open)", has_doc, history),
@@ -81,6 +81,8 @@ fn read(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let formatted = bool_param(p, "formatted").unwrap_or(false);
+    let region = if formatted && p.get("region").is_some() { Some(super::region_param("sheet.read", p)?) } else { None };
     let r = match str_param(p, "range") {
         Some(_) => target_range(s, p)?,
         None => match sh.used_range() {
@@ -96,7 +98,6 @@ fn read(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("sheet.read", "range larger than 1,000,000 cells; read it in parts"));
     }
     let formulas = bool_param(p, "formulas").unwrap_or(false);
-    let formatted = bool_param(p, "formatted").unwrap_or(false);
     let mut rows = Vec::with_capacity(r.height() as usize);
     for row in r.start.row..=r.end.row {
         let mut cols = Vec::with_capacity(r.width() as usize);
@@ -104,6 +105,8 @@ fn read(s: &mut Session, p: &Json) -> Result<Json> {
             let c = CellRef::new(row, col);
             let v = if formulas && let Some(f) = sh.cell(c).and_then(|x| x.formula.as_ref()) {
                 json!(format!("={}", f.text))
+            } else if let Some(region) = region {
+                json!(crate::display::value_text_in(&d.wb, sh, c, region))
             } else if formatted {
                 json!(crate::display::cell_text(&d.wb, sh, c))
             } else {

@@ -26,6 +26,21 @@ impl SheetApp {
         if id.starts_with("file.") || switches_window || requested_region.is_some() {
             self.settle_drafts()?;
         }
+        if requested_region.is_some_and(|r| r.unwrap_or_else(gridcraft_engine::core::region::system).tag != self.session.region().tag)
+            && let Some(home) = self.session.active_window()
+        {
+            // The region applies to every workbook. Settle drafts in the old region
+            // and keep a refused edit open in its own window.
+            while let Some(window) = self.parked_window_with_draft() {
+                if self.session.window(window).is_none() {
+                    self.parked.remove(&window);
+                    continue;
+                }
+                self.show_window(window);
+                self.settle_drafts()?;
+            }
+            self.show_window(home);
+        }
         if matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
             self.store_view_state();
         }
