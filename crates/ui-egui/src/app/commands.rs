@@ -305,47 +305,45 @@ impl SheetApp {
                     None => Err(format!("missing `percent` ({INTERFACE_SCALE_MIN}–{INTERFACE_SCALE_MAX}, or \"auto\")")),
                 }
             }
-            "app.language.set" => {
-                // `{"language": "ja"}`; `code` is accepted as an alias.
-                let code = p.get("language").or_else(|| p.get("code")).and_then(Json::as_str).unwrap_or("");
-                match i18n::Language::parse(code) {
+            "app.language.set" | "app.language.english" | "app.language.japanese" => {
+                let code = match id {
+                    "app.language.english" => "en",
+                    "app.language.japanese" => "ja",
+                    _ => p.get("language").or_else(|| p.get("code")).and_then(Json::as_str).unwrap_or(""),
+                };
+                let automatic = code.eq_ignore_ascii_case("auto");
+                let language = if automatic { Some(i18n::Language::system()) } else { i18n::Language::parse(code) };
+                match language {
                     Some(l) => {
+                        self.ui.system_language = automatic;
                         self.ui.language = l;
                         // Chart text is translated: cached primitives hold the old language.
                         self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                         Ok(json!({"language": l}))
                     }
-                    None => Err(format!("unknown language {code:?} (use one of {})", i18n::Language::code_list(", "))),
+                    None => Err(format!("unknown language {code:?} (use auto or one of {})", i18n::Language::code_list(", "))),
                 }
-            }
-            "app.language.english" => {
-                self.ui.language = i18n::Language::En;
-                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-                Ok(json!({"language": i18n::Language::En}))
-            }
-            "app.language.japanese" => {
-                self.ui.language = i18n::Language::Ja;
-                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-                Ok(json!({"language": i18n::Language::Ja}))
             }
             "ui.quickAnalysis" => crate::quick_analysis::toggle(self, p.get("open").and_then(Json::as_bool)),
             "app.region.set" => {
                 // `{"region": "pt-BR"}`; `tag` is accepted as an alias. The region is what typed
                 // numbers and displayed number formats use, and documents opened later inherit it.
                 let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
-                match gridcraft_engine::core::region::find(tag) {
+                let automatic = tag.eq_ignore_ascii_case("auto");
+                let selected = if automatic { Some(gridcraft_engine::core::region::system()) } else { gridcraft_engine::core::region::find(tag) };
+                match selected {
                     Some(region) => {
                         // An open draft is read in the region it was typed in.
                         self.settle_drafts().map(|()| {
                             self.session.set_region(region);
                             // Kept in ui.json, so the next launch starts in it instead of the system region.
-                            self.ui.region = Some(region.tag.to_string());
+                            self.ui.region = (!automatic).then(|| region.tag.to_string());
                             json!({"region": region.tag})
                         })
                     }
                     None => {
                         let known: Vec<&str> = gridcraft_engine::core::region::all().iter().map(|r| r.tag).collect();
-                        Err(format!("unknown region {tag:?} (use one of {})", known.join(", ")))
+                        Err(format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
                     }
                 }
             }

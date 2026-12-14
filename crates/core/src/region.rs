@@ -700,8 +700,10 @@ fn web_locale() -> Option<String> {
     let key = |k: &str| js_sys::JsString::from(k);
     let global = js_sys::global();
     let navigator = js_sys::Reflect::get(&global, key("navigator").as_ref()).ok()?;
-    let languages = js_sys::Reflect::get(&navigator, key("languages").as_ref()).ok()?;
-    js_sys::Reflect::get(&languages, key("0").as_ref()).ok()?.as_string()
+    let get = |name| js_sys::Reflect::get(&navigator, key(name).as_ref()).ok();
+    get("languages")
+        .and_then(|languages| js_sys::Reflect::get(&languages, key("0").as_ref()).ok()?.as_string())
+        .or_else(|| get("language")?.as_string())
 }
 
 /// The region with exactly this tag (`pt-BR`; case and `_` don't matter).

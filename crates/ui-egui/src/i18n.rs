@@ -88,6 +88,19 @@ impl Language {
         std::iter::once(Self::En).chain(rest).collect()
     }
 
+    /// Shared choices for the ribbon and the options page.
+    pub(crate) fn selection(self, ui: &mut egui::Ui, automatic: bool) -> Option<&'static str> {
+        if ui.selectable_label(automatic, self.tr("Automatic")).clicked() {
+            return Some("auto");
+        }
+        for language in Self::for_picker() {
+            if ui.selectable_label(!automatic && language == self, language.name()).clicked() {
+                return Some(language.code());
+            }
+        }
+        None
+    }
+
     /// The language's own name, shown in the switcher.
     pub fn name(self) -> &'static str {
         match self {
@@ -178,11 +191,21 @@ impl Language {
     pub fn system() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            sys_locale::get_locale().and_then(|tag| Self::from_tag(&tag)).unwrap_or(Self::En)
+            sys_locale::get_locales().find_map(|tag| Self::from_tag(&tag)).unwrap_or(Self::En)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            web_sys::window().and_then(|window| window.navigator().language()).and_then(|tag| Self::from_tag(&tag)).unwrap_or(Self::En)
+            // Optional CJK fonts are not guaranteed on the web. Explicit selection remains available.
+            let Some(window) = web_sys::window() else { return Self::En };
+            let navigator = window.navigator();
+            navigator
+                .languages()
+                .iter()
+                .filter_map(|tag| tag.as_string())
+                .chain(navigator.language())
+                .filter_map(|tag| Self::from_tag(&tag))
+                .find(|l| !matches!(l, Self::Zh | Self::Ja | Self::Ko))
+                .unwrap_or(Self::En)
         }
     }
 
@@ -383,6 +406,9 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Language, D::Er
 /// to tell "saved English" from "nothing usable saved" (first run, an older file, an unknown
 /// value), which starts from [`Language::system`] instead.
 pub fn saved_language(ui_json: &serde_json::Value) -> Option<Language> {
+    if ui_json.get("system_language").and_then(serde_json::Value::as_bool) == Some(true) {
+        return None;
+    }
     ui_json.get("language").and_then(serde_json::Value::as_str).and_then(Language::parse)
 }
 
