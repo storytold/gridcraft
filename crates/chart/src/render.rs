@@ -231,12 +231,29 @@ pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &d
 }
 
 /// Like [`render`], writing number labels with the decimal and thousands separators of `region`.
-pub fn render_in(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, region: &'static gridcraft_core::Region, dates: gridcraft_core::DateSystem) -> Vec<Prim> {
+pub fn render_in(
+    chart: &Chart,
+    data: &ChartData,
+    w: f32,
+    h: f32,
+    m: &dyn Measure,
+    region: &'static gridcraft_core::Region,
+    dates: gridcraft_core::DateSystem,
+) -> Vec<Prim> {
     render_in_with_labels(chart, data, w, h, m, region, dates, &ChartLabels::default())
 }
 
 /// Render with workbook formats and translated interface strings.
-pub fn render_in_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, region: &'static gridcraft_core::Region, dates: gridcraft_core::DateSystem, labels: &ChartLabels<'_>) -> Vec<Prim> {
+pub fn render_in_with_labels(
+    chart: &Chart,
+    data: &ChartData,
+    w: f32,
+    h: f32,
+    m: &dyn Measure,
+    region: &'static gridcraft_core::Region,
+    dates: gridcraft_core::DateSystem,
+    labels: &ChartLabels<'_>,
+) -> Vec<Prim> {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e7 || h > 1e7 {
         return vec![];
     }
