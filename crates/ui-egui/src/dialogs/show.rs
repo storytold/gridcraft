@@ -494,9 +494,16 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         app.message = Some((d.title.clone(), crate::clean_error(&e)));
         confirm = false;
     }
+    if confirm && d.name == "pasteSpecial" {
+        confirm = false;
+        match app.run_dialog_command("edit.pasteSpecial", build_params(&d)) {
+            Ok(_) => open = false,
+            Err(e) => command_error(app, &mut d, e),
+        }
+    }
     if confirm && let Some(cmd) = d.command {
         let params = build_params(&d);
-        match d.validate_page_setup_target(app).and_then(|()| app.run_dialog_command(cmd, params)) {
+        match d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params)) {
             Ok(r) => {
                 open = false;
                 if d.name == "solver" {
