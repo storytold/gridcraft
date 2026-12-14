@@ -24,6 +24,10 @@ pub fn restore(app: &mut SheetApp, ui: Option<&str>, prefs: Option<&str>) {
         let language = gridcraft_ui_egui::i18n::saved_language(&json).unwrap_or(app.ui.language);
         app.ui = state.at_startup();
         app.ui.language = language;
+        // A region chosen on an earlier visit replaces the browser's, as on the desktop.
+        if let Some(region) = app.ui.region.as_deref().and_then(gridcraft_engine::core::region::find) {
+            app.session.set_region(region);
+        }
     }
     if let Some(s) = prefs.filter(readable)
         && let Ok(p) = serde_json::from_str(s)
