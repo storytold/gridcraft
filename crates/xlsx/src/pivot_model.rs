@@ -50,7 +50,7 @@
 //! PivotTable definition. Calculated members, value filters, grouping and member properties are
 //! reported as warnings, following the range-pivot reader's style.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -1063,11 +1063,18 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
             .iter()
             .position(|f| if f.measure { f.name == format!("[Measures].[{column}]") } else { f.name == format!("[{table}].[{column}].[{column}]") })
     };
+    // Axis membership is resolved once. Testing every cache field against every axis field (and
+    // formatting a candidate name per comparison) made the row check quadratic in the field count.
+    let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
+    let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
+    let row_axis: HashSet<usize> = row_x.iter().copied().collect();
+    let col_axis: HashSet<usize> = col_x.iter().copied().collect();
+    let page_axis: HashSet<usize> = spec.filters.iter().filter_map(|f| field_index(&f.field.table, &f.field.column)).collect();
     let _ = write!(s, "<pivotFields count=\"{}\">", fields.len());
     for (i, f) in fields.iter().enumerate() {
-        let row = spec.row_fields.iter().any(|r| field_index(&r.table, &r.column) == Some(i));
-        let col = spec.column_fields.iter().any(|r| field_index(&r.table, &r.column) == Some(i));
-        let page = spec.filters.iter().any(|r| field_index(&r.field.table, &r.field.column) == Some(i));
+        let row = row_axis.contains(&i);
+        let col = col_axis.contains(&i);
+        let page = page_axis.contains(&i);
         s.push_str("<pivotField");
         if row {
             s.push_str(" axis=\"axisRow\"");
@@ -1124,9 +1131,6 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
         }
     }
     s.push_str("</pivotFields>");
-
-    let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
-    let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
 
     let metadata_labels = |meta: &ModelPivotRow, count: usize| -> Vec<Option<String>> {
         let mut labels: Vec<Option<String>> = meta.members.iter().map(|member| member.as_ref().map(ModelPivotScalar::label)).collect();
