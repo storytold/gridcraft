@@ -11,6 +11,7 @@ description = "GridCraft desktop app"
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 gridcraft-engine = { workspace = true }
 gridcraft-ui-egui = { workspace = true }
 gridcraft-sandbox = { workspace = true }
@@ -79,3 +80,7 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 [[test]]
 name = "mac_menu_appkit"
 harness = false
+
+[features]
+default = ["wingman"]
+wingman = ["gridcraft-engine/wingman", "gridcraft-mcp/wingman", "gridcraft-ui-egui/wingman"]

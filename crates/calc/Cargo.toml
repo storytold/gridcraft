@@ -9,9 +9,14 @@ description = "GridCraft calculation engine: dependency graph, recalculation, ev
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 gridcraft-core = { workspace = true }
 gridcraft-formula = { workspace = true }
 gridcraft-functions = { workspace = true }
 gridcraft-numfmt = { workspace = true }
 gridcraft-model = { workspace = true }
 log = { workspace = true }
+
+[features]
+default = []
+wingman = ["gridcraft-formula/wingman", "gridcraft-model/wingman"]
