@@ -113,8 +113,7 @@ impl SheetApp {
     /// program, or in a GridCraft window running as another process).
     fn external_text_wins(&self, text: &str) -> bool {
         self.session.clipboard.as_ref().is_none_or(|clip| {
-            !Self::same_clipboard_text(Some(text), self.clipboard_text_at_copy.as_deref())
-                && !Self::same_clipboard_text(Some(text), Some(&clip.text))
+            !Self::same_clipboard_text(Some(text), self.clipboard_text_at_copy.as_deref()) && !Self::same_clipboard_text(Some(text), Some(&clip.text))
         })
     }
 
