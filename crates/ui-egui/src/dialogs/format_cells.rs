@@ -6,6 +6,8 @@ const REGIONAL_CODE: &str = "regional_num_fmt";
 /// The `d.values` key of the region tag [`REGIONAL_CODE`] is written in. After a region change
 /// the draft is spelled again from the canonical code in the style draft.
 const REGIONAL_CODE_REGION: &str = "regional_num_fmt_region";
+/// Replacing the style through dialog controls invalidates the previous draft.
+const REGIONAL_CODE_SOURCE: &str = "regional_num_fmt_source";
 
 /// Draws the six-tab Format Cells editor (number, alignment, font, border, fill, protection); the Number tab shows a sample preview, and the style draft updates.
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
@@ -36,12 +38,10 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     match d.tab.as_str() {
         "Number" => {
             let same_region = d.values.get(REGIONAL_CODE_REGION).and_then(serde_json::Value::as_str) == Some(region.tag);
-            let mut code = d
-                .values
-                .get(REGIONAL_CODE)
-                .and_then(serde_json::Value::as_str)
-                .filter(|_| same_region)
-                .map_or_else(|| gridcraft_engine::display::regional_code(st.num_fmt.as_str(), region), str::to_string);
+            let same_source = d.values.get(REGIONAL_CODE_SOURCE).and_then(serde_json::Value::as_str) == Some(st.num_fmt.as_str());
+            let original = gridcraft_engine::display::regional_code(st.num_fmt.as_str(), region);
+            let draft = d.values.get(REGIONAL_CODE).and_then(serde_json::Value::as_str).filter(|_| same_region && same_source).unwrap_or(&original);
+            let mut code = draft.to_string();
             ui.columns(2, |cols| {
                 cols[0].label(egui::RichText::new(lang.tr("Category:")).strong());
                 for name in
@@ -53,8 +53,17 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     }
                 }
                 cols[1].label(egui::RichText::new(lang.tr("Sample")).strong());
-                let preview =
-                    app.session.active().map(|doc| gridcraft_engine::display::format_regional(&sample, &code, &doc.wb).text).unwrap_or_default();
+                let preview = app
+                    .session
+                    .active()
+                    .map(|doc| {
+                        if code == draft {
+                            gridcraft_engine::display::format(&sample, st.num_fmt.as_str(), &doc.wb).text
+                        } else {
+                            gridcraft_engine::display::format_regional(&sample, &code, &doc.wb).text
+                        }
+                    })
+                    .unwrap_or_default();
                 cols[1].label(egui::RichText::new(preview).font(theme::ui_font(15.0)));
                 cols[1].add_space(8.0);
                 let label = cols[1].label(lang.tr("Type (custom format code):"));
@@ -84,11 +93,12 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             });
             // Only an edited code is stored: converting an unchanged one back could escape a
             // literal and push a code at the length limit past it.
-            if code != gridcraft_engine::display::regional_code(st.num_fmt.as_str(), region) {
+            if code != draft && code != original {
                 st.num_fmt = gridcraft_engine::model::NumFmt::new(&gridcraft_engine::display::canonical_code(&code, region));
             }
             d.values.insert(REGIONAL_CODE.into(), serde_json::Value::String(code));
             d.values.insert(REGIONAL_CODE_REGION.into(), serde_json::Value::String(region.tag.to_string()));
+            d.values.insert(REGIONAL_CODE_SOURCE.into(), serde_json::Value::String(st.num_fmt.as_str().to_string()));
         }
         "Alignment" => {
             use gridcraft_engine::model::{HAlign, ReadingOrder, VAlign};

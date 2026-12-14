@@ -1007,7 +1007,7 @@ fn show_formulas(s: &mut Session, p: &Json) -> Result<Json> {
 /// as text: a constant (not a formula's result) that would be a number if typed in `region`.
 pub fn number_stored_as_text(cell: &gridcraft_model::Cell, region: &gridcraft_core::Region) -> Option<f64> {
     match &cell.value {
-        Value::Text(t) if cell.formula.is_none() => gridcraft_core::parse::number_stored_as_text_in(t, region),
+        Value::Text(t) if cell.formula.is_none() && cell.py.is_none() => gridcraft_core::parse::number_stored_as_text_in(t, region),
         _ => None,
     }
 }

@@ -381,6 +381,33 @@ fn cell_base_token(v: &Value, shown: &str) -> String {
     format!("{typed}:{}", pct_encode(&eff))
 }
 
+/// Keep checklist identifiers stable when the same workbook is shown in another region.
+/// Legacy files may contain the local display instead of the canonical one.
+struct ChecklistBase {
+    canonical: String,
+    legacy: Option<String>,
+}
+
+impl ChecklistBase {
+    fn new(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str) -> Self {
+        // en-US on purpose: preserve the original XLSX identity spelling across regions,
+        // including the distinction between different formats for the same numeric value.
+        let region = &gridcraft_core::region::EN_US;
+        if matches!(v, Value::Number(_)) && wb.region.tag != region.tag {
+            let format = crate::display::parsed(wb.styles.get(sh.style_id(c)).num_fmt.as_str());
+            let canonical = crate::display::with_fill_space(gridcraft_numfmt::format_value_in(v, &format, wb.date_system, region));
+            if canonical != shown {
+                return Self { canonical: cell_base_token(v, &canonical), legacy: Some(cell_base_token(v, shown)) };
+            }
+        }
+        Self { canonical: cell_base_token(v, shown), legacy: None }
+    }
+
+    fn matches(&self, key: &str) -> bool {
+        self.canonical == key || self.legacy.as_deref() == Some(key)
+    }
+}
+
 /// Slicer tile text for `c`: formatted value display (mode-independent of Show Formulas),
 /// falling back to the underlying value display only when a non-blank cell's formatted display is empty/whitespace.
 pub(crate) fn slicer_tile_text(wb: &Workbook, sh: &Sheet, c: CellRef) -> Option<String> {
@@ -419,17 +446,24 @@ fn cell_identity_token(wb: &Workbook, sh: &Sheet, c: CellRef, base: &str, shown:
 }
 
 /// Whether stored checklist identity `id` distinguishes formula vs constant rows for `base`.
-fn id_splits_base(id: &str, base: &str) -> bool {
-    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| b == base);
+fn id_splits_base(id: &str, base: &ChecklistBase) -> bool {
+    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| base.matches(b));
     id.strip_prefix("c:").and_then(stored).is_some_and(|(_, tail)| tail.is_none())
         || id.strip_prefix("f:").and_then(stored).is_some_and(|(_, tail)| tail.is_some())
 }
 
 /// Checks whether a non-blank cell with formatted value `shown` matches any primary stored identity (`d:`, `c:`, `f:`, `w:`, `s:`).
-fn row_matches_primary_identities(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str, identities: &[String]) -> bool {
-    let base = cell_base_token(v, shown);
+fn row_matches_primary_identities(
+    wb: &Workbook,
+    sh: &Sheet,
+    c: CellRef,
+    v: &Value,
+    shown: &str,
+    base: &ChecklistBase,
+    identities: &[String],
+) -> bool {
     // Stored bases are re-folded, so identities saved with ASCII-only folding match every row of their merged entry.
-    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| *b == base).map(|(_, tail)| tail);
+    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| base.matches(b)).map(|(_, tail)| tail);
     let mut formula_enc: Option<Option<String>> = None;
     let mut slicer_enc: Option<Option<String>> = None;
     identities.iter().any(|id| {
@@ -520,9 +554,8 @@ impl<'a> PreparedFilter<'a> {
         Self { range, criteria, criterion_blanks, criterion_values, col_stats }
     }
 
-    /// Evaluates a single criterion `(i, off, crit)` on `row`. `known_shown` is the cell's formatted
-    /// value when the caller already has it; otherwise the cell is formatted at most once, and only
-    /// for criteria that read its text.
+    /// Evaluates a single criterion `(i, off, crit)` on `row`. Reuse the dropdown's display and
+    /// checklist key when available, otherwise compute only what the criterion needs.
     #[allow(clippy::too_many_arguments)]
     fn criterion_matches(
         &self,
@@ -534,7 +567,7 @@ impl<'a> PreparedFilter<'a> {
         crit: &FilterCriterion,
         pre_migration: bool,
         icon_uses_hidden: bool,
-        known_shown: Option<&str>,
+        known: Option<(&str, &ChecklistBase)>,
     ) -> bool {
         let Some(col) = self.range.start.col.checked_add(off) else {
             return true;
@@ -542,7 +575,7 @@ impl<'a> PreparedFilter<'a> {
         let c = CellRef::new(row, col);
         let v = sh.value(c);
         let formatted = std::cell::OnceCell::new();
-        let shown = || known_shown.unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)).as_str());
+        let shown = || known.map(|(text, _)| text).unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)).as_str());
         let text = || display_text(wb, sh, c, shown());
         match crit {
             FilterCriterion::Values { values, blanks, identities } => {
@@ -557,7 +590,14 @@ impl<'a> PreparedFilter<'a> {
                     }
                     let has_primary = identities.iter().any(|id| !id.starts_with("fmtws:"));
                     if has_primary {
-                        row_matches_primary_identities(wb, sh, c, &v, shown, identities)
+                        let base;
+                        let key = if let Some((_, key)) = known {
+                            key
+                        } else {
+                            base = ChecklistBase::new(wb, sh, c, &v, shown);
+                            &base
+                        };
+                        row_matches_primary_identities(wb, sh, c, &v, shown, key, identities)
                     } else {
                         self.criterion_values
                             .get(&i)
@@ -836,7 +876,8 @@ pub fn filter_by_cell_params(wb: &Workbook, sh: &Sheet, c: CellRef, col: &str) -
     let t = display_text(wb, sh, c, &shown);
     let has_visible_formula = sh.show_formulas && visible_formula_text(wb, sh, c).is_some();
     let raw = if has_visible_formula || t.trim().is_empty() { v.display().trim().to_string() } else { t.trim().to_string() };
-    let id = cell_identity_token(wb, sh, c, &cell_base_token(&v, &shown), &shown, sh.show_formulas, false);
+    let base = ChecklistBase::new(wb, sh, c, &v, &shown);
+    let id = cell_identity_token(wb, sh, c, &base.canonical, &shown, sh.show_formulas, false);
     json!({"column": col, "values": [raw], "identities": [id], "blanks": false})
 }
 
@@ -919,14 +960,15 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
             ));
             continue;
         }
-        // Each row is formatted once; its label, identity and checkbox all reuse the text.
+        // The checkbox and label share the same local display and stable identity.
         let shown = formatted_value(wb, sh, c, &v);
         let t = display_text(wb, sh, c, &shown);
-        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some(&shown)));
-        let base = cell_base_token(&v, &shown);
+        let base = ChecklistBase::new(wb, sh, c, &v, &shown);
+        let on = selected
+            .is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some((&shown, &base))));
         let split_formulas = sh.show_formulas || selected_identities.is_some_and(|ids| ids.iter().any(|id| id_splits_base(id, &base)));
         let split_fmtws = true;
-        let id = cell_identity_token(wb, sh, c, &base, &shown, split_formulas, split_fmtws);
+        let id = cell_identity_token(wb, sh, c, &base.canonical, &shown, split_formulas, split_fmtws);
         let val_trimmed = v.display().trim().to_string();
         let formula_src = visible_formula_text(wb, sh, c);
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
