@@ -227,6 +227,10 @@ pub(crate) struct RowFrame {
     pub(crate) names: Vec<String>,
     pub(crate) values: Vec<Scalar>,
     pub(crate) model_columns: Vec<Option<usize>>,
+    /// The frame's position in the table expression it was iterated from, when it has one. A
+    /// visual calculation uses it to tell duplicate rows apart: two equal rows both match the axis
+    /// by value, and only the position names the occurrence the expression runs on.
+    pub(crate) row_index: Option<usize>,
 }
 
 impl RowFrame {
@@ -957,8 +961,8 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
@@ -1050,8 +1054,8 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
@@ -1238,8 +1242,8 @@ impl<'a> Evaluator<'a> {
                     expressions.push(expr);
                 }
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let mut out = if select { Vec::new() } else { row.clone() };
                     for expr in &expressions {
                         out.push(self.eval(expr, ctx)?);
@@ -1320,8 +1324,8 @@ impl<'a> Evaluator<'a> {
                 }
                 let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
                 let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let mut keys = Vec::with_capacity(pairs.len());
                     for (expr, _) in &pairs {
                         keys.push(self.eval(expr, ctx)?);
@@ -1395,8 +1399,8 @@ impl<'a> Evaluator<'a> {
         let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("iterator needs a table"))?, ctx)?;
         let expression = args.get(1).ok_or_else(|| EvalError::new("iterator needs an expression"))?;
         let mut values = Vec::with_capacity(table.rows.len());
-        for row in &table.rows {
-            ctx.rows.push(frame_for(self, &table, row));
+        for (row_index, row) in table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for(self, &table, row, row_index));
             let value = self.eval(expression, ctx);
             ctx.rows.pop();
             values.push(value?);
@@ -1748,38 +1752,49 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Removes every filter that reaches `table`: its own and the filters on tables that
-    /// cross-filter it under the effective relationship direction. A default one-to-many
-    /// relationship therefore removes the one-side filter that reaches the many side, while a
-    /// bidirectional (or `CROSSFILTER(..., BOTH)`) relationship removes both sides.
+    /// cross-filter it under the effective relationship direction, walked through every path. A
+    /// default one-to-many relationship therefore removes the one-side filter that reaches the
+    /// many side, a bidirectional (or `CROSSFILTER(..., BOTH)`) relationship removes both sides,
+    /// and a chain `Category → Products → Sales` removes the Category filter from Sales too: a
+    /// reader of Sales follows both relationships and would otherwise still find it.
+    /// Links disabled with `CROSSFILTER(..., NONE)` are not walked, and filters on tables with no
+    /// path to `table` stay in context.
     fn clear_cross_filters(&self, table: usize, filters: &mut FilterContext) {
-        filters.remove_table(table);
-        for (index, relationship) in self.model.relationships.iter().enumerate() {
-            let flow = filters
-                .relationships
-                .get(&index)
-                .copied()
-                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-            if flow == RelationshipFlow::NONE {
-                continue;
-            }
-            let from = self.model.table_index(&relationship.from_table);
-            let to = self.model.table_index(&relationship.to_table);
-            // The many side (`from`) is cross-filtered by the one side (`to`) when filters flow
-            // one-to-many; the one side is cross-filtered by the many side only for the reverse
-            // direction.
-            if from == Some(table)
-                && flow.one_to_many
-                && let Some(other) = to
-            {
-                filters.remove_table(other);
-            }
-            if to == Some(table)
-                && flow.many_to_one
-                && let Some(other) = from
-            {
-                filters.remove_table(other);
+        let mut visited = BTreeSet::from([table]);
+        let mut pending = vec![table];
+        while let Some(target) = pending.pop() {
+            for (index, relationship) in self.model.relationships.iter().enumerate() {
+                let flow = filters
+                    .relationships
+                    .get(&index)
+                    .copied()
+                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                if flow == RelationshipFlow::NONE {
+                    continue;
+                }
+                let from = self.model.table_index(&relationship.from_table);
+                let to = self.model.table_index(&relationship.to_table);
+                // The many side (`from`) is cross-filtered by the one side (`to`) when filters flow
+                // one-to-many; the one side is cross-filtered by the many side only for the reverse
+                // direction.
+                let upstream = if from == Some(target) && flow.one_to_many {
+                    to
+                } else if to == Some(target) && flow.many_to_one {
+                    from
+                } else {
+                    None
+                };
+                if let Some(upstream) = upstream
+                    && visited.insert(upstream)
+                {
+                    // The relationship is bidirectional in a chain (`Sales → Products → Category`),
+                    // so a table reached once must not be walked again.
+                    filters.remove_table(upstream);
+                    pending.push(upstream);
+                }
             }
         }
+        filters.remove_table(table);
     }
 
     /// `USERELATIONSHIP` and `CROSSFILTER` change how a relationship filters for the duration

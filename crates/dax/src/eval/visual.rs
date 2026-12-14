@@ -47,10 +47,18 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
     let value = ev.table(table, &ctx.filters);
+    let matches = |row: &[Scalar]| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
+    // The frame's position names its occurrence when the axis still holds the same row there; a
+    // duplicate row otherwise resolves to the first equal row, so every copy would read the first
+    // copy's frame. A frame from another table (or from a filtered subset) falls back to matching
+    // by value.
     let current = value
         .rows
         .iter()
-        .position(|row| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value))))
+        .enumerate()
+        .find(|(index, row)| frame.row_index == Some(*index) && matches(row))
+        .or_else(|| value.rows.iter().enumerate().find(|(_, row)| matches(row)))
+        .map(|(index, _)| index)
         .ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?;
     Ok(Axis { table, columns: value.columns, rows: value.rows, current })
 }
@@ -68,7 +76,7 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
 /// Evaluates an expression with the axis row at `position` as the row context.
 fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, position: usize) -> Result<Scalar, EvalError> {
     let Some(row) = axis.rows.get(position) else { return Ok(Scalar::Blank) };
-    ctx.rows.push(model_row_frame(ev, axis.table, row.clone()));
+    ctx.rows.push(model_row_frame(ev, axis.table, row.clone(), position));
     let result = ev.eval(expr, ctx);
     ctx.rows.pop();
     result

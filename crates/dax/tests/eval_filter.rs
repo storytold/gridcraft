@@ -670,3 +670,138 @@ fn calculate_table_preserves_multi_column_filter_tuples() {
     let table = evaluator.evaluate_table(&bound).expect("CALCULATETABLE");
     assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)], "only the selected (Region, OrderKey) tuples survive");
 }
+
+#[test]
+fn allcrossfiltered_clears_filters_that_reach_the_table_through_a_chain() {
+    // Category → Products → Sales: a Category filter reaches Sales through Products. A reader of
+    // Sales follows both relationships, so clearing only the direct one left it filtered.
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Categories".into(),
+        columns: vec![ModelColumn { name: "Category".into(), data_type: Some("String".into()) }],
+        rows: vec![vec![Scalar::String("A".into())], vec![Scalar::String("B".into())]],
+    });
+    model.relationships.push(Relationship {
+        from_table: "Products".into(),
+        from_column: "Category".into(),
+        to_table: "Categories".into(),
+        to_column: "Category".into(),
+        bidirectional: false,
+        inactive: false,
+    });
+    model.parse_formulas().expect("model parses");
+    let evaluator = evaluator(&model);
+    let eval = |src: &str| {
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate(&bound).map_err(|error| error.to_string())
+    };
+    // Category A names Products 1 and 2, whose sales are 100 + 200 + 300.
+    assert_eq!(eval("CALCULATE([Total Amount], Categories[Category] = \"A\")"), Ok(Scalar::Decimal(600.0)));
+    // The filter sits in the outer context, which is what the modifier clears.
+    let categories = model.table_index("Categories").expect("Categories");
+    let category = model.column_index(categories, "Category").expect("Category");
+    let mut filters = FilterContext::default();
+    filters.set(categories, category, [ScalarKey::from(&Scalar::String("A".into()))]);
+    let eval_with = |src: &str| {
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate_with(&bound, filters.clone()).map_err(|error| error.to_string())
+    };
+    assert_eq!(eval_with("CALCULATE([Total Amount], ALLCROSSFILTERED(Sales))"), Ok(Scalar::Decimal(1000.0)));
+    // A link disabled with `CROSSFILTER(..., NONE)` is not walked, so the Category filter stays.
+    assert_eq!(eval_with("CALCULATE(COUNTROWS(Categories), ALLCROSSFILTERED(Sales))"), Ok(Scalar::Integer(2)));
+    assert_eq!(
+        eval_with("CALCULATE(COUNTROWS(Categories), CROSSFILTER(Products[Category], Categories[Category], NONE), ALLCROSSFILTERED(Sales))"),
+        Ok(Scalar::Integer(1))
+    );
+    // A filter on a table with no path to Sales is untouched.
+    assert_eq!(eval_with("CALCULATE(COUNTROWS(Notes), ALLCROSSFILTERED(Sales))"), Ok(Scalar::Integer(2)));
+    // CALCULATETABLE takes the same path.
+    assert_eq!(
+        eval("CALCULATE(COUNTROWS(CALCULATETABLE(Sales, ALLCROSSFILTERED(Sales))), Categories[Category] = \"A\")"),
+        Ok(Scalar::Integer(4))
+    );
+}
+
+#[test]
+fn offset_and_relative_window_return_empty_for_a_row_outside_the_relation() {
+    // Order 1 is not part of the relation: DAX yields an empty table, and the relation's columns
+    // stay so the result can still be counted.
+    let offset =
+        eval_table("ADDCOLUMNS(Sales, \"S\", SUMX(OFFSET(0, FILTER(Sales, Sales[OrderKey] > 1), ORDERBY(Sales[OrderKey])), Sales[OrderKey]))")
+            .expect("OFFSET");
+    assert_eq!(
+        column(&offset, "S"),
+        vec![Scalar::Blank, Scalar::Decimal(2.0), Scalar::Decimal(3.0), Scalar::Decimal(4.0)],
+        "order 1 is outside the relation; the empty result still carries its columns"
+    );
+    let window = eval_table(
+        "ADDCOLUMNS(Sales, \"S\", SUMX(WINDOW(0, REL, 0, REL, FILTER(Sales, Sales[OrderKey] > 1), ORDERBY(Sales[OrderKey])), Sales[OrderKey]))",
+    )
+    .expect("WINDOW");
+    assert_eq!(column(&window, "S"), vec![Scalar::Blank, Scalar::Decimal(2.0), Scalar::Decimal(3.0), Scalar::Decimal(4.0)]);
+    // A context that names no row at all stays an error.
+    let error = eval_table("OFFSET(0, ORDERBY(Sales[OrderKey]))").expect_err("no row context");
+    assert!(error.contains("identifies the current row"), "{error}");
+}
+
+#[test]
+fn index_without_a_relation_keeps_the_explicit_filters() {
+    // The default relation is ALLSELECTED over the ordering column, which keeps an explicit filter
+    // on another column: indexing the unfiltered table returned East's order 1.
+    let table = eval_table("CALCULATETABLE(INDEX(1, ORDERBY(Sales[OrderKey])), Sales[Region] = \"West\")").expect("INDEX");
+    assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(2)]);
+}
+
+#[test]
+fn window_partitions_use_the_filter_collation() {
+    // `East` and `east` are one partition, exactly as they are one filter member: sorting by the
+    // raw spelling split them into two partitions with a false boundary between.
+    let mut model = model();
+    model.tables[1].rows.push(vec![
+        Scalar::Integer(5),
+        Scalar::Integer(3),
+        Scalar::String("east".into()),
+        Scalar::Integer(500),
+        Scalar::DateTime(45296.0),
+    ]);
+    let evaluator = evaluator(&model);
+    let eval_table = |src: &str| {
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+    };
+    let first = eval_table("INDEX(1, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region]))").expect("INDEX");
+    assert_eq!(column(&first, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+    let last = eval_table("INDEX(-1, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region]))").expect("INDEX");
+    assert_eq!(column(&last, "OrderKey"), vec![Scalar::Integer(5), Scalar::Integer(4)]);
+}
+
+#[test]
+fn nonfilter_tables_are_not_installed_as_filters() {
+    // NONFILTER keeps its table out of the filter context: the order-1 table must not restrict the
+    // groups to East's 100.
+    let table = eval_table("GROUPCROSSAPPLY(Sales[Region], NONFILTER(FILTER(Sales, Sales[OrderKey] = 1)), \"Amount\", [Total Amount])")
+        .expect("GROUPCROSSAPPLY");
+    assert_eq!(column(&table, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
+    assert_eq!(column(&table, "Amount"), vec![Scalar::Decimal(400.0), Scalar::Decimal(600.0)]);
+    // The cluster form shares the filter-table collection.
+    let clustered =
+        eval_table("FILTERCLUSTER(Sales[Region], NONFILTER(FILTER(Sales, Sales[OrderKey] = 1)), \"\", VALUES(Sales[ProductKey]))").expect("FILTERCLUSTER");
+    assert_eq!(clustered.rows.len(), 4, "{:?}", clustered.rows);
+}
+
+#[test]
+fn filter_tables_that_restrict_one_column_intersect() {
+    // The empty ALWAYSAPPLY set must stay empty even when a later table allows every region: the
+    // filter tables used to replace each other in argument order.
+    for expr in [
+        "GROUPCROSSAPPLY(Sales[Region], ALWAYSAPPLY(FILTER(VALUES(Sales[Region]), FALSE())), ALL(Sales), \"Amount\", [Total Amount])",
+        "GROUPCROSSAPPLY(Sales[Region], ALL(Sales), ALWAYSAPPLY(FILTER(VALUES(Sales[Region]), FALSE())), \"Amount\", [Total Amount])",
+        "FILTERCLUSTER(Sales[Region], ALWAYSAPPLY(FILTER(VALUES(Sales[Region]), FALSE())), ALL(Sales), \"\", VALUES(Sales[ProductKey]))",
+    ] {
+        let table = eval_table(expr).unwrap_or_else(|error| panic!("{expr}: {error}"));
+        assert!(table.rows.is_empty(), "{expr}: {:?}", table.rows);
+    }
+}

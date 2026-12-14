@@ -378,3 +378,29 @@ fn substitute_with_index_keeps_ragged_rows_aligned() {
         "a missing trailing cell must not shift the index column"
     );
 }
+
+#[test]
+fn generate_pads_a_ragged_left_row_before_appending() {
+    // A `UNION` keeps the first `ROW`'s width, so its short later row must be padded: appending the
+    // right table's cell to it put `X`'s value under `A`.
+    let result = table("GENERATE ( UNION ( ROW ( \"K\", 1, \"A\", 10 ), ROW ( \"K\", 2 ) ), ROW ( \"X\", 99 ) )");
+    assert_eq!(names(&result), vec!["K", "A", "X"]);
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::Integer(99)],
+            vec![Scalar::Integer(2), Scalar::Blank, Scalar::Integer(99)],
+        ]
+    );
+}
+
+#[test]
+fn sample_axis_finds_a_bin_count_whose_counts_are_not_monotone() {
+    // One through five bins select 2, 3, 5, 4 and 5 points: increasing the bin count moves every
+    // boundary, so the counts are not monotone and the only sample inside MinResolution =
+    // MaxResolution = 4 uses four bins. A bisection that prunes the larger counts never tries it.
+    let points = "UNION ( ROW ( \"X\", 0, \"Y\", 1 ), ROW ( \"X\", 4, \"Y\", 2 ), ROW ( \"X\", 6, \"Y\", 3 ), \
+                  ROW ( \"X\", 7, \"Y\", 4 ), ROW ( \"X\", 16, \"Y\", 5 ) )";
+    let result = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 1, {points}, [X], [Y], 4, BLANK(), BLANK(), 4 )"));
+    assert_eq!(result.rows.len(), 4, "{:?}", result.rows);
+}

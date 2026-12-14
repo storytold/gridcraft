@@ -101,6 +101,14 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table))
 }
 
+/// Fits `row` to `width` cells. A table expression can hold a row shorter than its header (a
+/// `UNION` keeps the first `ROW`'s width and a short later row), so appending another table's
+/// cells to an unfitted row would put them under the wrong columns; a longer row is trimmed the
+/// same way so every output row matches the headers.
+fn fit_to(row: &mut Vec<Scalar>, width: usize) {
+    row.resize(width, Scalar::Blank);
+}
+
 /// The columns a table expression produces, when they can be read without evaluating it.
 ///
 /// Only the shapes that carry their schema in the expression are handled; everything else falls
@@ -172,7 +180,7 @@ fn generate_schema(ev: &Evaluator<'_>, left: &TableValue, second: &BoundExpr, ct
         return Some(schema);
     }
     let blank = vec![Scalar::Blank; left.columns.len()];
-    ctx.rows.push(frame_for(ev, left, &blank));
+    ctx.rows.push(frame_for(ev, left, &blank, 0));
     let right = ev.eval_table(second, ctx);
     ctx.rows.pop();
     right.ok().map(|table| table.columns).filter(|columns| !columns.is_empty())
@@ -187,8 +195,8 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     let left = ev.eval_table(first, ctx)?;
     let mut evaluated = Vec::with_capacity(left.rows.len());
     let mut output_rows = 0usize;
-    for row in &left.rows {
-        ctx.rows.push(frame_for(ev, &left, row));
+    for (row_index, row) in left.rows.iter().enumerate() {
+        ctx.rows.push(frame_for(ev, &left, row, row_index));
         let right = ev.eval_table(second, ctx);
         ctx.rows.pop();
         let right = right?;
@@ -241,6 +249,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         schema = Some(schema_columns);
     }
 
+    let left_width = left.columns.len();
     let fill = schema.as_ref().map_or(0, Vec::len);
     let mut columns = left.columns.clone();
     if let Some(schema) = &schema {
@@ -248,15 +257,18 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
     let mut rows = Vec::with_capacity(output_rows);
     for (left_row, right) in evaluated {
+        let mut left_row = left_row;
+        fit_to(&mut left_row, left_width);
         if right.rows.is_empty() {
             if keep_empty {
-                let mut row = left_row;
-                row.extend(vec![Scalar::Blank; fill]);
-                rows.push(row);
+                left_row.resize(left_width + fill, Scalar::Blank);
+                rows.push(left_row);
             }
             continue;
         }
         for right_row in right.rows {
+            let mut right_row = right_row;
+            fit_to(&mut right_row, fill);
             let mut row = left_row.clone();
             row.extend(right_row);
             rows.push(row);
@@ -405,20 +417,16 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
                 }
                 for index in indices {
                     let mut row = left_row.clone();
-                    // A ragged source row (UNION keeps the first row's width) must be padded to
-                    // the declared left schema before right cells are appended.
-                    if row.len() < left.columns.len() {
-                        row.resize(left.columns.len(), Scalar::Blank);
-                    }
+                    // A ragged source row must match the declared left schema before right cells
+                    // are appended.
+                    fit_to(&mut row, left.columns.len());
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
                     rows.push(row);
                 }
             }
             None if outer => {
                 let mut row = left_row.clone();
-                if row.len() < left.columns.len() {
-                    row.resize(left.columns.len(), Scalar::Blank);
-                }
+                fit_to(&mut row, left.columns.len());
                 row.extend(vec![Scalar::Blank; right_only.len()]);
                 rows.push(row);
             }
@@ -572,7 +580,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
             point_rows.push(None);
             continue;
         };
-        ctx.rows.push(frame_for(ev, &table, row));
+        ctx.rows.push(frame_for(ev, &table, row, row_index));
         let measure = ev.eval(measure_expr, ctx);
         ctx.rows.pop();
         let measure = measure?;
@@ -633,40 +641,38 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         let counts = selected.iter().map(Vec::len);
         (counts.clone().min().unwrap_or(0), counts.max().unwrap_or(0))
     };
-    let (mut smallest, mut largest) = resolution_counts(&selected);
+    let (smallest, largest) = resolution_counts(&selected);
     let in_bounds = |smallest: usize, largest: usize| smallest >= min_resolution && max_resolution.is_none_or(|limit| largest <= limit);
     if !in_bounds(smallest, largest) {
-        // The number of selected points is monotone in the bin count: splitting a bin can only
-        // keep or add points. Find the fewest bins whose smallest series meets MinResolution;
-        // that count also minimizes the largest series, so it is the only candidate for a sample
-        // inside both bounds. Halving/doubling used to alternate between two out-of-range counts
-        // and never tried the valid count between them.
-        let mut low = 1usize;
-        let mut high = row_total;
-        let mut best: Option<(usize, Vec<Vec<usize>>)> = None;
-        for _ in 0..max_iterations.max(1) {
-            if low > high {
+        // The number of selected points is not monotone in the bin count: increasing it moves
+        // every boundary, so a bin can hold two points while its successors hold one each (one
+        // through five bins select 2, 3, 5, 4 and 5 points). Enumerating the counts instead of
+        // bisecting finds the fewest bins inside both bounds; `MaxIterations` bounds the work and
+        // the bounds are checked again before the sample is accepted.
+        let mut found: Option<Vec<Vec<usize>>> = None;
+        for bins in 1..=row_total {
+            if bins == initial_bins {
+                continue;
+            }
+            if max_iterations == 0 {
                 break;
             }
-            let mid = low + (high - low) / 2;
-            let candidate = sample_bins(&groups, mid, min_axis, max_axis);
+            max_iterations -= 1;
+            let candidate = sample_bins(&groups, bins, min_axis, max_axis);
             let (candidate_smallest, candidate_largest) = resolution_counts(&candidate);
-            if candidate_smallest >= min_resolution {
-                best = Some((mid, candidate));
-                high = mid.saturating_sub(1);
-                smallest = candidate_smallest;
-                largest = candidate_largest;
-            } else {
-                low = mid.saturating_add(1);
+            if in_bounds(candidate_smallest, candidate_largest) {
+                found = Some(candidate);
+                break;
             }
         }
-        let Some((_candidate_bins, candidate)) = best else {
+        let Some(candidate) = found else {
             return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX cannot satisfy the resolution bounds"));
         };
+        selected = candidate;
+        let (smallest, largest) = resolution_counts(&selected);
         if !in_bounds(smallest, largest) {
             return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX cannot satisfy the resolution bounds"));
         }
-        selected = candidate;
     }
 
     let mut rows: Vec<usize> = selected.into_iter().flatten().collect();
@@ -712,8 +718,8 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut order: Vec<usize> = (0..index_table.rows.len()).collect();
     if !order_specs.is_empty() {
         let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(index_table.rows.len());
-        for row in &index_table.rows {
-            ctx.rows.push(frame_for(ev, &index_table, row));
+        for (row_index, row) in index_table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for(ev, &index_table, row, row_index));
             let row_keys = order_specs.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
             ctx.rows.pop();
             keys.push(row_keys?);

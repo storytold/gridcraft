@@ -1408,8 +1408,8 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         index += 1;
     }
     let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (row_index, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for(ev, &table, row, row_index));
         let scores = keys.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
         scored.push((scores?, row.clone()));

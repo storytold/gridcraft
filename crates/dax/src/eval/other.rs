@@ -516,9 +516,9 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
 
     // Evaluate the key and partition values in each relation row's context.
     let mut rows: Vec<WindowRow> = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
+    for (row_index, row) in table.rows.iter().enumerate() {
         let index = rows.len();
-        ctx.rows.push(frame_for(ev, &table, row));
+        ctx.rows.push(frame_for(ev, &table, row, row_index));
         let keys = evaluate_keys(ev, &order, ctx);
         let partition = evaluate_keys(
             ev,
@@ -779,7 +779,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
 
     let mut points: Vec<(usize, f64, f64, Option<f64>)> = Vec::new();
     for (index, row) in table.rows.iter().enumerate() {
-        ctx.rows.push(frame_for(ev, &table, row));
+        ctx.rows.push(frame_for(ev, &table, row, index));
         let x = ev.eval(&exprs[2], ctx);
         let y = ev.eval(&exprs[3], ctx);
         let radius = match exprs.get(4) {

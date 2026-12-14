@@ -214,8 +214,8 @@ fn iterate_values(
 ) -> Result<Vec<Scalar>, EvalError> {
     let table = ev.eval_table(table_expr, ctx).map_err(|error| EvalError::new(format!("{name}: {error}")))?;
     let mut values = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (row_index, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for(ev, &table, row, row_index));
         let value = ev.eval(value_expr, ctx);
         ctx.rows.pop();
         values.push(value?);
@@ -514,8 +514,8 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     let table = ev.eval_table(&args[0], ctx)?;
     let expression = &args[1];
     let mut values = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (row_index, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for(ev, &table, row, row_index));
         let value = ev.eval(expression, ctx);
         ctx.rows.pop();
         values.push(value?);
@@ -592,8 +592,8 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     }
 
     let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (row_index, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for(ev, &table, row, row_index));
         let row_keys = args[2..end].iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
         keys.push(row_keys?);

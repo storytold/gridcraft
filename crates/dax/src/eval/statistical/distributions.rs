@@ -567,8 +567,8 @@ fn linestx(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let x_exprs = &args[2..end];
     let mut y = Vec::new();
     let mut xs = vec![Vec::new(); x_exprs.len()];
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (row_index, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for(ev, &table, row, row_index));
         let mut evaluated = Vec::with_capacity(1 + x_exprs.len());
         let mut failure = None;
         for expr in std::iter::once(y_expr).chain(x_exprs.iter()) {

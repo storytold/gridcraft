@@ -282,3 +282,34 @@ fn aggregate_windows_skip_blank_values() {
     // Row 0: [10] -> 10. Row 1: [10, BLANK] -> 10. Row 2: [BLANK, 30] -> 30.
     assert_eq!(values, vec![Some(10.0), Some(10.0), Some(30.0)]);
 }
+
+#[test]
+fn duplicate_rows_keep_their_own_axis_position() {
+    // The model permits duplicate rows, and each copy must resolve to its own axis position:
+    // matching by values alone read the first Jan twice.
+    let mut model = model();
+    model.tables[0].rows = vec![
+        vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+        vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+        vec![Scalar::String("Mar".into()), Scalar::Integer(30)],
+    ];
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let column = |src: &str| -> Vec<Option<f64>> {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("table");
+        let index = table.column_index("Result").expect("Result column");
+        table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect()
+    };
+    assert_eq!(
+        column("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount]))"),
+        vec![Some(10.0), Some(20.0), Some(50.0)],
+        "the second Jan accumulates its own row"
+    );
+    assert_eq!(
+        column("ADDCOLUMNS(Sales, \"Result\", NEXT(Sales[Amount]))"),
+        vec![Some(10.0), Some(30.0), None],
+        "navigation starts from the occurrence the row frame names"
+    );
+}
