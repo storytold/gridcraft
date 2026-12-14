@@ -4,6 +4,22 @@
 /// Returns the Portuguese translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Quick Analysis (Ctrl+Q)" => "Análise rápida (Ctrl+Q)",
+        "Formatting" => "Formatação",
+        "Charts" => "Gráficos",
+        "Totals" => "Totais",
+        "Color Scale" => "Escala de cor",
+        "Icon Set" => "Conjunto de ícones",
+        "% Total" => "% do total",
+        "Running Total" => "Total acumulado",
+        "By Column" => "Por coluna",
+        "By Row" => "Por linha",
+        "Green Data Bars" => "Barras de dados verdes",
+        "Blue-White-Red Scale" => "Escala azul-branco-vermelho",
+        "White-Green Scale" => "Escala branco-verde",
+        "Duplicate Values" => "Valores duplicados",
+        "Tables" => "Tabelas",
+        "Show page breaks" => "Mostrar quebras de página",
         "Linear Trend" => "Tendência Linear",
         "Growth Trend" => "Tendência de Crescimento",
         "Diagram" => "Diagrama",
@@ -1285,7 +1301,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Stock" => "Ações",
         "Treemap" => "Mapa de Árvore",
         "Sunburst" => "Explosão Solar",
-        "Box & Whisker" => "Caixa e Caixa Estreita",
+        "Box & Whisker" => "Diagrama de caixa e bigodes",
         "Win/Loss" => "Ganhos/Perdas",
         // PivotTable Fields pane and its field menus.
         "PivotTable Fields" => "Campos da Tabela Dinâmica",
