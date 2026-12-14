@@ -374,3 +374,31 @@ fn a_slider_held_in_the_scrolling_pane_keeps_its_value_under_a_still_pointer() {
     h.run_steps(2);
     assert_eq!(control(&h).value, 50);
 }
+
+/// A text box anchored in a frozen row shows only its frozen slice once the rows scroll, so its
+/// editor stops at the freeze line: a press on the scrolling cells below commits the edit.
+#[test]
+fn a_text_box_editor_in_frozen_rows_stops_at_the_freeze_line_once_scrolled() {
+    let mut h = harness();
+    let id = h.state_mut().run("insert.textBox", json!({"at": "A1", "width": 200, "height": 200, "text": "Note"})).unwrap()["shape"].as_u64().unwrap()
+        as u32;
+    h.state_mut().run("view.freezePanes", json!({"cell": "A2"})).unwrap();
+    h.run_steps(4);
+    assert!(h.state_mut().begin_text_box_edit(id));
+    h.run_steps(4);
+    let below = {
+        let app = h.state();
+        let sh = app.session.active().unwrap().wb.active().unwrap();
+        let geo = app.grid.geo.as_ref().unwrap();
+        let r = chartview::object_rect(geo, sh, ObjRef::new(ObjKind::Shape, id)).unwrap();
+        pos2(r.center().x, split_pos(&h).y + 40.0)
+    };
+    // Unscrolled, the box is one piece across the freeze line, and so is its editor.
+    click(&mut h, below);
+    assert!(h.state().text_box_editor.is_some(), "a press inside the unscrolled box keeps editing");
+
+    h.state_mut().view_mut().unwrap().scroll.y = 300.0;
+    h.run_steps(4);
+    click(&mut h, below);
+    assert!(h.state().text_box_editor.is_none(), "a press on the scrolling cells commits the edit");
+}
