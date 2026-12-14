@@ -159,8 +159,8 @@ pub fn print_range(wb: &Workbook, si: usize) -> Option<RangeRef> {
 ///   empty cell leaves the range as it is, as in Excel. Nor does a link or a note on an empty
 ///   cell: the link has no text to print, and notes are not printed.
 /// - A spilled result counts as a whole, and a sparkline's cell counts.
-/// - A merged area counts as a whole when one of its cells prints, because it prints as one
-///   cell: its text is laid out across the area and its border runs around it.
+/// - A merged area counts as a whole when one of its cells prints or holds a sparkline, because
+///   it prints as one cell: its text is laid out across the area and its border runs around it.
 fn printed_cells(wb: &Workbook, si: usize, sh: &Sheet) -> Option<RangeRef> {
     let draws = |st: &Style| {
         let b = &st.borders;
@@ -189,7 +189,7 @@ fn printed_cells(wb: &Workbook, si: usize, sh: &Sheet) -> Option<RangeRef> {
         add(RangeRef::cell(sp.cell));
     }
     for m in &sh.merges {
-        if sh.cells.iter_range(*m).any(|(at, cell)| prints(at, cell)) {
+        if sh.cells.iter_range(*m).any(|(at, cell)| prints(at, cell)) || sh.sparklines.iter().any(|sp| m.contains(sp.cell)) {
             add(*m);
         }
     }

@@ -324,6 +324,17 @@ fn a_sparkline_cell_extends_the_print_range() {
     assert_eq!(default_area(&s), RangeRef::parse("A1:E30").unwrap());
 }
 
+/// A merged area whose first cell holds a sparkline prints whole, like one with text.
+#[test]
+fn a_merged_area_with_a_sparkline_prints_whole() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [3], [2]]})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "E30:G35"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "E30", "code": "0.00"})).unwrap();
+    s.execute("insert.sparkline", json!({"range": "A1:A3", "location": "E30"})).unwrap();
+    assert_eq!(default_area(&s), RangeRef::parse("A1:G35").unwrap());
+}
+
 /// A stored empty cell in a banded table row prints the table's fill; an empty table row that
 /// isn't stored still doesn't count.
 #[test]
