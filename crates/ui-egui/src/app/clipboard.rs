@@ -45,12 +45,16 @@ impl SheetApp {
         } else {
             self.cut_text = None;
         }
-        let html = self.services.paste_html.as_mut().and_then(|read| read());
-        let params = match html {
-            Some(html) => json!({"text": text, "html": html}),
-            None => json!({"text": text}),
-        };
+        let mut params = json!({});
+        self.attach_system_clipboard(&mut params, text);
         self.run_or_alert("edit.paste", params);
+    }
+
+    fn attach_system_clipboard(&mut self, params: &mut Json, text: String) {
+        params["text"] = Json::String(text);
+        if let Some(html) = self.services.paste_html.as_mut().and_then(|read| read()) {
+            params["html"] = Json::String(html);
+        }
     }
 
     /// Ribbon and menu Paste: paste the text on the system clipboard, as Cmd/Ctrl+V does. With no
@@ -93,34 +97,25 @@ impl SheetApp {
         })
     }
 
-    /// Prefer an explicit dialog payload. An absent payload may use the system clipboard.
-    /// Return false only when the engine should use the internal copy.
-    pub(super) fn paste_special_external(&mut self, params: &Json) -> Result<bool, String> {
-        let mut payload = params.clone();
-        if let Some(value) = params.get("text") {
-            let text = value.as_str().filter(|t| !t.is_empty()).ok_or_else(|| "Nothing to paste.".to_string())?;
-            if self.session.clipboard.as_ref().is_some_and(|clip| Self::same_clipboard_text(Some(text), Some(&clip.text))) {
-                return Ok(false);
+    /// Only pair host HTML with text read from that same clipboard.
+    pub(super) fn prepare_paste_special(&mut self, params: &mut Json) {
+        if let Some(text) = params.get("text").and_then(Json::as_str).filter(|t| !t.is_empty())
+            && self.session.clipboard.as_ref().is_some_and(|clip| Self::same_clipboard_text(Some(text), Some(&clip.text)))
+        {
+            if let Some(fields) = params.as_object_mut() {
+                fields.remove("text");
+                fields.remove("html");
             }
-        } else {
-            if params.get("html").is_some() {
-                return Err("Nothing to paste.".into());
-            }
-            let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t)) else { return Ok(false) };
-            if Self::same_clipboard_text(Some(&text), self.cut_text.as_deref()) {
-                return Ok(false);
-            }
-            payload["text"] = Json::String(text);
+            return;
         }
-        let is = |key: &str, allowed: &[&str]| params.get(key).and_then(Json::as_str).is_none_or(|v| allowed.contains(&v));
-        let ticked = ["skipBlanks", "transpose", "link"].iter().any(|key| params.get(*key).and_then(Json::as_bool) == Some(true));
-        // Text has no borders, so All except borders pastes the same as All.
-        if !is("what", &["all", "allExceptBorders"]) || !is("operation", &["none"]) || ticked {
-            return Err(EXTERNAL_PASTE_SPECIAL.into());
+        if params.get("text").is_some() || params.get("html").is_some() || !params.is_object() {
+            return;
         }
-        self.run("edit.paste", payload)?;
-        self.cut_text = None;
-        Ok(true)
+        if let Some(text) = self.system_clipboard_text().filter(|t| self.external_text_wins(t))
+            && !Self::same_clipboard_text(Some(&text), self.cut_text.as_deref())
+        {
+            self.attach_system_clipboard(params, text);
+        }
     }
 
     /// Paste a picture from the system clipboard (a screenshot, an image copied in a browser) as
@@ -165,9 +160,6 @@ impl SheetApp {
         }
     }
 }
-
-/// Why Paste Special refuses an option for text copied in another program.
-const EXTERNAL_PASTE_SPECIAL: &str = "Text copied in another program is pasted only as text: choose All or All except borders and no operation, and leave Skip blanks, Transpose and Paste Link off.";
 
 /// Largest clipboard picture pasted, per side and in total (an 8K screenshot fits).
 const MAX_PICTURE_SIDE: u32 = 16_384;

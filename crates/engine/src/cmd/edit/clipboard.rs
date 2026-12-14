@@ -326,11 +326,13 @@ pub(super) enum What {
     ValuesAndNumberFormats,
 }
 
+pub(super) fn external_text<'a>(s: &Session, p: &'a Json) -> Option<&'a str> {
+    str_param(p, "text")
+        .filter(|text| s.clipboard.as_ref().is_none_or(|c| c.text.trim_end_matches(['\r', '\n']) != text.trim_end_matches(['\r', '\n'])))
+}
+
 pub(super) fn paste(s: &mut Session, p: &Json) -> Result<Json> {
-    // External text (from the system clipboard) when it differs from ours.
-    if let Some(text) = str_param(p, "text")
-        && s.clipboard.as_ref().is_none_or(|c| c.text.trim_end_matches(['\r', '\n']) != text.trim_end_matches(['\r', '\n']))
-    {
+    if let Some(text) = external_text(s, p) {
         return paste_text(s, p, text);
     }
     if s.clipboard.is_none() {
@@ -373,7 +375,7 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     moved
 }
 
-fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
+pub(super) fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.current().start);
     let rows: Vec<Vec<String>> = parse_tsv(text);

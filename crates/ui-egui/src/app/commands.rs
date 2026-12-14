@@ -17,11 +17,16 @@ impl SheetApp {
     }
 
     /// Confirm a dialog using the same clipboard policy in the window and control channel.
-    pub(crate) fn run_dialog_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        if id == "edit.pasteSpecial" && self.paste_special_external(&params)? {
-            return Ok(json!({"pasted": "text"}));
+    pub(crate) fn run_dialog_command(&mut self, id: &str, mut params: Json) -> Result<Json, String> {
+        if id == "edit.pasteSpecial" {
+            self.prepare_paste_special(&mut params);
         }
-        self.run(id, params)
+        let external = id == "edit.pasteSpecial" && params.get("text").is_some();
+        let result = self.run(id, params)?;
+        if external && result.get("rows").is_some() {
+            self.cut_text = None;
+        }
+        Ok(result)
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
@@ -178,7 +183,7 @@ impl SheetApp {
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
             return;
         }
-        match self.run(id, params) {
+        match self.run_dialog_command(id, params) {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
