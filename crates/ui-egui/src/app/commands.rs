@@ -490,7 +490,7 @@ impl SheetApp {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
                         self.run_or_alert("file.save", json!({"path": path}));
                     }
-                } else if self.services.download.is_some() && !self.hold_save(SaveRequest::Download) {
+                } else if self.services.download.is_some() && !self.hold_save(SaveRequest::Download("xlsx".into())) {
                     self.download_workbook("xlsx");
                 }
             }

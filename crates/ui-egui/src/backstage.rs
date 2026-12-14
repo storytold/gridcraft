@@ -815,30 +815,7 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
             }
         };
     }
-    app.store_view_state();
-    match app.session.run("file.saveBytes", json!({"format": fmt})) {
-        Ok(r) => {
-            let bytes = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode);
-            let name = r.get("name").and_then(Json::as_str).map_or_else(|| format!("{stem}.{fmt}"), str::to_string);
-            match (bytes, &app.services.download) {
-                (Some(b), Some(dl)) => {
-                    dl(&name, &b);
-                    // A held save is either a command or the .xlsx download, never an encoded copy
-                    // in another format (`file.saveBytes`), so what the copy lost is said after.
-                    let warnings: Vec<&str> = r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).collect();
-                    if !warnings.is_empty() {
-                        app.message = Some(("GridCraft".into(), warnings.join("\n\n")));
-                    }
-                    true
-                }
-                _ => false,
-            }
-        }
-        Err(e) => {
-            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
-            false
-        }
-    }
+    app.hold_save(crate::state::SaveRequest::Download(fmt.into())) || app.download_workbook(fmt)
 }
 
 /// Excel's File › Account: product information and the About window.

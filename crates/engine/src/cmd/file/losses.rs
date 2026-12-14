@@ -31,6 +31,10 @@ impl PartialEq for SaveLosses {
 }
 
 impl SaveLosses {
+    pub fn loses_password(&self) -> bool {
+        self.password
+    }
+
     pub fn is_empty(&self) -> bool {
         self.excluded.is_empty() && !self.password
     }
@@ -73,6 +77,10 @@ pub fn save_losses(s: &Session, id: &str, p: &Json) -> SaveLosses {
     // An export writes its own format whatever the path's extension says; a PDF with no path is
     // handed over as bytes, still without the password.
     match id {
+        "file.saveBytes" => {
+            let name = format!("Book.{}", str_param(p, "format").unwrap_or("xlsx"));
+            return kind_losses(d, FileKind::from_path(&name));
+        }
         "file.exportCsv" => return kind_losses(d, Some(FileKind::Csv)),
         "file.exportHtml" => return kind_losses(d, Some(FileKind::Html)),
         "file.exportPdf" => return password_losses(d),
@@ -124,8 +132,7 @@ pub(crate) fn reported(s: &mut Session, id: &str, p: &Json, save: fn(&mut Sessio
 
 /// [`reported`] for `file.saveBytes`, whose format is named instead of a path.
 pub(super) fn reported_bytes(s: &mut Session, p: &Json, save: fn(&mut Session, &Json) -> Result<Json>) -> Result<Json> {
-    let name = format!("Book.{}", str_param(p, "format").unwrap_or("xlsx"));
-    let losses = kind_losses(s.doc()?, FileKind::from_path(&name));
+    let losses = save_losses(s, "file.saveBytes", p);
     with_warnings(save(s, p)?, losses)
 }
 
