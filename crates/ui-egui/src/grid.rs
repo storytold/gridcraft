@@ -8,7 +8,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use gridcraft_engine::cf::{CfCache, CfLook};
 use gridcraft_engine::core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, col_to_letters};
-use gridcraft_engine::model::{BorderLine, BorderStyle, Color, HAlign, LineIndex, PatternType, Sheet, Style, Underline, VAlign, Workbook};
+use gridcraft_engine::model::{BorderLine, BorderStyle, Color, HAlign, LineIndex, PatternType, Sheet, SheetUid, Style, Underline, VAlign, Workbook};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -346,9 +346,10 @@ pub struct GridState {
     /// on the sheet active then; switching sheets while the menu is open must not retarget Refresh,
     /// and a non-cell click (e.g. the select-all corner) records `None`. Cleared when the menu closes.
     pub context_menu_pivot: Option<String>,
-    /// The sheet index active when `context_menu` opened; Refresh is offered only while that sheet
-    /// is still active, so a sheet switch cannot retarget it to a same-named report elsewhere.
-    pub context_menu_sheet: Option<usize>,
+    /// The sheet (by uid) active when `context_menu` opened; Refresh is offered only while that
+    /// same sheet is active, so a sheet switch or a copy/undo replacement at the same index cannot
+    /// retarget it to a different sheet's report.
+    pub context_menu_sheet: Option<SheetUid>,
     /// The frame a right-click opened `context_menu` in: that click's own press doesn't close it.
     pub context_menu_frame: u64,
     /// After a right-drag of the fill handle: the source, the dragged range and where to open the menu.

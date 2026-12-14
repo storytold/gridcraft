@@ -397,7 +397,7 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
         Shortcut::ContextMenu => {
             app.grid.context_menu = Some(geo.cell_rect(sh, active).center());
             app.grid.context_menu_pivot = crate::pivot_pane::pivot_at(app, active);
-            app.grid.context_menu_sheet = app.session.active().map(|d| d.wb.active_sheet());
+            app.grid.context_menu_sheet = app.session.active().and_then(|d| d.wb.active()).map(|sh| sh.uid);
         }
         Shortcut::DropDown => {
             if sh.validations.iter().any(|d| d.in_cell_dropdown && d.ranges.iter().any(|r| r.contains(active))) {

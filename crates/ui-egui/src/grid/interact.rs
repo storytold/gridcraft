@@ -682,7 +682,7 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
         } else {
             app.grid.context_menu = Some(geo.mirror_pos(p));
             app.grid.context_menu_pivot = clicked.and_then(|cell| crate::pivot_pane::pivot_at(app, cell));
-            app.grid.context_menu_sheet = app.session.active().map(|d| d.wb.active_sheet());
+            app.grid.context_menu_sheet = app.session.active().and_then(|d| d.wb.active()).map(|sh| sh.uid);
             app.grid.context_menu_frame = input.ui.ctx().cumulative_frame_nr();
         }
     }

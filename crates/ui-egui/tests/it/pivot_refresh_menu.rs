@@ -191,3 +191,20 @@ fn a_non_cell_click_offers_no_refresh_for_the_active_pivot() {
     }
     assert!(menu_item(&h, "Refresh").is_none(), "a non-cell click offers no Refresh");
 }
+
+#[test]
+fn refresh_is_not_offered_after_undo_replaces_the_sheet_the_menu_opened_on() {
+    let mut h = harness();
+    // Copy Sheet1 (with its report) before itself; the copy takes index 0 with a fresh sheet uid.
+    h.state_mut().session.execute("sheet.move", json!({"to": 0, "copy": true})).unwrap();
+    h.state_mut().session.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    h.run_steps(2);
+    right_click(&mut h, "E4");
+    assert!(menu_item(&h, "Refresh").is_some(), "the copy's report offers Refresh");
+
+    // Undo removes the copy; the original sheet is back at index 0 but is a different sheet.
+    h.state_mut().session.execute("edit.undo", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().grid.context_menu.is_some(), "the menu is still open");
+    assert!(menu_item(&h, "Refresh").is_none(), "Refresh is not retargeted to the original report");
+}

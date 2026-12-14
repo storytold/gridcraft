@@ -167,10 +167,14 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                 );
             }
             // Resolved when the menu opened, from the clicked (or active) cell on the sheet active
-            // then, and offered only while that sheet is still active: switching sheets while the
-            // menu is open must not retarget Refresh to a same-named report on the new sheet, and a
-            // non-cell click records no pivot at all.
-            let pivot = if app.grid.context_menu_sheet.is_some_and(|sh| app.session.active().is_some_and(|d| d.wb.active_sheet() == sh)) {
+            // then, and offered only while that same sheet (by uid, not position) is still active:
+            // switching sheets, or replacing the sheet at the same index by copy/undo, must not
+            // retarget Refresh, and a non-cell click records no pivot at all.
+            let pivot = if app
+                .grid
+                .context_menu_sheet
+                .is_some_and(|uid| app.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.uid.get() == uid.get()))
+            {
                 app.grid.context_menu_pivot.clone()
             } else {
                 None
