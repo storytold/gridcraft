@@ -1123,9 +1123,9 @@ fn calc_now(s: &mut Session, _: &Json) -> Result<Json> {
 
 fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
     let mode = match str_param(p, "mode") {
-        Some("manual") => Some(CalcMode::Manual),
-        Some("automaticExceptTables") => Some(CalcMode::AutomaticExceptTables),
-        Some("automatic") => Some(CalcMode::Automatic),
+        Some("manual" | "Manual") => Some(CalcMode::Manual),
+        Some("automaticExceptTables" | "AutomaticExceptTables") => Some(CalcMode::AutomaticExceptTables),
+        Some("automatic" | "Automatic") => Some(CalcMode::Automatic),
         _ => None,
     };
     edit(s, |cx| {
@@ -1172,6 +1172,37 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculation_options_can_reapply_each_returned_mode() {
+        let mut session = Session::new();
+        session.new_workbook();
+        for (documented, mode, emitted, initial) in [
+            ("manual", CalcMode::Manual, "Manual", "automaticExceptTables"),
+            ("automatic", CalcMode::Automatic, "Automatic", "manual"),
+            ("automaticExceptTables", CalcMode::AutomaticExceptTables, "AutomaticExceptTables", "automatic"),
+        ] {
+            let source = session.execute("formulas.calculationOptions", json!({"mode": documented})).unwrap();
+            assert_eq!(source["mode"], emitted);
+            let mut destination = Session::new();
+            destination.new_workbook();
+            let before = destination
+                .execute(
+                    "formulas.calculationOptions",
+                    json!({
+                        "mode": initial, "iterative": true, "maxIterations": 31, "maxChange": 0.25, "precisionAsDisplayed": true
+                    }),
+                )
+                .unwrap();
+            assert_ne!(destination.doc().unwrap().wb.calc.mode, mode);
+            let after = destination.execute("formulas.calculationOptions", json!({"mode": source["mode"]})).unwrap();
+            assert_eq!(destination.doc().unwrap().wb.calc.mode, mode, "{emitted}");
+            assert_eq!(after["mode"], emitted);
+            for key in ["iterative", "maxIterations", "maxChange", "precisionAsDisplayed"] {
+                assert_eq!(after[key], before[key], "{emitted}: {key}");
+            }
+        }
+    }
 
     #[test]
     fn calculation_options_preserve_numeric_table_headers() {

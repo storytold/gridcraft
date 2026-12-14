@@ -118,6 +118,9 @@ fn convert_notes(s: &mut Session, _: &Json) -> Result<Json> {
     if sheets.is_empty() {
         return Ok(json!({"converted": 0}));
     }
+    for &i in &sheets {
+        crate::cmd::insert::links::check_notes_unlocked(s, i)?;
+    }
     edit(s, |cx| {
         let mut n = 0usize;
         for i in &sheets {
