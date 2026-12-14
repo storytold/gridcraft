@@ -8,9 +8,9 @@ use craft_drawingml::chart::{Chart as DmlChart, ChartType, Trendline as DmlTrend
 use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
-use gridcraft_formula::{Expr, SheetSel};
+use gridcraft_formula::Expr;
 use gridcraft_model::{
-    Chart, ChartDataTable, ChartKind, Color, DefinedName, LegendPos, LineDash, Series, Trendline, TrendlineKind, TrendlineLabelFormat, Workbook,
+    Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Series, Trendline, TrendlineKind, TrendlineLabelFormat, Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
