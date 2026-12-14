@@ -138,7 +138,7 @@ fn render_external(
 ) -> String {
     let diagnostics = diagnostic_template_keys();
     let mut out = format!(
-        "i18n-report: {} GridCraft interface strings across {} craft-i18n catalogs; missing rows show in English (legacy Rust fallback is not counted; diagnostic templates use sampled probes)\n",
+        "i18n-report: {} GridCraft interface strings across {} craft-i18n catalogs; missing external catalog coverage; the UI may use the Rust fallback (diagnostic templates use sampled probes)\n",
         inventory.len(),
         locales.len()
     );
@@ -205,6 +205,7 @@ fn diagnostic_translation_exists(chain: &[&MessageCatalog], key: &str, templates
     let exact_only = matches!(
         key,
         "a linked (not embedded) picture was skipped"
+            | "There's a problem with this formula:"
             | "XLSB module sheets were skipped."
             | "XLSB non-worksheet sheets were skipped."
             | "unsupported XLSB future-record and alternate-content blocks were skipped"
@@ -244,6 +245,13 @@ const ALIGNEDAT: &str = "Too many math in a row: expected {expected}, but got {g
 fn dynamic_template_translated(template: &str, mut covered: impl FnMut(&str) -> bool) -> bool {
     let (_, slots) = fill_template_with_sample(template, 'a', None);
     for (slot, name) in slots.iter().enumerate().filter(|(_, name)| takes_count(template, name)) {
+        if template == r"\@char with invalid code point {code}" {
+            // RaTeX emits this diagnostic for rejected code points, not for 0..=1000.
+            if !covered(&fill_template_with_sample(template, 'a', Some((slot, 268435455))).0) {
+                return false;
+            }
+            continue;
+        }
         let start = u64::from(template == ALIGNEDAT && *name == "got");
         for count in start..=1000 {
             if !covered(&fill_template_with_sample(template, 'a', Some((slot, count))).0) {
@@ -687,6 +695,7 @@ pub(super) const INTERFACE: &[&str] = &[
         let argument_help = BTreeSet::from(["Open".into(), "Save".into(), "Bad {name}".into(), "Missing help".into()]);
         let report = render_external(&i18n.i18n, &["fr".into()], &message_catalogs, &inventory, &argument_help);
         assert!(report.starts_with("i18n-report: 5 GridCraft interface strings across 1 craft-i18n catalogs"), "{report}");
+        assert!(report.contains("missing external catalog coverage; the UI may use the Rust fallback"), "{report}");
         assert!(report.contains("  fr: 2 missing\n      \"Missing\"\n      \"dialog|Save\"\n"), "{report}");
         assert!(report.contains("function argument help: 4 English keys"), "{report}");
         assert!(report.contains("    fr: 2 missing\n      \"Missing help\"\n      \"Save\"\n"), "{report}");
@@ -777,6 +786,19 @@ pub(super) const INTERFACE: &[&str] = &[
         let locale = i18n.locale;
         assert_eq!(i18n.i18n.message(locale, message), message);
         assert!(!diagnostic_translation_exists(&[&i18n], key, &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn invalid_code_point_coverage_samples_an_error_ratex_emits() {
+        let key = r"\@char with invalid code point {code}";
+        assert!(equation_template_keys().contains(key));
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\t\\\\@char with invalid code point 268435455\t\\\\@char with invalid code point 268435455\n@msg\t\\\\@char with invalid code point {code}\tPoint invalide {code}\n",
+        )];
+        let catalog = fixture(CATALOGS);
+        assert!(!diagnostic_translation_exists(&[&catalog], key, &diagnostic_template_keys()));
     }
 
     #[test]
@@ -917,6 +939,17 @@ pub(super) const INTERFACE: &[&str] = &[
             assert!(diagnostics.contains(key), "{key} is missing from diagnostic inventory");
             assert!(external_translation_exists_test(&i18n, key, &diagnostics), "{key}");
         }
+    }
+
+    #[test]
+    fn formula_wrapper_prefix_requires_an_exact_catalog_row() {
+        let key = "There's a problem with this formula:";
+        static BROAD: &craft_i18n::Embedded = &[("fr", "", "@msg\tThere's a problem with {subject}:\tProblème avec {subject} :\n")];
+        let catalog = fixture(BROAD);
+        assert!(!diagnostic_translation_exists(&[&catalog], key, &diagnostic_template_keys()));
+        static EXACT: &craft_i18n::Embedded = &[("fr", "", "@msg\tThere's a problem with this formula:\tProblème dans la formule :\n")];
+        let catalog = fixture(EXACT);
+        assert!(diagnostic_translation_exists(&[&catalog], key, &diagnostic_template_keys()));
     }
 
     #[test]

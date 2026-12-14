@@ -137,7 +137,7 @@ fn message_translation_in_locale(catalog: &MessageCatalog, language: Language, m
     if let Some(translation) = catalog.exact(message) {
         return Some(translation);
     }
-    if crate::i18n::error_templates::has_ambiguous_capture(message) {
+    if crate::i18n::error_templates::has_ambiguous_capture(message, catalog) {
         return None;
     }
     catalog.template(message, &|matched, key, value| captured(capture_locales, language, matched, key, value))
@@ -324,6 +324,13 @@ mod tests {
         assert_eq!(message_in(CATALOGS, Language::Fr, "invalid cell reference `a` for `b` for `destination`"), "Traduction exacte");
         let unambiguous = "invalid cell reference `'a for b'!C1` for `destination`";
         assert_eq!(message_in(CATALOGS, Language::Fr, unambiguous), "Référence `'a for b'!C1` invalide pour `destination`");
+    }
+
+    #[test]
+    fn a_broad_external_template_can_keep_an_ambiguous_legacy_message_whole() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\tinvalid {detail}\tInvalide {detail}\n")];
+        let message = "invalid cell reference `x` for `y` for `destination`";
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, message).as_deref(), Some("Invalide cell reference `x` for `y` for `destination`"));
     }
 
     #[test]

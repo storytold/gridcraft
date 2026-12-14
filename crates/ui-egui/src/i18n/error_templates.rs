@@ -76,8 +76,10 @@ fn fill(
     Some(super::fill(translated, &args))
 }
 
-pub(super) fn has_ambiguous_capture(message: &str) -> bool {
-    TEMPLATES.iter().any(|source| super::unfill(source, message).is_some_and(|values| ambiguous(source, &values)))
+pub(super) fn has_ambiguous_capture(message: &str, catalog: &super::messages::MessageCatalog) -> bool {
+    TEMPLATES.iter().any(|source| {
+        catalog.i18n.get(catalog.locale, "@msg", source).is_some() && super::unfill(source, message).is_some_and(|values| ambiguous(source, &values))
+    })
 }
 
 fn ambiguous(source: &str, values: &[(&str, &str)]) -> bool {
