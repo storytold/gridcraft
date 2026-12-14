@@ -32,6 +32,113 @@ fn subtotal_honours_header_false() {
 }
 
 #[test]
+fn subtotal_of_the_grouping_field_keeps_its_captions() {
+    // #4264: counting the grouping field wrote its formulas over the "A Count", "B Count" and
+    // "Grand Count" captions. Excel inserts a caption column and shifts the list right instead.
+    for columns in [json!(["A", "B"]), json!(["A"])] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+        s.execute("data.subtotal", json!({"range": "A1:B4", "groupBy": "A", "columns": columns, "function": "count"})).unwrap();
+        let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+        assert_eq!(get(&mut s, "A4")["text"], json!("A Count"), "{columns}");
+        assert_eq!(get(&mut s, "A6")["text"], json!("B Count"), "{columns}");
+        assert_eq!(get(&mut s, "A7")["text"], json!("Grand Count"), "{columns}");
+        assert_eq!(get(&mut s, "B1")["value"], json!("Group"), "{columns}");
+        assert_eq!(get(&mut s, "B2")["value"], json!("A"), "{columns}");
+        assert_eq!(get(&mut s, "C2")["value"], json!(10.0), "{columns}");
+        assert_eq!(get(&mut s, "B4")["formula"], json!("=SUBTOTAL(3,B2:B3)"), "{columns}");
+        assert_eq!(get(&mut s, "B4")["value"], json!(2.0), "{columns}");
+        assert_eq!(get(&mut s, "B6")["value"], json!(1.0), "{columns}");
+        assert_eq!(get(&mut s, "B7")["value"], json!(3.0), "{columns}");
+        let amount = |s: &mut Session, a: &str| get(s, a)["value"].clone();
+        if columns.as_array().is_some_and(|c| c.len() == 2) {
+            assert_eq!(amount(&mut s, "C4"), json!(2.0));
+            assert_eq!(amount(&mut s, "C6"), json!(1.0));
+            assert_eq!(amount(&mut s, "C7"), json!(3.0));
+        } else {
+            assert_eq!(amount(&mut s, "C4"), json!(null), "Amount is not summarised");
+        }
+        // One undo takes the caption column back out with the subtotals.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(get(&mut s, "A4")["value"], json!("B"), "{columns}");
+        assert_eq!(get(&mut s, "B4")["value"], json!(30.0), "{columns}");
+    }
+}
+
+#[test]
+fn subtotal_rolls_back_caption_column_when_row_insert_is_refused() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+    s.execute("review.protectSheet", json!({"insertColumns": true, "insertRows": false})).unwrap();
+    let undo_before = s.doc().unwrap().undo.len();
+    let err = s.execute("data.subtotal", json!({"range": "A1:B4", "groupBy": "A", "columns": ["A", "B"], "function": "count"})).unwrap_err();
+    assert!(!err.to_string().is_empty());
+    let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+    assert_eq!(get(&mut s, "A1")["value"], json!("Group"), "caption column must be rolled back");
+    assert_eq!(get(&mut s, "B1")["value"], json!("Amount"));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_before, "failed subtotal must not add an undo step");
+}
+
+#[test]
+fn subtotal_shifts_only_columns_at_or_after_range_start() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Code", "Group", "Amount"], [1, "A", 10], [2, "A", 20], [3, "B", 30]]})).unwrap();
+    s.execute("data.subtotal", json!({"range": "B1:C4", "groupBy": "B", "columns": ["A", "B"], "function": "sum"})).unwrap();
+    let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+    assert_eq!(get(&mut s, "B4")["text"], json!("A Total"));
+    assert_eq!(get(&mut s, "B6")["text"], json!("B Total"));
+    assert_eq!(get(&mut s, "B7")["text"], json!("Grand Total"));
+    assert_eq!(get(&mut s, "A4")["formula"], json!("=SUBTOTAL(9,A2:A3)"));
+    assert_eq!(get(&mut s, "A4")["value"], json!(3.0));
+    assert_eq!(get(&mut s, "A6")["value"], json!(3.0));
+    assert_eq!(get(&mut s, "A7")["value"], json!(6.0));
+    assert_eq!(get(&mut s, "C1")["value"], json!("Group"));
+    assert_eq!(get(&mut s, "D1")["value"], json!("Amount"));
+}
+
+#[test]
+fn subtotal_clamps_bold_endpoint_at_last_column_and_keeps_overflow_refusal() {
+    for range in ["A1:XFD4", "1:4"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+        s.execute("data.subtotal", json!({"range": range, "groupBy": "A", "columns": ["A"], "function": "count"})).unwrap();
+        let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+        assert_eq!(get(&mut s, "A4")["text"], json!("A Count"), "{range}");
+        assert_eq!(get(&mut s, "A6")["text"], json!("B Count"), "{range}");
+        assert_eq!(get(&mut s, "A7")["text"], json!("Grand Count"), "{range}");
+        assert_eq!(get(&mut s, "B1")["value"], json!("Group"), "{range}");
+        assert_eq!(get(&mut s, "C2")["value"], json!(10.0), "{range}");
+        assert_eq!(get(&mut s, "B4")["formula"], json!("=SUBTOTAL(3,B2:B3)"), "{range}");
+        assert_eq!(get(&mut s, "B4")["value"], json!(2.0), "{range}");
+        assert_eq!(get(&mut s, "B6")["value"], json!(1.0), "{range}");
+        assert_eq!(get(&mut s, "B7")["value"], json!(3.0), "{range}");
+        let wb = &s.doc().unwrap().wb;
+        let sh = wb.active().unwrap();
+        for cell in ["A4", "B4", "A6", "B6"] {
+            let at = CellRef::parse(cell).unwrap();
+            assert!(wb.styles.get(sh.style_id(at)).font.bold, "{range}: {cell} should be bold");
+        }
+    }
+
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "XFD1", "input": "edge"})).unwrap();
+    let undo_before = s.doc().unwrap().undo.len();
+    let err = s.execute("data.subtotal", json!({"range": "A1:XFD4", "groupBy": "A", "columns": ["A"], "function": "count"})).unwrap_err();
+    assert!(err.to_string().contains("shift nonblank cells off of the worksheet"), "{err}");
+    let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+    assert_eq!(get(&mut s, "A1")["value"], json!("Group"));
+    assert_eq!(get(&mut s, "B1")["value"], json!("Amount"));
+    assert_eq!(get(&mut s, "XFD1")["value"], json!("edge"));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_before);
+}
+
+#[test]
 fn subtotal_puts_summary_rows_below_their_detail() {
     let mut s = Session::new();
     s.new_workbook();
@@ -849,7 +956,6 @@ fn subtotal_refuses_partial_table_overlaps_and_accepts_a_disjoint_range() {
     let read_range = json!({"range": "A1:B12"});
     let before = s.execute("sheet.read", read_range.clone()).unwrap()["values"].clone();
     let undo = s.doc().unwrap().undo.len();
-    // These sources enter, exit, and enclose the table, respectively.
     for range in ["A1:B5", "A3:B7", "A1:B7"] {
         let error = s.execute("data.subtotal", json!({"range": range, "groupBy": "A", "columns": ["B"]})).unwrap_err();
         assert!(error.to_string().contains("Convert to Range"), "{range}: {error}");
@@ -939,4 +1045,68 @@ fn subtotal_keeps_tables_at_valid_row_boundaries_and_preserves_their_metadata() 
     let above = s.execute("cell.get", json!({"cell": "I2"})).unwrap();
     assert_eq!(above["formula"], "=SUM(AboveSource[Amount])");
     assert_eq!(above["value"].as_f64(), Some(7.0));
+}
+
+#[test]
+fn subtotal_refuses_caption_column_insertion_through_an_unrelated_table_without_writes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "D4", "values": [["Area", "Count"], ["Pine", 8], ["Pine", 12]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C1", "values": [["Item", "Count", "Amount"], ["a", 1, 3]]})).unwrap();
+    s.execute("insert.table", json!({"range": "C1:E2", "header": true, "name": "AcrossInsert"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(AcrossInsert[Amount])"})).unwrap();
+    s.execute("data.outlineSettings", json!({"summaryBelow": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "I1", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let area = json!({"range": "A1:I9"});
+    let before = s.execute("sheet.read", area.clone()).unwrap()["values"].clone();
+    let d = s.doc().unwrap();
+    let (undo, redo) = (d.undo.len(), d.redo.len());
+    let columns = d.wb.active().unwrap().cols.clone();
+    let error = s.execute("data.subtotal", json!({"range": "D4:E6", "groupBy": "D", "columns": ["D"]})).unwrap_err();
+    assert!(error.to_string().contains("Convert to Range"), "{error}");
+
+    assert_eq!(s.execute("sheet.read", area).unwrap()["values"], before);
+    let d = s.doc().unwrap();
+    assert_eq!((d.undo.len(), d.redo.len()), (undo, redo));
+    let sh = d.wb.active().unwrap();
+    assert_eq!(sh.cols, columns);
+    assert!(!sh.summary_below);
+    assert_eq!(sh.tables.len(), 1);
+    assert_eq!(sh.tables[0].name, "AcrossInsert");
+    assert_eq!(sh.tables[0].range.a1(), "C1:E2");
+    assert_eq!(sh.tables[0].columns.len(), 3);
+    let total = s.execute("cell.get", json!({"cell": "G1"})).unwrap();
+    assert_eq!(total["formula"], "=SUM(AcrossInsert[Amount])");
+    assert_eq!(total["value"].as_f64(), Some(3.0));
+}
+
+#[test]
+fn subtotal_keeps_tables_at_valid_column_boundaries_and_preserves_their_metadata() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "D4", "values": [["Area", "Count"], ["Pine", 8], ["Pine", 12]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["Item", "Amount"], ["before", 3]]})).unwrap();
+    s.execute("insert.table", json!({"range": "D1:E2", "header": true, "name": "BeforeColumns"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A9", "values": [["Item", "Amount", "Note"], ["after", 7, "kept"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A9:C10", "header": true, "name": "AfterColumns"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(BeforeColumns[Amount])"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G2", "input": "=SUM(AfterColumns[Amount])"})).unwrap();
+
+    let result = s.execute("data.subtotal", json!({"range": "D4:E6", "groupBy": "D", "columns": ["D"]})).unwrap();
+    assert_eq!(result["groups"], json!(1));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let before_table = sh.tables.iter().find(|table| table.name == "BeforeColumns").unwrap();
+    assert_eq!(before_table.range.a1(), "E1:F2");
+    assert_eq!(before_table.columns.len(), 2);
+    let after_table = sh.tables.iter().find(|table| table.name == "AfterColumns").unwrap();
+    assert_eq!(after_table.range.a1(), "A11:C12");
+    assert_eq!(after_table.columns.len(), 3);
+    let before = s.execute("cell.get", json!({"cell": "H1"})).unwrap();
+    assert_eq!(before["formula"], "=SUM(BeforeColumns[Amount])");
+    assert_eq!(before["value"].as_f64(), Some(3.0));
+    let after = s.execute("cell.get", json!({"cell": "H2"})).unwrap();
+    assert_eq!(after["formula"], "=SUM(AfterColumns[Amount])");
+    assert_eq!(after["value"].as_f64(), Some(7.0));
 }
