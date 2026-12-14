@@ -234,7 +234,15 @@ pub fn render_in(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measur
 }
 
 /// Render with workbook formats and translated interface strings.
-pub fn render_in_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, region: &'static gridcraft_core::Region, labels: &ChartLabels<'_>) -> Vec<Prim> {
+pub fn render_in_with_labels(
+    chart: &Chart,
+    data: &ChartData,
+    w: f32,
+    h: f32,
+    m: &dyn Measure,
+    region: &'static gridcraft_core::Region,
+    labels: &ChartLabels<'_>,
+) -> Vec<Prim> {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e7 || h > 1e7 {
         return vec![];
     }
