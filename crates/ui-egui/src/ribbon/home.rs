@@ -4,8 +4,8 @@ use super::controls::{
 };
 use super::galleries::{cell_style_gallery, table_gallery};
 use super::{
-    HAlign, Icon, Key, Modifiers, Rect, SheetApp, Style, Tokens, Ui, VAlign, big_button, color_palette, icon_button, json, keytip_table,
-    small_button, small_split_button, split_button, theme, toggle_button, vec2,
+    HAlign, Icon, Key, Modifiers, Rect, SheetApp, Style, Tokens, Ui, VAlign, big_button, big_split_button, color_palette, icon_button, json,
+    keytip_table, small_button, small_split_button, split_button, theme, toggle_button, vec2,
 };
 
 /// The Accounting Number Format dropdown: label and the code Excel applies for that symbol.
@@ -23,47 +23,25 @@ const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("₽ Russian", "_-[$₽-419]* #,##0.00_-;-[$₽-419]* #,##0.00_-;_-[$₽-419]* \"-\"??_-;_-@_-"),
 ];
 
-/// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
-pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    let st = active_style(app);
-    // Clipboard
-    let paste = big_button(ui, Icon::Paste, "Paste", "Paste", true);
-    paste.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Paste"));
+fn paste_menu(app: &mut SheetApp, ui: &mut Ui) {
+    let (paste, paste_arrow) = big_split_button(ui, Icon::Paste, "Paste", "Paste");
     for sequence in
         keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["edit.paste", "edit.pasteSpecial", "dialog:pasteSpecial"])
     {
-        keytip(app, ui, sequence, paste.rect.center_bottom());
+        keytip(app, ui, sequence, paste_arrow.rect.center_bottom());
     }
     if paste.clicked() {
         app.paste_from_clipboard();
     }
     let paste_keys = matches!(app.keytips.prefix(), Some("HV" | "E"));
-    // Keep a keyboard-opened menu anchored to the button when a pointer click
-    // cancels keytips, so its items remain in place and can still be clicked.
-    let anchor_id = paste.id.with("keytip_anchor");
-    // Query response state before taking the egui context write lock.
-    // Calling secondary_clicked() inside data_mut can deadlock.
-    let paste_secondary_clicked = paste.secondary_clicked();
-    let anchored = ui.ctx().data_mut(|data| {
-        let anchored = if paste_keys {
-            true
-        } else if paste_secondary_clicked {
-            false
-        } else {
-            data.get_temp::<bool>(anchor_id).unwrap_or(false)
-        };
-        data.insert_temp(anchor_id, anchored);
-        anchored
-    });
-    let mut paste_popup = egui::Popup::context_menu(&paste);
-    if anchored {
-        paste_popup = paste_popup.anchor(&paste);
+    let context_click = paste.secondary_clicked() || paste_arrow.secondary_clicked();
+    let arrow_clicked = paste_arrow.clicked();
+    let focus_id = paste_arrow.id.with("return_focus_to_arrow");
+    if paste_keys || context_click || arrow_clicked {
+        let keyboard_opened = arrow_clicked && !paste_keys && !context_click && !paste_arrow.clicked_by(egui::PointerButton::Primary);
+        ui.ctx().data_mut(|data| data.insert_temp(focus_id, keyboard_opened));
     }
-    if paste_keys {
-        paste_popup = paste_popup.open_memory(egui::SetOpenCommand::Bool(true));
-    }
-    paste_popup.show(|ui| {
+    let menu = egui::Popup::menu(&paste_arrow).open_memory(popup_command(paste_keys || context_click, arrow_clicked)).show(|ui| {
         menu_items(
             app,
             ui,
@@ -79,6 +57,34 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
+    let menu_open = menu.is_some_and(|menu| {
+        if ui.input(|input| input.key_pressed(Key::Escape)) && app.keytips.prefix().is_none() {
+            if ui.ctx().data(|data| data.get_temp::<bool>(focus_id)).unwrap_or(false) {
+                paste_arrow.request_focus();
+            } else {
+                // The grid takes over when there is no other focused widget.
+                ui.memory_mut(|memory| {
+                    if let Some(focused) = memory.focused() {
+                        memory.surrender_focus(focused);
+                    }
+                });
+                let _ = crate::framework::consume_escape(ui.ctx());
+            }
+        }
+        !menu.response.should_close()
+    });
+    ui.ctx().accesskit_node_builder(paste_arrow.id, |node| {
+        node.set_has_popup(egui::accesskit::HasPopup::Menu);
+        node.set_expanded(menu_open);
+    });
+}
+
+/// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
+pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let st = active_style(app);
+    // Clipboard
+    paste_menu(app, ui);
     ui.vertical(|ui| {
         let __k = icon_button(ui, Icon::Cut, t.text, "Cut", vec2(26.0, 23.0));
         control_keytip(app, ui, &__k, "edit.cut");
