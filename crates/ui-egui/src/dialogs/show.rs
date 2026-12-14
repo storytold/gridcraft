@@ -7,6 +7,7 @@ use super::data::{advanced_filter_form, data_validation_form, sort};
 use super::find::{find, go_to};
 use super::format_cells::format_cells;
 use super::function_arguments::function_arguments;
+use super::import_text::{import_params, import_text};
 use super::insert_function::insert_function;
 use super::names::{name_manager, paste_name};
 use super::paste::{paste_special, paste_special_shortcuts};
@@ -58,6 +59,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
+        "importText" => v = import_params(d),
         "fromClipboard" => {
             let delimiter = match d.values.get("separator").and_then(Json::as_str) {
                 Some("semicolon") => ";",
@@ -195,6 +197,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         "assignAction" => 440.0,
         "zoom" => 220.0,
         "pasteSpecial" => 480.0,
+        "importText" => 760.0,
         _ => 380.0,
     };
     let window_id = egui::Id::unique("dialog").with(&d.name);
@@ -248,6 +251,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "assignAction" => crate::control_ui::assign_dialog(app, ui, &mut d, &mut open),
                 "formatControl" => crate::control_ui::format_dialog(app, ui, &mut d, &mut open),
                 "controlQuestion" => crate::control_ui::question_dialog(app, ui, &mut d, &mut open),
+                "importText" => import_text(app, ui, &mut d, &mut confirm, &mut open),
                 "agents" => {
                     ui.label("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");
                     ui.add_space(4.0);

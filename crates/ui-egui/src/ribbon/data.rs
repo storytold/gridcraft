@@ -11,7 +11,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         control_keytip(app, ui, &gd_menu, "data.getData");
     }
     if gd.clicked() {
-        app.open_dialog("open", json!({}));
+        app.open_dialog("importText", json!({}));
     }
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
         menu_items(app, ui, &[("From Text/CSV…", "data.getData", json!({})), ("From Clipboard…", "dialog:fromClipboard", json!({}))]);
