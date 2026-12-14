@@ -18,7 +18,7 @@ mod lambda;
 mod reference_fns;
 mod special;
 
-use array::map_unary;
+use array::{binary_scalar_snapped, map_unary};
 pub use array::{binary_values, zip2};
 pub use format::r1c1_to_a1;
 pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, resized_sum_range};
@@ -39,6 +39,15 @@ const MAX_DEPTH: usize = 400;
 /// every legitimate call; hostile work that grows past one dimension (a LAMBDA that recurses
 /// or nest `MAP` into `MAP`) then stops at the same bound instead of squaring.
 const LAMBDA_FUEL: u64 = MAX_CELLS;
+/// Work one cell's formula may do: one unit per expression evaluated, per cell read from a
+/// reference, per array value handed to a function, per pair of areas intersected and per
+/// character of a defined name's formula parsed where the name is used. Each limit
+/// above bounds one kind of step, but a compact formula could still repeat bounded steps
+/// exponentially often (defined names that each use the one before twice, a computed criterion
+/// whose database function reruns it, an aggregate over a large array inside every LAMBDA call).
+/// Past this the formula is `#CALC!`. It is far above what a formula that reads every cell of a
+/// full-size array a few times needs.
+const EVAL_WORK: u64 = 16 * MAX_CELLS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Area {
@@ -51,6 +60,28 @@ pub struct Lambda {
     pub params: Vec<String>,
     pub body: Expr,
     pub env: Vec<(String, Ev)>,
+}
+
+/// What the tail of a LAMBDA body came to.
+enum Tail {
+    Done(Ev),
+    /// A call to make in place of the current one, its arguments evaluated.
+    Call(Arc<Lambda>, Vec<(String, Ev)>),
+}
+
+/// A tail call can pass a closure that captures the previous one, thousands deep. Releasing the
+/// chain is a loop, not a recursion, so it cannot overflow the native stack.
+impl Drop for Lambda {
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.env);
+        while let Some((_, ev)) = pending.pop() {
+            if let Ev::L(l) = ev
+                && let Ok(mut inner) = Arc::try_unwrap(l)
+            {
+                pending.append(&mut inner.env);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -70,10 +101,91 @@ fn err(e: CellError) -> Ev {
     Ev::V(Value::Error(e))
 }
 
+/// The cells a structured reference written in cell `at` of sheet `sheet` refers to, or the error
+/// it evaluates to.
+pub fn resolve_struct(wb: &Workbook, sheet: usize, at: CellRef, s: &StructRef) -> Result<Area, CellError> {
+    let found = if s.table.is_empty() {
+        wb.sheet(sheet).and_then(|sh| sh.tables.iter().position(|t| t.range.contains(at)).map(|ti| (sheet, ti)))
+    } else {
+        wb.table(&s.table)
+    };
+    let Some((si, ti)) = found else { return Err(CellError::Ref) };
+    let Some(t) = wb.sheet(si).and_then(|sh| sh.tables.get(ti)) else { return Err(CellError::Ref) };
+    let mut r0 = t.range.start.row;
+    let mut r1 = t.range.end.row;
+    let data = t.data_range();
+    let items = &s.specifiers;
+    if items.is_empty() || items == &[StructItem::Data] {
+        match data {
+            Some(d) => {
+                r0 = d.start.row;
+                r1 = d.end.row;
+            }
+            None => return Err(CellError::Ref),
+        }
+    } else if items.contains(&StructItem::ThisRow) {
+        if at.row < t.range.start.row || at.row > t.range.end.row {
+            return Err(CellError::Value);
+        }
+        r0 = at.row;
+        r1 = at.row;
+    } else if !items.contains(&StructItem::All) {
+        let has = |i: StructItem| items.contains(&i);
+        let hdr = t.header_row.then_some(t.range.start.row);
+        let tot = t.totals_row.then_some(t.range.end.row);
+        let mut lo = u32::MAX;
+        let mut hi = 0;
+        let mut add = |a: u32, b: u32| {
+            lo = lo.min(a);
+            hi = hi.max(b);
+        };
+        if has(StructItem::Headers) {
+            match hdr {
+                Some(h) => add(h, h),
+                None => return Err(CellError::Ref),
+            }
+        }
+        if has(StructItem::Data)
+            && let Some(d) = data
+        {
+            add(d.start.row, d.end.row);
+        }
+        if has(StructItem::Totals) {
+            match tot {
+                Some(h) => add(h, h),
+                None => return Err(CellError::Ref),
+            }
+        }
+        if lo > hi {
+            return Err(CellError::Ref);
+        }
+        r0 = lo;
+        r1 = hi;
+    }
+    let (mut c0, mut c1) = (t.range.start.col, t.range.end.col);
+    if let Some(a) = &s.col_start {
+        let Some(i) = t.column_index(a) else { return Err(CellError::Ref) };
+        c0 = t.range.start.col + i as u32;
+        c1 = c0;
+        if let Some(b) = &s.col_end {
+            let Some(j) = t.column_index(b) else { return Err(CellError::Ref) };
+            let cj = t.range.start.col + j as u32;
+            c0 = c0.min(cj);
+            c1 = c1.max(cj);
+        }
+    }
+    Ok(Area { sheet: si, range: RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1)) })
+}
+
 /// LAMBDA calls that one formula may have in progress at once, counted the same way on every build.
 /// The next call answers `#NUM!`. A countdown from 131, the deepest that `MAX_DEPTH` allows, has 132
 /// calls in progress, so it still runs.
 const MAX_LAMBDA_CALLS: usize = 140;
+
+/// Tail calls one LAMBDA call may chain. They run in a loop on one native frame, so this only keeps
+/// an endless tail recursion finite. Excel computes a tail countdown to 5,459 and answers `#NUM!`
+/// for 5,460, which is 5,460 invocations in the chain.
+const MAX_TAIL_CALLS: usize = 5460;
 
 /// Native stack, in bytes, that one formula's evaluation may use below its first `eval`. Past it,
 /// `eval` answers `#NUM!`. It guards the stack and leaves 128 KiB of a 1 MiB thread for the frames
@@ -104,6 +216,11 @@ pub trait Host {
     /// Values of a block, row-major. Hosts can override with a sparse fast path.
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         range.iter().map(|c| self.cell_value(sheet, c)).collect()
+    }
+    /// Finds the smallest rectangle covering the non-empty cells of a block without reading its
+    /// full grid. The outer `None` leaves the read to `range_values`. `Some(None)` means all blank.
+    fn range_nonempty_bounds(&mut self, _sheet: usize, _range: RangeRef) -> Option<Option<RangeRef>> {
+        None
     }
     /// The sheet's used range (`Sheet::used_range`, which walks every stored row). Hosts that
     /// keep the workbook unchanged while evaluating can remember it.
@@ -145,8 +262,16 @@ pub struct Evaluator<'h> {
     /// runs out of work after the same number of calls that a legitimately wide one could
     /// make, instead of an amount of work that squares with array nesting (#2382).
     fuel: u64,
-    /// Imported ordinary formulas intersect range operands before scalar operators consume them.
-    scalar_operators: bool,
+    /// Work this cell still has left (see [`EVAL_WORK`]), shared by every branch of the formula
+    /// and by the formulas it computes on the way (names, computed criteria).
+    work: u64,
+    /// A spend found too little work left. A spend that leaves exactly nothing is fine, so this
+    /// can't be told from `work` alone; a database function checks it after its computed
+    /// criteria ran, whose failures it can't otherwise see.
+    exhausted: bool,
+    /// Computed criteria being evaluated, outermost first: one that is reached again from inside
+    /// itself counts as not met instead of repeating its work at every level.
+    active_criteria: Vec<(usize, CellRef)>,
 }
 
 struct FnCtx<'a, 'h> {
@@ -176,6 +301,9 @@ impl Ctx for FnCtx<'_, '_> {
     fn computed_criterion(&mut self, row: usize, col: usize, db: &Array, record: usize) -> Option<bool> {
         let area = self.criteria?;
         let at = area.range.start.offset(row as i64, col as i64).filter(|c| area.range.contains(*c))?;
+        if self.ev.active_criteria.contains(&(area.sheet, at)) {
+            return Some(false);
+        }
         let expr = self.ev.host.workbook().sheet(area.sheet)?.cell(at)?.formula.as_ref()?.expr_arc()?;
         let shifted = gridcraft_formula::adjust::shift_relative((*expr).clone(), record as i64 - 1, 0);
         let env = (0..db.cols)
@@ -195,12 +323,23 @@ impl Ctx for FnCtx<'_, '_> {
             calls: self.ev.calls,
             stack_top: self.ev.stack_top,
             fuel: self.ev.fuel,
-            scalar_operators: self.ev.scalar_operators,
+            work: self.ev.work,
+            exhausted: false,
+            active_criteria: std::mem::take(&mut self.ev.active_criteria),
         };
+        ev.active_criteria.push((area.sheet, at));
         let v = matches!(ev.value(&shifted).scalar().to_bool(), Ok(true));
         // The child's spend counts against this cell's budget.
         self.ev.fuel = ev.fuel;
+        self.ev.work = ev.work;
+        self.ev.exhausted |= ev.exhausted;
+        let mut active = std::mem::take(&mut ev.active_criteria);
+        active.pop();
+        self.ev.active_criteria = active;
         Some(v)
+    }
+    fn exhausted(&self) -> bool {
+        self.ev.exhausted
     }
     fn has_lambda(&self) -> bool {
         self.lambda.is_some()
@@ -219,7 +358,53 @@ impl Ctx for FnCtx<'_, '_> {
 
 impl<'h> Evaluator<'h> {
     pub fn new(host: &'h mut dyn Host, sheet: usize, at: CellRef) -> Self {
-        Evaluator { host, sheet, at, env: Vec::new(), depth: 0, calls: 0, stack_top: 0, fuel: LAMBDA_FUEL, scalar_operators: false }
+        Evaluator {
+            host,
+            sheet,
+            at,
+            env: Vec::new(),
+            depth: 0,
+            calls: 0,
+            stack_top: 0,
+            fuel: LAMBDA_FUEL,
+            work: EVAL_WORK,
+            exhausted: false,
+            active_criteria: Vec::new(),
+        }
+    }
+
+    /// Gives this evaluation `work` units instead of [`EVAL_WORK`] (never more than that).
+    pub fn with_work(mut self, work: u64) -> Self {
+        self.work = work.min(EVAL_WORK);
+        self
+    }
+
+    /// Whether a spend found too little work left (the formula stopped with `#CALC!`).
+    pub fn is_exhausted(&self) -> bool {
+        self.exhausted
+    }
+
+    /// Spends `units` of this cell's work; `false` (and nothing left) when there isn't enough.
+    pub(crate) fn spend(&mut self, units: u64) -> bool {
+        match self.work.checked_sub(units) {
+            Some(w) => {
+                self.work = w;
+                true
+            }
+            None => {
+                self.work = 0;
+                self.exhausted = true;
+                false
+            }
+        }
+    }
+
+    /// Charges the values of an array (one unit per value; one for anything else).
+    pub(crate) fn spend_on(&mut self, v: &Value) -> bool {
+        match v {
+            Value::Array(a) => self.spend(a.data.len() as u64),
+            _ => self.spend(1),
+        }
     }
 
     /// Evaluates to a value (references are dereferenced; multi-cell → array).
@@ -228,30 +413,24 @@ impl<'h> Evaluator<'h> {
         self.deref(ev)
     }
 
-    /// Evaluates an imported ordinary formula with Excel's implicit intersection at its cell.
-    /// Keep the reference until `@` chooses a row or column; taking an array's first value
-    /// afterwards would give the wrong result for a formula below the first row of a range.
-    pub fn scalar_value(&mut self, e: &Expr) -> Value {
-        self.scalar_operators = true;
-        let ev = self.unary(UnOp::At, e);
-        self.scalar_operators = false;
-        self.deref(ev)
-    }
-
-    /// Keep references intact until a scalar operator needs their cell-relative value.
-    fn operator_value(&mut self, e: &Expr) -> Value {
-        if !self.scalar_operators {
-            return self.value(e);
-        }
-        match self.eval(e) {
-            Ev::R(areas) => match areas.as_slice() {
-                [area] => match self.implicit_intersect(area) {
-                    Some(cell) => self.host.cell_value(area.sheet, cell),
-                    None => Value::Error(CellError::Value),
-                },
-                _ => Value::Error(CellError::Value),
-            },
-            ev => self.deref(ev).scalar(),
+    /// Evaluates the root of a formula. Excel snaps a near-cancelling add or subtract to exactly 0
+    /// only here (and in the last addition of a `SUM`), never inside parentheses, unary signs,
+    /// `IF` branches or an inner step: `=A1-B1` is 0 over two numbers one ulp apart, `=(A1-B1)` is not.
+    pub fn value_root(&mut self, e: &Expr) -> Value {
+        match e {
+            Expr::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+                // The root skips `eval`, so it must pass `eval`'s guards itself: a name that refers to
+                // itself (directly or through cells) is bounded only by them.
+                if let Err(x) = self.enter() {
+                    return Value::Error(x);
+                }
+                let x = self.value(a);
+                let y = self.value(b);
+                self.depth -= 1;
+                let sys = self.host.workbook().date_system;
+                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, sys))
+            }
+            _ => self.value(e),
         }
     }
 
@@ -296,18 +475,27 @@ impl<'h> Evaluator<'h> {
         }
         // A reference keeps its size, so the array has its shape and its blanks count
         // (`=A1:A10`, `SUMPRODUCT(--(A1:A10=""))`).
+        let range = self.read_range(a);
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        if (h as u64) * (w as u64) > MAX_CELLS {
+            return Value::Error(CellError::Num);
+        }
+        if !self.spend((h as u64) * (w as u64)) {
+            return Value::Error(CellError::Calc);
+        }
+        let data = self.host.range_values(a.sheet, range);
+        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+    }
+
+    /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's
+    /// edge) the part inside the sheet's used range.
+    pub(crate) fn read_range(&mut self, a: &Area) -> RangeRef {
         let cells = u64::from(a.range.height()) * u64::from(a.range.width());
         // `A:A`, `1:1` and `A2:A1048576` run to the edge of the sheet: they stand for "the rest of
         // the column", not for a block of a chosen size.
         let to_edge = a.range.end.row == MAX_ROWS - 1 || a.range.end.col == MAX_COLS - 1;
         let full_size = cells <= FULL_SIZE_CELLS || (!to_edge && cells <= FULL_SIZE_BOUNDED_CELLS);
-        let range = if full_size { a.range } else { self.trim(a) };
-        let (h, w) = (range.height() as usize, range.width() as usize);
-        if (h as u64) * (w as u64) > MAX_CELLS {
-            return Value::Error(CellError::Num);
-        }
-        let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        if full_size { a.range } else { self.trim(a) }
     }
 
     /// Trims the bottom/right of an area to the sheet's used range (keeps the top-left so
@@ -332,22 +520,34 @@ impl<'h> Evaluator<'h> {
     }
 
     pub fn eval(&mut self, e: &Expr) -> Ev {
+        if let Err(x) = self.enter() {
+            return err(x);
+        }
+        let r = self.eval_inner(e);
+        self.depth -= 1;
+        r
+    }
+
+    /// `eval`'s guards, shared with [`Self::value_root`]: the stack budget and the nesting depth.
+    /// On `Ok` the depth is one level deeper, and the caller steps it back.
+    fn enter(&mut self) -> Result<(), CellError> {
         let here = stack_position();
         if self.depth == 0 {
             self.stack_top = self.host.stack_top().unwrap_or(here);
         }
         if self.stack_top.abs_diff(here) > STACK_BUDGET {
             self.host.stack_exhausted();
-            return err(CellError::Num);
+            return Err(CellError::Num);
+        }
+        if !self.spend(1) {
+            return Err(CellError::Calc);
         }
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             self.depth -= 1;
-            return err(CellError::Num);
+            return Err(CellError::Num);
         }
-        let r = self.eval_inner(e);
-        self.depth -= 1;
-        r
+        Ok(())
     }
 
     fn eval_inner(&mut self, e: &Expr) -> Ev {
@@ -396,22 +596,20 @@ impl<'h> Evaluator<'h> {
     }
 
     fn name(&mut self, n: &str) -> Ev {
-        if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
+        let workbook_name = n.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+        if !workbook_name && let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
             return v.clone();
         }
         let wb = self.host.workbook();
-        // Sheet-qualified `Sheet1!Name`. The parser stores the sheet unquoted, so it is used as
-        // is (`' Sales '` keeps its spaces) and split at the last `!` (`'a!b'!Name`).
-        let (scope_sheet, bare) = match n.rsplit_once('!') {
-            Some((s, b)) => match wb.sheet_index(s) {
-                Some(i) => (i, b),
-                None => return err(CellError::Name),
-            },
-            None => (self.sheet, n),
-        };
-        if let Some(def) = wb.name(bare, scope_sheet) {
+        let Some((_, bare, definition)) = wb.parsed_name_reference(self.sheet, n) else { return err(CellError::Name) };
+        if let Some(def) = definition {
             let text = def.formula.clone();
             let scope = def.scope.unwrap_or(self.sheet);
+            // Each use parses and evaluates the definition again: names that each use the one
+            // before twice double the work per name, so it is charged.
+            if !self.spend(text.len() as u64) {
+                return err(CellError::Calc);
+            }
             return match gridcraft_formula::parse_name(&text) {
                 Ok(expr) => {
                     // Relative references in a name are relative to A1: used here, they move by
@@ -424,7 +622,16 @@ impl<'h> Evaluator<'h> {
                     let saved = self.sheet;
                     // Unqualified references in a name refer to the scope sheet.
                     self.sheet = scope;
-                    let r = self.eval(&expr);
+                    // A defined formula starts its own LET and LAMBDA scope.
+                    let caller_env = std::mem::take(&mut self.env);
+                    // A name's body is a formula of its own, so Excel snaps it by the root rule wherever
+                    // the name is used (name probe, observed on Windows Excel 16.0.20430). Only a
+                    // value-producing add or subtract needs it; any other body, a range included, stays as it is.
+                    let r = match &expr {
+                        Expr::Binary(BinOp::Add | BinOp::Sub, ..) => Ev::V(self.value_root(&expr)),
+                        _ => self.eval(&expr),
+                    };
+                    self.env = caller_env;
                     self.sheet = saved;
                     r
                 }
@@ -432,7 +639,8 @@ impl<'h> Evaluator<'h> {
             };
         }
         // A table name alone means its data body.
-        if let Some((si, ti)) = wb.table(bare)
+        if !workbook_name
+            && let Some((si, ti)) = wb.table(bare)
             && let Some(t) = wb.sheet(si).and_then(|s| s.tables.get(ti))
             && let Some(d) = t.data_range()
         {
@@ -442,78 +650,10 @@ impl<'h> Evaluator<'h> {
     }
 
     fn structured(&mut self, s: &StructRef) -> Ev {
-        let wb = self.host.workbook();
-        let found = if s.table.is_empty() {
-            wb.sheet(self.sheet).and_then(|sh| sh.tables.iter().position(|t| t.range.contains(self.at)).map(|ti| (self.sheet, ti)))
-        } else {
-            wb.table(&s.table)
-        };
-        let Some((si, ti)) = found else { return err(CellError::Ref) };
-        let Some(t) = wb.sheet(si).and_then(|sh| sh.tables.get(ti)) else { return err(CellError::Ref) };
-        let mut r0 = t.range.start.row;
-        let mut r1 = t.range.end.row;
-        let data = t.data_range();
-        let items = &s.specifiers;
-        if items.is_empty() || items == &[StructItem::Data] {
-            match data {
-                Some(d) => {
-                    r0 = d.start.row;
-                    r1 = d.end.row;
-                }
-                None => return err(CellError::Ref),
-            }
-        } else if items.contains(&StructItem::ThisRow) {
-            if self.at.row < t.range.start.row || self.at.row > t.range.end.row {
-                return err(CellError::Value);
-            }
-            r0 = self.at.row;
-            r1 = self.at.row;
-        } else if !items.contains(&StructItem::All) {
-            let has = |i: StructItem| items.contains(&i);
-            let hdr = t.header_row.then_some(t.range.start.row);
-            let tot = t.totals_row.then_some(t.range.end.row);
-            let mut lo = u32::MAX;
-            let mut hi = 0;
-            let mut add = |a: u32, b: u32| {
-                lo = lo.min(a);
-                hi = hi.max(b);
-            };
-            if has(StructItem::Headers) {
-                match hdr {
-                    Some(h) => add(h, h),
-                    None => return err(CellError::Ref),
-                }
-            }
-            if has(StructItem::Data)
-                && let Some(d) = data
-            {
-                add(d.start.row, d.end.row);
-            }
-            if has(StructItem::Totals) {
-                match tot {
-                    Some(h) => add(h, h),
-                    None => return err(CellError::Ref),
-                }
-            }
-            if lo > hi {
-                return err(CellError::Ref);
-            }
-            r0 = lo;
-            r1 = hi;
+        match resolve_struct(self.host.workbook(), self.sheet, self.at, s) {
+            Ok(a) => Ev::R(vec![a]),
+            Err(e) => err(e),
         }
-        let (mut c0, mut c1) = (t.range.start.col, t.range.end.col);
-        if let Some(a) = &s.col_start {
-            let Some(i) = t.column_index(a) else { return err(CellError::Ref) };
-            c0 = t.range.start.col + i as u32;
-            c1 = c0;
-            if let Some(b) = &s.col_end {
-                let Some(j) = t.column_index(b) else { return err(CellError::Ref) };
-                let cj = t.range.start.col + j as u32;
-                c0 = c0.min(cj);
-                c1 = c1.max(cj);
-            }
-        }
-        Ev::R(vec![Area { sheet: si, range: RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1)) }])
     }
 
     fn unary(&mut self, op: UnOp, x: &Expr) -> Ev {
@@ -525,7 +665,20 @@ impl<'h> Evaluator<'h> {
                 Ev::R(areas) => match areas.as_slice() {
                     [a] if a.range.is_single() => match self.host.spill_range(a.sheet, a.range.start) {
                         Some(range) => Ev::R(vec![Area { sheet: a.sheet, range }]),
-                        None => err(CellError::Ref),
+                        None => {
+                            let is_anchor = self
+                                .host
+                                .workbook()
+                                .sheet(a.sheet)
+                                .and_then(|s| s.cell(a.range.start))
+                                .is_some_and(|c| c.formula.is_some() || c.py.is_some());
+                            if is_anchor && let Value::Error(e) = self.host.cell_value(a.sheet, a.range.start) {
+                                // An anchor formula holding an error (including a blocked spill's #SPILL!) passes it on.
+                                err(e)
+                            } else {
+                                err(CellError::Ref)
+                            }
+                        }
                     },
                     _ => err(CellError::Ref),
                 },
@@ -547,7 +700,7 @@ impl<'h> Evaluator<'h> {
                 l => l,
             };
         }
-        let v = self.operator_value(x);
+        let v = self.value(x);
         let sys = self.host.workbook().date_system;
         Ev::V(map_unary(
             &v,
@@ -572,6 +725,11 @@ impl<'h> Evaluator<'h> {
         }
         if r.height() == 1 && r.start.col <= self.at.col && self.at.col <= r.end.col {
             return Some(CellRef::new(r.start.row, self.at.col));
+        }
+        // A 2-D range intersects on both the formula's row and column (observed in Excel, on
+        // another sheet too); one that includes the formula's own cell is a circular reference.
+        if r.start.row <= self.at.row && self.at.row <= r.end.row && r.start.col <= self.at.col && self.at.col <= r.end.col {
+            return Some(self.at);
         }
         None
     }
@@ -604,6 +762,10 @@ impl<'h> Evaluator<'h> {
                 let (x, y) = (self.eval(a), self.eval(b));
                 match (x, y) {
                     (Ev::R(mut xa), Ev::R(ya)) => {
+                        // A union reused through LET doubles at each step: its areas count.
+                        if !self.spend((xa.len() as u64).saturating_add(ya.len() as u64)) {
+                            return err(CellError::Calc);
+                        }
                         xa.extend(ya);
                         Ev::R(xa)
                     }
@@ -615,6 +777,11 @@ impl<'h> Evaluator<'h> {
                 let (x, y) = (self.eval(a), self.eval(b));
                 match (x, y) {
                     (Ev::R(xa), Ev::R(ya)) => {
+                        // Every pair is looked at, and each may be kept: charged before the loop,
+                        // so unions squared through LET can't build an enormous list.
+                        if !self.spend((xa.len() as u64).saturating_mul(ya.len() as u64)) {
+                            return err(CellError::Calc);
+                        }
                         let mut out = Vec::new();
                         for p in &xa {
                             for q in &ya {
@@ -642,9 +809,9 @@ impl<'h> Evaluator<'h> {
                     rest.push((*o, r.as_ref()));
                     left = l.as_ref();
                 }
-                let mut acc = self.operator_value(left);
+                let mut acc = self.value(left);
                 while let Some((o, r)) = rest.pop() {
-                    let y = self.operator_value(r);
+                    let y = self.value(r);
                     acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
                 }
                 Ev::V(acc)
@@ -706,6 +873,113 @@ mod fuel_tests {
         let mut ev = Evaluator::new(&mut host, 0, CellRef::new(0, 0));
         ev.fuel = fuel;
         ev.value(&gridcraft_formula::parser::parse(src).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// Evaluates `src` in `wb` with `work` units of work, and the work left.
+    fn eval_work(wb: Workbook, work: u64, src: &str) -> (Value, u64) {
+        let mut host = Empty { wb };
+        let mut ev = Evaluator::new(&mut host, 0, CellRef::new(0, 0));
+        ev.work = work;
+        let v = ev.value(&gridcraft_formula::parser::parse(src).unwrap_or_else(|e| panic!("{e}")));
+        (v, ev.work)
+    }
+
+    fn is_calc(v: &Value) -> bool {
+        matches!(v, Value::Error(CellError::Calc))
+    }
+
+    /// Serves the workbook's stored values, for database functions to read.
+    struct Stored {
+        wb: Workbook,
+    }
+    impl Host for Stored {
+        fn workbook(&self) -> &Workbook {
+            &self.wb
+        }
+        fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
+            self.wb.sheet(sheet).and_then(|s| s.cell(c)).map_or(Value::Empty, |cell| cell.value.clone())
+        }
+        fn now_serial(&self) -> f64 {
+            0.0
+        }
+        fn random(&mut self) -> f64 {
+            0.0
+        }
+    }
+
+    /// A computed criterion that runs out of work counts as not met for its record, which the
+    /// database function can't see: it must answer #CALC!, not a count that leaves records out.
+    #[test]
+    fn a_computed_criterion_out_of_work_makes_the_database_function_calc() {
+        use gridcraft_model::{Cell, Formula};
+        let mut wb = Workbook::new();
+        let name = |name: String, formula: String| gridcraft_model::DefinedName { name, scope: None, formula, comment: String::new(), hidden: false };
+        wb.names.push(name("Step0".into(), "1".into()));
+        for i in 1..=60 {
+            wb.names.push(name(format!("Step{i}"), format!("Step{}+Step{}", i - 1, i - 1)));
+        }
+        let at = |s: &str| CellRef::parse(s).unwrap();
+        let sheet = wb.sheet_mut(0).unwrap();
+        for (r, (n, age)) in [("name", Value::text("age")), ("a", Value::number(1.0)), ("b", Value::number(2.0))].into_iter().enumerate() {
+            sheet.cells.set(at(&format!("A{}", r + 1)), Cell::value(Value::text(n)));
+            sheet.cells.set(at(&format!("B{}", r + 1)), Cell::value(age));
+        }
+        sheet.cells.set(at("D1"), Cell::value(Value::text("Formula")));
+        let host_wb = |criterion: &str| {
+            let mut wb = wb.clone();
+            // A criteria cell is read by its value first (a blank one matches everything): give it
+            // the value a recalculation would have stored.
+            let mut cell = Cell::formula(Formula::new(criterion));
+            cell.value = Value::Bool(true);
+            wb.sheet_mut(0).unwrap().cells.set(at("D2"), cell);
+            wb
+        };
+        let run = |criterion: &str| {
+            let mut host = Stored { wb: host_wb(criterion) };
+            let mut ev = Evaluator::new(&mut host, 0, CellRef::new(9, 9));
+            ev.work = 100_000;
+            ev.value(&gridcraft_formula::parser::parse("=DCOUNT(A1:B3,\"age\",D1:D2)").unwrap())
+        };
+        assert_eq!(run("=B2>0"), Value::number(2.0), "a cheap criterion counts every record");
+        assert!(is_calc(&run("=Step60>0")), "{:?}", run("=Step60>0"));
+    }
+
+    #[test]
+    fn names_that_double_at_each_step_run_out_of_work() {
+        // Step1 = Step0+Step0, Step2 = Step1+Step1, ...: Step60 would evaluate Step0 2^60 times.
+        let mut wb = Workbook::default();
+        let name = |name: String, formula: String| gridcraft_model::DefinedName { name, scope: None, formula, comment: String::new(), hidden: false };
+        wb.names.push(name("Step0".into(), "1".into()));
+        for i in 1..=60 {
+            wb.names.push(name(format!("Step{i}"), format!("Step{}+Step{}", i - 1, i - 1)));
+        }
+        let (v, _) = eval_work(wb.clone(), EVAL_WORK, "=Step5");
+        assert_eq!(v, Value::number(32.0));
+        let (v, left) = eval_work(wb, 100_000, "=Step60");
+        assert!(is_calc(&v), "{v:?}");
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn intersections_of_unions_are_charged_per_pair() {
+        let wb = Workbook::default();
+        // 4 x 4 pairs, 4 of which meet.
+        let src = "=AREAS((A1,B1,C1,D1) (A1,B1,C1,D1))";
+        let (v, _) = eval_work(wb.clone(), EVAL_WORK, src);
+        assert_eq!(v, Value::number(4.0));
+        let (v, _) = eval_work(wb, 20, src);
+        assert!(is_calc(&v), "{v:?}");
+    }
+
+    #[test]
+    fn an_aggregate_inside_every_lambda_call_spends_work() {
+        let wb = Workbook::default();
+        // 100 calls, each summing the 10,000 values of a captured array: about a million units.
+        let src = "=LET(big,SEQUENCE(10000),SUM(MAP(SEQUENCE(100),LAMBDA(x,SUM(big)))))";
+        let (v, _) = eval_work(wb.clone(), 2_000_000, src);
+        assert_eq!(v, Value::number(100.0 * 50_005_000.0));
+        let (v, _) = eval_work(wb, 200_000, src);
+        assert!(is_calc(&v), "{v:?}");
     }
 
     #[test]

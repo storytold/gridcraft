@@ -132,9 +132,12 @@ pub fn big_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (Res
         ui.painter().rect_filled(rect, 5.0, t.hover);
         ui.painter().line_segment([pos2(rect.left() + 4.0, split), pos2(rect.right() - 4.0, split)], Stroke::new(1.0, t.separator));
     }
-    for (part, r) in [(&main, main_rect), (&arrow, arrow_rect)] {
+    for (part, rect) in [(&main, main_rect), (&arrow, arrow_rect)] {
         if part.is_pointer_button_down_on() {
-            ui.painter().rect_filled(r, 5.0, t.pressed);
+            ui.painter().rect_filled(rect, 5.0, t.pressed);
+        }
+        if part.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
         }
     }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(30.0, 30.0)), icon, t.text);
@@ -303,7 +306,7 @@ pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f3
     let r = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(width));
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(draft));
-        return (!ui.input(|i| i.key_pressed(egui::Key::Escape))).then_some(text);
+        return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
     }
     if r.has_focus() {
         ui.data_mut(|d| d.insert_temp(draft, text));
@@ -583,7 +586,28 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let Some((title, msg)) = app.message.clone() else { return };
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
-    let mut close = false;
+    // Dismissal keys belong to this message, not `Modal` or the dialog underneath; key-repeat and modified
+    // Enter/Escape events are drained up front without dismissing the alert or closing the open dialog.
+    let (enter, escape) = ctx.input_mut(|i| {
+        let (mut enter, mut escape) = (false, false);
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    enter = true;
+                }
+                false
+            }
+            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, modifiers, .. } => {
+                if !*repeat && modifiers.is_none() {
+                    escape = true;
+                }
+                false
+            }
+            _ => true,
+        });
+        (enter, escape)
+    });
+    let mut close = enter || escape || crate::framework::take_window_cancel(ctx);
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {
@@ -598,7 +622,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         });
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("  OK  ").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
+            if ui.button("  OK  ").clicked() {
                 close = true;
             }
         });
@@ -627,7 +651,8 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
         |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
-                ui.label(msg);
+                let label = ui.label(msg);
+                ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             });
         },
     );
