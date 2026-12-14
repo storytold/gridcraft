@@ -47,10 +47,15 @@ impl SaveLosses {
 
     /// What to tell the user, one message for each kind of loss.
     pub fn messages(&self) -> Vec<String> {
+        self.messages_with(|text| text)
+    }
+
+    /// Translate templates before inserting worksheet names and counts.
+    pub fn messages_with<'a>(&self, tr: impl Fn(&'static str) -> &'a str) -> Vec<String> {
         let mut messages = Vec::new();
         if self.password {
             messages.push(
-                "This workbook is password-protected, and this format can't keep the password: anyone can open the saved file. Save it as an Excel workbook (.xlsx) to keep the password.".to_string(),
+                tr("This workbook is password-protected, and this format can't keep the password: anyone can open the saved file. Save it as an Excel workbook (.xlsx) to keep the password.").to_string(),
             );
         }
         if self.excluded.is_empty() {
@@ -58,12 +63,12 @@ impl SaveLosses {
         }
         let mut list = self.excluded.iter().take(MAX_NAMES).map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
         if let Some(more) = self.excluded.len().checked_sub(MAX_NAMES).filter(|n| *n > 0) {
-            list.push_str(&format!(" (and {more} more)"));
+            list.push_str(&tr(" (and {more} more)").replace("{more}", &more.to_string()));
         }
-        let json = if self.offers_json() { " A GridCraft workbook (.json) keeps it." } else { "" };
-        messages.push(format!(
-            "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}.{json}"
-        ));
+        let json = if self.offers_json() { tr(" A GridCraft workbook (.json) keeps it.") } else { "" };
+        messages.push(tr(
+            "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}."
+        ).replace("{list}", &list) + json);
         messages
     }
 }

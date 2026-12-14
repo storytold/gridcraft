@@ -394,8 +394,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "saveLoss" => {
                     let lang = app.ui.language;
                     let pending = d.pending_save();
-                    for loss in pending.iter().flat_map(|p| p.losses.messages()) {
-                        ui.add(egui::Label::new(lang.tr(&loss)).wrap());
+                    for loss in pending.iter().flat_map(|p| p.losses.messages_with(|key| lang.tr(key))) {
+                        ui.add(egui::Label::new(loss).wrap());
                     }
                     // A GridCraft workbook drops the password, so a password workbook isn't offered one.
                     let json = pending.iter().all(|p| p.losses.offers_json());
