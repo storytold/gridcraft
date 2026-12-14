@@ -45,24 +45,25 @@ pub(super) fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// Follows a link: a reference selects it; anything else is refused ([`crate::links::classify`]).
-/// An `http`/`https`/`mailto` address is refused too unless the host set
-/// [`crate::links::LinkPolicy::Allow`]: every caller of a command may be a script or an agent, so
-/// the user opens such links by clicking and confirming, and the UI then calls
-/// [`Session::open_confirmed_link`] (#2181). Opens no dialog.
+/// Follows a link: a reference selects it; anything else is refused ([`crate::links::classify_link`]).
+/// An `http`/`https`/`mailto` address or an existing file or folder on this computer is refused too
+/// unless the host set [`crate::links::LinkPolicy::Allow`]: every caller of a command may be a
+/// script or an agent, so the user opens such links by clicking and confirming, and the UI then
+/// calls [`Session::open_confirmed_link`] (#2181). The cell's link is its hyperlink or the target
+/// of a `=HYPERLINK()` formula. Opens no dialog.
 pub(super) fn open_link(s: &mut Session, p: &Json) -> Result<Json> {
-    let target = match str_param(p, "url").or_else(|| str_param(p, "target")) {
-        Some(t) => t.to_string(),
+    let (target, external) = match str_param(p, "url").or_else(|| str_param(p, "target")) {
+        Some(t) => (t.to_string(), false),
         None => {
             let sheet = target_sheet(s, p)?;
             let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
             let Some(h) = crate::links::cell_link(&s.doc()?.wb, sheet, at) else {
                 return Err(EngineError::Other("There's no hyperlink in this cell.".into()));
             };
-            h.target
+            (h.target, h.external)
         }
     };
-    match crate::links::classify(&target) {
+    match crate::links::classify_link(&target, external) {
         crate::links::LinkKind::Internal(r) => crate::cmd::edit::go_to(s, &json!({"reference": r.trim_start_matches('#')})),
         crate::links::LinkKind::External(u) => {
             if s.link_policy != crate::links::LinkPolicy::Allow {
@@ -70,6 +71,12 @@ pub(super) fn open_link(s: &mut Session, p: &Json) -> Result<Json> {
             }
             s.ui_requests.push(crate::UiRequest::OpenUrl(u.clone()));
             Ok(json!({"opened": u}))
+        }
+        crate::links::LinkKind::Local(path) => {
+            if s.link_policy != crate::links::LinkPolicy::Allow {
+                return Err(EngineError::Other(crate::links::NEEDS_CONFIRMATION.into()));
+            }
+            s.open_local(&path)
         }
         crate::links::LinkKind::Refused(why) => Err(EngineError::Other(why)),
     }

@@ -301,22 +301,57 @@ fn services() -> Services {
 /// Opens a URL or file with the system's default application.
 fn open_with_system(target: &str) {
     // Last line of defence behind `link.open` and the click prompt: the system only ever gets
-    // http, https and mailto addresses.
-    let gridcraft_engine::links::LinkKind::External(target) = gridcraft_engine::links::classify(target) else {
-        log::warn!("refused to open {target:?}: only http, https and mailto links are opened");
-        return;
+    // http, https and mailto addresses and existing documents and folders (never programs).
+    // A full path is one `link.open` already resolved: it is not link text, so a `#` in it is kept.
+    let kind = if gridcraft_engine::links::is_full_path(target) {
+        gridcraft_engine::links::LinkKind::Local(target.to_string())
+    } else {
+        gridcraft_engine::links::classify(target)
+    };
+    let (target, local) = match kind {
+        gridcraft_engine::links::LinkKind::External(url) => (url, false),
+        gridcraft_engine::links::LinkKind::Local(path)
+            if std::path::Path::new(&path).is_absolute() || gridcraft_engine::links::is_full_path(&path) =>
+        {
+            match gridcraft_engine::links::resolve_local(None, &path) {
+                Ok(full) => (full.to_string_lossy().into_owned(), true),
+                Err(why) => {
+                    log::warn!("refused to open {path:?}: {why}");
+                    return;
+                }
+            }
+        }
+        _ => {
+            log::warn!("refused to open {target:?}: only http, https, mailto and existing local files and folders are opened");
+            return;
+        }
     };
     // By absolute path where the platform has one (#2176): a bare `explorer` would be looked up
     // in the application's directory first.
     let env = |key: &str| std::env::var(key).ok();
     let (system_root, windir) = (env("SystemRoot"), env("windir"));
-    let Some((program, arg)) = opener::opener_command(opener::Os::current(), &target, system_root.as_deref(), windir.as_deref()) else {
+    let command = if local { opener::file_opener_command } else { opener::opener_command };
+    let Some((program, arg)) = command(opener::Os::current(), &target, system_root.as_deref(), windir.as_deref()) else {
         log::warn!("refused to open {target:?}: it could be read as an option");
         return;
     };
-    if let Err(e) = std::process::Command::new(&program).arg(&arg).spawn() {
+    let mut process = std::process::Command::new(&program);
+    pass_argument(&mut process, &arg, local);
+    if let Err(e) = process.spawn() {
         log::warn!("{} {arg}: {e}", program.display());
     }
+}
+
+/// Adds the opener's argument. A file path for Explorer is quoted already (see
+/// `opener::file_opener_command`), so on Windows it goes in as it is.
+fn pass_argument(process: &mut std::process::Command, arg: &str, local: bool) {
+    #[cfg(windows)]
+    if local {
+        std::os::windows::process::CommandExt::raw_arg(process, arg);
+        return;
+    }
+    let _ = local;
+    process.arg(arg);
 }
 
 fn icon() -> Option<egui::IconData> {

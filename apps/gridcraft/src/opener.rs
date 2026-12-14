@@ -93,6 +93,20 @@ pub fn opener_command(os: Os, target: &str, system_root: Option<&str>, windir: O
     })
 }
 
+/// The program and argument that open the file or folder at `path`, already resolved and accepted
+/// by `links::resolve_local`. `None` unless it is a full path, which no opener reads as an option:
+/// `/…` for `open` and `xdg-open`, `X:\…` for Explorer. Explorer separates switches at commas, so
+/// its argument comes quoted and must be passed to the process as it is (`raw_arg`).
+pub fn file_opener_command(os: Os, path: &str, system_root: Option<&str>, windir: Option<&str>) -> Option<(PathBuf, String)> {
+    match os {
+        Os::Mac => path.starts_with('/').then(|| (PathBuf::from("/usr/bin/open"), path.to_string())),
+        Os::Other => path.starts_with('/').then(|| (PathBuf::from("xdg-open"), path.to_string())),
+        Os::Windows => {
+            is_local_drive_path(path).then(|| (PathBuf::from(format!("{}\\explorer.exe", windows_dir(system_root, windir))), format!("\"{path}\"")))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +152,23 @@ mod tests {
         assert_eq!((exe, arg.as_str()), (PathBuf::from("/usr/bin/open"), "https://a.example"));
         let (exe, _) = opener_command(Os::Other, "mailto:a@b.example", None, None).unwrap_or_default();
         assert_eq!(exe, PathBuf::from("xdg-open"));
+    }
+
+    #[test]
+    fn a_file_opens_only_by_its_full_path() {
+        for os in [Os::Mac, Os::Other] {
+            let (_, arg) = file_opener_command(os, "/home/u/a b,c.pdf", None, None).unwrap_or_default();
+            assert_eq!(arg, "/home/u/a b,c.pdf", "{os:?}");
+            for bad in ["-a", "notes.txt", ""] {
+                assert_eq!(file_opener_command(os, bad, None, None), None, "{os:?} {bad:?}");
+            }
+        }
+        // Quoted, so a comma doesn't split it into Explorer switches.
+        let (_, arg) = file_opener_command(Os::Windows, "C:\\x\\a,b c.pdf", None, None).unwrap_or_default();
+        assert_eq!(arg, "\"C:\\x\\a,b c.pdf\"");
+        for bad in ["/select,C:\\x", "notes.txt", "C:\\a\"b", ""] {
+            assert_eq!(file_opener_command(Os::Windows, bad, None, None), None, "{bad:?}");
+        }
     }
 
     #[test]
