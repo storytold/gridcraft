@@ -327,6 +327,60 @@ impl Default for ModelPivotSpec {
     }
 }
 
+/// The role of one row or column in a rendered report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModelPivotRowKind {
+    /// A member row/column (the default).
+    #[default]
+    Data,
+    /// A generated subtotal row/column.
+    Subtotal,
+    /// A generated grand-total row/column.
+    GrandTotal,
+    /// A header row that names fields or members but is not part of the body.
+    Header,
+    /// A page-filter row.
+    Page,
+}
+
+/// Structured metadata for one physical row or column of a rendered report.
+///
+/// The display cells alone cannot identify a compact layout's ancestors (they are indented away)
+/// or distinguish a member named `Grand Total` from the generated total row. A renderer that
+/// knows its structure supplies this alongside [`ModelPivotReport::cells`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelPivotRow {
+    /// Whether the row/column is data or a generated total.
+    pub kind: ModelPivotRowKind,
+    /// One member per field on the axis, outermost first. `None` leaves that field's item at its
+    /// default (used by generated totals).
+    pub members: Vec<Option<ModelPivotScalar>>,
+}
+
+/// A rendered PivotTable report: the cells written to the sheet plus the structure the writer
+/// needs to identify members and generated totals.
+///
+/// `cells` is the grid the engine produced (header/page rows included). `rows` and `columns` are
+/// optional; when omitted the writer infers labels from the cells, which is enough for tabular
+/// and outline layouts but cannot recover a compact layout's omitted ancestors or a member named
+/// like a total. When present, `rows` is aligned with `cells` (one entry per row), and `columns`
+/// is aligned with the physical data columns of the header row (`cells[header_row][data_col..]`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelPivotReport {
+    /// The evaluated grid, header/page rows included.
+    pub cells: Vec<Vec<Value>>,
+    /// Per-row structure; empty falls back to label inference.
+    pub rows: Vec<ModelPivotRow>,
+    /// Per-physical-column structure; empty falls back to label inference.
+    pub columns: Vec<ModelPivotRow>,
+    /// Zero-based header row that carries the column labels. Defaults to `data_start - 1`.
+    pub header_row: Option<usize>,
+    /// Zero-based first body row. Defaults to label inference.
+    pub data_start: Option<usize>,
+    /// Zero-based first body column. Defaults to the layout's field count.
+    pub data_col: Option<usize>,
+}
+
 /// A data-model PivotTable found in a package, with its sheet and body location.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelPivotPartInfo {
@@ -360,6 +414,19 @@ pub fn write_model_pivot(
     model_data: Option<&[u8]>,
 ) -> Result<Vec<u8>, IoError> {
     attach_model_pivot(wb, sheet, location, spec, report, model_data)?;
+    crate::write_xlsx(wb)
+}
+
+/// [`write_model_pivot`] with the structured report metadata a compact layout needs.
+pub fn write_model_pivot_report(
+    wb: &mut Workbook,
+    sheet: &str,
+    location: CellRef,
+    spec: &ModelPivotSpec,
+    report: &ModelPivotReport,
+    model_data: Option<&[u8]>,
+) -> Result<Vec<u8>, IoError> {
+    attach_model_pivot_report(wb, sheet, location, spec, report, model_data)?;
     crate::write_xlsx(wb)
 }
 
@@ -789,12 +856,14 @@ fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
 /// One `<i>` per physical report row/column item, each with one `<x>` per field and, when several
 /// values share the axis, the `i` of the data field that column renders. The renderer already
 /// expands member/measure pairs into physical columns, so an item must not be expanded again.
+#[allow(clippy::too_many_arguments)]
 fn axis_item_cache(
     tag: &str,
     field_indices: &[usize],
     fields: &[CacheField],
     members: &[Vec<ModelPivotScalar>],
     labels: &[Vec<Option<String>>],
+    kinds: Option<&[ModelPivotRowKind]>,
     data_fields: Option<&[usize]>,
     totals: (bool, bool),
 ) -> String {
@@ -830,10 +899,15 @@ fn axis_item_cache(
         *count += 1;
     };
     for (position, row) in labels.iter().enumerate() {
+        let kind = kinds.and_then(|kinds| kinds.get(position)).copied();
+        if matches!(kind, Some(ModelPivotRowKind::Header | ModelPivotRowKind::Page)) {
+            continue;
+        }
         let first = row.first().and_then(Option::as_deref).unwrap_or("");
         // A member may itself be named `Grand Total` or `Grand Total | Amount`: a label a shared
         // item names exactly is that member, never the generated total. The generated multi-value
         // headers (`Grand Total | <measure>`) name no member, so they keep their total item.
+        // Structured metadata from the renderer supersedes the label heuristic.
         let named = row.iter().enumerate().any(|(field, label)| {
             let Some(label) = label.as_deref() else { return false };
             let list = members
@@ -843,7 +917,10 @@ fn axis_item_cache(
                 .or_else(|| field_indices.get(field).and_then(|index| fields.get(*index)).map(|field| field.items.as_slice()));
             list.unwrap_or(&[]).iter().any(|member| member.label() == label)
         });
-        let grand = !named && (first.eq_ignore_ascii_case("Grand Total") || first.to_ascii_lowercase().starts_with("grand total | "));
+        let grand = match kind {
+            Some(kind) => kind == ModelPivotRowKind::GrandTotal,
+            None => !named && (first.eq_ignore_ascii_case("Grand Total") || first.to_ascii_lowercase().starts_with("grand total | ")),
+        };
         let indexes: Vec<u32> = (0..field_indices.len())
             .map(|field| {
                 let list = members
@@ -864,14 +941,19 @@ fn axis_item_cache(
             // A leaf of any axis field can carry a member name that ends in "Total"; only labels
             // no axis member names are generated subtotals.
             let named = row.iter().any(|label| label.as_deref().is_some_and(|label| known.iter().flatten().any(|member| member == label)));
-            let subtotal = subtotals
-                && !named
-                && row.iter().any(|label| {
-                    label.as_deref().is_some_and(|label| {
-                        let label = label.trim().to_ascii_lowercase();
-                        label == "total" || label.ends_with(" total")
-                    })
-                });
+            let subtotal = match kind {
+                Some(kind) => kind == ModelPivotRowKind::Subtotal,
+                None => {
+                    subtotals
+                        && !named
+                        && row.iter().any(|label| {
+                            label.as_deref().is_some_and(|label| {
+                                let label = label.trim().to_ascii_lowercase();
+                                label == "total" || label.ends_with(" total")
+                            })
+                        })
+                }
+            };
             push(if subtotal { Some("default") } else { None }, &indexes, data_field, &mut out, &mut count);
         }
     }
@@ -906,10 +988,39 @@ fn column_data_field_indices(headers: usize, values: usize, on_columns: bool) ->
     (0..headers).map(|index| index % values.max(1)).collect()
 }
 
-fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]) -> String {
+/// The report cells plus the optional structure the writer uses to identify members and totals.
+#[derive(Clone, Copy)]
+struct ReportView<'a> {
+    cells: &'a [Vec<Value>],
+    rows: &'a [ModelPivotRow],
+    columns: &'a [ModelPivotRow],
+    header_row: Option<usize>,
+    data_start: Option<usize>,
+    data_col: Option<usize>,
+}
+
+impl<'a> ReportView<'a> {
+    fn cells_only(cells: &'a [Vec<Value>]) -> Self {
+        ReportView { cells, rows: &[], columns: &[], header_row: None, data_start: None, data_col: None }
+    }
+
+    fn structured(report: &'a ModelPivotReport) -> Self {
+        ReportView {
+            cells: &report.cells,
+            rows: &report.rows,
+            columns: &report.columns,
+            header_row: report.header_row,
+            data_start: report.data_start,
+            data_col: report.data_col,
+        }
+    }
+}
+
+#[allow(clippy::cognitive_complexity)] // One flat XML builder: splitting it hides the output order.
+fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_>) -> String {
     let (hierarchies, fields, _) = plan_fields(spec);
-    let rows = report.len();
-    let cols = report.iter().map(Vec::len).max().unwrap_or(0);
+    let rows = report.cells.len();
+    let cols = report.cells.iter().map(Vec::len).max().unwrap_or(0);
     let last_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
     let last_col = u32::try_from(cols.saturating_sub(1)).unwrap_or(u32::MAX);
     let end = CellRef::new(anchor.row.saturating_add(last_row).min(MAX_ROWS - 1), anchor.col.saturating_add(last_col).min(MAX_COLS - 1));
@@ -930,12 +1041,12 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
     }
     s.push_str(" multipleFieldFilters=\"0\">");
 
-    let first_header_row = usize::from(!spec.column_fields.is_empty());
-    let first_data_row = first_header_row + 1;
-    let first_data_col = match spec.layout {
+    let first_header_row = report.header_row.unwrap_or(usize::from(!spec.column_fields.is_empty()));
+    let first_data_row = report.data_start.unwrap_or(first_header_row + 1);
+    let first_data_col = report.data_col.unwrap_or(match spec.layout {
         ModelPivotLayout::Compact => usize::from(!spec.row_fields.is_empty()),
         _ => spec.row_fields.len(),
-    };
+    });
     let _ = write!(
         s,
         "<location ref=\"{}\" firstHeaderRow=\"{first_header_row}\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"",
@@ -1017,11 +1128,22 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
     let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
     let col_x: Vec<usize> = spec.column_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
 
+    let metadata_labels = |meta: &ModelPivotRow, count: usize| -> Vec<Option<String>> {
+        let mut labels: Vec<Option<String>> = meta.members.iter().map(|member| member.as_ref().map(ModelPivotScalar::label)).collect();
+        labels.resize(count, None);
+        labels.truncate(count);
+        labels
+    };
     // A compact report shows every row field in one combined label (`East | Widget`); outline and
     // tabular reports give each field its own column. Reading `cells.get(field)` in compact layout
-    // read the first data value as the second field's label.
+    // read the first data value as the second field's label. Structured metadata (when the
+    // renderer supplies it) is exact: a compact report can omit ancestors entirely, and a member
+    // may be named `Grand Total`.
     let compact = spec.layout == ModelPivotLayout::Compact;
-    let field_labels = |cells: &[Value]| -> Vec<Option<String>> {
+    let field_labels = |index: usize, cells: &[Value]| -> Vec<Option<String>> {
+        if let Some(meta) = report.rows.get(index) {
+            return metadata_labels(meta, row_x.len());
+        }
         if !compact {
             return (0..row_x.len()).map(|field| report_label(cells.get(field))).collect();
         }
@@ -1035,26 +1157,47 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
     // Page and column-header rows precede the body. A body row names a member of the first row
     // field (or the grand total), while a caption names a field, not a member.
     let first_members = spec.row_members.first().map(Vec::as_slice).unwrap_or(&[]);
-    let data_start = report
-        .iter()
-        .position(|cells| {
-            let Some(label) = field_labels(cells).into_iter().next().flatten() else { return false };
-            if label.eq_ignore_ascii_case("Grand Total") {
-                return true;
-            }
-            if fields.iter().any(|field| field.caption == label) {
-                return false;
-            }
-            first_members.is_empty() || first_members.iter().any(|member| member.label() == label)
-        })
-        .unwrap_or(first_data_row.min(report.len()));
-    let row_labels: Vec<Vec<Option<String>>> = report.iter().skip(data_start).map(|cells| field_labels(cells)).collect();
-    let col_labels: Vec<Vec<Option<String>>> = report
-        .get(data_start.saturating_sub(1))
-        .map(|header| {
-            header.iter().skip(first_data_col).filter_map(|value| report_label(Some(value))).map(|label| vec![Some(label); col_x.len()]).collect()
-        })
-        .unwrap_or_default();
+    let data_start = report.data_start.unwrap_or_else(|| {
+        if !report.rows.is_empty() {
+            return report
+                .rows
+                .iter()
+                .position(|row| !matches!(row.kind, ModelPivotRowKind::Header | ModelPivotRowKind::Page))
+                .unwrap_or(first_data_row.min(report.cells.len()));
+        }
+        report
+            .cells
+            .iter()
+            .enumerate()
+            .position(|(index, cells)| {
+                let Some(label) = field_labels(index, cells).into_iter().next().flatten() else { return false };
+                if label.eq_ignore_ascii_case("Grand Total") {
+                    return true;
+                }
+                if fields.iter().any(|field| field.caption == label) {
+                    return false;
+                }
+                first_members.is_empty() || first_members.iter().any(|member| member.label() == label)
+            })
+            .unwrap_or(first_data_row.min(report.cells.len()))
+    });
+    let row_labels: Vec<Vec<Option<String>>> =
+        (data_start..report.cells.len()).filter_map(|index| report.cells.get(index).map(|cells| field_labels(index, cells))).collect();
+    let row_kinds: Option<Vec<ModelPivotRowKind>> =
+        (!report.rows.is_empty()).then(|| report.rows.iter().skip(data_start).map(|row| row.kind).collect());
+    let header_row = report.header_row.unwrap_or(data_start.saturating_sub(1));
+    let col_labels: Vec<Vec<Option<String>>> = if !report.columns.is_empty() {
+        report.columns.iter().map(|meta| metadata_labels(meta, col_x.len())).collect()
+    } else {
+        report
+            .cells
+            .get(header_row)
+            .map(|header| {
+                header.iter().skip(first_data_col).filter_map(|value| report_label(Some(value))).map(|label| vec![Some(label); col_x.len()]).collect()
+            })
+            .unwrap_or_default()
+    };
+    let col_kinds: Option<Vec<ModelPivotRowKind>> = (!report.columns.is_empty()).then(|| report.columns.iter().map(|row| row.kind).collect());
     let values_on_columns = spec.values.len() > 1;
     let axis_xml = |tag: &str, list: &[usize], values: bool| -> String {
         let n = list.len() + usize::from(values);
@@ -1072,7 +1215,16 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
         out
     };
     s.push_str(&axis_xml("rowFields", &row_x, false));
-    s.push_str(&axis_item_cache("rowItems", &row_x, &fields, &spec.row_members, &row_labels, None, (spec.grand_totals, spec.row_subtotals)));
+    s.push_str(&axis_item_cache(
+        "rowItems",
+        &row_x,
+        &fields,
+        &spec.row_members,
+        &row_labels,
+        row_kinds.as_deref(),
+        None,
+        (spec.grand_totals, spec.row_subtotals),
+    ));
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
     // The renderer lays headers out as one physical column per member/measure pair: the data field
     // cycles through the values in that order, and each column gets exactly one item.
@@ -1083,6 +1235,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: &[Vec<Value>]
         &fields,
         &spec.column_members,
         &col_labels,
+        col_kinds.as_deref(),
         Some(&column_data_fields),
         (spec.grand_totals, spec.column_subtotals),
     ));
@@ -1180,6 +1333,30 @@ fn preserved_part<'a>(wb: &'a Workbook, name: &str) -> Option<&'a PreservedPart>
     wb.sheets.iter().find_map(|sheet| sheet.preserved.as_deref().and_then(|p| p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(name))))
 }
 
+/// The sheet that owns `name`, when the part lives in a sheet's kept content.
+fn owner_sheet(wb: &Workbook, name: &str) -> Option<usize> {
+    wb.sheets
+        .iter()
+        .position(|sheet| sheet.preserved.as_deref().is_some_and(|preserved| preserved.parts.iter().any(|part| part.name.eq_ignore_ascii_case(name))))
+}
+
+/// Moves a kept part from one sheet's content to another's. A pivot applied to a different sheet
+/// must move its definition with its relationship; leaving it on the old sheet loses it when that
+/// sheet is deleted and leaves the new sheet's relationship pointing at a part it does not own.
+fn move_part_to_sheet(wb: &mut Workbook, name: &str, from: usize, to: usize) {
+    let Some(part) = wb.sheet_mut(from).and_then(|sheet| {
+        let preserved = sheet.preserved.as_mut().map(Arc::make_mut)?;
+        let index = preserved.parts.iter().position(|part| part.name.eq_ignore_ascii_case(name))?;
+        Some(preserved.parts.remove(index))
+    }) else {
+        return;
+    };
+    let Some(sheet) = wb.sheet_mut(to) else { return };
+    let preserved = Arc::make_mut(sheet.preserved.get_or_insert_with(|| Arc::new(Preserved::default())));
+    preserved.parts.retain(|part| !part.name.eq_ignore_ascii_case(name));
+    preserved.parts.push(part);
+}
+
 fn preserved_part_mut<'a>(wb: &'a mut Workbook, name: &str) -> Option<&'a mut PreservedPart> {
     if let Some(p) = wb.preserved.as_mut().map(Arc::make_mut)
         && let Some(index) = p.parts.iter().position(|q| q.name.eq_ignore_ascii_case(name))
@@ -1221,17 +1398,28 @@ fn ensure_rel(p: &mut Preserved, kind: &str, target: &str) -> String {
     id
 }
 
-/// A part name in `dir` that no kept part uses. A saturated id cannot produce a new name, so it
-/// fails rather than regenerating the same taken name forever.
-fn fresh_part_name(p: &Preserved, dir: &str, stem: &str, ext: &str, start: u32) -> Result<String, IoError> {
+/// A part name in `dir` that no kept part of any owner uses. A saturated id cannot produce a new
+/// name, so it fails rather than regenerating the same taken name forever.
+fn fresh_part_name(taken: &std::collections::HashSet<String>, dir: &str, stem: &str, ext: &str, start: u32) -> Result<String, IoError> {
     let mut n = start.max(1);
     loop {
         let name = format!("{dir}/{stem}{n}{ext}");
-        if !p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(&name)) {
+        if !taken.contains(&name.to_ascii_lowercase()) {
             return Ok(name);
         }
         n = n.checked_add(1).ok_or_else(|| IoError::Format(format!("no free pivot part name after {stem}{n}{ext}")))?;
     }
+}
+
+/// Every part name the workbook keeps, on the workbook or on a sheet, lower-cased.
+fn kept_part_names(wb: &Workbook, staged: &Preserved) -> std::collections::HashSet<String> {
+    let mut names: std::collections::HashSet<String> = staged.parts.iter().map(|part| part.name.to_ascii_lowercase()).collect();
+    for sheet in &wb.sheets {
+        if let Some(preserved) = sheet.preserved.as_deref() {
+            names.extend(preserved.parts.iter().map(|part| part.name.to_ascii_lowercase()));
+        }
+    }
+    names
 }
 
 fn append_xml_before(xml: &mut String, close: &str, insert: &str) -> bool {
@@ -1260,15 +1448,37 @@ fn model_connection_id(xml: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok()
 }
 
+/// Collection of the `id` attributes of every `<connection>` element in `xl/connections.xml`.
+fn connection_ids(xml: &str) -> std::collections::BTreeSet<u32> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find("<connection ") {
+        let tail = rest.get(at..).unwrap_or_default();
+        let Some(end) = tail.find('>') else { break };
+        let tag = tail.get(..end).unwrap_or_default();
+        if let Some(id) = tag.split(" id=\"").nth(1).and_then(|rest| rest.split('"').next()).and_then(|value| value.trim().parse().ok()) {
+            ids.insert(id);
+        }
+        rest = tail.get(end + 1..).unwrap_or_default();
+    }
+    ids
+}
+
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
 /// (the cache must point at it). A kept part that cannot be patched must fail, or the cache would
 /// name a connection the package does not declare.
 fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoError> {
-    let wanted = connection_id.max(1);
     if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
         let text = String::from_utf8_lossy(&part.data).into_owned();
         if let Some(id) = model_connection_id(&text) {
             return Ok(id);
+        }
+        // The requested id may already name a non-model connection. Appending a second
+        // `<connection id="1">` would make the cache's id ambiguous, so allocate an unused one.
+        let mut wanted = connection_id.max(1);
+        let ids = connection_ids(&text);
+        while ids.contains(&wanted) {
+            wanted = wanted.checked_add(1).ok_or_else(|| IoError::Format("no free connection id".into()))?;
         }
         let mut patched = text;
         if append_xml_before(&mut patched, "</connections>", &model_connection_xml(wanted)) {
@@ -1277,6 +1487,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoEr
         }
         return Err(IoError::Format("xl/connections.xml has no closing tag for the model connection".into()));
     }
+    let wanted = connection_id.max(1);
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
     p.parts.push(PreservedPart {
         name: "xl/connections.xml".to_string(),
@@ -1357,11 +1568,35 @@ fn fnv1a(s: &str) -> u64 {
     hash
 }
 
+/// The `(cacheId, relationship id)` of one kept `<pivotCache>` registration.
+fn cache_registration(xml: &str) -> Option<(u32, String)> {
+    let at = xml.find("<pivotCache ")?;
+    let tail = xml.get(at..)?;
+    let end = tail.find('>')?;
+    let tag = tail.get(..end)?;
+    let cache_id = tag.split("cacheId=\"").nth(1)?.split('"').next()?.trim().parse().ok()?;
+    let rid = tag.split(" r:id=\"").nth(1).or_else(|| tag.split(" id=\"").nth(1))?.split('"').next()?;
+    Some((cache_id, rid.to_string()))
+}
+
 /// Adds `cacheId`/`r:id` to the workbook's `<pivotCaches>`, creating the element when absent.
 fn add_pivot_cache(p: &mut Preserved, cache_id: u32, rid: &str) -> Result<(), IoError> {
     // `cacheId="0"` is not a valid pivot cache id: the first cache is 1.
     let cache_id = cache_id.max(1);
     let child = format!("<pivotCache cacheId=\"{cache_id}\" r:id=\"{}\"/>", esc_attr(rid));
+    // A reopened workbook keeps one registration element per cache under the `pivotCache` slot;
+    // the writer merges that shape with the model-file writer's single wrapper. Both count when
+    // checking whether the id is already registered.
+    for element in p.elements.iter().filter(|element| element.slot == "pivotCache") {
+        if let Some((id, existing)) = cache_registration(&element.xml)
+            && id == cache_id
+        {
+            if existing == rid {
+                return Ok(());
+            }
+            return Err(IoError::Format(format!("cache id {cache_id} already names another pivot cache")));
+        }
+    }
     if let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) {
         let taken = element.xml.match_indices("<pivotCache").find_map(|(at, _)| {
             let end = element.xml.get(at..)?.find("/>").map(|end| at + end + 2)?;
@@ -1574,6 +1809,46 @@ pub fn attach_model_pivot(
     report: &[Vec<Value>],
     model_data: Option<&[u8]>,
 ) -> Result<(), IoError> {
+    attach_model_pivot_view(wb, sheet, location, spec, ReportView::cells_only(report), model_data)
+}
+
+/// [`attach_model_pivot`] with the structured report metadata a compact layout needs.
+///
+/// `report.rows` must be aligned with `report.cells` when present; `report.columns` is aligned
+/// with the physical data columns of the header row. The metadata identifies each member and each
+/// generated total exactly, so a member named `Grand Total` stays a data item and a compact
+/// report does not have to spell out ancestors the display omits.
+pub fn attach_model_pivot_report(
+    wb: &mut Workbook,
+    sheet: &str,
+    location: CellRef,
+    spec: &ModelPivotSpec,
+    report: &ModelPivotReport,
+    model_data: Option<&[u8]>,
+) -> Result<(), IoError> {
+    if !report.rows.is_empty() && report.rows.len() != report.cells.len() {
+        return Err(IoError::Format("the structured report needs one row entry per report row".into()));
+    }
+    if report.data_start.is_some_and(|start| start > report.cells.len()) {
+        return Err(IoError::Format("the structured report's body starts after its last row".into()));
+    }
+    if report.header_row.is_some_and(|row| row >= report.cells.len()) {
+        return Err(IoError::Format("the structured report's header row is out of range".into()));
+    }
+    if report.data_col.is_some_and(|column| column as u64 > MAX_COLS as u64) {
+        return Err(IoError::Format("the structured report's first data column is out of range".into()));
+    }
+    attach_model_pivot_view(wb, sheet, location, spec, ReportView::structured(report), model_data)
+}
+
+fn attach_model_pivot_view(
+    wb: &mut Workbook,
+    sheet: &str,
+    location: CellRef,
+    spec: &ModelPivotSpec,
+    report: ReportView<'_>,
+    model_data: Option<&[u8]>,
+) -> Result<(), IoError> {
     // Excel ignores a PivotTable whose `cacheId` is 0 (it loads the model but never shows the
     // pivot), so a caller's placeholder id is clamped instead of failing; a real id is kept as is.
     let mut spec = spec.clone();
@@ -1584,8 +1859,8 @@ pub fn attach_model_pivot(
     if !location.is_valid() {
         return Err(IoError::Format(format!("PivotTable location {} is outside the sheet", location.a1())));
     }
-    let rows = report.len();
-    let cols = report.iter().map(Vec::len).max().unwrap_or(0);
+    let rows = report.cells.len();
+    let cols = report.cells.iter().map(Vec::len).max().unwrap_or(0);
     if rows as u64 > MAX_ROWS as u64 - location.row as u64 || cols as u64 > MAX_COLS as u64 - location.col as u64 {
         return Err(IoError::Format("the PivotTable report does not fit on the sheet".into()));
     }
@@ -1616,14 +1891,19 @@ pub fn attach_model_pivot(
     let cache_xml = build_cache_xml(built, connection_id)?;
     let (cache_part, table_part) = match &reused {
         Some((table_part, cache_part, _)) => (cache_part.clone(), table_part.clone()),
-        None => (
-            fresh_part_name(&staged, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
-            fresh_part_name(&staged, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
-        ),
+        None => {
+            // Reopened pivots keep their definitions on their owning sheets, so a fresh name must
+            // be reserved across both workbook- and sheet-owned parts.
+            let taken = kept_part_names(wb, &staged);
+            (
+                fresh_part_name(&taken, "xl/pivotCache", "pivotCacheDefinition", ".xml", built.cache_id)?,
+                fresh_part_name(&taken, "xl/pivotTables", "pivotTable", ".xml", built.cache_id)?,
+            )
+        }
     };
     let staged_rid = ensure_rel(&mut staged, REL_PIVOT_CACHE, &cache_part);
     add_pivot_cache(&mut staged, built.cache_id, &staged_rid)?;
-    write_report(wb, sheet_index, location, report)?;
+    write_report(wb, sheet_index, location, report.cells)?;
     wb.preserved = Some(Arc::new(staged));
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         drop_stale_pivot(wb, table_part);
@@ -1644,6 +1924,13 @@ pub fn attach_model_pivot(
         }),
     }
     let cache_rel = PreservedRel { id: "rId1".to_string(), rel_type: rel_uri(REL_PIVOT_CACHE), target: cache_part.clone(), external: false };
+    // A PivotTable applied to a different sheet moves with its relationship; an unchanged sheet
+    // keeps the part in place.
+    if let Some(owner) = owner_sheet(wb, &table_part)
+        && owner != sheet_index
+    {
+        move_part_to_sheet(wb, &table_part, owner, sheet_index);
+    }
     // A reopened workbook keeps its PivotTable definitions on their owning sheets, so an update
     // must overwrite that part in place rather than add a second workbook part with the same name.
     match preserved_part_mut(wb, &table_part) {
@@ -1711,6 +1998,12 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
         return Ok((Vec::new(), report));
     };
     let wb_rels = pkg.rels(&wb_part)?;
+    let connections = wb_rels
+        .iter()
+        .find(|rel| rel.kind == REL_CONNECTIONS && !rel.external)
+        .and_then(|rel| pkg.read_xml(&rel.target).ok().flatten())
+        .map(|xml| connection_map(&xml))
+        .unwrap_or_default();
     let mut cache_by_id: HashMap<u32, String> = HashMap::new();
     if let Some(caches) = wb_xml.child("pivotCaches") {
         for c in caches.kids("pivotCache") {
@@ -1744,7 +2037,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
                 report.warn(format!("PivotTable {} has no cache; skipped", rel.target));
                 continue;
             };
-            let Some(cache) = read_cache(&mut pkg, &cache_part, &mut report)? else { continue };
+            let Some(cache) = read_cache(&mut pkg, &cache_part, &connections, &mut report)? else { continue };
             if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) {
                 out.push(ModelPivotPartInfo { sheet: name.clone(), location: info.0, spec: info.1 });
             }
@@ -1768,6 +2061,11 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
 pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>, ReadReport), IoError> {
     let mut report = ReadReport::default();
     let preserved = wb.preserved.as_deref();
+    let connections = preserved
+        .and_then(|p| p.parts.iter().find(|part| part.name.eq_ignore_ascii_case("xl/connections.xml")))
+        .and_then(|part| crate::xml::parse(&part.data).ok())
+        .map(|xml| connection_map(&xml))
+        .unwrap_or_default();
     // The sheet that owns each PivotTable part, from the sheets' own kept relationships.
     let mut owners: HashMap<String, String> = HashMap::new();
     for sheet in &wb.sheets {
@@ -1806,7 +2104,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
             continue;
         };
         let cache_xml = crate::xml::parse(&cache_bytes.data)?;
-        let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &mut report) else { continue };
+        let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &connections, &mut report) else { continue };
         let Some(info) = read_table(&table_xml, &cache, &[], &[], &mut report) else { continue };
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
@@ -1835,16 +2133,32 @@ struct HierarchyRead {
     data_type: ModelPivotDataType,
 }
 
-fn read_cache(pkg: &mut Package<'_>, part: &str, report: &mut ReadReport) -> Result<Option<CacheRead>, IoError> {
+/// The workbook's data connections, by id, and whether each is the Data Model's (the same rule
+/// the general XLSX reader uses: `<x15:connection model="1">` or `type="5"` with
+/// `<dbPr command="Model">`).
+fn connection_map(x: &El) -> HashMap<u32, bool> {
+    let mut connections = HashMap::new();
+    for connection in x.kids("connection") {
+        let Some(id) = connection.attr_u32("id") else { continue };
+        let x15_model = connection
+            .child("extLst")
+            .is_some_and(|list| list.kids("ext").filter_map(|ext| ext.child("connection")).any(|connection| connection.flag("model", false)));
+        let dbpr_model = connection.attr("type") == Some("5") && connection.child("dbPr").and_then(|dbpr| dbpr.attr("command")) == Some("Model");
+        connections.insert(id, x15_model || dbpr_model);
+    }
+    connections
+}
+
+fn read_cache(pkg: &mut Package<'_>, part: &str, connections: &HashMap<u32, bool>, report: &mut ReadReport) -> Result<Option<CacheRead>, IoError> {
     let Some(x) = pkg.read_xml(part)? else {
         report.warn(format!("missing part {part}"));
         return Ok(None);
     };
-    Ok(read_cache_xml(&x, part, report))
+    Ok(read_cache_xml(&x, part, connections, report))
 }
 
 /// [`read_cache`] for an already parsed `pivotCacheDefinition` part.
-fn read_cache_xml(x: &El, part: &str, report: &mut ReadReport) -> Option<CacheRead> {
+fn read_cache_xml(x: &El, part: &str, connections: &HashMap<u32, bool>, report: &mut ReadReport) -> Option<CacheRead> {
     if x.name != "pivotCacheDefinition" {
         report.warn(format!("{part} is not a pivot cache definition; its PivotTable was skipped"));
         return None;
@@ -1862,6 +2176,12 @@ fn read_cache_xml(x: &El, part: &str, report: &mut ReadReport) -> Option<CacheRe
         return None;
     }
     let connection_id = source.attr_u32("connectionId").unwrap_or(0);
+    // Another external connection (an OLAP server, a text/ODBC query) also has
+    // `type="external"`; only the workbook's Data Model connection makes this a model pivot.
+    if !connections.get(&connection_id).copied().unwrap_or(false) {
+        report.warn(format!("{part} is not backed by the workbook's Data Model connection; skipped"));
+        return None;
+    }
     let mut hierarchies = Vec::new();
     if let Some(list) = x.child("cacheHierarchies") {
         for h in list.kids("cacheHierarchy") {
@@ -2135,10 +2455,13 @@ fn read_table(
                 .map(|hierarchy| hierarchy.data_type)
                 .unwrap_or_default();
             let multi = pivot_fields.get(idx).is_some_and(|p| p.flag("multipleItemSelectionAllowed", false));
-            let mut named = page.attr("cap").unwrap_or("");
-            if named.eq_ignore_ascii_case("All") || named == "(All)" {
-                named = "";
-            }
+            let name = page.attr("name").unwrap_or("");
+            let member = member_from_name(name);
+            // The caption is display text: a member named `All` also has `cap="All"`, so the
+            // member key (`.&[All]`) must be resolved before the all-members selector. Only
+            // `[All]` without a member key is the unfiltered `(All)` case.
+            let cap_all = page.attr("cap").is_some_and(|cap| cap.eq_ignore_ascii_case("All") || cap == "(All)");
+            let name_all = name.trim_end().ends_with(".[All]");
             // A multi-value filter lists its members in the field's `<items>`; a single value is
             // named by `<pageField item=..>` or, when the cache holds no shared items (Excel leaves
             // them empty for an OLAP filter), by the member inside its `name` attribute.
@@ -2156,34 +2479,32 @@ fn read_table(
                     .unwrap_or_default()
             } else if let Some(item) = page.attr_u32("item").map(|i| i as usize) {
                 field_def_items.get(item).cloned().into_iter().collect()
-            } else if !named.is_empty() {
-                let member = member_from_name(page.attr("name").unwrap_or(""));
-                match member {
-                    // A literal text member named "(blank)" must stay text: only a real shared
-                    // item can make the value Blank. Excel leaves shared items empty for many
-                    // OLAP filters, where the typed conversion is the only source.
-                    Some(text) => field_def_items
-                        .iter()
-                        .find(|item| item.label() == text)
-                        .cloned()
-                        .map(|item| vec![item])
-                        .unwrap_or_else(|| vec![filter_member(&text, data_type)]),
-                    None => field_def_items.to_vec(),
-                }
-            } else {
+            } else if let Some(text) = &member {
+                // A literal text member named "(blank)" must stay text: only a real shared
+                // item can make the value Blank. Excel leaves shared items empty for many
+                // OLAP filters, where the typed conversion is the only source.
+                field_def_items
+                    .iter()
+                    .find(|item| item.label() == *text)
+                    .cloned()
+                    .map(|item| vec![item])
+                    .unwrap_or_else(|| vec![filter_member(text, data_type)])
+            } else if cap_all || name_all {
                 Vec::new()
+            } else {
+                field_def_items.to_vec()
             };
-            if allowed.is_empty() && !named.is_empty() {
+            if allowed.is_empty() && member.is_some() {
                 report.warn(format!(
                     "model PivotTable \"{}\": the filter on {}[{}] could not be read from the cache's shared items",
                     spec.name, field.table, field.column
                 ));
             }
+            let all = member.is_none() && allowed.is_empty() && (cap_all || name_all);
             spec.filters.push(ModelPivotFilter {
                 field,
                 include_blank: allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)),
-                // A page field with no item and no named member is Excel's `(All)`.
-                all: allowed.is_empty() && named.is_empty(),
+                all,
                 allowed: allowed.into_iter().filter(|v| !matches!(v, ModelPivotScalar::Blank)).collect(),
             });
         }

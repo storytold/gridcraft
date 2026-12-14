@@ -11,10 +11,16 @@ use gridcraft_model::{Cell, DroppedReason, PivotField, PivotFunc, PivotTable, Pi
 use super::minimal;
 use crate::{
     IoError, ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotRelationship,
-    ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_model_pivots, read_xlsx, write_model_pivot,
-    write_xlsx,
+    ModelPivotReport, ModelPivotRow, ModelPivotRowKind, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot,
+    read_model_pivots, read_xlsx, write_model_pivot, write_model_pivot_report, write_xlsx,
 };
 use gridcraft_model::preserved::{Preserved, PreservedPart};
+
+/// The workbook connection a data-model cache names, in the shape Excel writes.
+const MODEL_CONNECTIONS: &str = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" keepAlive="1" name="ThisWorkbookDataModel" description="Data Model" type="5"><dbPr connection="Data Model Connection" command="Model" commandType="1"/></connection></connections>"#;
+/// The workbook relationship that makes `xl/connections.xml` discoverable by readers.
+const MODEL_CONNECTIONS_REL: &str =
+    r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="connections.xml"/>"#;
 
 fn at(a: &str) -> CellRef {
     CellRef::parse(a).unwrap()
@@ -503,8 +509,9 @@ fn malformed_pivot_parts_warn_instead_of_panicking() {
             ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
             ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels),
             ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+            ("xl/connections.xml", MODEL_CONNECTIONS),
         ];
-        let bytes = minimal("", &parts, "", "");
+        let bytes = minimal("", &parts, MODEL_CONNECTIONS_REL, "");
         let (pivots, report) = read_model_pivots(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(pivots.is_empty(), "{name}: {:?}", pivots);
         assert!(!report.warnings.is_empty(), "{name}: no warning");
@@ -517,8 +524,9 @@ fn malformed_pivot_parts_warn_instead_of_panicking() {
         ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
         ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels),
         ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+        ("xl/connections.xml", MODEL_CONNECTIONS),
     ];
-    let bytes = minimal("", &parts, "", "");
+    let bytes = minimal("", &parts, MODEL_CONNECTIONS_REL, "");
     let (pivots, _) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1);
     assert!(pivots[0].spec.row_fields.is_empty());
@@ -609,8 +617,9 @@ fn excel_shaped_cache_and_table_are_understood() {
             "xl/worksheets/_rels/sheet1.xml.rels",
             r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
         ),
+        ("xl/connections.xml", MODEL_CONNECTIONS),
     ];
-    let bytes = minimal("", &parts, "", model);
+    let bytes = minimal("", &parts, MODEL_CONNECTIONS_REL, model);
     let (pivots, report) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
     let spec = &pivots[0].spec;
@@ -650,8 +659,9 @@ fn multi_select_filters_are_read_from_the_field_items() {
             "xl/worksheets/_rels/sheet1.xml.rels",
             r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
         ),
+        ("xl/connections.xml", MODEL_CONNECTIONS),
     ];
-    let bytes = minimal("", &parts, "", "");
+    let bytes = minimal("", &parts, MODEL_CONNECTIONS_REL, "");
     let (pivots, _) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1);
     assert_eq!(pivots[0].spec.filters.len(), 1);
@@ -1528,4 +1538,246 @@ fn a_member_label_with_a_separator_keeps_its_shared_item_index() {
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
     let body = table.split("<colItems count=\"2\">").nth(1).unwrap().split("</colItems>").next().unwrap();
     assert!(body.contains("<i><x v=\"1\"/></i>"), "A|B is member 1: {body}");
+}
+
+#[test]
+fn a_new_model_connection_does_not_reuse_a_non_model_id() {
+    let mut wb = workbook();
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" name=\"Query - Sales\" type=\"1\"/></connections>";
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    spec.connection_id = 1;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let connections = text(&parts, "xl/connections.xml");
+    assert!(connections.contains("<connection id=\"1\" name=\"Query - Sales\""), "{connections}");
+    assert!(connections.contains("<connection id=\"2\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\""), "{connections}");
+    assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"2\""), "the cache names the new connection");
+}
+
+#[test]
+fn a_fresh_pivot_name_is_reserved_across_sheet_owned_definitions() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    // A reopened workbook keeps the definition on its sheet. A different pivot requesting the
+    // free cache id 1 must not reuse the sheet-owned `pivotTable1.xml` name.
+    let part = {
+        let preserved = Arc::make_mut(wb.preserved.as_mut().expect("workbook content"));
+        let index = preserved.parts.iter().position(|part| part.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")).expect("pivot part");
+        preserved.parts.remove(index)
+    };
+    let sheet = wb.sheet_mut(1).expect("Pivot sheet");
+    Arc::make_mut(sheet.preserved.get_or_insert_with(|| Arc::new(Preserved::default()))).parts.push(part);
+    let mut other = spec();
+    other.name = "Other".into();
+    other.cache_id = 2;
+    other.connection_id = 2;
+    attach_model_pivot(&mut wb, "Data", at("A1"), &other, &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let names = part_names(&bytes);
+    for name in ["xl/pivotTables/pivotTable1.xml", "xl/pivotTables/pivotTable2.xml"] {
+        assert!(names.iter().any(|part| part.eq_ignore_ascii_case(name)), "{name} missing: {names:?}");
+    }
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 2, "{:?}", report.warnings);
+}
+
+#[test]
+fn reapplying_a_pivot_after_reopening_keeps_one_cache_registration() {
+    let first = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec(), &report(), Some(b"model bytes")).unwrap();
+    let (mut wb, _) = read_xlsx(&first).unwrap();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let second = write_xlsx(&wb).unwrap();
+    let wb_xml = text(&entries(&second), "xl/workbook.xml");
+    assert_eq!(wb_xml.matches("cacheId=\"1\"").count(), 1, "one registration for the reused cache: {wb_xml}");
+    let (pivots, report) = read_model_pivots(&second).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+}
+
+#[test]
+fn an_external_cache_on_another_connection_is_not_a_model_pivot() {
+    let cache = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Olap" cacheId="1"><location ref="A3"/></pivotTableDefinition>"#;
+    let table_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#;
+    let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#;
+    let olap = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" name="OlapServer" type="1"/></connections>"#;
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
+        ("xl/pivotTables/_rels/pivotTable1.xml.rels", table_rels),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+        ("xl/connections.xml", olap),
+    ];
+    let bytes = minimal("", &parts, MODEL_CONNECTIONS_REL, "");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert!(pivots.is_empty(), "{:?}", pivots);
+    assert!(report.warnings.iter().any(|warning| warning.contains("not backed by the workbook's Data Model connection")), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_member_named_all_is_not_the_all_selector() {
+    let mut spec = spec();
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text("All".into())];
+    spec.filters[0].all = false;
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report(), None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("cap=\"All\""), "{table}");
+    assert!(table.contains(".&amp;[All]") || table.contains(".&[All]"), "{table}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("All".into())]);
+    assert!(!pivots[0].spec.filters[0].all, "a keyed member is not the all-members selector");
+
+    // The real `(All)` selector has no member key and stays unfiltered.
+    let mut all = spec.clone();
+    all.filters[0].allowed.clear();
+    all.filters[0].all = true;
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &all, &report(), None).unwrap();
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert!(pivots[0].spec.filters[0].all);
+    assert!(pivots[0].spec.filters[0].allowed.is_empty());
+}
+
+#[test]
+fn a_compact_report_uses_structured_members_for_its_row_items() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Products", "Category")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Gadget".into()), ModelPivotScalar::Text("Widget".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.row_subtotals = false;
+    spec.layout = ModelPivotLayout::Compact;
+    let report = ModelPivotReport {
+        cells: vec![
+            vec![Value::text("Row Labels"), Value::text("Total Amount")],
+            vec![Value::text("  Gadget"), Value::number(10.0)],
+            vec![Value::text("  Widget"), Value::number(20.0)],
+            vec![Value::text("Grand Total"), Value::number(30.0)],
+        ],
+        rows: vec![
+            ModelPivotRow { kind: ModelPivotRowKind::Header, members: Vec::new() },
+            ModelPivotRow {
+                kind: ModelPivotRowKind::Data,
+                members: vec![Some(ModelPivotScalar::Text("East".into())), Some(ModelPivotScalar::Text("Gadget".into()))],
+            },
+            ModelPivotRow {
+                kind: ModelPivotRowKind::Data,
+                members: vec![Some(ModelPivotScalar::Text("West".into())), Some(ModelPivotScalar::Text("Widget".into()))],
+            },
+            ModelPivotRow { kind: ModelPivotRowKind::GrandTotal, members: Vec::new() },
+        ],
+        header_row: Some(0),
+        data_start: Some(1),
+        data_col: Some(1),
+        ..Default::default()
+    };
+    let bytes = write_model_pivot_report(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"3\">").nth(1).expect("three body rows").split("</rowItems>").next().unwrap();
+    assert!(body.starts_with("<i><x/><x v=\"0\"/></i>"), "East/Gadget are member 0 of both fields: {body}");
+    assert!(body.contains("<i><x v=\"1\"/><x v=\"1\"/></i>"), "West/Widget are member 1 of both fields: {body}");
+    assert!(body.contains("<i t=\"grand\">"), "the generated total keeps its item: {body}");
+}
+
+#[test]
+fn a_member_named_grand_total_stays_data_next_to_the_generated_total() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("Grand Total".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Tabular;
+    spec.grand_totals = true;
+    let report = ModelPivotReport {
+        cells: vec![
+            vec![Value::text("Row Labels"), Value::text("Total Amount")],
+            vec![Value::text("Grand Total"), Value::number(10.0)],
+            vec![Value::text("Grand Total"), Value::number(10.0)],
+        ],
+        rows: vec![
+            ModelPivotRow { kind: ModelPivotRowKind::Header, members: Vec::new() },
+            ModelPivotRow { kind: ModelPivotRowKind::Data, members: vec![Some(ModelPivotScalar::Text("Grand Total".into()))] },
+            ModelPivotRow { kind: ModelPivotRowKind::GrandTotal, members: Vec::new() },
+        ],
+        header_row: Some(0),
+        data_start: Some(1),
+        data_col: Some(1),
+        ..Default::default()
+    };
+    let bytes = write_model_pivot_report(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"2\">").nth(1).expect("two body rows").split("</rowItems>").next().unwrap();
+    assert_eq!(body.matches("<i").count(), 2, "one data item and one generated total: {body}");
+    assert!(body.contains("<i><x/></i>"), "the literal member is member 0 (the first item's first x is empty by convention): {body}");
+    assert!(body.contains("<i t=\"grand\">"), "the generated total is marked: {body}");
+}
+
+#[test]
+fn a_structured_body_offset_keeps_a_member_named_like_the_field() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("Region".into()), ModelPivotScalar::Text("West".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Tabular;
+    spec.grand_totals = false;
+    let report = ModelPivotReport {
+        cells: vec![
+            vec![Value::text("Region"), Value::text("Total Amount")],
+            vec![Value::text("Region"), Value::number(10.0)],
+            vec![Value::text("West"), Value::number(20.0)],
+        ],
+        rows: vec![
+            ModelPivotRow { kind: ModelPivotRowKind::Header, members: Vec::new() },
+            ModelPivotRow { kind: ModelPivotRowKind::Data, members: vec![Some(ModelPivotScalar::Text("Region".into()))] },
+            ModelPivotRow { kind: ModelPivotRowKind::Data, members: vec![Some(ModelPivotScalar::Text("West".into()))] },
+        ],
+        header_row: Some(0),
+        data_start: Some(1),
+        data_col: Some(1),
+        ..Default::default()
+    };
+    let bytes = write_model_pivot_report(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"2\">").nth(1).expect("both body rows have items").split("</rowItems>").next().unwrap();
+    assert!(body.starts_with("<i><x/></i>"), "the first body member is Region 0: {body}");
+    assert!(body.contains("<i><x v=\"1\"/></i>"), "West is member 1: {body}");
+}
+
+#[test]
+fn applying_a_pivot_to_another_sheet_moves_its_definition() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let part = {
+        let preserved = Arc::make_mut(wb.preserved.as_mut().expect("workbook content"));
+        let index = preserved.parts.iter().position(|part| part.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")).expect("pivot part");
+        preserved.parts.remove(index)
+    };
+    let sheet = wb.sheet_mut(1).expect("Pivot sheet");
+    Arc::make_mut(sheet.preserved.get_or_insert_with(|| Arc::new(Preserved::default()))).parts.push(part);
+    // Apply the same pivot on the first sheet: the definition must move with its relationship.
+    attach_model_pivot(&mut wb, "Data", at("A1"), &spec(), &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let first = text(&parts, "xl/worksheets/_rels/sheet1.xml.rels");
+    assert!(first.contains("relationships/pivotTable"), "the new owner relates to the pivot: {first}");
+    let old_owner = parts.get("xl/worksheets/_rels/sheet2.xml.rels").map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
+    assert!(!old_owner.contains("relationships/pivotTable"), "the old sheet no longer owns it: {old_owner}");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
+    assert_eq!(pivots[0].sheet, "Data");
+    assert_eq!(pivots[0].location, at("A1"));
 }

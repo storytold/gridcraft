@@ -206,6 +206,7 @@ impl KeptReader {
     }
 
     /// Package-root and workbook-level content.
+    #[allow(clippy::cognitive_complexity)] // The kept-part sequence is one ordered pipeline.
     pub fn workbook(
         &mut self,
         cx: &mut Ctx<'_>,
@@ -288,16 +289,30 @@ impl KeptReader {
             }
         }
         // The Data Model: its tables are loaded through the workbook's connections, so it is kept
-        // only with them.
+        // only with them. The workbook-root pass above may already have retained the model part;
+        // say that it is retained (not dropped) when only the connections are missing.
         let connections = p.rels.iter().any(|r| is_kind(r, &["connections"]));
+        let model_retained = p.rels.iter().any(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH));
         for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)).take(1) {
+            if model_retained {
+                if connections {
+                    cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
+                } else {
+                    cx.warn("the workbook's Data Model part is kept for saving as it is, but its connections were not kept; it can't be viewed, edited or refreshed here");
+                }
+                self.dropped_model = None;
+                continue;
+            }
             let kept = if connections {
                 self.keep_through(cx, &mut p, std::slice::from_ref(r), &mut seen, DATA_MODEL_GRAPH)
             } else {
                 Err("the workbook's data connections were not kept".into())
             };
             match kept {
-                Ok(()) => cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here"),
+                Ok(()) => {
+                    self.dropped_model = None;
+                    cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
+                }
                 Err(why) => cx.warn(format!("the workbook's Data Model was dropped: {why}")),
             }
         }

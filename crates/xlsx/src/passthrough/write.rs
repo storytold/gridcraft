@@ -473,8 +473,12 @@ pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, ou
 /// gives that chart), the parts behind it under fresh names. Returns the id of the drawing's new
 /// relationship to it.
 pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels, out: &mut Out) -> String {
-    write_parts_named(out, &k.parts, NameMap::from([(normalize(&k.part), name.to_string())]));
-    drawing_rels.add("chart", &format!("/{name}"))
+    // The package-wide name map may already resolve the source chart part to a name an earlier
+    // drawing claimed. Point the relationship at the part actually emitted, not the requested
+    // name, or a second drawing would reference a part that was skipped.
+    let names = write_parts_named(out, &k.parts, NameMap::from([(normalize(&k.part), name.to_string())]));
+    let emitted = names.get(&normalize(&k.part)).map(String::as_str).unwrap_or(name);
+    drawing_rels.add("chart", &format!("/{emitted}"))
 }
 
 /// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
