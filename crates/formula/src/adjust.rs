@@ -3,7 +3,7 @@
 
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 
-use crate::ast::{Anchor, Expr, RefKind, Reference, SheetSel, clamp_anchor};
+use crate::ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, clamp_anchor};
 
 /// Copy/fill: relative parts move by `(dr, dc)`. References pushed off the sheet become `#REF!`.
 pub fn shift_relative(e: Expr, dr: i64, dc: i64) -> Expr {
@@ -43,14 +43,38 @@ pub fn shift_relative_wrapping(e: Expr, dr: i64, dc: i64) -> Expr {
 /// As Excel writes it out: a reference that pins a row or a column with `$` is left exactly as it
 /// stands, a whole-row or whole-column reference comes back as a cell range whose open side runs
 /// from the transposed far edge of the sheet, and a result that falls off the grid becomes `#REF!`.
-pub fn transpose_relative(e: Expr, src: CellRef, dest: CellRef) -> Expr {
-    e.map(&mut |x| match x {
-        Expr::Ref(r) if !has_absolute(&r) => match transpose_ref(&r, src, dest) {
-            Some(r) => Expr::Ref(r),
-            None => Expr::Error(CellError::Ref),
-        },
-        other => other,
-    })
+pub fn transpose_relative(mut e: Expr, src: CellRef, dest: CellRef) -> Expr {
+    // Unlike `S!$A1:A2`, `S!$A1:S!A2` is a `:` expression so both sheet names survive printing.
+    // Visit the range before its ends: a bottom-up turn could already have replaced A2 with #REF!.
+    let mut pending = Vec::with_capacity(8);
+    pending.push(&mut e);
+    while let Some(node) = pending.pop() {
+        match node {
+            Expr::Binary(BinOp::Range, a, b) if pinned_sheet_range(a, b) => {}
+            Expr::Binary(_, a, b) => {
+                pending.push(a);
+                pending.push(b);
+            }
+            Expr::Array(rows) => pending.extend(rows.iter_mut().flatten()),
+            Expr::Unary(_, x) | Expr::Paren(x) => pending.push(x),
+            Expr::Call(_, args) => pending.extend(args),
+            Expr::Invoke(c, args) => {
+                pending.push(c);
+                pending.extend(args);
+            }
+            Expr::Ref(r) if !has_absolute(r) => *node = transpose_ref(r, src, dest).map_or(Expr::Error(CellError::Ref), Expr::Ref),
+            _ => {}
+        }
+    }
+    e
+}
+
+fn pinned_sheet_range(a: &Expr, b: &Expr) -> bool {
+    let (Expr::Ref(a), Expr::Ref(b)) = (a, b) else { return false };
+    // Compare named sheets as Workbook::sheet_index does. A 3-D span isn't a single sheet.
+    matches!((&a.kind, &b.kind), (RefKind::Cell(_), RefKind::Cell(_)))
+        && (has_absolute(a) || has_absolute(b))
+        && matches!((a.sheet_name(), b.sheet_name()), (Some(x), Some(y)) if x.eq_ignore_ascii_case(y))
 }
 
 /// Whether any end of the reference pins a row or a column with `$`.

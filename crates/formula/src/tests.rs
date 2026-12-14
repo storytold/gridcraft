@@ -202,6 +202,24 @@ fn copy_transpose() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn transpose_keeps_a_pinned_range_intact_when_the_sheet_name_repeats() -> Result<(), Box<dyn std::error::Error>> {
+    let at = gridcraft_core::CellRef::new;
+    let turn = |e| transpose_relative(e, at(0, 0), at(0, 1));
+    // Repeating the sheet name must not let the unpinned end move.
+    for text in ["S!$A1:A2", "S!$A1:S!A2"] {
+        let e = parse(text)?;
+        assert_eq!(turn(e.clone()), e, "{text}");
+    }
+    // A pin on the second end also holds the first: from B2 to C1, turning A2 would produce #REF!.
+    let e = parse("SUM('My Sheet'!A2:'MY SHEET'!A$3)")?;
+    assert_eq!(transpose_relative(e.clone(), at(1, 1), at(0, 2)), e);
+    // Unpinned ends still turn, and a pin on one sheet cannot hold a cell on another.
+    assert_eq!(turn(parse("SUM(S!A1:S!A2)")?), parse("SUM(S!B1:S!C1)")?);
+    assert_eq!(turn(parse("S!$A1:'Other Sheet'!A2")?), parse("S!$A1:'Other Sheet'!C1")?);
+    Ok(())
+}
+
+#[test]
 fn insert_delete() -> Result<(), Box<dyn std::error::Error>> {
     let ins = Edit::Insert { axis: Axis::Rows, at: 2, count: 2 };
     let e = parse("A1+A3+SUM(A2:A5)+Other!A3")?;
