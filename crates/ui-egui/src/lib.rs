@@ -310,6 +310,7 @@ pub struct SheetApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen_draft: Option<String>,
     pub grid: grid::GridState,
+    pub(crate) tab_strip_ratio_request: Option<tabs::TabStripRatioRequest>,
     pub perf: Perf,
     pub fonts_ready: bool,
     fonts_set: bool,

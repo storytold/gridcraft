@@ -63,6 +63,103 @@ fn insert_creates_placeholder_on_new_sheet() {
     assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
 }
 
+fn store_sales() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Store", "Sales"], ["Cedar", 10], ["Maple", 20], ["Oak", 30]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s
+}
+
+#[test]
+fn implicit_pivot_body_selection_includes_its_header_and_all_records_after_xlsx_reopen() {
+    // Synthetic worksheet for #4834, authored directly with the engine's commands.
+    let mut s = store_sales();
+    s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+    let result = s.execute("insert.pivotTable", json!({"destination": "E1", "rows": ["Store"], "values": ["Sales"]})).unwrap();
+    assert_eq!(result["source"], "Sheet1!$A$1:$B$4");
+    assert_eq!(result["fields"], json!(["Store", "Sales"]));
+
+    let assert_records = |s: &Session| {
+        for (store, sales) in [("Cedar", 10.0), ("Maple", 20.0), ("Oak", 30.0)] {
+            let row = find_row(s, store).expect("each store must appear as a report record");
+            assert_eq!(val(s, &format!("F{}", row + 1)), Value::Number(sales), "{store}");
+        }
+    };
+    assert_records(&s);
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "stores.xlsx").unwrap();
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "stores.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let (sheet, source) = crate::pivot::resolve_source(&back.doc().unwrap().wb, &pt(&back).source, 0).unwrap();
+    assert_eq!(sheet, 0);
+    assert_eq!(source.a1(), "A1:B4");
+    back.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_records(&back);
+}
+
+#[test]
+fn pivot_header_inference_preserves_explicit_ranges_complete_selections_and_tables() {
+    for (selection, params, expected_source, expected_fields) in [
+        ("A2:B4", json!({"source": "Sheet1!A2:B4", "destination": "E1"}), "Sheet1!A2:B4", json!(["Cedar", "10"])),
+        ("A2:B4", json!({"range": "A2:B4", "destination": "E1"}), "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        ("A1:B4", json!({"destination": "E1"}), "Sheet1!$A$1:$B$4", json!(["Store", "Sales"])),
+        ("A2", json!({"destination": "E1"}), "Sheet1!$A$1:$B$4", json!(["Store", "Sales"])),
+    ] {
+        let mut s = store_sales();
+        s.execute("selection.set", json!({"range": selection})).unwrap();
+        let result = s.execute("insert.pivotTable", params).unwrap();
+        assert_eq!(result["source"], expected_source, "{selection}");
+        assert_eq!(result["fields"], expected_fields, "{selection}");
+    }
+
+    let mut s = store_sales();
+    s.execute("insert.table", json!({"range": "A1:B4", "name": "SalesData", "header": true})).unwrap();
+    s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+    let result = s.execute("insert.pivotTable", json!({"destination": "E1"})).unwrap();
+    assert_eq!(result["source"], "SalesData");
+    assert_eq!(result["fields"], json!(["Store", "Sales"]));
+}
+
+#[test]
+fn pivot_header_inference_uses_the_first_nonblank_source_parameter() {
+    for (source, range, expected_source, expected_fields) in [
+        ("", "A2:B4", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        (" \t", " A2:B4 ", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        (" A2:B4 ", "A1:B4", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        (" \t", " ", "Sheet1!$A$1:$B$4", json!(["Store", "Sales"])),
+    ] {
+        let mut s = store_sales();
+        s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+        let result = s.execute("insert.pivotTable", json!({"source": source, "range": range, "destination": "E1"})).unwrap();
+        assert_eq!(result["source"], expected_source, "source {source:?}, range {range:?}");
+        assert_eq!(result["fields"], expected_fields, "source {source:?}, range {range:?}");
+    }
+}
+
+#[test]
+fn pivot_header_inference_respects_selection_and_header_boundaries() {
+    for (selection, expected_source, expected_fields) in [
+        ("A2:A4", "Sheet1!$A$2:$A$4", json!(["Cedar"])),
+        ("A2:B3", "Sheet1!$A$2:$B$3", json!(["Cedar", "10"])),
+        ("A3:B4", "Sheet1!$A$3:$B$4", json!(["Maple", "20"])),
+        ("A1,A2:B4", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+    ] {
+        let mut s = store_sales();
+        s.execute("selection.set", json!({"range": selection})).unwrap();
+        let result = s.execute("insert.pivotTable", json!({"destination": "E1"})).unwrap();
+        assert_eq!(result["source"], expected_source, "{selection}");
+        assert_eq!(result["fields"], expected_fields, "{selection}");
+    }
+
+    let mut s = store_sales();
+    s.execute("cell.set", json!({"cell": "B1", "input": ""})).unwrap();
+    s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+    let result = s.execute("insert.pivotTable", json!({"destination": "E1"})).unwrap();
+    assert_eq!(result["source"], "Sheet1!$A$2:$B$4");
+    assert_eq!(result["fields"], json!(["Cedar", "10"]));
+}
+
 #[test]
 fn region_by_product_sum_of_sales() {
     let mut s = sales();
