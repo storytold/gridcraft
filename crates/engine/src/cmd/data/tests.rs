@@ -1021,9 +1021,17 @@ fn subtotal_keeps_tables_at_valid_row_boundaries_and_preserves_their_metadata() 
     s.execute("insert.table", json!({"range": "D4:E5", "header": true, "name": "BelowSource"})).unwrap();
     s.execute("range.setValues", json!({"range": "G1", "values": [["Item", "Amount"], ["above", 7]]})).unwrap();
     s.execute("insert.table", json!({"range": "G1:H2", "header": true, "name": "AboveSource"})).unwrap();
-    s.execute("cell.set", json!({"cell": "I1", "input": "=SUM(BelowSource[Amount])"})).unwrap();
-    s.execute("cell.set", json!({"cell": "I2", "input": "=SUM(AboveSource[Amount])"})).unwrap();
+    s.execute("cell.set", json!({"cell": "K1", "input": "=SUM(BelowSource[Amount])"})).unwrap();
+    s.execute("cell.set", json!({"cell": "K2", "input": "=SUM(AboveSource[Amount])"})).unwrap();
     s.execute("data.outlineSettings", json!({"summaryBelow": false})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let below_table = sh.tables.iter().find(|table| table.name == "BelowSource").unwrap();
+    assert_eq!(below_table.range.a1(), "D4:E5");
+    assert_eq!(below_table.columns.len(), 2);
+    let above_table = sh.tables.iter().find(|table| table.name == "AboveSource").unwrap();
+    assert_eq!(above_table.range.a1(), "G1:H2");
+    assert_eq!(above_table.columns.len(), 2);
 
     let result = s.execute("data.subtotal", json!({"range": "A1:B3", "groupBy": "A", "columns": ["B"]})).unwrap();
     assert_eq!(result["groups"], json!(1));
@@ -1039,10 +1047,10 @@ fn subtotal_keeps_tables_at_valid_row_boundaries_and_preserves_their_metadata() 
     let above_table = sh.tables.iter().find(|table| table.name == "AboveSource").unwrap();
     assert_eq!(above_table.range.a1(), "G1:H2");
     assert_eq!(above_table.columns.len(), 2);
-    let below = s.execute("cell.get", json!({"cell": "I1"})).unwrap();
+    let below = s.execute("cell.get", json!({"cell": "K1"})).unwrap();
     assert_eq!(below["formula"], "=SUM(BelowSource[Amount])");
     assert_eq!(below["value"].as_f64(), Some(3.0));
-    let above = s.execute("cell.get", json!({"cell": "I2"})).unwrap();
+    let above = s.execute("cell.get", json!({"cell": "K2"})).unwrap();
     assert_eq!(above["formula"], "=SUM(AboveSource[Amount])");
     assert_eq!(above["value"].as_f64(), Some(7.0));
 }
