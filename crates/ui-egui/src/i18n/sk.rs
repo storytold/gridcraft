@@ -808,6 +808,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Scatter with Lines" => "Bodový s čiarami",
         "Radar" => "Paprskový",
         "Histogram" => "Histogram",
+        "Pareto" => "Pareto",
+        "Cumulative %" => "Kumulatívne %",
         "Waterfall" => "Vodopádový",
         "Funnel" => "Lievikový",
         "Combo" => "Kombinovaný",
@@ -1233,6 +1235,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Picture: {alt}" => "Obrázok: {alt}",
         "Format Control: {name}" => "Formátovať ovládací prvok: {name}",
         "Error at character {position}: {message}" => "Chyba na znaku {position}: {message}",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "S týmto vzorcom je problém: „{formula}“. Pri znaku {position} oddeľte argumenty funkcie znakom „{separator}“."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "S týmto vzorcom je problém: „{formula}“. Skontrolujte vzorec okolo znaku {position}."
+        }
         "Macro definitions are not supported in equations." => "Definície makier nie sú v rovniciach podporované.",
         "A % can't be combined with a link in an equation." => "Znak % nemožno v rovnici kombinovať s prepojením.",
         "Equations can nest at most 32 levels deep." => "Rovnice môžu byť vnorené najviac do 32 úrovní.",
