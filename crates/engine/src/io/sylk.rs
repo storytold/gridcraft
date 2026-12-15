@@ -89,21 +89,67 @@ fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     let mut in_quotes = false;
     let mut field_start = true;
+    // Whether the next byte can open a quoted field: at a field's start, or right after its
+    // single field letter (allowing spaces). A quote elsewhere, such as in `Kfoo"bar`, is
+    // part of an unquoted value and does not open one.
+    let mut value_start = true;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'"' {
-            in_quotes = !in_quotes;
-            field_start = false;
-        } else if in_quotes {
-            // Inside a quoted value a semicolon or `K` is part of the text, not a field.
-        } else if b == b';' || b == 13 || b == 10 {
+        if b == 13 || b == 10 {
+            // A record boundary ends any quoted field and starts a new record, so a stray
+            // quote in one record cannot suppress the next record's fields.
+            in_quotes = false;
             field_start = true;
-        } else if field_start && b == b'K' && bytes.get(i + 1).is_some_and(|&next| next != b'"') {
+            value_start = true;
+            i += 1;
+            continue;
+        }
+        if in_quotes {
+            // Inside a quoted value a semicolon or `K` is part of the text, not a field.
+            // A doubled quote is an escaped quote and keeps the value quoted.
+            if b == b'"' {
+                if bytes.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+                value_start = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b';' {
+            if bytes.get(i + 1) == Some(&b';') {
+                // `;;` is an escaped semicolon in the value, not a field separator, so what
+                // follows it is still part of the same field.
+                field_start = false;
+                value_start = false;
+                i += 2;
+                continue;
+            }
+            field_start = true;
+            value_start = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && value_start {
+            in_quotes = true;
+            field_start = false;
+            value_start = false;
+            i += 1;
+            continue;
+        }
+        if field_start && b == b'K' && bytes.get(i + 1).is_some_and(|&next| next != b'"') {
             let start = i + 1;
             let mut end = start;
-            while end < bytes.len() && !matches!(bytes[end], b';' | 13 | 10) {
-                end += 1;
+            while end < bytes.len() {
+                match bytes[end] {
+                    13 | 10 => break,
+                    b';' if bytes.get(end + 1) == Some(&b';') => end += 2,
+                    b';' => break,
+                    _ => end += 1,
+                }
             }
             let token = &bytes[start..end];
             let leading = token.len() - token.trim_ascii_start().len();
@@ -111,11 +157,15 @@ fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
                 out[start + leading + offset] = b'.';
                 i = end;
                 field_start = false;
+                value_start = false;
                 continue;
             }
+        }
+        if field_start {
             field_start = false;
-        } else {
-            field_start = false;
+            value_start = b.is_ascii_alphabetic() || b == b' ' || b == b'\t';
+        } else if value_start && b != b' ' && b != b'\t' {
+            value_start = false;
         }
         i += 1;
     }
