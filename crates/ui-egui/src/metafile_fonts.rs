@@ -39,13 +39,35 @@ fn face_id(parts: &[&str], index: u32, variations: &[([u8; 4], f32)]) -> FaceId 
     FaceId(hash)
 }
 
-fn style_name(weight: u16, italic: bool) -> &'static str {
-    match (weight >= 600, italic) {
-        (true, true) => "Bold Italic",
-        (true, false) => "Bold",
-        (false, true) => "Italic",
-        (false, false) => "Regular",
+/// The style name the catalog matches first, then falls back from by weight and slant.
+/// Weight 500 asks for Medium instead of collapsing into Regular; weight 400 stays Regular.
+fn requested_style(weight: u16, italic: bool) -> String {
+    let weight = if weight == 0 { 400 } else { weight };
+    let base = match weight {
+        0..=149 => "Thin",
+        150..=249 => "Extra Light",
+        250..=349 => "Light",
+        350..=449 => "Regular",
+        450..=549 => "Medium",
+        550..=649 => "Semi Bold",
+        650..=749 => "Bold",
+        750..=849 => "Extra Bold",
+        _ => "Black",
+    };
+    match (base, italic) {
+        ("Regular", true) => "Italic".into(),
+        (base, true) => format!("{base} Italic"),
+        (base, false) => base.into(),
     }
+}
+
+/// The revision metafile text rasters are cached under. The catalog publishes its first index
+/// (and increments its generation) before `is_ready` becomes true, so a render in that window
+/// can use bundled faces while seeing the new generation. Folding readiness into the low bit
+/// makes that ready state invalidate the bundled-font raster, while later catalog changes still
+/// move the generation and invalidate text entries.
+pub(crate) fn cache_revision(catalog_generation: u64, catalog_ready: bool) -> u64 {
+    catalog_generation.wrapping_shl(1) | u64::from(catalog_ready)
 }
 
 fn weight_of(style: &str) -> f32 {
@@ -86,6 +108,14 @@ impl CatalogResolver {
     pub fn new() -> Self {
         let catalog = Arc::clone(Catalog::global());
         catalog.scan_in_background();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            METAFILE_SCAN_STARTED.store(true, std::sync::atomic::Ordering::Release);
+            // GC-EMF-012A 2.2 / CR4-15: the first text request is what starts the
+            // metafile catalog scan, so it (not plain context registration) starts
+            // the readiness worker for the first-scan wake-up.
+            ensure_readiness_poll();
+        }
         Self {
             catalog,
             bundled: BundledResolver::embedded(),
@@ -117,10 +147,6 @@ impl CatalogResolver {
     fn with_shared_watch_inner() -> Self {
         let mut resolver = Self::new();
         resolver.watch = Some(resolver.catalog.watch(Duration::from_secs(2), move |_| notify_contexts()));
-        // GC-EMF-012A §2.2: the first-scan wake-up is the shared readiness
-        // coordinator's job, not a per-resolver thread: one worker at most,
-        // restarted by every registration while the catalog is not ready.
-        ensure_readiness_poll();
         resolver
     }
 
@@ -157,8 +183,9 @@ impl FontResolver for CatalogResolver {
         // measured 4.4 s on the paint thread). Paint from the bundled faces
         // meanwhile; the generation bump when the scan lands re-rasters text
         // entries with native faces (GC-EMF-004E §6).
+        let style = requested_style(request.weight, request.italic);
         if self.catalog.is_ready()
-            && let Some((info, matched)) = self.catalog.resolve(named, style_name(request.weight, request.italic))
+            && let Some((info, matched)) = self.catalog.resolve(named, &style)
             && let Some(face) = self.load_face(&info, matched != craft_font_catalog::Match::Exact)
         {
             return Some(face);
@@ -187,7 +214,7 @@ impl FontResolver for CatalogResolver {
     }
 
     fn generation(&self) -> u64 {
-        self.catalog.generation()
+        cache_revision(self.catalog.generation(), self.catalog.is_ready())
     }
 }
 
@@ -277,8 +304,9 @@ fn slot_id() -> egui::Id {
 /// (GC-EMF-012 D). Deduplicated per context via its temp data: repeat
 /// registrations share one inner state and each counts as an owner.
 /// Dropping the last handle releases the registration completely.
-/// Every registration also ensures the shared readiness poll is running
-/// while the catalog is not ready yet (GC-EMF-012A §2.2).
+/// A registration restarts the shared readiness poll only after the
+/// metafile catalog scan has started and is still pending (GC-EMF-012A §2.2,
+/// CR4-15), so an app that never renders metafile text starts no worker.
 pub(crate) fn register_context(ctx: &egui::Context) -> Option<Registration> {
     register_context_inner(ctx)
 }
@@ -303,12 +331,17 @@ fn register_context_inner(ctx: &egui::Context) -> Option<Registration> {
         };
         if acquired {
             *inner.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ctx.clone());
+            // CR4-14: own the handle before optional background work, so an
+            // interrupted acquisition can still release the added owner.
+            let registration = Registration { inner };
             drop(_lifecycle);
-            ensure_readiness_poll();
+            if readiness_scan_pending() {
+                ensure_readiness_poll();
+            }
             if Catalog::global().is_ready() {
                 ctx.request_repaint();
             }
-            return Some(Registration { inner });
+            return Some(registration);
         }
     }
     let inner = Arc::new(RegistrationInner { ctx: Mutex::new(Some(ctx.clone())), owners: Mutex::new(1) });
@@ -318,17 +351,22 @@ fn register_context_inner(ctx: &egui::Context) -> Option<Registration> {
         slots.retain(|s| s.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
         slots.push(Arc::clone(&inner));
     }
+    let registration = Registration { inner };
     drop(_lifecycle);
     // Late registrants on an already-ready catalog repaint immediately
     // (the first-scan poll may already have fired): generation sync on
     // the next paint would also cover it, this just wakes idle windows.
-    // While the catalog is not ready, the shared readiness poll (ensured
-    // here) owns the eventual wake-up, however long the scan takes.
-    ensure_readiness_poll();
+    // While the catalog is not ready and the metafile scan has started,
+    // the shared readiness poll owns the eventual wake-up, however long
+    // the scan takes (CR4-15: a blank app that never requests a text
+    // metafile keeps registration without waking a poll forever).
+    if readiness_scan_pending() {
+        ensure_readiness_poll();
+    }
     if Catalog::global().is_ready() {
         ctx.request_repaint();
     }
-    Some(Registration { inner })
+    Some(registration)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -403,12 +441,19 @@ fn any_context_registered() -> bool {
 /// and the ready callback are injected so tests drive the exact
 /// stop-then-register-then-ready sequence deterministically.
 #[cfg(not(target_arch = "wasm32"))]
+type ReadinessWorker = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(not(target_arch = "wasm32"))]
+type ReadinessSpawn = dyn Fn(ReadinessWorker) -> std::io::Result<std::thread::JoinHandle<()>> + Send + Sync;
+
+#[cfg(not(target_arch = "wasm32"))]
 struct ReadinessCoordinator {
     running: Mutex<bool>,
     workers_spawned: std::sync::atomic::AtomicUsize,
     is_ready: Arc<dyn Fn() -> bool + Send + Sync>,
     has_audience: Arc<dyn Fn() -> bool + Send + Sync>,
     on_ready: Arc<dyn Fn() + Send + Sync>,
+    spawn: Arc<ReadinessSpawn>,
     interval: Duration,
 }
 
@@ -420,7 +465,21 @@ impl ReadinessCoordinator {
         on_ready: Arc<dyn Fn() + Send + Sync>,
         interval: Duration,
     ) -> Self {
-        Self { running: Mutex::new(false), workers_spawned: std::sync::atomic::AtomicUsize::new(0), is_ready, has_audience, on_ready, interval }
+        Self {
+            running: Mutex::new(false),
+            workers_spawned: std::sync::atomic::AtomicUsize::new(0),
+            is_ready,
+            has_audience,
+            on_ready,
+            spawn: Arc::new(|task| std::thread::Builder::new().name("metafile-fonts-ready".into()).spawn(task)),
+            interval,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_spawner(mut self, spawn: impl Fn(ReadinessWorker) -> std::io::Result<std::thread::JoinHandle<()>> + Send + Sync + 'static) -> Self {
+        self.spawn = Arc::new(spawn);
+        self
     }
 
     #[cfg(test)]
@@ -435,6 +494,8 @@ impl ReadinessCoordinator {
 
     /// Starts the worker unless one is already running or the catalog is
     /// already ready (registrants repaint immediately in that case).
+    /// Thread creation is fallible (CR4-14): on refusal the running guard is
+    /// restored so a later registration can retry, and no panic reaches the UI.
     fn ensure(self: &Arc<Self>) {
         {
             let mut running = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -443,9 +504,17 @@ impl ReadinessCoordinator {
             }
             *running = true;
         }
-        self.workers_spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let this = Arc::clone(self);
-        std::thread::spawn(move || this.worker());
+        let task: ReadinessWorker = Box::new(move || this.worker());
+        match (self.spawn)(task) {
+            Ok(_handle) => {
+                self.workers_spawned.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Err(error) => {
+                log::warn!("metafile font readiness worker did not start: {error}");
+                *self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+            }
+        }
     }
 
     fn worker(self: &Arc<Self>) {
@@ -489,6 +558,23 @@ fn shared_readiness_coordinator() -> Arc<ReadinessCoordinator> {
         })
         .clone()
 }
+
+/// A registration restarts the readiness poll only once the metafile catalog scan has started
+/// and has not locked in readiness yet (CR4-15); a blank workbook that never renders metafile
+/// text must not start a poll worker.
+#[cfg(not(target_arch = "wasm32"))]
+fn should_ensure_readiness_poll(scan_started: bool, ready: bool) -> bool {
+    scan_started && !ready
+}
+
+/// Whether the metafile catalog scan has been started and has not yet landed.
+#[cfg(not(target_arch = "wasm32"))]
+fn readiness_scan_pending() -> bool {
+    should_ensure_readiness_poll(METAFILE_SCAN_STARTED.load(std::sync::atomic::Ordering::Acquire), Catalog::global().is_ready())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static METAFILE_SCAN_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(not(target_arch = "wasm32"))]
 fn ensure_readiness_poll() {
@@ -863,6 +949,89 @@ mod tests {
         // The scan lands: the late owner is notified and the worker stops.
         ready.store(true, Ordering::SeqCst);
         wait_until(&|| notified.load(Ordering::SeqCst) >= 1 && !coordinator.is_running(), "late owner wake-up");
+    }
+
+    #[test]
+    fn requested_style_preserves_weight_and_italic() {
+        assert_eq!(requested_style(400, false), "Regular", "weight 400 still selects Regular");
+        assert_eq!(requested_style(0, false), "Regular");
+        assert_eq!(requested_style(500, false), "Medium", "weight 500 asks for Medium, not Regular");
+        assert_eq!(requested_style(400, true), "Italic");
+        assert_eq!(requested_style(500, true), "Medium Italic");
+        assert_eq!(requested_style(650, false), "Bold");
+        assert_eq!(requested_style(700, true), "Bold Italic");
+        assert_eq!(requested_style(600, false), "Semi Bold");
+        assert_eq!(requested_style(300, false), "Light");
+        assert_eq!(requested_style(900, false), "Black");
+    }
+
+    #[test]
+    fn cache_revision_separates_readiness_and_generation() {
+        assert_ne!(cache_revision(1, false), cache_revision(1, true), "readiness at one generation is distinct");
+        assert_ne!(cache_revision(1, true), cache_revision(2, true), "later catalog generations move the revision");
+        assert_eq!(cache_revision(2, false), cache_revision(2, false), "same state is stable");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn readiness_poll_needs_the_metafile_scan_started_and_pending() {
+        assert!(!should_ensure_readiness_poll(false, false), "registration before any text request starts nothing");
+        assert!(!should_ensure_readiness_poll(false, true));
+        assert!(should_ensure_readiness_poll(true, false), "pending scan after a text request keeps the poll");
+        assert!(!should_ensure_readiness_poll(true, true), "ready catalog needs no poll");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn readiness_spawn_failure_restores_the_guard_and_allows_retry() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let ready = Arc::new(AtomicBool::new(false));
+        let audience = Arc::new(AtomicBool::new(true));
+        let notified = Arc::new(AtomicUsize::new(0));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let coordinator = Arc::new(
+            ReadinessCoordinator::new(
+                {
+                    let ready = Arc::clone(&ready);
+                    Arc::new(move || ready.load(Ordering::SeqCst))
+                },
+                {
+                    let audience = Arc::clone(&audience);
+                    Arc::new(move || audience.load(Ordering::SeqCst))
+                },
+                {
+                    let notified = Arc::clone(&notified);
+                    Arc::new(move || {
+                        notified.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+                Duration::from_millis(10),
+            )
+            .with_spawner({
+                let attempts = Arc::clone(&attempts);
+                move |task| {
+                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Err(std::io::Error::other("thread refused"))
+                    } else {
+                        std::thread::Builder::new().spawn(task)
+                    }
+                }
+            }),
+        );
+        coordinator.ensure();
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(!coordinator.is_running(), "failed spawn restores the running guard");
+        assert_eq!(coordinator.workers_spawned(), 0, "a refused spawn creates no worker");
+        coordinator.ensure();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "a later ensure retries the spawn");
+        assert!(coordinator.is_running(), "successful retry keeps the one-worker guard");
+        assert_eq!(coordinator.workers_spawned(), 1);
+        ready.store(true, Ordering::SeqCst);
+        let deadline = crate::monotonic_ms() + 5_000.0;
+        while notified.load(Ordering::SeqCst) == 0 {
+            assert!(crate::monotonic_ms() < deadline, "timed out waiting for the retried worker");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

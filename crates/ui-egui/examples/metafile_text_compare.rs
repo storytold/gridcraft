@@ -105,7 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t1.elapsed().as_secs_f64() * 1e3,
         resolver.generation()
     );
-    let arial = resolver.resolve(&FontRequest { family: "Arial", weight: 400, italic: false, charset: 1 });
+    let arial = resolver.inner.resolve(&FontRequest { family: "Arial", weight: 400, italic: false, charset: 1 });
     println!("Arial resolves to {:?}", arial.map(|f| (f.id.0, f.index, f.data.len())));
 
     let limits = RenderLimits::default();

@@ -174,16 +174,12 @@ fn render_pdf_with_image_budget(
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
-        let (aw, ah) = lay.avail();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
             let (Some(rband), Some(cband)) = (lay.row_bands.get(*ri).copied(), lay.col_bands.get(*ci).copied()) else { continue };
             let rsegs = segments(lay.title_rows, rband);
             let csegs = segments(lay.title_cols, cband);
-            let content_w = (lay.heading_w + csegs.iter().map(|s| seg_size(sh, *s, false)).sum::<f32>()) * k;
-            let content_h = (lay.heading_h + rsegs.iter().map(|s| seg_size(sh, *s, true)).sum::<f32>()) * k;
-            let ox = lay.margins[0] + if lay.settings.center_h { ((aw - content_w) / 2.0).max(0.0) } else { 0.0 };
-            let oy = lay.margins[2] + if lay.settings.center_v { ((ah - content_h) / 2.0).max(0.0) } else { 0.0 };
+            let ((ox, oy), _) = page_origins(lay, sh, &rsegs, &csegs);
             let page_index = doc.page_count();
             let pg = doc.add_page(lay.page_w, lay.page_h);
             let mut y = oy + lay.heading_h * k;
@@ -253,6 +249,23 @@ fn render_pdf_with_image_budget(
 
 // ---------------------------------------------------------------- commands
 
+/// The page-space origins (points) for one page: `(heading, block)`. The heading origin is
+/// the top-left of the printable block before the row/column heading strips; the block origin
+/// is the top-left of the page's printed range band (after headings and repeated titles) and
+/// includes centering, so PDF output and the print preview place cells and pictures alike.
+fn page_origins(lay: &SheetLayout, sh: &Sheet, rsegs: &[(u32, u32)], csegs: &[(u32, u32)]) -> ((f32, f32), (f32, f32)) {
+    let k = lay.k();
+    let (aw, ah) = lay.avail();
+    let content_w = (lay.heading_w + csegs.iter().map(|s| seg_size(sh, *s, false)).sum::<f32>()) * k;
+    let content_h = (lay.heading_h + rsegs.iter().map(|s| seg_size(sh, *s, true)).sum::<f32>()) * k;
+    let ox = lay.margins[0] + if lay.settings.center_h { ((aw - content_w) / 2.0).max(0.0) } else { 0.0 };
+    let oy = lay.margins[2] + if lay.settings.center_v { ((ah - content_h) / 2.0).max(0.0) } else { 0.0 };
+    let title_w: f32 = csegs.iter().take(csegs.len().saturating_sub(1)).map(|s| seg_size(sh, *s, false)).sum::<f32>() * k;
+    let title_h: f32 = rsegs.iter().take(rsegs.len().saturating_sub(1)).map(|s| seg_size(sh, *s, true)).sum::<f32>() * k;
+    let block = (ox + lay.heading_w * k + title_w, oy + lay.heading_h * k + title_h);
+    ((ox, oy), block)
+}
+
 fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Vec<String>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
@@ -313,6 +326,14 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             n += 1;
             let (Some(rb), Some(cb)) = (lay.row_bands.get(*ri), lay.col_bands.get(*ci)) else { continue };
             let r = RangeRef::new(CellRef::new(rb.0, cb.0), CellRef::new(rb.1, cb.1));
+            let (origin_x, origin_y) =
+                d.wb.sheet(lay.sheet)
+                    .map(|sh| {
+                        let rsegs = segments(lay.title_rows, *rb);
+                        let csegs = segments(lay.title_cols, *cb);
+                        page_origins(lay, sh, &rsegs, &csegs).1
+                    })
+                    .unwrap_or((lay.margins[0], lay.margins[2]));
             list.push(json!({
                 "page": n,
                 "sheet": name,
@@ -325,6 +346,8 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
                 "pageOrder": lay.settings.page_order.id(),
                 "width": lay.page_w,
                 "height": lay.page_h,
+                "margins": lay.margins,
+                "origin": [origin_x, origin_y],
             }));
         }
     }

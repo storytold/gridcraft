@@ -191,9 +191,62 @@ fn percentile(samples: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
+/// Why a picture failed permanently (as opposed to a temporary budget or capacity deferral).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PictureFailure {
+    /// The picture holds a feature the renderer cannot draw faithfully.
+    Unsupported,
+    /// The picture is damaged, malformed or not a recognizable picture.
+    Invalid,
+    /// The picture is over a size or resource limit.
+    TooLarge,
+}
+
+impl PictureFailure {
+    /// A translated-message key (`i18n::Language::tr`) explaining the placeholder.
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Unsupported => "This picture uses a feature that cannot be displayed.",
+            Self::Invalid => "This picture is damaged or cannot be displayed.",
+            Self::TooLarge => "This picture is too large to display.",
+        }
+    }
+}
+
+/// What `texture` found for a requested picture placement.
+#[derive(Clone)]
+pub(crate) enum PictureTexture {
+    /// A cached or freshly decoded texture.
+    Ready(TextureHandle),
+    /// Temporarily waiting for a work budget or cache slot: draw the neutral placeholder and
+    /// do not warn; a repaint or later demand will retry.
+    Deferred,
+    /// Permanently refused: draw a placeholder that explains why.
+    Failed(PictureFailure),
+}
+
+impl PictureTexture {
+    pub(crate) fn failure(&self) -> Option<PictureFailure> {
+        match self {
+            Self::Ready(_) | Self::Deferred => None,
+            Self::Failed(failure) => Some(*failure),
+        }
+    }
+
+    #[cfg(test)]
+    fn ready(self) -> Option<TextureHandle> {
+        match self {
+            Self::Ready(texture) => Some(texture),
+            Self::Deferred | Self::Failed(_) => None,
+        }
+    }
+}
+
 struct Entry {
-    /// `None` when the picture can't be decoded: kept, so it isn't tried again every frame.
+    /// `None` when the picture can't be decoded or is a capacity placeholder.
     texture: Option<TextureHandle>,
+    /// Why decoding failed permanently; `None` with `texture == None` is an overflow placeholder.
+    failure: Option<PictureFailure>,
     bytes: usize,
     /// The longest side it was decoded for; `u32::MAX` when it holds all there is (the source
     /// size or the largest texture allowed), or when it can't be decoded.
@@ -204,8 +257,10 @@ struct Entry {
     metafile: bool,
     /// A size-dependent failure is reused only for the exact target that failed.
     exact: bool,
-    /// Rasterized through the font resolver (or a failed metafile decode, which may have
-    /// failed for font reasons): invalidated when the font generation changes.
+    /// A bounded lower-resolution raster standing in for this exact requested target.
+    reduced_for: Option<(u32, u32)>,
+    /// Rasterized through the font resolver (or a failed metafile decode after text layout was
+    /// attempted): invalidated when the font generation changes.
     text: bool,
     used: u64,
     /// The payload this entry was made from, so an address reused by a new allocation is stale.
@@ -250,6 +305,9 @@ impl Entry {
         if self.side < side {
             return false;
         }
+        if self.reduced_for == Some(target) {
+            return true;
+        }
         if !self.metafile {
             return true;
         }
@@ -261,6 +319,20 @@ impl Entry {
         }
         self.texture.is_none() || aspect_compatible(self.size, target)
     }
+}
+
+type PreviousTexture = Option<(TextureHandle, (u32, u32))>;
+
+enum Hit {
+    Ready(TextureHandle),
+    Failed(PictureFailure),
+    Overflow,
+}
+
+enum MetafilePlan {
+    Decode { target: (u32, u32), reduced_for: Option<(u32, u32)> },
+    Previous(TextureHandle),
+    Placeholder,
 }
 
 impl Cache {
@@ -303,7 +375,7 @@ impl Cache {
     }
 
     /// The texture for picture `key` drawn into `want` pixels, timed into the stats counters.
-    fn texture(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, want: (u32, u32)) -> Option<TextureHandle> {
+    fn texture(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, want: (u32, u32)) -> PictureTexture {
         let started = crate::monotonic_ms();
         let frame = paint_epoch(ctx);
         let result = self.texture_inner(ctx, key, source, want);
@@ -315,43 +387,23 @@ impl Cache {
     /// them (only when a resolver already exists, so textless books never trigger font
     /// discovery for this check). A failed first decode may not have recorded a generation
     /// yet, so any retained text entry (including a negative one) triggers the comparison.
-    fn sync_font_generation(&mut self, ctx: &egui::Context) {
-        if let Some(resolver) = peek_font_resolver(ctx)
-            && self.fonts_generation != Some(resolver.generation())
-            && self.entries.values().flatten().any(|e| e.text)
-        {
-            let generation = resolver.generation();
-            self.evict_text_entries();
-            self.fonts_generation = Some(generation);
-        }
-    }
-
-    fn texture_inner(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, want: (u32, u32)) -> Option<TextureHandle> {
-        self.sync_font_generation(ctx);
-        let data = source.as_slice();
-        let frame = paint_epoch(ctx);
-        let longest = want.0.max(want.1).max(1);
-        let side = texture_side(longest, ctx.input(|i| i.max_texture_side));
-        let scale = f32::from(u16::try_from(side).unwrap_or(u16::MAX)) / longest as f32;
-        let target = (((want.0 as f32 * scale).round() as u32).max(1).min(side), ((want.1 as f32 * scale).round() as u32).max(1).min(side));
-        self.note_request(frame, key, target);
-        // Variants already decoded for this payload. A covering variant is a hit. Otherwise
-        // remember the closest real texture as `previous`: while a re-rasterization waits for
-        // its frame's budget turn it may keep drawing, but only within the aspect tolerance —
-        // a squashed stand-in at a very different aspect is worse than the placeholder the
-        // grid paints for a missing texture (GC-EMF-003D-R1 §4).
-        let mut previous: Option<(TextureHandle, (u32, u32))> = None;
-        let mut hit: Option<Option<TextureHandle>> = None;
+    /// Looks up a covering variant for `target` and the closest real texture (`previous`).
+    fn lookup_variant(&mut self, key: Key, target: (u32, u32), side: u32, frame: u64) -> (Option<Hit>, PreviousTexture) {
+        let mut previous = None;
+        let mut hit = None;
         if let Some(variants) = self.entries.get_mut(&key) {
             let mut best: Option<(usize, f64)> = None;
             for (i, entry) in variants.iter_mut().enumerate() {
-                let live = entry.source.strong_count() > 0;
-                if !live {
+                if entry.source.strong_count() == 0 {
                     continue;
                 }
                 if entry.covers(target, side) {
                     entry.used = frame;
-                    hit = Some(entry.texture.clone());
+                    hit = Some(match (&entry.texture, entry.failure) {
+                        (Some(texture), _) => Hit::Ready(texture.clone()),
+                        (None, Some(failure)) => Hit::Failed(failure),
+                        (None, None) => Hit::Overflow,
+                    });
                     break;
                 }
                 if entry.texture.is_some() {
@@ -368,16 +420,107 @@ impl Cache {
                 }
             }
         }
-        if let Some(hit_texture) = hit {
-            self.stats.hits += 1;
-            // A cached variant covers this exact queued target (including a
-            // smaller placement served by a larger variant): retire it now
-            // so it cannot block later queued pictures. Other targets of
-            // this payload stay queued for later placements this frame;
-            // obsolete ones retire at the frame boundary in `note_request`.
-            let source_weak = Arc::downgrade(source);
-            self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
-            return hit_texture;
+        (hit, previous)
+    }
+
+    /// Resolves a lookup hit; returns `None` only when an overflow placeholder found free room
+    /// and the caller should proceed as a miss to rasterize the target.
+    fn resolve_hit(&mut self, hit: Hit, key: Key, target: (u32, u32), frame: u64, source: &Arc<Vec<u8>>) -> Option<PictureTexture> {
+        match hit {
+            Hit::Ready(texture) => {
+                self.stats.hits += 1;
+                // A cached variant covers this exact queued target (including a smaller
+                // placement served by a larger variant): retire it now so it cannot block
+                // later queued pictures. Other targets of this payload stay queued for later
+                // placements this frame; obsolete ones retire at the frame boundary.
+                let source_weak = Arc::downgrade(source);
+                self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
+                Some(PictureTexture::Ready(texture))
+            }
+            Hit::Failed(failure) => {
+                self.stats.hits += 1;
+                Some(PictureTexture::Failed(failure))
+            }
+            Hit::Overflow => {
+                let full_bytes = metafile_raster_bytes(target);
+                self.evict_for(frame, full_bytes);
+                if self.can_retain(full_bytes) {
+                    if let Some(variants) = self.entries.get_mut(&key) {
+                        variants.retain(|e| !(e.texture.is_none() && e.failure.is_none() && e.metafile && e.exact && e.size == target));
+                    }
+                    if self.entries.get(&key).is_some_and(|v| v.is_empty()) {
+                        self.entries.remove(&key);
+                    }
+                    None
+                } else {
+                    // CR4-11: a capacity placeholder is stable under unchanged demand; it is
+                    // checked for free room above, but never re-rasterizes while the visible
+                    // cache remains full.
+                    self.stats.hits += 1;
+                    Some(PictureTexture::Deferred)
+                }
+            }
+        }
+    }
+
+    /// Plans how to rasterize one metafile target inside the remaining cache budget: full
+    /// target, bounded lower-resolution variant, previous compatible raster, or a stable
+    /// capacity placeholder.
+    fn plan_metafile_target(&mut self, target: (u32, u32), frame: u64, previous: &Option<(TextureHandle, (u32, u32))>) -> MetafilePlan {
+        let full_bytes = metafile_raster_bytes(target);
+        self.evict_for(frame, full_bytes);
+        if self.can_retain(full_bytes) {
+            return MetafilePlan::Decode { target, reduced_for: None };
+        }
+        let headroom = MAX_CACHE_BYTES.saturating_sub(self.bytes);
+        let reduced = if self.variant_count() < MAX_CACHE_ITEMS { reduced_target(target, headroom) } else { None };
+        if let Some(size) = reduced {
+            if size != target {
+                let admitted = u64::from(target.0).saturating_mul(u64::from(target.1));
+                let actual = u64::from(size.0).saturating_mul(u64::from(size.1));
+                self.work_pixels = self.work_pixels.saturating_sub(admitted.saturating_sub(actual));
+                return MetafilePlan::Decode { target: size, reduced_for: Some(target) };
+            }
+            return MetafilePlan::Decode { target, reduced_for: None };
+        }
+        if let Some((texture, size)) = previous
+            && aspect_compatible(*size, target)
+        {
+            return MetafilePlan::Previous(texture.clone());
+        }
+        MetafilePlan::Placeholder
+    }
+
+    fn sync_font_generation(&mut self, ctx: &egui::Context) {
+        if let Some(resolver) = peek_font_resolver(ctx)
+            && self.fonts_generation != Some(resolver.generation())
+            && self.entries.values().flatten().any(|e| e.text)
+        {
+            let generation = resolver.generation();
+            self.evict_text_entries();
+            self.fonts_generation = Some(generation);
+        }
+    }
+
+    fn texture_inner(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, want: (u32, u32)) -> PictureTexture {
+        self.sync_font_generation(ctx);
+        let data = source.as_slice();
+        let frame = paint_epoch(ctx);
+        let longest = want.0.max(want.1).max(1);
+        let side = texture_side(longest, ctx.input(|i| i.max_texture_side));
+        let scale = f32::from(u16::try_from(side).unwrap_or(u16::MAX)) / longest as f32;
+        let target = (((want.0 as f32 * scale).round() as u32).max(1).min(side), ((want.1 as f32 * scale).round() as u32).max(1).min(side));
+        self.note_request(frame, key, target);
+        // Variants already decoded for this payload. A covering variant is a hit. Otherwise
+        // remember the closest real texture as `previous`: while a re-rasterization waits for
+        // its frame's budget turn it may keep drawing, but only within the aspect tolerance -
+        // a squashed stand-in at a very different aspect is worse than the placeholder the
+        // grid paints for a missing texture (GC-EMF-003D-R1 section 4).
+        let (hit, previous) = self.lookup_variant(key, target, side, frame);
+        if let Some(found) = hit
+            && let Some(status) = self.resolve_hit(found, key, target, frame, source)
+        {
+            return status;
         }
         self.stats.misses += 1;
         let raster_format = image::guess_format(data).ok();
@@ -387,7 +530,10 @@ impl Cache {
             if !self.admit_metafile_work(ctx, key, source, target, frame, pixels) {
                 // Another frame will get its turn; do not cache a placeholder as a failure,
                 // and keep every retained variant until then.
-                return previous.filter(|(_, size)| aspect_compatible(*size, target)).map(|(tex, _)| tex);
+                return match previous.filter(|(_, size)| aspect_compatible(*size, target)) {
+                    Some((tex, _)) => PictureTexture::Ready(tex),
+                    None => PictureTexture::Deferred,
+                };
             }
         }
         // Not cached for this target, or stale: decode this variant alongside the others.
@@ -401,7 +547,29 @@ impl Cache {
         if self.entries.get(&key).is_some_and(|v| v.is_empty()) {
             self.entries.remove(&key);
         }
+        // CR4-11: when the full metafile raster does not fit the remaining cache, keep a
+        // bounded lower-resolution variant that does; if none fits even after evicting stale
+        // entries, retain a stable capacity placeholder (no repeated rasterize-and-discard).
+        let mut planned_target = target;
+        let mut reduced_for = None;
+        if is_metafile {
+            match self.plan_metafile_target(target, frame, &previous) {
+                MetafilePlan::Decode { target, reduced_for: reduced } => {
+                    planned_target = target;
+                    reduced_for = reduced;
+                }
+                MetafilePlan::Previous(texture) => return PictureTexture::Ready(texture),
+                MetafilePlan::Placeholder => {
+                    let source_weak = Arc::downgrade(source);
+                    self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
+                    self.push_capacity_placeholder(key, side, target, frame, source);
+                    self.stats.deferred += 1;
+                    return PictureTexture::Deferred;
+                }
+            }
+        }
         let mut reason = None;
+        let mut failure = None;
         let mut exact = false;
         let mut used_fonts = false;
         let mut used_generation = 0u64;
@@ -410,10 +578,11 @@ impl Cache {
             decode(data, format, side)
         } else if is_metafile {
             let ctx2 = ctx.clone();
-            match decode_metafile(data, target.0, target.1, move || font_resolver(&ctx2)) {
-                Ok((image, fonts, generation, loss)) => {
-                    used_fonts = fonts;
-                    used_generation = generation;
+            let decoded = decode_metafile_detailed(data, planned_target.0, planned_target.1, move || font_resolver(&ctx2));
+            used_fonts = decoded.used_fonts;
+            used_generation = decoded.generation;
+            match decoded.result {
+                Ok((image, loss)) => {
                     // Once per decode (entry creation), never per frame: the same
                     // once-per-negative-entry discipline as failures below.
                     if let Some(loss) = loss {
@@ -422,9 +591,12 @@ impl Cache {
                     Some((image, false))
                 }
                 Err(error) => {
-                    // A target-dependent failure (too many pixels, overflow) may succeed
-                    // at a smaller target, so only the exact target that failed is cached.
-                    exact = matches!(error, MetafileError::RasterTooLarge { .. } | MetafileError::SizeOverflow);
+                    // A target-dependent failure (too many pixels, overflow, placement)
+                    // may succeed at a smaller target, so only the exact target that
+                    // failed is cached. Target-independent refusals such as unsupported
+                    // features are decoded again at each new size, bounded by variants.
+                    exact = target_dependent_failure(&error);
+                    failure = Some(classify_metafile_failure(&error));
                     reason = Some(error);
                     None
                 }
@@ -432,12 +604,29 @@ impl Cache {
         } else {
             None
         };
+        if !is_metafile && decoded.is_none() {
+            failure = Some(PictureFailure::Invalid);
+        }
         if raster_format.is_some() || is_metafile {
             self.stats.rasterizations += 1;
             self.stats.raster_ms_total += crate::monotonic_ms() - decode_started;
         }
         let bytes = decoded.as_ref().map_or(0, |(image, _)| image.pixels.len().saturating_mul(4));
         self.evict_for(frame, bytes);
+        if is_metafile && decoded.is_some() && !self.can_retain(bytes) {
+            // Defensive fallback: the planned size should fit, but never keep an
+            // unretainable texture alternating with placeholders.
+            let source_weak = Arc::downgrade(source);
+            self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
+            if let Some((texture, size)) = previous.as_ref()
+                && aspect_compatible(*size, target)
+            {
+                return PictureTexture::Ready(texture.clone());
+            }
+            self.push_capacity_placeholder(key, side, target, frame, source);
+            self.stats.deferred += 1;
+            return PictureTexture::Deferred;
+        }
         let (texture, entry_side, size) = match decoded {
             Some((image, complete)) => {
                 let size = (image.size[0] as u32, image.size[1] as u32);
@@ -456,23 +645,85 @@ impl Cache {
         // pictures can leave the cache unable to make room. Then draw the texture without
         // retaining it: the handle is dropped at the end of the frame and the GPU memory goes
         // with it, instead of the budget being outflanked (finding: cache admission).
-        if self.variant_count() >= MAX_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES {
-            // CR-034: completed but uncacheable — rotate to the back of
-            // the queue so already-waiting pictures are served before this
-            // one rasterizes again. CR2 C1: rotating an *existing* entry
-            // is allowed even at capacity (remove-then-push never grows
-            // the queue); only genuinely new entries respect the cap.
-            if is_metafile {
-                let source_weak = Arc::downgrade(source);
-                let existing = self.deferred_queue.iter().any(|e| e.key == key && e.source.ptr_eq(&source_weak) && e.target == target);
-                if existing || self.deferred_queue.len() < MAX_DEFERRED_KEYS {
-                    self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
-                    self.deferred_queue.push_back(DeferredKey { key, source: source_weak, target, last_frame: frame });
-                }
-            }
-            return texture;
+        if !is_metafile && (self.variant_count() >= MAX_CACHE_ITEMS || self.bytes.saturating_add(bytes) > MAX_CACHE_BYTES) {
+            return match texture {
+                Some(texture) => PictureTexture::Ready(texture),
+                None => PictureTexture::Failed(failure.unwrap_or(PictureFailure::Invalid)),
+            };
         }
-        // Per-payload variant cap: drop this payload's least recently used variant first.
+        self.cap_payload_variants(key);
+        self.adopt_font_generation(used_fonts, used_generation);
+        // Parse failures happened before any resolver was created and stay separate from
+        // font-dependent failures (CR4-09): only the latter record the revision and retry
+        // when the font generation moves.
+        let entry_text = used_fonts;
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries.entry(key).or_default().push(Entry {
+            texture: texture.clone(),
+            failure,
+            bytes,
+            side: entry_side,
+            size,
+            metafile: is_metafile,
+            exact,
+            reduced_for,
+            text: entry_text,
+            used: frame,
+            source: Arc::downgrade(source),
+        });
+        // Retained entries leave the deferred queue (CR-034) - only the
+        // served target; other sizes of the same payload stay queued.
+        let source_weak = Arc::downgrade(source);
+        self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
+        match texture {
+            Some(texture) => PictureTexture::Ready(texture),
+            None => PictureTexture::Failed(failure.unwrap_or(PictureFailure::Invalid)),
+        }
+    }
+
+    fn can_retain(&self, bytes: usize) -> bool {
+        self.variant_count() < MAX_CACHE_ITEMS && self.bytes.saturating_add(bytes) <= MAX_CACHE_BYTES
+    }
+
+    /// Retains the stable capacity-placeholder entry for one exact metafile target, keeping the
+    /// item budget: at the item cap the least recently used placeholder is replaced, and if no
+    /// placeholder exists the request still returns Deferred without growing the cache.
+    fn push_capacity_placeholder(&mut self, key: Key, side: u32, target: (u32, u32), frame: u64, source: &Arc<Vec<u8>>) {
+        self.cap_payload_variants(key);
+        if self.variant_count() >= MAX_CACHE_ITEMS {
+            let oldest = self
+                .entries
+                .iter()
+                .flat_map(|(k, variants)| variants.iter().enumerate().map(move |(i, e)| (*k, i, e.used, e)))
+                .filter(|(_, _, _, e)| e.texture.is_none() && e.failure.is_none() && e.metafile)
+                .min_by_key(|(_, _, used, _)| *used)
+                .map(|(k, i, _, _)| (k, i));
+            let Some((old_key, old_index)) = oldest else { return };
+            if let Some(variants) = self.entries.get_mut(&old_key) {
+                variants.remove(old_index);
+                if variants.is_empty() {
+                    self.entries.remove(&old_key);
+                }
+                self.stats.evictions += 1;
+            }
+        }
+        self.entries.entry(key).or_default().push(Entry {
+            texture: None,
+            failure: None,
+            bytes: 0,
+            side,
+            size: target,
+            metafile: true,
+            exact: true,
+            reduced_for: None,
+            text: false,
+            used: frame,
+            source: Arc::downgrade(source),
+        });
+    }
+
+    /// Per-payload variant cap: drop this payload's least recently used variant first.
+    fn cap_payload_variants(&mut self, key: Key) {
         if let Some(variants) = self.entries.get_mut(&key)
             && variants.len() >= MAX_VARIANTS_PER_PAYLOAD
             && let Some(i) = variants.iter().enumerate().min_by_key(|(_, e)| e.used).map(|(i, _)| i)
@@ -481,27 +732,6 @@ impl Cache {
             self.bytes = self.bytes.saturating_sub(evicted.bytes);
             self.stats.evictions += 1;
         }
-        self.adopt_font_generation(used_fonts, used_generation);
-        // Failed metafile entries count as text entries: they may have failed for font
-        // reasons, and a generation change is exactly when they must be retried (§4).
-        let entry_text = used_fonts || (is_metafile && texture.is_none());
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.entries.entry(key).or_default().push(Entry {
-            texture: texture.clone(),
-            bytes,
-            side: entry_side,
-            size,
-            metafile: is_metafile,
-            exact,
-            text: entry_text,
-            used: frame,
-            source: Arc::downgrade(source),
-        });
-        // Retained entries leave the deferred queue (CR-034) — only the
-        // served target; other sizes of the same payload stay queued.
-        let source_weak = Arc::downgrade(source);
-        self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
-        texture
     }
 
     /// Records the generation a fonts decode used, dropping stale text entries first.
@@ -641,6 +871,63 @@ fn texture_side(want: u32, gpu_max: usize) -> u32 {
 
 /// Decodes a picture to fit a `side` × `side` square, and says whether that is the whole picture
 /// (it was no larger, or `side` is as large as a texture may be).
+/// Bytes a metafile raster at `size` occupies in the texture cache (straight RGBA8).
+fn metafile_raster_bytes(size: (u32, u32)) -> usize {
+    let bytes = u64::from(size.0).saturating_mul(u64::from(size.1)).saturating_mul(4);
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
+/// The largest bounded lower-resolution target that fits `max_bytes` and keeps `target`'s
+/// proportions; `None` when not even one pixel fits.
+fn reduced_target(target: (u32, u32), max_bytes: usize) -> Option<(u32, u32)> {
+    let max_px = u64::try_from(max_bytes / 4).unwrap_or(0);
+    if max_px == 0 {
+        return None;
+    }
+    let full_px = u64::from(target.0).saturating_mul(u64::from(target.1));
+    if full_px <= max_px {
+        return Some(target);
+    }
+    let scale = (max_px as f64 / full_px as f64).sqrt();
+    let mut w = ((f64::from(target.0) * scale).floor() as u64).clamp(1, u64::from(target.0)) as u32;
+    let mut h = ((f64::from(target.1) * scale).floor() as u64).clamp(1, u64::from(target.1)) as u32;
+    while u64::from(w).saturating_mul(u64::from(h)) > max_px {
+        if w >= h && w > 1 {
+            w -= 1;
+        } else if h > 1 {
+            h -= 1;
+        } else {
+            return None;
+        }
+    }
+    Some((w, h))
+}
+
+/// A refusal that depends on the requested target may succeed at a smaller size, so the cache
+/// reuses its negative entry only for the exact target that failed (CR4-12). A placement that
+/// exceeds the rasterizer's coordinate bound is one such size-dependent refusal.
+fn target_dependent_failure(error: &MetafileError) -> bool {
+    matches!(error, MetafileError::RasterTooLarge { .. } | MetafileError::SizeOverflow | MetafileError::UnsupportedRendering(_))
+}
+
+fn classify_metafile_failure(error: &MetafileError) -> PictureFailure {
+    match error {
+        MetafileError::UnsupportedRendering(_) | MetafileError::UnsupportedFormat => PictureFailure::Unsupported,
+        MetafileError::EncodedTooLarge { .. }
+        | MetafileError::RasterTooLarge { .. }
+        | MetafileError::SizeOverflow
+        | MetafileError::ItemLimit { .. }
+        | MetafileError::PathLimit { .. }
+        | MetafileError::BitmapSide { .. }
+        | MetafileError::BitmapBudget { .. }
+        | MetafileError::ClipDepth { .. }
+        | MetafileError::ClipLayers { .. }
+        | MetafileError::PlacedGeometry { .. }
+        | MetafileError::TextLimit { .. } => PictureFailure::TooLarge,
+        _ => PictureFailure::Invalid,
+    }
+}
+
 fn decode(data: &[u8], format: image::ImageFormat, side: u32) -> Option<(egui::ColorImage, bool)> {
     let (w, h) = image::ImageReader::with_format(Cursor::new(data), format).into_dimensions().ok()?;
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
@@ -661,46 +948,63 @@ fn decode(data: &[u8], format: image::ImageFormat, side: u32) -> Option<(egui::C
     Some((egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()), complete))
 }
 
+struct DecodedMetafile {
+    result: Result<(egui::ColorImage, Option<String>), MetafileError>,
+    /// True when text layout ran through the resolver (also when that text-dependent
+    /// rasterization failed), so the cache records the font revision even on failure.
+    used_fonts: bool,
+    generation: u64,
+}
+
+/// Parses and rasterizes one metafile at the texture's pixel size, keeping the font revision
+/// and whether the attempt depended on fonts even when rasterization fails (CR4-09).
+fn decode_metafile_detailed<F: FnOnce() -> Arc<dyn FontResolver>>(data: &[u8], width: u32, height: u32, make_resolver: F) -> DecodedMetafile {
+    let limits = metafile_limits();
+    let parsed = match gridcraft_vector::parse(data, &limits) {
+        Ok(parsed) => parsed,
+        Err(error) => return DecodedMetafile { result: Err(error), used_fonts: false, generation: 0 },
+    };
+    let size = match gridcraft_vector::RasterSize::new(width, height) {
+        Ok(size) => size,
+        Err(error) => return DecodedMetafile { result: Err(error), used_fonts: false, generation: 0 },
+    };
+    if parsed.has_text() {
+        let resolver = make_resolver();
+        let generation = resolver.generation();
+        let result = gridcraft_vector::rasterize_with_fonts_detailed(&parsed, size, &limits, resolver.as_ref(), &TextLimits::default()).map(
+            |(raster, diagnostics)| {
+                let loss = diagnostics.has_loss().then(|| {
+                    format!(
+                        "text degraded ({} missing glyphs, {} skipped outlines, {} substituted runs, {} fallback faces)",
+                        diagnostics.missing_glyphs, diagnostics.skipped_glyphs, diagnostics.substituted_runs, diagnostics.fallback_faces
+                    )
+                });
+                (egui::ColorImage::from_rgba_unmultiplied([raster.size().width() as usize, raster.size().height() as usize], raster.rgba()), loss)
+            },
+        );
+        DecodedMetafile { result, used_fonts: true, generation }
+    } else {
+        let result = gridcraft_vector::rasterize(&parsed, size, &limits).map(|raster| {
+            (egui::ColorImage::from_rgba_unmultiplied([raster.size().width() as usize, raster.size().height() as usize], raster.rgba()), None)
+        });
+        DecodedMetafile { result, used_fonts: false, generation: 0 }
+    }
+}
+
 /// Parses and rasterizes one metafile at the texture's pixel size. `Raster` is straight RGBA8,
 /// which is what `from_rgba_unmultiplied` expects; nothing is premultiplied again here.
 /// Returns (image, used_fonts, font_generation, loss): the resolver factory is invoked only
 /// when the parsed picture actually contains text, so textless books never trigger font
 /// discovery. `loss` describes degraded text (missing/skipped glyphs) for a one-time warn.
+#[cfg(test)]
 fn decode_metafile<F: FnOnce() -> Arc<dyn FontResolver>>(
     data: &[u8],
     width: u32,
     height: u32,
     make_resolver: F,
 ) -> Result<(egui::ColorImage, bool, u64, Option<String>), MetafileError> {
-    let limits = metafile_limits();
-    let parsed = gridcraft_vector::parse(data, &limits)?;
-    let size = gridcraft_vector::RasterSize::new(width, height)?;
-    if parsed.has_text() {
-        let resolver = make_resolver();
-        let generation = resolver.generation();
-        let (raster, diagnostics) =
-            gridcraft_vector::rasterize_with_fonts_detailed(&parsed, size, &limits, resolver.as_ref(), &TextLimits::default())?;
-        let loss = diagnostics.has_loss().then(|| {
-            format!(
-                "text degraded ({} missing glyphs, {} skipped outlines, {} substituted runs, {} fallback faces)",
-                diagnostics.missing_glyphs, diagnostics.skipped_glyphs, diagnostics.substituted_runs, diagnostics.fallback_faces
-            )
-        });
-        Ok((
-            egui::ColorImage::from_rgba_unmultiplied([raster.size().width() as usize, raster.size().height() as usize], raster.rgba()),
-            true,
-            generation,
-            loss,
-        ))
-    } else {
-        let raster = gridcraft_vector::rasterize(&parsed, size, &limits)?;
-        Ok((
-            egui::ColorImage::from_rgba_unmultiplied([raster.size().width() as usize, raster.size().height() as usize], raster.rgba()),
-            false,
-            0,
-            None,
-        ))
-    }
+    let decoded = decode_metafile_detailed(data, width, height, make_resolver);
+    decoded.result.map(|(image, loss)| (image, decoded.used_fonts, decoded.generation, loss))
 }
 
 const FONT_RESOLVER_ID: &str = "gridcraft.metafile_fonts.resolver";
@@ -749,9 +1053,10 @@ pub(crate) fn forget_closed(ctx: &egui::Context, open: &[u64]) {
     cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).forget_closed(open);
 }
 
-/// The texture of picture `image` of workbook `doc`, drawn in `rect` (points); `None` when it
-/// can't be decoded or is too large to be.
-pub(crate) fn texture(ctx: &egui::Context, doc: u64, image: &Image, rect: egui::Rect) -> Option<TextureHandle> {
+/// The texture of picture `image` of workbook `doc`, drawn in `rect` (points). A failure is
+/// distinct from a temporary deferral so callers can explain a permanent placeholder without
+/// warning about work that is only waiting for a budget or cache slot (CR4-10).
+pub(crate) fn texture(ctx: &egui::Context, doc: u64, image: &Image, rect: egui::Rect) -> PictureTexture {
     let ppp = ctx.pixels_per_point();
     let want_px = |points: f32| {
         let px = (points * ppp).ceil();
@@ -760,6 +1065,22 @@ pub(crate) fn texture(ctx: &egui::Context, doc: u64, image: &Image, rect: egui::
     let want = (want_px(rect.width()), want_px(rect.height()));
     let key = Key { doc, data: Arc::as_ptr(&image.data) as usize, len: image.data.len() };
     cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(ctx, key, &image.data, want)
+}
+
+/// Paints the placeholder for a picture that has no texture yet (neutral) or failed permanently
+/// (same placeholder with a translated explanation inside it).
+pub(crate) fn paint_placeholder(p: &egui::Painter, rect: egui::Rect, failure: Option<PictureFailure>) {
+    let t = crate::theme::Tokens::get(p.ctx());
+    p.rect_filled(rect, 0.0, t.sheet_track);
+    let Some(failure) = failure else { return };
+    if rect.width() < 4.0 || rect.height() < 4.0 {
+        return;
+    }
+    let lang = crate::i18n::current(p.ctx());
+    let size = (rect.height() * 0.18).clamp(7.0, 11.0);
+    let galley = p.layout(lang.tr(failure.message()).to_owned(), crate::theme::ui_font(size), t.cell_text, (rect.width() - 4.0).max(1.0));
+    let at = rect.center() - galley.size() / 2.0;
+    p.with_clip_rect(rect.intersect(p.clip_rect())).galley(at, galley, t.cell_text);
 }
 
 #[cfg(test)]
@@ -780,7 +1101,7 @@ mod tests {
     }
 
     fn tex(cache: &mut Cache, ctx: &egui::Context, doc: u64, id: u32, data: &Arc<Vec<u8>>, want: u32) -> Option<TextureHandle> {
-        cache.texture(ctx, key(doc, id, data), data, (want, want))
+        cache.texture(ctx, key(doc, id, data), data, (want, want)).ready()
     }
 
     fn bundled_for_tests() -> Arc<dyn FontResolver> {
@@ -817,6 +1138,17 @@ mod tests {
     fn frame(ctx: &egui::Context) {
         let mut out = ctx.run_ui(Default::default(), |_| {});
         out.textures_delta.clear(); // nothing consumes the uploads in a headless test
+    }
+
+    /// Spends this frame's metafile raster budget on simulated earlier work, optionally using
+    /// the queue-front bypass too so an already-queued front stays deferred in queue tests.
+    fn spend_budget(cache: &mut Cache, ctx: &egui::Context, block_bypass: bool) {
+        let frame = paint_epoch(ctx);
+        cache.work_frame = frame;
+        cache.work_pixels = MAX_METAFILE_PIXELS_PER_FRAME;
+        if block_bypass {
+            cache.bypass_frame = Some(frame);
+        }
     }
 
     #[test]
@@ -1043,7 +1375,19 @@ mod tests {
     }
 
     fn entry(size: (u32, u32), side: u32, metafile: bool, exact: bool) -> Entry {
-        Entry { texture: None, bytes: 0, side, size, metafile, exact, text: false, used: 0, source: Weak::new() }
+        Entry {
+            texture: None,
+            failure: Some(PictureFailure::Invalid),
+            bytes: 0,
+            side,
+            size,
+            metafile,
+            exact,
+            reduced_for: None,
+            text: false,
+            used: 0,
+            source: Weak::new(),
+        }
     }
 
     #[test]
@@ -1099,7 +1443,10 @@ mod tests {
         let bad = Arc::new(EMF[..60].to_vec());
         assert!(tex(&mut cache, &ctx, 1, 1, &bad, 320).is_none());
         let key = key(1, 1, &bad);
-        assert!(cache.entries.get(&key).is_some_and(|vs| vs.iter().any(|e| e.texture.is_none() && e.side == u32::MAX)), "the failure is kept");
+        assert!(
+            cache.entries.get(&key).is_some_and(|vs| vs.iter().any(|e| e.texture.is_none() && e.side == u32::MAX && e.failure.is_some())),
+            "the failure is kept"
+        );
         assert!(tex(&mut cache, &ctx, 1, 1, &bad, 320).is_none());
         assert_eq!(cache.entries.len(), 1, "the failure is not retried");
     }
@@ -1116,46 +1463,44 @@ mod tests {
         assert!(tex(&mut cache, &ctx, 1, 2, &data[1], 2048).is_some(), "the next frame admits the next picture");
     }
 
-    /// GC-EMF-011B CR-034: when the cache is full, a completed raster
-    /// cannot be retained — without fairness the first picture in paint
-    /// order would re-rasterize every frame and starve the rest. The
-    /// deferred queue rotates: each frame serves the front key, and the
-    /// uncacheable one waits behind it instead of repeating its work.
+    /// CR4-11: with the cache full and no variant fitting, metafiles show stable capacity
+    /// placeholders instead of alternating between rendered pixels and placeholders; nothing is
+    /// re-rasterized or starved behind a rotation.
     #[test]
-    fn uncacheable_metafile_does_not_starve_later_pictures() {
+    fn full_cache_settles_on_stable_placeholders_without_starving_later_pictures() {
         let ctx = egui::Context::default();
-        // Simulate a full cache: nothing can be retained this test.
         let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
         let first = Arc::new(EMF.to_vec());
         let second = Arc::new(EMF.to_vec());
-        // Frame 1 (fixed paint order): first rasterizes (uncached), second
-        // is budget-deferred.
-        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "first draws uncached");
-        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second waits for budget");
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_none(), "no room: stable placeholder");
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second takes its next-frame turn");
         frame(&ctx);
-        // Frame 2 (GC-EMF-011C bypass semantics): first (front) rasterizes
-        // within budget and rotates behind second; second is now front and
-        // spends the frame's one bypass, so both progress this frame.
-        // Frame 3 repeats the rotation — neither repeats forever alone.
-        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "front key is served");
-        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_some(), "new front spends the once-per-frame bypass");
-        frame(&ctx);
-        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "rotation serves first again next frame");
-        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_some(), "second again via the next frame's bypass");
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second also settles on a placeholder");
+        assert!(cache.deferred_queue.is_empty(), "no waiter stays queued to rasterize again");
+        assert_eq!(cache.stats.rasterizations, 0, "capacity refusal is decided before rasterizing");
+        let hits = cache.stats.hits;
+        for _ in 0..5 {
+            frame(&ctx);
+            assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_none());
+            assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none());
+        }
+        assert_eq!(cache.stats.rasterizations, 0, "no repeated rasterize/discard across frames");
+        assert!(cache.stats.hits >= hits + 10, "unchanged demand is served by cached placeholders");
     }
 
     /// GC-EMF-011B R1 (CR-034): a queued front key whose payload was
-    /// removed (or replaced) must not block the queue — its weak source
+    /// removed (or replaced) must not block the queue - its weak source
     /// is dead, so the next waiting picture is served instead of yielding
     /// forever behind a picture that no longer exists.
     #[test]
     fn removed_payload_unblocks_the_deferred_queue() {
         let ctx = egui::Context::default();
-        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let mut cache = Cache::default();
         let first = Arc::new(EMF.to_vec());
         let second = Arc::new(EMF.to_vec());
-        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some(), "first rasterizes uncached and queues");
-        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second is budget-deferred behind it");
+        spend_budget(&mut cache, &ctx, false);
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_none(), "first budget-deferred and queued");
+        assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second queued behind it");
         drop(first); // picture removed while queued at the front
         frame(&ctx);
         assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_some(), "second is served once the dead front prunes");
@@ -1167,10 +1512,11 @@ mod tests {
     #[test]
     fn unseen_queue_front_expires_and_requeues() {
         let ctx = egui::Context::default();
-        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let mut cache = Cache::default();
         let first = Arc::new(EMF.to_vec());
         let second = Arc::new(EMF.to_vec());
-        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_some());
+        spend_budget(&mut cache, &ctx, false);
+        assert!(tex(&mut cache, &ctx, 1, 1, &first, 2048).is_none());
         assert!(tex(&mut cache, &ctx, 1, 2, &second, 2048).is_none(), "second queued behind first");
         // First stays off-screen past the staleness window.
         for _ in 0..(DEFERRED_STALE_FRAMES + 2) {
@@ -1194,18 +1540,18 @@ mod tests {
         assert!(cache.deferred_queue.len() <= MAX_DEFERRED_KEYS, "queue capped: {}", cache.deferred_queue.len());
     }
 
-    /// GC-EMF-011C (CR-034): a steady stream of newly arriving uncacheable
-    /// pictures painted before the waiters must not starve them — the
-    /// queue front gets one budget bypass per frame, so frame 2 already
-    /// serves the waiting front key behind the newcomer.
+    /// GC-EMF-011C (CR-034): a steady stream of newly arriving pictures
+    /// painted before the waiters must not starve them - the queue front
+    /// gets one budget bypass per frame, so frame 2 already serves the
+    /// waiting front key behind the newcomer.
     #[test]
     fn waiting_front_is_served_despite_newcomer_stream() {
         let ctx = egui::Context::default();
-        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let mut cache = Cache::default();
         let a = Arc::new(EMF.to_vec());
         let b = Arc::new(EMF.to_vec());
-        // Frame 1: A rasterizes uncached (queue front), B waits behind it.
-        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_some());
+        spend_budget(&mut cache, &ctx, false);
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_none(), "A budget-deferred at the queue front");
         assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "B budget-deferred behind A");
         frame(&ctx);
         // Frame 2: newcomer C paints first and spends the frame budget;
@@ -1222,26 +1568,26 @@ mod tests {
         assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_some(), "B served in turn despite the stream");
     }
 
-    /// GC-EMF-012 C1: rotating the front entry at capacity must not be
-    /// rejected as a new admission — the queue stays at the cap and the
-    /// served front moves to the back.
+    /// CR4-11: at a full queue and full cache, a completed overflow target becomes a stable
+    /// placeholder and leaves the queue; it is never rotated back for another repeated
+    /// rasterize-and-discard turn, and the queue stays at the cap.
     #[test]
-    fn queue_rotation_works_at_capacity() {
+    fn full_capacity_overflow_leaves_the_queue_without_rotation() {
         let ctx = egui::Context::default();
-        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let mut cache = Cache::default();
         let datas: Vec<Arc<Vec<u8>>> = (0..(MAX_DEFERRED_KEYS + 8)).map(|_| Arc::new(EMF.to_vec())).collect();
+        spend_budget(&mut cache, &ctx, false);
         for (i, data) in datas.iter().enumerate() {
             let _ = tex(&mut cache, &ctx, 1, i as u32 + 1, data, 2048);
         }
         assert_eq!(cache.deferred_queue.len(), MAX_DEFERRED_KEYS, "queue filled to the cap");
         let front_key = cache.deferred_queue.front().expect("front").key;
         frame(&ctx);
-        // Front rasterizes again (uncacheable, full cache): rotation moves
-        // it to the back without growing past the cap.
-        assert!(tex(&mut cache, &ctx, 1, 1, &datas[0], 2048).is_some(), "front served at capacity");
-        assert_eq!(cache.deferred_queue.len(), MAX_DEFERRED_KEYS, "rotation does not grow the queue");
-        assert_eq!(cache.deferred_queue.back().expect("back").key, front_key, "served front rotated to the back");
-        assert_ne!(cache.deferred_queue.front().expect("front").key, front_key, "front advanced");
+        cache.bytes = MAX_CACHE_BYTES; // visible entries fill the cache
+        assert!(tex(&mut cache, &ctx, 1, 1, &datas[0], 2048).is_none(), "front becomes a stable placeholder");
+        assert_eq!(cache.deferred_queue.len(), MAX_DEFERRED_KEYS - 1, "overflow target leaves the queue");
+        assert!(!cache.deferred_queue.iter().any(|e| e.key == front_key), "served overflow target is not rotated to the back");
+        assert_eq!(cache.stats.rasterizations, 0, "no rasterize-and-discard work");
     }
 
     /// GC-EMF-012 C2, retirement timing corrected in GC-EMF-012A §3:
@@ -1256,11 +1602,13 @@ mod tests {
         let a = Arc::new(EMF.to_vec());
         let b = Arc::new(EMF.to_vec());
         // Small texture retained for A.
-        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small A retained");
-        cache.bytes = MAX_CACHE_BYTES; // cache now full: nothing new is retained
+        let small = tex(&mut cache, &ctx, 1, 1, &a, 320).expect("small A retained");
         frame(&ctx);
-        // Zoom in: large A target deferred (uncacheable here), B behind it.
-        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_some(), "large A rasterizes uncached and queues");
+        spend_budget(&mut cache, &ctx, false);
+        // Zoom in: large A target budget-deferred and queued (the small compatible raster keeps
+        // drawing meanwhile), B behind it.
+        assert_eq!(tex(&mut cache, &ctx, 1, 1, &a, 2048).map(|t| t.id()), Some(small.id()), "large A keeps the small raster while queued");
+        assert!(cache.deferred_queue.iter().any(|e| e.key == key(1, 1, &a)), "large A target queued");
         assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "B waits behind large A");
         let a_key = key(1, 1, &a);
         let large_target = cache.deferred_queue.iter().find(|e| e.key == a_key).expect("large A queued").target;
@@ -1291,25 +1639,26 @@ mod tests {
         let b = Arc::new(EMF.to_vec());
         let a_key = key(1, 1, &a);
         let b_key = key(1, 2, &b);
-        assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "small A retained");
-        cache.bytes = MAX_CACHE_BYTES; // full: large target can never be retained
+        let small = tex(&mut cache, &ctx, 1, 1, &a, 320).expect("small A retained");
         frame(&ctx);
-        assert!(tex(&mut cache, &ctx, 1, 1, &a, 2048).is_some(), "large A rasterizes uncached and queues");
+        spend_budget(&mut cache, &ctx, false);
+        assert_eq!(tex(&mut cache, &ctx, 1, 1, &a, 2048).map(|t| t.id()), Some(small.id()), "large A keeps small raster while queued");
         assert!(tex(&mut cache, &ctx, 1, 2, &b, 2048).is_none(), "B queued behind large A");
         let large_target = cache.deferred_queue.iter().find(|e| e.key == a_key).expect("large A queued").target;
         let has_large = |cache: &Cache| cache.deferred_queue.iter().any(|e| e.key == a_key && e.target == large_target);
         let has_b = |cache: &Cache| cache.deferred_queue.iter().any(|e| e.key == b_key);
         for round in 0..3 {
             frame(&ctx);
+            spend_budget(&mut cache, &ctx, true); // earlier work + used bypass keep large A queued
             if round % 2 == 0 {
                 // Small hit first, large second: the hit must not retire large.
-                assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "round {round}: small hit");
+                assert_eq!(tex(&mut cache, &ctx, 1, 1, &a, 320).map(|t| t.id()), Some(small.id()), "round {round}: small hit");
                 assert!(has_large(&cache), "round {round}: hit did not retire the large target mid-frame");
-                let _ = tex(&mut cache, &ctx, 1, 1, &a, 2048);
+                assert_eq!(tex(&mut cache, &ctx, 1, 1, &a, 2048).map(|t| t.id()), Some(small.id()), "round {round}: large yields to small");
             } else {
-                // Large first (yields or serves by turn), small second.
-                let _ = tex(&mut cache, &ctx, 1, 1, &a, 2048);
-                assert!(tex(&mut cache, &ctx, 1, 1, &a, 320).is_some(), "round {round}: small hit after large");
+                // Large first (still yields behind spent budget), small second.
+                assert_eq!(tex(&mut cache, &ctx, 1, 1, &a, 2048).map(|t| t.id()), Some(small.id()), "round {round}: large keeps small raster");
+                assert_eq!(tex(&mut cache, &ctx, 1, 1, &a, 320).map(|t| t.id()), Some(small.id()), "round {round}: small hit after large");
             }
             assert!(has_large(&cache), "round {round}: large target still queued while requested every frame");
             assert!(has_b(&cache), "round {round}: waiter B kept its queue place");
@@ -1638,10 +1987,10 @@ mod tests {
         let mut cache = Cache::default();
         let data = Arc::new(EMF.to_vec());
         let key = key(1, 1, &data);
-        let square = cache.texture(&ctx, key, &data, (640, 640)).expect("square renders");
-        assert_eq!(cache.texture(&ctx, key, &data, (320, 320)).expect("smaller").id(), square.id(), "smaller, same aspect: reused");
+        let square = cache.texture(&ctx, key, &data, (640, 640)).ready().expect("square renders");
+        assert_eq!(cache.texture(&ctx, key, &data, (320, 320)).ready().expect("smaller").id(), square.id(), "smaller, same aspect: reused");
         assert_ne!(
-            cache.texture(&ctx, key, &data, (640, 320)).expect("stretched target renders").id(),
+            cache.texture(&ctx, key, &data, (640, 320)).ready().expect("stretched target renders").id(),
             square.id(),
             "aspect changed: rasterized again"
         );
@@ -1710,8 +2059,8 @@ mod tests {
         let data = Arc::new(EMF.to_vec());
         let key = key(1, 1, &data);
         for _ in 0..120 {
-            assert!(cache.texture(&ctx, key, &data, (640, 640)).is_some());
-            assert!(cache.texture(&ctx, key, &data, (640, 320)).is_some());
+            assert!(cache.texture(&ctx, key, &data, (640, 640)).ready().is_some());
+            assert!(cache.texture(&ctx, key, &data, (640, 320)).ready().is_some());
             frame(&ctx);
         }
         assert!(
@@ -1736,17 +2085,17 @@ mod tests {
         let sizes = [(640, 640), (640, 320), (320, 640), (640, 400), (320, 200)];
         for _ in 0..3 {
             for want in sizes {
-                assert!(cache.texture(&ctx, key, &data, want).is_some());
+                assert!(cache.texture(&ctx, key, &data, want).ready().is_some());
             }
             frame(&ctx);
         }
         let (misses, rasterizations) = (cache.stats.misses, cache.stats.rasterizations);
         for _ in 0..10 {
             for want in sizes {
-                assert!(cache.texture(&ctx, key, &data, want).is_some());
+                assert!(cache.texture(&ctx, key, &data, want).ready().is_some());
             }
             for _ in 0..45 {
-                assert!(cache.texture(&ctx, key, &data, (640, 400)).is_some());
+                assert!(cache.texture(&ctx, key, &data, (640, 400)).ready().is_some());
             }
             frame(&ctx);
         }
@@ -1835,12 +2184,12 @@ mod tests {
         let mut cache = Cache::default();
         let data = Arc::new(EMF.to_vec());
         let key = key(1, 1, &data);
-        assert!(cache.texture(&ctx, key, &data, (640, 640)).is_some(), "square cached");
+        assert!(cache.texture(&ctx, key, &data, (640, 640)).ready().is_some(), "square cached");
         let other = Arc::new(EMF.to_vec());
         assert!(tex(&mut cache, &ctx, 1, 2, &other, 1536).is_some(), "budget mostly spent in this frame");
-        assert!(cache.texture(&ctx, key, &data, (1600, 800)).is_none(), "deferred, and the square raster is not squashed into 2:1");
+        assert!(cache.texture(&ctx, key, &data, (1600, 800)).ready().is_none(), "deferred, and the square raster is not squashed into 2:1");
         frame(&ctx);
-        assert!(cache.texture(&ctx, key, &data, (1600, 800)).is_some(), "admitted next frame");
+        assert!(cache.texture(&ctx, key, &data, (1600, 800)).ready().is_some(), "admitted next frame");
     }
 
     /// §4/§6 zoom there and back: returning to a previous zoom hits the retained variant
@@ -1888,7 +2237,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_text_entry_retries_after_generation_change() {
+    fn failed_text_entry_records_generation_and_retries_after_change() {
         use std::sync::atomic::AtomicU64;
         struct NoFont;
         impl FontResolver for NoFont {
@@ -1904,11 +2253,158 @@ mod tests {
         let mut cache = Cache::default();
         let data = Arc::new(TEXT_LATIN.to_vec());
         assert!(tex(&mut cache, &ctx, 1, 1, &data, 320).is_none(), "no font: placeholder");
+        assert_eq!(cache.stats.rasterizations, 1, "first font-dependent attempt rasterized once");
+        assert_eq!(cache.fonts_generation, Some(1), "the failed text attempt records its revision");
+        assert!(cache.entries.get(&key(1, 1, &data)).is_some_and(|vs| vs.iter().any(|e| e.text && e.failure.is_some())));
         assert!(tex(&mut cache, &ctx, 1, 1, &data, 320).is_none(), "failure is cached, not retried blindly");
+        assert_eq!(cache.stats.rasterizations, 1, "identical call reuses the negative entry without rasterizing");
         // Fonts become available (new generation): the negative text entry must not block.
         let generation = Arc::new(AtomicU64::new(2));
         seed_resolver(&ctx, generation);
         assert!(tex(&mut cache, &ctx, 1, 1, &data, 320).is_some(), "retried under the new generation");
+        assert_eq!(cache.stats.rasterizations, 2, "changing the revision permits exactly one retry");
+    }
+
+    #[test]
+    fn parse_failure_is_cached_separately_from_font_revisions() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let ctx = egui::Context::default();
+        let generation = Arc::new(AtomicU64::new(1));
+        seed_resolver(&ctx, Arc::clone(&generation));
+        let mut cache = Cache::default();
+        let bad = Arc::new(EMF[..60].to_vec());
+        assert!(tex(&mut cache, &ctx, 1, 1, &bad, 320).is_none(), "parse failure: placeholder");
+        let entry = cache.entries.get(&key(1, 1, &bad)).and_then(|vs| vs.first()).expect("negative entry");
+        assert!(!entry.text, "parse failure happened before font layout and is not a font failure");
+        assert!(cache.fonts_generation.is_none(), "a parse failure records no font generation");
+        generation.store(2, Ordering::Relaxed);
+        assert!(tex(&mut cache, &ctx, 1, 1, &bad, 320).is_none(), "parse failure stays cached across generations");
+        assert_eq!(cache.stats.rasterizations, 1, "parse failure was not retried due to a font revision change");
+    }
+
+    #[test]
+    fn readiness_revision_invalidates_bundled_raster_when_catalog_becomes_usable() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        struct ReadyResolver {
+            generation: Arc<AtomicU64>,
+            ready: Arc<AtomicBool>,
+            inner: crate::metafile_fonts::BundledResolver,
+        }
+        impl FontResolver for ReadyResolver {
+            fn resolve(&self, request: &gridcraft_vector::FontRequest) -> Option<gridcraft_vector::ResolvedFace> {
+                self.inner.resolve(request)
+            }
+            fn fallback_for(&self, ch: char, exclude: &[gridcraft_vector::FaceId]) -> Option<gridcraft_vector::ResolvedFace> {
+                self.inner.fallback_for(ch, exclude)
+            }
+            fn generation(&self) -> u64 {
+                crate::metafile_fonts::cache_revision(self.generation.load(Ordering::Relaxed), self.ready.load(Ordering::Relaxed))
+            }
+        }
+        let ctx = egui::Context::default();
+        let generation = Arc::new(AtomicU64::new(1));
+        let ready = Arc::new(AtomicBool::new(false));
+        let resolver: Arc<dyn FontResolver> = Arc::new(ReadyResolver {
+            generation: Arc::clone(&generation),
+            ready: Arc::clone(&ready),
+            inner: crate::metafile_fonts::BundledResolver::embedded(),
+        });
+        store_font_resolver(&ctx, resolver);
+        let mut cache = Cache::default();
+        let data = Arc::new(TEXT_LATIN.to_vec());
+        let first = tex(&mut cache, &ctx, 1, 1, &data, 320).expect("bundled raster");
+        let after_first = cache.stats.rasterizations;
+        // The catalog published generation 1 first but is not usable until its initializer ends:
+        // readiness changing at the same catalog generation must invalidate bundled-font pixels.
+        ready.store(true, Ordering::Relaxed);
+        let second = tex(&mut cache, &ctx, 1, 1, &data, 320).expect("ready raster");
+        assert_ne!(second.id(), first.id(), "ready state invalidated the bundled-font raster");
+        assert_eq!(cache.stats.rasterizations, after_first + 1);
+        // Later catalog changes still invalidate through the generation.
+        generation.store(2, Ordering::Relaxed);
+        let third = tex(&mut cache, &ctx, 1, 1, &data, 320).expect("later generation raster");
+        assert_ne!(third.id(), second.id(), "catalog generation change invalidates the text entry");
+        assert_eq!(cache.stats.rasterizations, after_first + 2);
+    }
+
+    #[test]
+    fn failed_and_deferred_pictures_have_distinct_statuses() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        let bad = Arc::new(EMF[..60].to_vec());
+        let key_bad = key(1, 1, &bad);
+        let first = cache.texture(&ctx, key_bad, &bad, (320, 320));
+        assert!(matches!(first, PictureTexture::Failed(PictureFailure::Invalid)), "permanent refusal is Failed");
+        let rasterizations = cache.stats.rasterizations;
+        let again = cache.texture(&ctx, key_bad, &bad, (320, 320));
+        assert!(matches!(again, PictureTexture::Failed(PictureFailure::Invalid)), "cached failure keeps its status");
+        assert_eq!(cache.stats.rasterizations, rasterizations, "failed status is reused without decoding");
+
+        let good = Arc::new(EMF.to_vec());
+        spend_budget(&mut cache, &ctx, false);
+        let deferred = cache.texture(&ctx, key(1, 2, &good), &good, (320, 320));
+        assert!(matches!(deferred, PictureTexture::Deferred), "budget deferral is Deferred, not Failed");
+        frame(&ctx);
+        let ready = cache.texture(&ctx, key(1, 2, &good), &good, (320, 320));
+        assert!(matches!(ready, PictureTexture::Ready(_)), "deferred picture renders when its turn comes");
+
+        assert_eq!(classify_metafile_failure(&MetafileError::UnsupportedRendering("rop")), PictureFailure::Unsupported);
+        assert_eq!(classify_metafile_failure(&MetafileError::Malformed("bad".into())), PictureFailure::Invalid);
+        assert_eq!(classify_metafile_failure(&MetafileError::RasterTooLarge { width: 1, height: 1, reason: "cap" }), PictureFailure::TooLarge);
+        assert_eq!(PictureFailure::Unsupported.message(), "This picture uses a feature that cannot be displayed.");
+    }
+
+    #[test]
+    fn target_dependent_failures_include_placement_refusals() {
+        assert!(target_dependent_failure(&MetafileError::UnsupportedRendering("placed text exceeds bounds")));
+        assert!(target_dependent_failure(&MetafileError::RasterTooLarge { width: 1, height: 1, reason: "cap" }));
+        assert!(target_dependent_failure(&MetafileError::SizeOverflow));
+        assert!(!target_dependent_failure(&MetafileError::TextLayout("missing font".into())));
+        assert!(!target_dependent_failure(&MetafileError::Malformed("damaged".into())));
+    }
+
+    #[test]
+    fn overflow_keeps_a_bounded_lower_resolution_variant_and_settles() {
+        let ctx = egui::Context::default();
+        let headroom = 1_000_000usize;
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES - headroom, ..Default::default() };
+        let data = Arc::new(EMF.to_vec());
+        let k = key(1, 1, &data);
+        let full_target = (2048, 2048);
+        let first = match cache.texture(&ctx, k, &data, full_target) {
+            PictureTexture::Ready(texture) => texture,
+            _ => panic!("expected a bounded lower-resolution variant"),
+        };
+        assert!(first.size()[0] < 2048 && first.size()[1] < 2048, "lower-res variant: {:?}", first.size());
+        assert_eq!(first.size()[0], first.size()[1], "aspect preserved");
+        assert!(first.size()[0] as usize * first.size()[1] as usize * 4 <= headroom, "bounded by the free cache headroom");
+        let entry = cache.entries.get(&k).and_then(|vs| vs.first()).expect("retained reduced variant");
+        assert_eq!(entry.reduced_for, Some(full_target));
+        assert_eq!(cache.stats.rasterizations, 1, "decoded directly at the fitting variant size");
+        let second = match cache.texture(&ctx, k, &data, full_target) {
+            PictureTexture::Ready(texture) => texture,
+            _ => panic!("reduced variant should serve the same target"),
+        };
+        assert_eq!(second.id(), first.id(), "reduced variant is stable across frames");
+        assert_eq!(cache.stats.rasterizations, 1, "no repeat rasterization");
+        frame(&ctx);
+        assert!(matches!(cache.texture(&ctx, k, &data, full_target), PictureTexture::Ready(texture) if texture.id() == first.id()));
+        assert_eq!(cache.stats.rasterizations, 1);
+    }
+
+    #[test]
+    fn capacity_placeholder_recovers_when_room_frees() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache { bytes: MAX_CACHE_BYTES, ..Default::default() };
+        let data = Arc::new(EMF.to_vec());
+        let k = key(1, 1, &data);
+        assert!(matches!(cache.texture(&ctx, k, &data, (320, 320)), PictureTexture::Deferred));
+        assert_eq!(cache.stats.rasterizations, 0, "no room: no rasterize-and-discard attempt");
+        assert!(cache.entries.get(&k).is_some_and(|vs| vs.iter().any(|e| e.texture.is_none() && e.failure.is_none())));
+        frame(&ctx);
+        cache.bytes = 0; // the visible entries that filled the cache are gone
+        assert!(matches!(cache.texture(&ctx, k, &data, (320, 320)), PictureTexture::Ready(_)), "placeholder retries once room is free");
+        assert_eq!(cache.stats.rasterizations, 1);
     }
 
     #[test]

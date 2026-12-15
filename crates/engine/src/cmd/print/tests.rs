@@ -1095,14 +1095,14 @@ fn floating_pic_cache_never_serves_a_hash_collision() {
     let a: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(vec![1, 2, 3]);
     let b: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(vec![9, 9, 9]);
     let mut cache = PicCache::default();
-    let first = cache.get_floating(key, &a, || Some((vec![10u8; 16], 2, 2))).expect("decodes A");
+    let first = cache.get_floating(key, &a, 0, || (Some((vec![10u8; 16], 2, 2)), false)).expect("decodes A");
     assert_eq!(first.0, vec![10u8; 16]);
-    let collision = cache.get_floating(key, &b, || Some((vec![20u8; 16], 2, 2))).expect("decodes B fresh");
+    let collision = cache.get_floating(key, &b, 0, || (Some((vec![20u8; 16], 2, 2)), false)).expect("decodes B fresh");
     assert_eq!(collision.0, vec![20u8; 16], "a colliding key must not serve A's pixels for B");
-    let again = cache.get_floating(key, &a, || Some((vec![30u8; 16], 2, 2))).expect("A still resident");
+    let again = cache.get_floating(key, &a, 0, || (Some((vec![30u8; 16], 2, 2)), false)).expect("A still resident");
     assert_eq!(again.0, vec![10u8; 16], "identical media reuses the resident decode");
     let equal_bytes: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(vec![1, 2, 3]);
-    let by_bytes = cache.get_floating(key, &equal_bytes, || Some((vec![40u8; 16], 2, 2))).expect("equal bytes reuse");
+    let by_bytes = cache.get_floating(key, &equal_bytes, 0, || (Some((vec![40u8; 16], 2, 2)), false)).expect("equal bytes reuse");
     assert_eq!(by_bytes.0, vec![10u8; 16], "a distinct allocation with equal bytes also reuses");
 }
 
@@ -2080,16 +2080,33 @@ fn png_bytes(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// CR-035: the planner budgets the aspect-fit thumbnail the decoder will
-/// produce (313x32 for a 1000x100 source in a 313x313 request), not the
-/// independent-clamp box (313x100).
+/// An RGBA PNG with real alpha, so the PDF backend's worst-case (RGB plus alpha) bytes apply.
+fn alpha_png_bytes(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let img = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 120, 200, 128]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out
+}
+
+/// A small valid PNG whose IHDR declares huge dimensions: enough for header-driven guards and
+/// planner checks without allocating the pixels.
+fn png_with_declared_size(w: u32, h: u32) -> Vec<u8> {
+    let mut bytes = png_bytes(1, 1);
+    bytes[16..20].copy_from_slice(&w.to_be_bytes());
+    bytes[20..24].copy_from_slice(&h.to_be_bytes());
+    bytes
+}
+
+/// CR-035 / CR4-20: the planner budgets the aspect-fit thumbnail the decoder will
+/// produce with nearest-pixel rounding (313x31 for a 1000x100 source in a 313x313
+/// request), not the independent-clamp box (313x100) or a ceil estimate (313x32).
 #[test]
 fn planner_budgets_aspect_fit_thumbnail() {
     let wb = book_with_pictures(vec![(1, 1, 200.0, 200.0, std::sync::Arc::new(png_bytes(1000, 100)), "image/png")]);
     let lays = layouts(&wb, &PrintOptions::default());
     let mut warnings = Vec::new();
     let planned = super::objects::plan_print_targets(&wb, &lays, 150, u64::MAX, &mut warnings);
-    assert_eq!(planned[&(0, 0, 313, 313)].size, (313, 32), "aspect-fit, never upscaled: {planned:?}");
+    assert_eq!(planned[&(0, 0, 313, 313)].size, (313, 31), "aspect-fit, nearest-pixel rounded: {planned:?}");
 }
 
 /// CR-036: at 1200 dpi a 5000x2500 request is proportionally capped to
@@ -2310,4 +2327,275 @@ fn restoration_charges_all_occurrences_of_a_shared_key() {
     let planned = super::objects::plan_print_targets(&wb, &lays, 150, 32, &mut warnings);
     let size = planned[&(0, 1, 25, 25)].size;
     assert_eq!(size, (1, 1), "two occurrences x (1,8) = 64B must not fit a 32B allowance; 1x1 floor does: {planned:?}");
+}
+
+// ---------------------------------------------------------------- CR4 round
+
+/// CR4-20: planner aspect fit uses the decoder's nearest-pixel rounding (1000x4 -> 313x1;
+/// 1000x100 -> 313x31), computes the final size once, and resizes directly so the decoder does
+/// not apply a second aspect fit to the rounded target.
+#[test]
+fn raster_target_uses_nearest_rounding_and_a_single_resize() {
+    let fit = super::objects::aspect_fit;
+    assert_eq!(fit(1000, 4, 313, 313), (313, 1));
+    assert_eq!(fit(1000, 100, 313, 313), (313, 31));
+    assert_eq!(fit(4, 1000, 313, 313), (1, 313));
+    assert_eq!(fit(100, 100, 313, 313), (100, 100), "never upscaled");
+
+    // A 1252-byte budget covers exactly 313x1 (1252 bytes) but not a ceil-planned 313x2.
+    let thin = std::sync::Arc::new(png_bytes(1000, 4));
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 200.0, std::sync::Arc::clone(&thin), "image/png")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 1252, &mut warnings);
+    assert_eq!(planned[&(0, 0, 313, 313)].size, (313, 1), "planned at the decoded size: {planned:?}");
+    assert!(warnings.iter().all(|w| !w.contains("reduced resolution")), "fits without reduction: {warnings:?}");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 1252, None, 150).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "thin raster prints: warnings={:?}", pdf.warnings);
+    assert!(contains(&pdf.bytes, "/Width 313 /Height 1"), "decoded directly to the rounded target");
+
+    let wb100 = book_with_pictures(vec![(1, 1, 200.0, 200.0, std::sync::Arc::new(png_bytes(1000, 100)), "image/png")]);
+    let lays = layouts(&wb100, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb100, &lays, "t", "", 10_000_000, None, 150).unwrap();
+    assert!(contains(&pdf.bytes, "/Width 313 /Height 31"), "1000x100 decodes to 313x31, not 313x32/310x31");
+}
+
+/// CR4-17: content hashes are computed lazily only when a picture reaches a printed page, once
+/// per payload allocation, and reused across layouts and placements sharing that allocation.
+#[test]
+fn planner_defers_and_reuses_content_hashes_per_allocation() {
+    use super::objects::{content_hash_calls, plan_print_targets, reset_content_hash_calls};
+    let pic = std::sync::Arc::new(png_bytes(64, 64));
+    let range = RangeRef::parse("A1:C10").unwrap();
+    let opts = super::layout::PrintOptions { ranges: vec![range; 100], ..Default::default() };
+
+    // 100 one-page layouts all exclude the picture below the printed area.
+    let wb = book_with_pictures(vec![(20, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png")]);
+    let lays = layouts(&wb, &opts);
+    assert_eq!(lays.len(), 100, "premise: 100 print areas");
+    reset_content_hash_calls();
+    let _ = plan_print_targets(&wb, &lays, 150, u64::MAX, &mut Vec::new());
+    assert_eq!(content_hash_calls(), 0, "excluded picture payload is never hashed");
+
+    // The same allocation is printed in all 100 layouts: one hash total.
+    let wb = book_with_pictures(vec![(1, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png")]);
+    let lays = layouts(&wb, &opts);
+    reset_content_hash_calls();
+    let planned = plan_print_targets(&wb, &lays, 150, u64::MAX, &mut Vec::new());
+    assert_eq!(content_hash_calls(), 1, "one hash across layouts sharing the allocation: {planned:?}");
+
+    // Two placements sharing one payload allocation also hash once.
+    let wb = book_with_pictures(vec![
+        (1, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png"),
+        (3, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png"),
+    ]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    reset_content_hash_calls();
+    let _ = plan_print_targets(&wb, &lays, 150, u64::MAX, &mut Vec::new());
+    assert_eq!(content_hash_calls(), 1, "two placements sharing the allocation reuse the hash");
+}
+
+/// CR4-18: cell thumbnails use the same exact `image` size for the planner reserve, the
+/// decoder's room check and `thumbnail_exact` (including upscaling a 1x1 source to 25x25).
+#[test]
+fn cell_thumbnail_size_matches_reserve_room_check_and_decode() {
+    use super::objects::{decode_cell_picture, thumbnail_dimensions};
+    assert_eq!(thumbnail_dimensions(1, 1, 94, 25), (25, 25), "thumbnail upscales 1x1 to 25x25");
+    assert_eq!(thumbnail_dimensions(1, 1, 25, 25), (25, 25));
+    assert_eq!(thumbnail_dimensions(64, 64, 94, 25), (25, 25));
+    let alpha = alpha_png_bytes(1, 1);
+    let decoded = decode_cell_picture(&alpha, 94, 25, 2500).expect("2500-byte reservation fits");
+    assert_eq!((decoded.1, decoded.2), (25, 25), "decoded exact target matches the reserve");
+    assert_eq!(decoded.0.len(), 25 * 25 * 4);
+    assert!(decode_cell_picture(&alpha, 94, 25, 2499).is_none(), "room check uses the same 25x25 bytes");
+}
+
+/// CR4-18 scenario: a repeated 1x1 alpha cell picture and a 64x64 alpha floating picture
+/// spanning two pages under a 32,776-byte budget; the planner reserves 25x25x4 per cell page,
+/// shrinks the floating target before either page draws it, and both pages keep both pictures.
+#[test]
+fn cell_thumbnail_upscale_budget_keeps_floating_picture_on_both_pages() {
+    let cell = alpha_png_bytes(1, 1);
+    let floating = alpha_png_bytes(64, 64);
+    let mut wb = book_with_pictures(vec![(44, 1, 40.5, 40.5, std::sync::Arc::new(floating), "image/png")]);
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..80 {
+            sh.set_value(CellRef::new(r, 0), Value::Number(1.0));
+        }
+        sh.set_value(CellRef::new(0, 2), Value::Number(1.0));
+        sh.print.title_rows = Some((0, 0));
+        sh.set_picture(CellRef::new(0, 2), std::sync::Arc::new(CellPicture { data: cell, mime: "image/png".into(), alt: String::new() }));
+    }
+    let lays = layouts(&wb, &PrintOptions::default());
+    assert!(lays.iter().map(|l| l.pages.len()).sum::<usize>() >= 2, "premise: two pages");
+    let mut warnings = Vec::new();
+    let budget = 32_776u64;
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, budget, &mut warnings);
+    let target = planned[&(0, 0, 64, 64)].size;
+    assert!(target.0 < 64 && target.0 == target.1, "planner shrinks the floating target for the 25x25 cell reserve: {target:?}");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", budget, None, 150).unwrap();
+    assert_eq!(pdf_draws(&pdf.bytes), 4, "cell and floating picture draw on both pages: warnings={:?}", pdf.warnings);
+    assert!(pdf.warnings.iter().all(|w| !w.contains("below minimum")), "no placeholder: {:?}", pdf.warnings);
+}
+
+/// CR4-19: the planner and decoder share the 60M-source-pixel guard; a raster the decoder always
+/// refuses is not charged against the floating budget and remains on the warned placeholder path.
+#[test]
+fn permanently_refused_source_raster_is_not_charged_against_the_budget() {
+    let rejected = std::sync::Arc::new(png_with_declared_size(8000, 8000));
+    let valid = std::sync::Arc::new(png_bytes(64, 64));
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 200.0, rejected, "image/png"), (10, 1, 200.0, 200.0, valid, "image/png")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 20_000, &mut warnings);
+    assert_eq!(planned[&(0, 1, 313, 313)].size, (64, 64), "rejected 8000x8000 raster is not charged: {planned:?}");
+    assert!(warnings.iter().all(|w| !w.contains("reduced resolution")), "valid raster unscaled: {warnings:?}");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 20_000, None, 150).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "valid picture prints: warnings={:?}", pdf.warnings);
+    assert!(
+        pdf.warnings.iter().any(|w| w.contains("could not be decoded within resource limits")),
+        "rejected raster stays on the warned placeholder path: {:?}",
+        pdf.warnings
+    );
+}
+
+/// CR4-21: a raster backend-cap note belongs to its printed layout occurrence. A full-scale
+/// layout excluding the picture must not borrow a half-scale printed occurrence's visibility.
+#[test]
+fn raster_cap_note_is_scoped_to_its_printed_occurrence() {
+    let big = std::sync::Arc::new(png_with_declared_size(7000, 7000));
+    let wb = book_with_pictures(vec![(1, 1, 600.0, 600.0, big, "image/png")]);
+    let base = layouts(&wb, &PrintOptions::default());
+    let full = base[0].clone();
+    let mut excluded = full.clone();
+    excluded.row_bands = vec![(0, 0)]; // picture is anchored on row 1
+    excluded.col_bands = full.col_bands.clone();
+    let mut small = full.clone();
+    small.scale *= 0.5;
+
+    let mut capped_only = Vec::new();
+    let _ = super::objects::plan_print_targets(&wb, std::slice::from_ref(&full), 1200, u64::MAX, &mut capped_only);
+    assert!(capped_only.iter().any(|w| w.contains("print raster capped at 6324x6324")), "premise: full-scale cap warns: {capped_only:?}");
+
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &[excluded.clone(), small], 1200, u64::MAX, &mut warnings);
+    assert!(
+        warnings.iter().all(|w| !w.contains("print raster capped")),
+        "excluded full-scale occurrence's note must not fire for the uncapped printed occurrence: {warnings:?}"
+    );
+    assert_eq!(planned[&(0, 0, 3750, 3750)].size, (3750, 3750), "half-scale occurrence is uncapped and printed: {planned:?}");
+
+    let mut excluded_only = Vec::new();
+    let _ = super::objects::plan_print_targets(&wb, &[excluded], 1200, u64::MAX, &mut excluded_only);
+    assert!(excluded_only.iter().all(|w| !w.contains("print raster capped")), "excluded-only planning has no cap warning: {excluded_only:?}");
+}
+
+/// CR4-22: the print picture cache reuses a decoded raster across font generations only for
+/// textless pictures; a text-bearing metafile re-decodes when the resolver generation changes.
+#[test]
+fn print_picture_cache_invalidates_text_metafiles_on_generation_change() {
+    use super::objects::{PicCache, PicKey};
+    let source = std::sync::Arc::new(vec![1u8, 2, 3]);
+    let mut cache = PicCache::default();
+    let text_key = PicKey::Floating(7, 3, 64, 64);
+    let text_decodes = std::cell::Cell::new(0);
+    let first = cache
+        .get_floating(text_key, &source, 1, || {
+            text_decodes.set(text_decodes.get() + 1);
+            (Some((vec![1u8; 16], 2, 2)), true)
+        })
+        .expect("first text decode");
+    assert_eq!(first.0, vec![1u8; 16]);
+    let same = cache
+        .get_floating(text_key, &source, 1, || {
+            text_decodes.set(text_decodes.get() + 1);
+            (Some((vec![2u8; 16], 2, 2)), true)
+        })
+        .expect("same generation hit");
+    assert_eq!(same.0, vec![1u8; 16], "same font generation reuses the text raster");
+    assert_eq!(text_decodes.get(), 1);
+    let changed = cache
+        .get_floating(text_key, &source, 2, || {
+            text_decodes.set(text_decodes.get() + 1);
+            (Some((vec![3u8; 16], 2, 2)), true)
+        })
+        .expect("new generation decode");
+    assert_eq!(changed.0, vec![3u8; 16], "text-bearing metafile re-decodes for a new generation");
+    assert_eq!(text_decodes.get(), 2);
+
+    let textless_key = PicKey::Floating(8, 3, 64, 64);
+    let textless_decodes = std::cell::Cell::new(0);
+    let first = cache
+        .get_floating(textless_key, &source, 1, || {
+            textless_decodes.set(textless_decodes.get() + 1);
+            (Some((vec![4u8; 16], 2, 2)), false)
+        })
+        .expect("textless decode");
+    assert_eq!(first.0, vec![4u8; 16]);
+    let again = cache
+        .get_floating(textless_key, &source, 2, || {
+            textless_decodes.set(textless_decodes.get() + 1);
+            (Some((vec![5u8; 16], 2, 2)), false)
+        })
+        .expect("textless hit");
+    assert_eq!(again.0, vec![4u8; 16], "textless entry remains reusable across generations");
+    assert_eq!(textless_decodes.get(), 1);
+}
+
+/// CR4-06/07: printPreview carries the engine's effective margins and block origin (points), so
+/// preview placement matches the PDF: 4-inch margins are not clamped, headings reserve space
+/// (zero when headings are off), centering offsets the block, and opposing over-wide margins
+/// keep the engine's printable-space adjustment.
+#[test]
+fn preview_effective_margins_and_origin_match_the_pdf_layout() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let close = |v: &Json, want: f64| v.as_f64().is_some_and(|n| (n - want).abs() < 0.01);
+    s.execute("pageLayout.pageSetup", json!({"paper": "Letter", "orientation": "portrait", "headings": false, "centerH": false, "centerV": false, "left": 4.0, "right": 0.7, "top": 0.75, "bottom": 0.7})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().expect("effective margins array");
+    let o = page["origin"].as_array().expect("block origin array");
+    assert!(close(&m[0], 288.0), "4-inch left margin is not clamped to 3 inches: {page}");
+    assert!(close(&m[1], 50.4), "right margin effective points: {page}");
+    assert!(close(&m[2], 54.0) && close(&m[3], 50.4), "top/bottom effective points: {page}");
+    assert!(close(&o[0], 288.0) && close(&o[1], 54.0), "headings off: origin is the margin corner with zero heading offset: {page}");
+
+    s.execute("pageLayout.pageSetup", json!({"headings": true})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    let lay = &layouts(&s.doc().unwrap().wb, &super::PrintOptions::default())[0];
+    let expected_x = lay.margins[0] + lay.heading_w * lay.k();
+    let expected_y = lay.margins[2] + lay.heading_h * lay.k();
+    assert!(o[0].as_f64().unwrap() > m[0].as_f64().unwrap() + 10.0, "column headings reserve horizontal space: {page}");
+    assert!(o[1].as_f64().unwrap() > m[2].as_f64().unwrap() + 10.0, "row headings reserve vertical space: {page}");
+    assert!(close(&o[0], f64::from(expected_x)) && close(&o[1], f64::from(expected_y)), "origin includes heading strips: {page}");
+
+    s.execute("pageLayout.pageSetup", json!({"headings": false})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    assert!(close(&o[0], m[0].as_f64().unwrap()) && close(&o[1], m[2].as_f64().unwrap()), "headings off: heading offsets are zero: {page}");
+
+    s.execute("pageLayout.pageSetup", json!({"centerH": true, "centerV": true})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    assert!(
+        o[0].as_f64().unwrap() > m[0].as_f64().unwrap() && o[1].as_f64().unwrap() > m[2].as_f64().unwrap(),
+        "centering moves the engine block origin: {page}"
+    );
+
+    s.execute("pageLayout.pageSetup", json!({"centerH": false, "centerV": false, "left": 20.0, "right": 20.0})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    assert!(close(&m[0], 270.0) && close(&m[1], 270.0), "opposing margins preserve the engine's one-inch printable adjustment: {page}");
+    assert!(close(&o[0], m[0].as_f64().unwrap()) && close(&o[1], m[2].as_f64().unwrap()), "origin uses adjusted margins: {page}");
 }

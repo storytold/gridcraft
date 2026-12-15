@@ -29,29 +29,64 @@ pub(super) enum PicKey {
     Cell(usize, CellRef, u32, u32),
 }
 
-/// Lookup hint for a picture's source bytes in decode/dedupe keys: FNV-1a
-/// over the bytes plus the length. Never treated as proof of identity (see
-/// [`PicKey::Floating`]); planning estimates may share it, serving may not.
-fn content_key(data: &[u8]) -> (u64, usize) {
+/// Lookup hint for a picture's source bytes in decode/dedupe keys: FNV-1a over the bytes (plus
+/// the length at the call site). Never treated as proof of identity (see [`PicKey::Floating`]);
+/// planning estimates may share it, serving may not.
+fn content_hash(data: &[u8]) -> u64 {
+    #[cfg(test)]
+    CONTENT_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in data {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    (hash, data.len())
+    hash
+}
+
+#[cfg(test)]
+thread_local! {
+    static CONTENT_HASH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_content_hash_calls() {
+    CONTENT_HASH_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn content_hash_calls() -> usize {
+    CONTENT_HASH_CALLS.with(|calls| calls.get())
+}
+
+/// Planner-side content hashes keyed by payload allocation, computed lazily only when a picture
+/// first reaches a printed page and reused across layouts/placements sharing that allocation
+/// (CR4-17).
+fn cached_content_hash(data: &[u8], ptr: usize, cache: &mut std::collections::HashMap<usize, u64>) -> u64 {
+    *cache.entry(ptr).or_insert_with(|| content_hash(data))
+}
+
+struct CachedPic {
+    decoded: Option<Decoded>,
+    /// The decode consulted metafile fonts (text-bearing metafile), so a font
+    /// generation change invalidates this entry; textless pictures stay reusable.
+    uses_fonts: bool,
+    generation: u64,
 }
 
 /// Decoded pictures reused across the pages (and repeated title rows) that print them, so a
 /// picture is decoded once per render instead of once per page (#2389).
 #[derive(Default)]
 pub(super) struct PicCache {
-    map: std::collections::HashMap<PicKey, Option<Decoded>>,
+    map: std::collections::HashMap<PicKey, CachedPic>,
     /// Source bytes behind each cached floating entry, kept by `Arc` (the
-    /// workbook's own allocation, cloned — no copy) so a served entry can be
+    /// workbook's own allocation, cloned - no copy) so a served entry can be
     /// verified by exact equality before reuse.
     floating_sources: std::collections::HashMap<PicKey, std::sync::Arc<Vec<u8>>>,
     /// Bytes of pixels in `map`.
     bytes: u64,
+    /// Content hashes for unplanned pictures (e.g. decoder-refused rasters) reached while
+    /// drawing, keyed by payload allocation so repeated pages/placements reuse one scan.
+    hashes: std::collections::HashMap<usize, u64>,
     /// Laid-out charts (with their [`chart_cost`](super::chart_cost)) keyed by (sheet, chart),
     /// rendered once however many pages they touch. Only charts that can still be drawn are kept.
     pub(super) charts: std::collections::HashMap<(usize, usize), (Vec<gridcraft_chart::Prim>, usize)>,
@@ -63,6 +98,12 @@ pub(super) struct PicCache {
 }
 
 impl PicCache {
+    /// Content hash for an unplanned picture, computed once per payload allocation across pages.
+    fn fallback_content_hash(&mut self, data: &std::sync::Arc<Vec<u8>>) -> u64 {
+        let ptr = std::sync::Arc::as_ptr(data) as usize;
+        *self.hashes.entry(ptr).or_insert_with(|| content_hash(data))
+    }
+
     /// The decoded picture for `key`, running `decode` the first time. A failed decode is
     /// remembered too; a decode that does not fit in the cache is returned without being kept.
     fn get(&mut self, key: PicKey, decode: impl FnOnce() -> Option<Decoded>) -> Option<Cow<'_, Decoded>> {
@@ -75,45 +116,60 @@ impl PicCache {
                     return decoded.map(Cow::Owned);
                 }
                 self.bytes = self.bytes.saturating_add(size);
-                e.insert(decoded)
+                e.insert(CachedPic { decoded, uses_fonts: false, generation: 0 })
             }
         };
-        slot.as_ref().map(Cow::Borrowed)
+        slot.decoded.as_ref().map(Cow::Borrowed)
     }
 
     /// The decoded floating picture for `key`, but only served from cache
     /// when the stored source bytes are exactly `source` (same allocation
     /// or equal bytes). A hash collision therefore decodes fresh and is
-    /// never cached over the resident entry — reuse of identical media is
+    /// never cached over the resident entry - reuse of identical media is
     /// preserved, substitution is impossible.
+    /// Text-bearing metafile entries record `generation` and are re-decoded when the resolver
+    /// generation changes during the render (CR4-22); textless entries remain reusable.
     pub(super) fn get_floating(
         &mut self,
         key: PicKey,
         source: &std::sync::Arc<Vec<u8>>,
-        decode: impl FnOnce() -> Option<Decoded>,
+        generation: u64,
+        decode: impl FnOnce() -> (Option<Decoded>, bool),
     ) -> Option<Cow<'_, Decoded>> {
         enum Lookup {
             Hit,
             Collision,
+            Stale,
             Miss,
         }
-        let lookup = if !self.map.contains_key(&key) {
-            Lookup::Miss
-        } else if self
-            .floating_sources
-            .get(&key)
-            .is_some_and(|stored| std::sync::Arc::ptr_eq(stored, source) || stored.as_slice() == source.as_slice())
-        {
-            Lookup::Hit
-        } else {
-            Lookup::Collision
+        let lookup = match self.map.get(&key) {
+            None => Lookup::Miss,
+            Some(slot) => {
+                let same_source = self
+                    .floating_sources
+                    .get(&key)
+                    .is_some_and(|stored| std::sync::Arc::ptr_eq(stored, source) || stored.as_slice() == source.as_slice());
+                if !same_source {
+                    Lookup::Collision
+                } else if slot.uses_fonts && slot.generation != generation {
+                    Lookup::Stale
+                } else {
+                    Lookup::Hit
+                }
+            }
         };
         match lookup {
-            Lookup::Hit => return self.map.get(&key).and_then(|slot| slot.as_ref()).map(Cow::Borrowed),
-            Lookup::Collision => return decode().map(Cow::Owned),
-            Lookup::Miss => {}
+            Lookup::Hit => return self.map.get(&key).and_then(|slot| slot.decoded.as_ref()).map(Cow::Borrowed),
+            Lookup::Collision => return decode().0.map(Cow::Owned),
+            Lookup::Miss | Lookup::Stale => {}
         }
-        let decoded = decode();
+        if matches!(lookup, Lookup::Stale) {
+            if let Some(old) = self.map.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(old.decoded.as_ref().map_or(0, |d| d.0.len() as u64));
+            }
+            self.floating_sources.remove(&key);
+        }
+        let (decoded, uses_fonts) = decode();
         let size = decoded.as_ref().map_or(0, |d| d.0.len() as u64);
         if self.bytes.saturating_add(size) > MAX_PIC_CACHE_BYTES {
             return decoded.map(Cow::Owned);
@@ -121,11 +177,11 @@ impl PicCache {
         self.bytes = self.bytes.saturating_add(size);
         self.floating_sources.insert(key, source.clone());
         match self.map.entry(key) {
-            Entry::Vacant(e) => e.insert(decoded).as_ref().map(Cow::Borrowed),
+            Entry::Vacant(e) => e.insert(CachedPic { decoded, uses_fonts, generation }).decoded.as_ref().map(Cow::Borrowed),
             Entry::Occupied(e) => {
-                // Unreachable after the get above unless the maps disagree;
+                // Unreachable after the lookups above unless the maps disagree;
                 // keep the resident entry rather than overwrite unverified.
-                e.into_mut().as_ref().map(Cow::Borrowed)
+                e.into_mut().decoded.as_ref().map(Cow::Borrowed)
             }
         }
     }
@@ -183,10 +239,33 @@ pub(super) fn draw_cell_picture(pg: &mut Page, pics: &mut PicCache, at: (usize, 
     pg.image_rgba(Rect::new(x + pad + (w - pw) / 2.0, y + pad + (h - ph) / 2.0, pw, ph), px, [*px_w, *px_h]);
 }
 
-/// Decodes a cell picture to RGBA scaled to fit `tw`×`th` pixels, unless the PDF has no `room`
-/// left for it.
-fn decode_cell_picture(data: &[u8], tw: u32, th: u32, room: u64) -> Option<Decoded> {
-    if !fits(room, tw, th) {
+/// Exact size `image::DynamicImage::thumbnail(w, h)` produces for a `sw` x `sh` source: the
+/// nearest-pixel rounding of the library's `resize_dimensions(fill = false)`, including its
+/// upscaling when the source is smaller than the box. Shared by the cell-picture planner, its
+/// room check and the actual `thumbnail_exact` call so budgets match the pixels drawn (CR4-18).
+pub(super) fn thumbnail_dimensions(sw: u32, sh: u32, tw: u32, th: u32) -> (u32, u32) {
+    let wratio = f64::from(tw.max(1)) / f64::from(sw.max(1));
+    let hratio = f64::from(th.max(1)) / f64::from(sh.max(1));
+    let ratio = wratio.min(hratio);
+    let nw = (f64::from(sw) * ratio).round().max(1.0) as u64;
+    let nh = (f64::from(sh) * ratio).round().max(1.0) as u64;
+    if nw > u64::from(u32::MAX) {
+        let ratio = f64::from(u32::MAX) / f64::from(sw.max(1));
+        (u32::MAX, (f64::from(sh) * ratio).round().max(1.0) as u32)
+    } else if nh > u64::from(u32::MAX) {
+        let ratio = f64::from(u32::MAX) / f64::from(sh.max(1));
+        ((f64::from(sw) * ratio).round().max(1.0) as u32, u32::MAX)
+    } else {
+        (nw as u32, nh as u32)
+    }
+}
+
+/// Decodes a cell picture to RGBA scaled to fit `tw` x `th` pixels, unless the PDF has no
+/// `room` left for the exact thumbnail size it will produce.
+pub(super) fn decode_cell_picture(data: &[u8], tw: u32, th: u32, room: u64) -> Option<Decoded> {
+    let (iw, ih) = crate::io::image_size(data)?;
+    let (pw, ph) = thumbnail_dimensions(iw, ih, tw, th);
+    if !fits(room, pw, ph) {
         return None;
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
@@ -195,7 +274,7 @@ fn decode_cell_picture(data: &[u8], tw: u32, th: u32, room: u64) -> Option<Decod
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(tw, th).to_rgba8();
+    let image = reader.decode().ok()?.thumbnail_exact(pw, ph).to_rgba8();
     let (pw, ph) = (image.width(), image.height());
     Some((image.into_raw(), pw, ph))
 }
@@ -262,48 +341,60 @@ pub(super) fn cap_backend_pixels(w: u32, h: u32) -> (u32, u32) {
 }
 
 /// Decodes an embedded picture to RGBA, downscaled to at most `max_w`×`max_h` pixels, unless the
-/// PDF has no `room` left for it.
-fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decoded> {
+/// Source dimensions accepted by the raster decoder: both sides non-zero and at most 60M pixels.
+/// Shared by the planner and `decode_image` so a raster the decoder always refuses is never
+/// charged against the raster-target budget (CR4-19).
+fn raster_source_size(data: &[u8]) -> Option<(u32, u32)> {
     let (w, h) = crate::io::image_size(data)?;
+    (w > 0 && h > 0 && u64::from(w).saturating_mul(u64::from(h)) <= 60_000_000).then_some((w, h))
+}
+
+/// Decodes an embedded picture to RGBA at an exact final target size, unless the PDF has no
+/// `room` left for it.
+fn decode_image_at(data: &[u8], target_w: u32, target_h: u32, room: u64) -> Option<Decoded> {
+    let (w, h) = raster_source_size(data)?;
+    if target_w == 0 || target_h == 0 || !fits(room, target_w, target_h) {
+        return None;
+    }
+    let img = image::load_from_memory(data).ok()?;
+    let img = if img.width() == target_w && img.height() == target_h {
+        img
+    } else {
+        // Resize directly to the final size computed once: re-running aspect fit on the rounded
+        // result would shrink it again (CR4-20).
+        img.thumbnail_exact(target_w, target_h)
+    };
+    let rgba = img.to_rgba8();
+    let (pw, ph) = (rgba.width(), rgba.height());
+    debug_assert!(pw == target_w && ph == target_h, "source {w}x{h} produced {pw}x{ph} for {target_w}x{target_h}");
+    Some((rgba.into_raw(), pw, ph))
+}
+
+/// Decodes an embedded picture to RGBA, downscaled to at most `max_w` x `max_h` pixels, unless
+/// the PDF has no `room` left for the final size it will produce.
+fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decoded> {
+    let (w, h) = raster_source_size(data)?;
     // CR2-001: cap the request itself so the decoded size always fits the
     // backend limit even for unplanned pictures.
     let (cap_w, cap_h) = cap_backend_pixels(max_w.max(1), max_h.max(1));
     let (fit_w, fit_h) = aspect_fit(w, h, cap_w, cap_h);
-    if w == 0 || h == 0 || w as u64 * h as u64 > 60_000_000 || !fits(room, fit_w, fit_h) {
-        return None;
-    }
-    let img = image::load_from_memory(data).ok()?;
-    let img = if img.width() > cap_w || img.height() > cap_h { img.thumbnail(cap_w, cap_h) } else { img };
-    let rgba = img.to_rgba8();
-    let (pw, ph) = (rgba.width(), rgba.height());
-    Some((rgba.into_raw(), pw, ph))
+    decode_image_at(data, fit_w, fit_h, room)
 }
 
-/// Aspect-fit size of a `sw`x`sh` raster inside `tw`x`th`, never upscaled:
-/// the same sizing `image::DynamicImage::thumbnail` applies at decode time,
-/// so planning budgets the pixels that will actually be produced (CR-035).
+/// Aspect-fit size of a `sw` x `sh` raster inside `tw` x `th`, never upscaled: the same sizing
+/// `image::DynamicImage::thumbnail` applies at decode time, nearest-pixel rounding included, so
+/// planning budgets the pixels that will actually be produced (CR-035, CR4-20).
 pub(super) fn aspect_fit(sw: u32, sh: u32, tw: u32, th: u32) -> (u32, u32) {
     if sw <= tw && sh <= th {
         return (sw, sh);
     }
     let scale = (f64::from(tw) / f64::from(sw.max(1))).min(f64::from(th) / f64::from(sh.max(1)));
-    (((f64::from(sw) * scale).ceil() as u32).max(1), ((f64::from(sh) * scale).ceil() as u32).max(1))
+    (((f64::from(sw) * scale).round() as u32).max(1), ((f64::from(sh) * scale).round() as u32).max(1))
 }
 
-/// A raster whose aspect-fit size exceeded the PDF backend cap (CR2-001):
-/// reported once per live picture after planning.
-struct RasterCapNote {
-    sheet: usize,
-    index: usize,
-    len: usize,
-    pre: (u32, u32),
-    post: (u32, u32),
-}
-
-/// One planned floating-picture raster target: the decoded size plus the
-/// planner's content key, so drawing never re-hashes the source per page
-/// (CR-042). Keyed in the planned map by (sheet, image, requested w/h) so
-/// each print layout's scale plans its own target (CR-039).
+/// One planned floating-picture raster target: the decoded size plus the planner's content key,
+/// so drawing never re-hashes the source per page (CR-042). Keyed in the planned map by (sheet,
+/// image, requested w/h) so each print layout's scale plans its own target (CR-039).
 /// Planned-map key: (sheet, image index, requested width, requested height).
 pub(super) type PlannedKey = (usize, usize, u32, u32);
 
@@ -314,9 +405,9 @@ pub(super) struct PlannedTarget {
     pub len: usize,
 }
 
-/// Print-time metafile context: the host's font resolver (if any), the print
-/// resolution, the pre-planned raster targets per floating picture, and the
-/// one-time warnings a render accumulates.
+/// Print-time metafile context: the host's font resolver (if any), the print resolution, the
+/// pre-planned raster targets per floating picture, and the one-time warnings a render
+/// accumulates.
 pub(super) struct PrintMeta<'a> {
     pub resolver: Option<&'a dyn gridcraft_vector::FontResolver>,
     pub dpi: u32,
@@ -356,8 +447,11 @@ struct PlannedPic {
     /// Unscaled raster target (metafile-capped, or intrinsic for rasters).
     target: (u32, u32),
     metafile: bool,
-    hash: u64,
+    /// Content hash, computed lazily when the picture first reaches a printed page
+    /// and reused across layouts/placements backed by the same allocation (CR4-17).
+    hash: Option<u64>,
     len: usize,
+    data: std::sync::Arc<Vec<u8>>,
     /// Sheet-pixel anchor rectangle.
     rect: (f64, f64, f64, f64),
     /// Requested (pre-cap, pre-aspect-fit) raster size for this layout
@@ -365,15 +459,85 @@ struct PlannedPic {
     req: (u32, u32),
     /// Global page indices (across layouts, in print order) it prints on.
     pages: Vec<usize>,
+    /// Raster backend-cap pair (pre, post) for this occurrence, warned only when
+    /// this occurrence actually prints (CR4-21).
+    raster_cap: Option<((u32, u32), (u32, u32))>,
+}
+
+/// One cell picture candidate of a layout, hashed lazily only when it reserves on a page.
+struct CellCandidate {
+    cell: CellRef,
+    picture: std::sync::Arc<CellPicture>,
+    ptr: usize,
+    pw: u32,
+    ph: u32,
+}
+
+/// Sum of worst-case cell-picture pixel reservations for one page, deduplicated per distinct
+/// content/thumbnail on that page (the drawer's first-drawn copy is what the backend reserves).
+fn cell_reserve_for_page(
+    title_rows: Option<(u32, u32)>,
+    title_cols: Option<(u32, u32)>,
+    rband: (u32, u32),
+    cband: (u32, u32),
+    by_start: &std::collections::HashMap<CellRef, RangeRef>,
+    cell_cands: &[CellCandidate],
+    hashes: &mut std::collections::HashMap<usize, u64>,
+) -> u64 {
+    let rsegs = segments(title_rows, rband);
+    let csegs = segments(title_cols, cband);
+    let mut seen: std::collections::HashSet<(u64, usize, u32, u32)> = std::collections::HashSet::new();
+    let mut reserve = 0u64;
+    for cand in cell_cands {
+        // CR-037: reserve by the same merge-intersection rule the drawer uses
+        // (block_merges): a merged picture whose start cell lies outside the band still draws
+        // when its merge intersects the printed segments.
+        let (mr0, mr1, mc0, mc1) = by_start.get(&cand.cell).map(|m| (m.start.row, m.end.row, m.start.col, m.end.col)).unwrap_or((
+            cand.cell.row,
+            cand.cell.row,
+            cand.cell.col,
+            cand.cell.col,
+        ));
+        let rows_hit = rsegs.iter().any(|s| mr0 <= s.1 && s.0 <= mr1);
+        let cols_hit = csegs.iter().any(|s| mc0 <= s.1 && s.0 <= mc1);
+        if rows_hit && cols_hit {
+            let hash = cached_content_hash(&cand.picture.data, cand.ptr, hashes);
+            if seen.insert((hash, cand.picture.data.len(), cand.pw, cand.ph)) {
+                reserve = reserve.saturating_add(u64::from(cand.pw) * u64::from(cand.ph) * 4);
+            }
+        }
+    }
+    reserve
+}
+
+/// Emits each printed placement's raster/metafile cap warning once, using only live occurrences
+/// so an excluded layout's cap note cannot describe an uncapped printed occurrence (CR4-21).
+fn emit_cap_warnings(live: &[&PlannedPic], warnings: &mut Vec<String>) {
+    let mut cap_warned: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    for pic in live {
+        if let Some((pre, post)) = pic.raster_cap {
+            if cap_warned.insert((pic.sheet, pic.index)) {
+                warnings.push(format!(
+                    "floating picture ({} bytes): print raster capped at {}x{} (requested {}x{})",
+                    pic.len, post.0, post.1, pre.0, pre.1
+                ));
+            }
+        } else if pic.metafile && pic.target != pic.req && cap_warned.insert((pic.sheet, pic.index)) {
+            warnings.push(format!(
+                "floating picture ({} bytes): print raster capped at {}x{} (requested {}x{})",
+                pic.len, pic.target.0, pic.target.1, pic.req.0, pic.req.1
+            ));
+        }
+    }
 }
 
 /// Worst-case PDF image spend of one cell picture on one page, mirroring
 /// `draw_cell_picture`'s guards and 150-dpi thumbnail target: the decoded
-/// thumbnail size times 4 (RGB plus alpha — the backend's reservation).
+/// thumbnail size times 4 (RGB plus alpha - the backend's reservation).
 /// `None` when the picture cannot draw (oversized guards, hidden by a merge,
 /// or no visible cell content to reach it). This is a planning estimate:
 /// merged and repeat-title occurrences are counted per page by the caller.
-fn cell_picture_pixels(
+pub(super) fn cell_picture_pixels(
     sh: &Sheet,
     cell: CellRef,
     pic: &CellPicture,
@@ -408,19 +572,14 @@ fn cell_picture_pixels(
         return None;
     }
     let (tw, th) = (((w_pt / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h_pt / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
-    // `image`'s thumbnail: aspect-preserving, never upscaled.
-    let (pw, ph) = if iw <= tw && ih <= th {
-        (iw, ih)
-    } else {
-        let scale = (f64::from(tw) / f64::from(iw)).min(f64::from(th) / f64::from(ih));
-        (((f64::from(iw) * scale).ceil() as u32).max(1), ((f64::from(ih) * scale).ceil() as u32).max(1))
-    };
-    Some((pw, ph))
+    // The exact `image` thumbnail size the decoder produces (including its upscaling of a
+    // source smaller than the cell box), so the reserve matches the pixels drawn (CR4-18).
+    Some(thumbnail_dimensions(iw, ih, tw, th))
 }
 
 /// CR-038 redistribution, extracted from the planner (keeps its cognitive
 /// complexity in bounds): raster placeholders from the proportional pass
-/// are restored — full target first, then the 1x1 floor — while the
+/// are restored - full target first, then the 1x1 floor - while the
 /// per-page distinct accounting stays within the floating budget.
 fn restore_raster_placeholders(
     live: &[&PlannedPic],
@@ -434,25 +593,27 @@ fn restore_raster_placeholders(
     let key_of = |p: &PlannedPic| (p.sheet, p.index, p.req.0, p.req.1);
     // CR-038 redistribution: flooring one side of a thin raster to zero
     // placeholdered it even when the budget freed by metafile placeholders
-    // easily covers its minimum. Restore raster placeholders — full target
-    // first, then the 1x1 floor the planner docs promise rasters — while
+    // easily covers its minimum. Restore raster placeholders - full target
+    // first, then the 1x1 floor the planner docs promise rasters - while
     // the per-page distinct accounting stays within the floating budget.
     let mut spent_keys: std::collections::HashSet<(usize, u64, usize, u32, u32)> = std::collections::HashSet::new();
     let mut spent = 0f64;
     for pic in live {
-        let t = planned[&key_of(pic)].size;
+        let key = key_of(pic);
+        let t = planned[&key].size;
+        let hash = planned[&key].hash;
         if t == (0, 0) {
             continue;
         }
         for page in &pic.pages {
-            if spent_keys.insert((*page, pic.hash, pic.len, t.0, t.1)) {
+            if spent_keys.insert((*page, hash, pic.len, t.0, t.1)) {
                 spent += f64::from(t.0) * f64::from(t.1) * 4.0;
             }
         }
     }
     let mut remaining = (floating_budget as f64 - spent).max(0.0);
     // CR2-002: occurrences sharing one planned-map key are restored (or
-    // not) together — the committed target applies to every occurrence,
+    // not) together - the committed target applies to every occurrence,
     // so the aggregate cost over all their pages must fit before any of
     // them is restored. Index groups by key so grouping stays linear in
     // the number of restored placements.
@@ -469,13 +630,14 @@ fn restore_raster_placeholders(
     }
     for (key, idxs) in &groups {
         let first = live[idxs[0]];
+        let hash = planned[key].hash;
         for cand in [first.target, (1, 1)] {
             let mut cost = 0f64;
             let mut keys: Vec<(usize, u64, usize, u32, u32)> = Vec::new();
             for &li in idxs {
                 let pic = live[li];
                 for page in &pic.pages {
-                    let key2 = (*page, pic.hash, pic.len, cand.0, cand.1);
+                    let key2 = (*page, hash, pic.len, cand.0, cand.1);
                     if !spent_keys.contains(&key2) && !keys.contains(&key2) {
                         keys.push(key2);
                         cost += f64::from(cand.0) * f64::from(cand.1) * 4.0;
@@ -485,7 +647,7 @@ fn restore_raster_placeholders(
             if cost <= remaining {
                 remaining -= cost;
                 spent_keys.extend(keys);
-                planned.insert(*key, PlannedTarget { size: cand, hash: first.hash, len: first.len });
+                planned.insert(*key, PlannedTarget { size: cand, hash, len: first.len });
                 break;
             }
         }
@@ -493,11 +655,13 @@ fn restore_raster_placeholders(
 }
 
 /// Pre-plans floating-picture raster targets against the document image budget
-/// (GC-EMF-008 §7, corrected in GC-EMF-008-R1 §F011):
+/// (GC-EMF-008 7, corrected in GC-EMF-008-R1 F011):
 ///
 /// - Only placements that actually print count: a picture is costed on the
 ///   pages whose body band its anchor overlaps (the `draw_objects`
-///   visibility test), never for pixels outside the print area.
+///   visibility test), never for pixels outside the print area. Content hashes
+///   are computed lazily on the first printed page and reused across layouts
+///   and placements backed by the same allocation (CR4-17).
 /// - Cost is the PDF backend's own accounting: per page, each distinct
 ///   decoded image (content + target size) reserves `w*h*4` (RGB plus alpha;
 ///   the backend spends 3 bytes/px for opaque images, bounded by the same
@@ -509,11 +673,11 @@ fn restore_raster_placeholders(
 ///   they touch, title rows included) at fixed thumbnail sizes the planner
 ///   cannot shrink: their worst-case per-page spend is reserved in full
 ///   and floating targets are planned against what remains (GC-EMF-009
-///   §8.2), so cell spend is never proportionally discounted away.
+///   8.2), so cell spend is never proportionally discounted away.
 /// - When the remainder is exceeded every target shrinks by one proportional
 ///   factor so late pictures are not starved by early ones. The 64 px floor
 ///   applies only to metafiles that were at least 64 px a side to begin
-///   with; rasters are never placeholdered for an artificial minimum — they
+///   with; rasters are never placeholdered for an artificial minimum - they
 ///   shrink to the budget (down to 1 px), and small/thin sources keep their
 ///   intrinsic size. Pictures the planner cannot size (unknown raster
 ///   garbage, or never visible) keep the sequential path / do not print.
@@ -525,7 +689,7 @@ pub(super) fn plan_print_targets(
     warnings: &mut Vec<String>,
 ) -> std::collections::HashMap<PlannedKey, PlannedTarget> {
     let mut pics: Vec<PlannedPic> = Vec::new();
-    let mut raster_cap_notes: Vec<RasterCapNote> = Vec::new();
+    let mut hashes: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
     let mut cell_reserve: u64 = 0;
     let mut page_no = 0usize;
     for lay in layouts {
@@ -538,54 +702,58 @@ pub(super) fn plan_print_targets(
                 continue;
             }
             // CR-036: no independent per-side clamps before the proportional
-            // metafile cap — they distort the aspect and hide the cap from
+            // metafile cap - they distort the aspect and hide the cap from
             // the decoder's warning comparison. CR-039: each layout plans
             // its own occurrence at its own scale (no cross-layout reuse).
             let tw = (((im.anchor.width.max(0.0) * k / 72.0) * dpi_f).ceil().max(1.0)) as u32;
             let th = (((im.anchor.height.max(0.0) * k / 72.0) * dpi_f).ceil().max(1.0)) as u32;
             let metafile = gridcraft_vector::detect_format(&im.data).is_ok();
+            let mut raster_cap = None;
             let target = if metafile {
                 cap_target(tw, th)
-            } else if let Some((sw, shh)) = crate::io::image_size(&im.data) {
+            } else if let Some((sw, shh)) = raster_source_size(&im.data) {
                 // CR2-001: cap to the PDF backend pixel limit before
-                // budgeting/decoding, with a once-per-picture warning
-                // (emitted below for live pictures only).
+                // budgeting/decoding; the cap note belongs to this occurrence
+                // and is emitted only if it prints (CR4-21).
                 let fit = aspect_fit(sw, shh, tw, th);
                 let capped = cap_backend_pixels(fit.0, fit.1);
                 if capped != fit {
-                    raster_cap_notes.push(RasterCapNote { sheet: lay.sheet, index: imi, len: im.data.len(), pre: fit, post: capped });
+                    raster_cap = Some((fit, capped));
                 }
                 capped
             } else {
+                // CR4-19: a raster the decoder always refuses is not charged
+                // against the floating budget; draw_objects still shows its
+                // warned placeholder.
                 continue;
             };
             if target.0 == 0 || target.1 == 0 {
                 continue;
             }
-            let (hash, len) = content_key(&im.data);
             let idx = pics.len();
             pics.push(PlannedPic {
                 sheet: lay.sheet,
                 index: imi,
                 target,
                 metafile,
-                hash,
-                len,
+                hash: None,
+                len: im.data.len(),
+                data: std::sync::Arc::clone(&im.data),
                 rect: anchor_rect(sh, &im.anchor),
-                pages: Vec::new(),
                 req: (tw, th),
+                pages: Vec::new(),
+                raster_cap,
             });
             sheet_pics.push(idx);
         }
         // Cell-picture reserve candidates for this layout (per layout scale).
         let by_start: std::collections::HashMap<CellRef, RangeRef> = sh.merges.iter().map(|m| (m.start, *m)).collect();
-        let cell_cands: Vec<(CellRef, u64, usize, u32, u32)> = sh
+        let cell_cands: Vec<CellCandidate> = sh
             .cell_pictures
             .iter()
             .filter_map(|(cell, pic)| {
                 let (pw, ph) = cell_picture_pixels(sh, *cell, pic, k, &by_start)?;
-                let (hash, len) = content_key(&pic.data);
-                Some((*cell, hash, len, pw, ph))
+                Some(CellCandidate { cell: *cell, picture: std::sync::Arc::clone(pic), ptr: pic.data.as_ptr() as usize, pw, ph })
             })
             .collect();
         for (ri, ci) in &lay.pages {
@@ -599,62 +767,47 @@ pub(super) fn plan_print_targets(
             for &idx in &sheet_pics {
                 let r = pics[idx].rect;
                 if r.2 > 0.0 && r.3 > 0.0 && r.0 < sx1 && r.0 + r.2 > sx0 && r.1 < sy1 && r.1 + r.3 > sy0 {
-                    pics[idx].pages.push(page_idx);
+                    let pic = &mut pics[idx];
+                    if pic.hash.is_none() {
+                        let ptr = std::sync::Arc::as_ptr(&pic.data) as usize;
+                        pic.hash = Some(cached_content_hash(&pic.data, ptr, &mut hashes));
+                    }
+                    pic.pages.push(page_idx);
                 }
             }
             if !cell_cands.is_empty() {
-                let rsegs = segments(lay.title_rows, rband);
-                let csegs = segments(lay.title_cols, cband);
-                let mut seen: std::collections::HashSet<(u64, usize, u32, u32)> = std::collections::HashSet::new();
-                for (cell, hash, len, pw, ph) in &cell_cands {
-                    // CR-037: reserve by the same merge-intersection rule the
-                    // drawer uses (block_merges): a merged picture whose
-                    // start cell lies outside the band still draws when its
-                    // merge intersects the printed segments.
-                    let (mr0, mr1, mc0, mc1) = by_start
-                        .get(cell)
-                        .map(|m| (m.start.row, m.end.row, m.start.col, m.end.col))
-                        .unwrap_or((cell.row, cell.row, cell.col, cell.col));
-                    let rows_hit = rsegs.iter().any(|s| mr0 <= s.1 && s.0 <= mr1);
-                    let cols_hit = csegs.iter().any(|s| mc0 <= s.1 && s.0 <= mc1);
-                    if rows_hit && cols_hit && seen.insert((*hash, *len, *pw, *ph)) {
-                        cell_reserve = cell_reserve.saturating_add(u64::from(*pw) * u64::from(*ph) * 4);
-                    }
-                }
+                cell_reserve = cell_reserve.saturating_add(cell_reserve_for_page(
+                    lay.title_rows,
+                    lay.title_cols,
+                    rband,
+                    cband,
+                    &by_start,
+                    &cell_cands,
+                    &mut hashes,
+                ));
             }
         }
     }
     let live: Vec<&PlannedPic> = pics.iter().filter(|p| !p.pages.is_empty()).collect();
     let key_of = |p: &PlannedPic| (p.sheet, p.index, p.req.0, p.req.1);
-    let mut planned: std::collections::HashMap<(usize, usize, u32, u32), PlannedTarget> =
-        live.iter().map(|p| (key_of(p), PlannedTarget { size: p.target, hash: p.hash, len: p.len })).collect();
-    // CR-036: the proportional metafile cap is applied here, before the
-    // decoder sees the target, so the planner reports it (once per
-    // picture) against the true requested size.
-    let mut cap_warned: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
-    for pic in &live {
-        if pic.metafile && pic.target != pic.req && cap_warned.insert((pic.sheet, pic.index)) {
-            warnings.push(format!(
-                "floating picture ({} bytes): print raster capped at {}x{} (requested {}x{})",
-                pic.len, pic.target.0, pic.target.1, pic.req.0, pic.req.1
-            ));
-        }
-    }
-    // CR2-001: raster backend-cap notes, once per live picture.
-    for note in &raster_cap_notes {
-        if cap_warned.insert((note.sheet, note.index)) && live.iter().any(|p| p.sheet == note.sheet && p.index == note.index) {
-            warnings.push(format!(
-                "floating picture ({} bytes): print raster capped at {}x{} (requested {}x{})",
-                note.len, note.post.0, note.post.1, note.pre.0, note.pre.1
-            ));
-        }
-    }
+    let mut planned: std::collections::HashMap<(usize, usize, u32, u32), PlannedTarget> = live
+        .iter()
+        .map(|p| {
+            let hash = p.hash.unwrap_or_else(|| content_hash(&p.data));
+            (key_of(p), PlannedTarget { size: p.target, hash, len: p.len })
+        })
+        .collect();
+    // CR-036/CR4-21: cap results are reported once per printed placement, against the true
+    // requested size; an uncapped occurrence of the same placement never borrows another
+    // layout's capped note.
+    emit_cap_warnings(&live, warnings);
     // Per-page distinct cost, the backend's accounting.
     let mut per_page: std::collections::HashMap<usize, std::collections::HashSet<(u64, usize, u32, u32)>> = std::collections::HashMap::new();
     let mut total = 0f64;
     for pic in &live {
+        let hash = planned[&key_of(pic)].hash;
         for page in &pic.pages {
-            if per_page.entry(*page).or_default().insert((pic.hash, pic.len, pic.target.0, pic.target.1)) {
+            if per_page.entry(*page).or_default().insert((hash, pic.len, pic.target.0, pic.target.1)) {
                 total += f64::from(pic.target.0) * f64::from(pic.target.1) * 4.0;
             }
         }
@@ -662,7 +815,7 @@ pub(super) fn plan_print_targets(
     // Cell pictures are decoded outside this planner (fixed 150-dpi
     // thumbnails, drawn first on each page) and their size does not shrink
     // with the floating targets, so their reserved spend comes off the
-    // budget first (GC-EMF-009 §8.2) and floating pictures are planned
+    // budget first (GC-EMF-009 8.2) and floating pictures are planned
     // against the remainder. When the reserve alone spends the budget the
     // remainder is zero and every floating target is a placeholder.
     let floating_budget = budget.saturating_sub(cell_reserve);
@@ -672,25 +825,27 @@ pub(super) fn plan_print_targets(
     let factor = (floating_budget as f64 / total).sqrt();
     let mut raster_placeholders: Vec<usize> = Vec::new();
     for (li, pic) in live.iter().enumerate() {
+        let key = key_of(pic);
+        let hash = planned[&key].hash;
         let (nw, nh) = ((f64::from(pic.target.0) * factor).floor() as u32, (f64::from(pic.target.1) * factor).floor() as u32);
         // The 64 px floor is a metafile-only usefulness bound, and only for
         // pictures that were at least that large per side originally.
         // Rasters shrink to 1 px rather than becoming placeholders.
         let (min_w, min_h) = if pic.metafile { (if pic.target.0 >= 64 { 64 } else { 1 }, if pic.target.1 >= 64 { 64 } else { 1 }) } else { (1, 1) };
         if nw < min_w || nh < min_h {
-            planned.insert(key_of(pic), PlannedTarget { size: (0, 0), hash: pic.hash, len: pic.len });
+            planned.insert(key, PlannedTarget { size: (0, 0), hash, len: pic.len });
             if !pic.metafile {
                 raster_placeholders.push(li);
             }
         } else {
-            planned.insert(key_of(pic), PlannedTarget { size: (nw.max(1), nh.max(1)), hash: pic.hash, len: pic.len });
+            planned.insert(key, PlannedTarget { size: (nw.max(1), nh.max(1)), hash, len: pic.len });
         }
     }
     restore_raster_placeholders(&live, &mut planned, &raster_placeholders, floating_budget);
     let reduced = live.iter().filter(|p| planned[&key_of(p)].size != (0, 0) && planned[&key_of(p)].size != p.target).count();
     let placeholders = live.iter().filter(|p| planned[&key_of(p)].size == (0, 0)).count();
     warnings.push(format!(
-        "PDF image budget: {reduced} floating picture(s) rasterized at reduced resolution (×{factor:.2}) to fit the document image budget{}",
+        "PDF image budget: {reduced} floating picture(s) rasterized at reduced resolution (?{factor:.2}) to fit the document image budget{}",
         if placeholders > 0 { format!("; {placeholders} below minimum useful resolution and printed as placeholders") } else { String::new() }
     ));
     planned
@@ -703,16 +858,29 @@ pub(super) fn plan_print_targets(
 /// and return `None` (the caller draws the placeholder, so the object is never
 /// silently absent from the page). Degraded text and capped resolution each warn
 /// once per picture per render (the decode is memoized by `PicCache`).
-fn decode_metafile_print(data: &[u8], tw: u32, th: u32, room: u64, meta: &mut PrintMeta<'_>) -> Option<Decoded> {
-    let warnings = &mut *meta.warnings;
+fn decode_metafile_print(data: &[u8], tw: u32, th: u32, room: u64, meta: &mut PrintMeta<'_>) -> (Option<Decoded>, bool) {
     let limits = gridcraft_vector::RenderLimits::DEFAULT;
     let parsed = match gridcraft_vector::parse(data, &limits) {
         Ok(p) => p,
         Err(e) => {
-            warnings.push(format!("floating picture ({} bytes): {e} — printed as a placeholder", data.len()));
-            return None;
+            meta.warnings.push(format!("floating picture ({} bytes): {e} - printed as a placeholder", data.len()));
+            return (None, false);
         }
     };
+    let uses_fonts = parsed.has_text();
+    (decode_parsed_metafile_print(&parsed, data, tw, th, room, meta), uses_fonts)
+}
+
+fn decode_parsed_metafile_print(
+    parsed: &gridcraft_vector::ParsedMetafile,
+    data: &[u8],
+    tw: u32,
+    th: u32,
+    room: u64,
+    meta: &mut PrintMeta<'_>,
+) -> Option<Decoded> {
+    let warnings = &mut *meta.warnings;
+    let limits = gridcraft_vector::RenderLimits::DEFAULT;
     // Cap to the rasterizer's absolute limits (side and area), proportionally.
     let (req_w, req_h) = (tw, th);
     let (mut tw, mut th) = cap_target(tw, th);
@@ -732,7 +900,7 @@ fn decode_metafile_print(data: &[u8], tw: u32, th: u32, room: u64, meta: &mut Pr
         let (min_w, min_h) = (if tw >= 64 { 64 } else { 1 }, if th >= 64 { 64 } else { 1 });
         if nw < min_w || nh < min_h {
             warnings.push(format!(
-                "floating picture ({} bytes): print raster {tw}x{th} exceeds the remaining PDF image budget — printed as a placeholder",
+                "floating picture ({} bytes): print raster {tw}x{th} exceeds the remaining PDF image budget - printed as a placeholder",
                 data.len()
             ));
             return None;
@@ -750,7 +918,7 @@ fn decode_metafile_print(data: &[u8], tw: u32, th: u32, room: u64, meta: &mut Pr
             warnings.push(format!("floating picture ({} bytes): text metafile printed as a placeholder (no font resolver in this host)", data.len()));
             return None;
         };
-        match gridcraft_vector::rasterize_with_fonts_detailed(&parsed, size, &limits, resolver, &gridcraft_vector::TextLimits::default()) {
+        match gridcraft_vector::rasterize_with_fonts_detailed(parsed, size, &limits, resolver, &gridcraft_vector::TextLimits::default()) {
             Ok((raster, diag)) => {
                 if diag.has_loss() {
                     warnings.push(format!(
@@ -765,15 +933,15 @@ fn decode_metafile_print(data: &[u8], tw: u32, th: u32, room: u64, meta: &mut Pr
                 raster
             }
             Err(e) => {
-                warnings.push(format!("floating picture ({} bytes): {e} — printed as a placeholder", data.len()));
+                warnings.push(format!("floating picture ({} bytes): {e} - printed as a placeholder", data.len()));
                 return None;
             }
         }
     } else {
-        match gridcraft_vector::rasterize(&parsed, size, &limits) {
+        match gridcraft_vector::rasterize(parsed, size, &limits) {
             Ok(raster) => raster,
             Err(e) => {
-                warnings.push(format!("floating picture ({} bytes): {e} — printed as a placeholder", data.len()));
+                warnings.push(format!("floating picture ({} bytes): {e} - printed as a placeholder", data.len()));
                 return None;
             }
         }
@@ -798,6 +966,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.save();
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     draw_sparklines(pg, wb, si, sh, b, block);
+    let font_generation = meta.resolver.map(|r| r.generation()).unwrap_or(0);
     for (imi, im) in sh.images.iter().enumerate() {
         let r = anchor_rect(sh, &im.anchor);
         if !visible(r) {
@@ -831,16 +1000,20 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             Some(p) => p.size,
             None => (mw, mh),
         };
-        // CR-042: reuse the planner's content key when planned; the
-        // exact-byte verification in get_floating still guards reuse.
-        let (hash, len) = planned.map(|p| (p.hash, p.len)).unwrap_or_else(|| content_key(&im.data));
+        // CR-042/CR4-17: reuse the planner's content key when planned; an unplanned picture
+        // (e.g. a decoder-refused raster) hashes once per allocation in the render cache.
+        let (hash, len) = match planned {
+            Some(p) => (p.hash, p.len),
+            None => (pics.fallback_content_hash(&im.data), im.data.len()),
+        };
         let room = pg.image_room();
         if gridcraft_vector::detect_format(&im.data).is_ok() {
             // EMF/WMF re-rasterize from the original bytes at print resolution;
             // the screen texture is never the print source. A picture that
             // cannot be printed still shows as a placeholder (and warned once).
-            let decoded =
-                pics.get_floating(PicKey::Floating(hash, len, mw, mh), &im.data, || decode_metafile_print(&im.data, mw, mh, room, &mut *meta));
+            let decoded = pics.get_floating(PicKey::Floating(hash, len, mw, mh), &im.data, font_generation, || {
+                decode_metafile_print(&im.data, mw, mh, room, &mut *meta)
+            });
             match decoded {
                 Some(decoded) => {
                     let (px, pw, ph) = &*decoded;
@@ -850,7 +1023,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             }
             continue;
         }
-        match pics.get_floating(PicKey::Floating(hash, len, mw, mh), &im.data, || decode_image(&im.data, mw, mh, room)) {
+        let planned_target = planned.is_some();
+        match pics.get_floating(PicKey::Floating(hash, len, mw, mh), &im.data, font_generation, || {
+            let image = if planned_target { decode_image_at(&im.data, mw, mh, room) } else { decode_image(&im.data, mw, mh, room) };
+            (image, false)
+        }) {
             Some(decoded) => {
                 let (px, pw, ph) = &*decoded;
                 pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);

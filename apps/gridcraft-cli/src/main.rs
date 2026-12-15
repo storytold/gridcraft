@@ -66,7 +66,7 @@ impl FontResolver for BundledHeadless {
         let hit = self.faces.iter().find(|(name, _)| name.eq_ignore_ascii_case(family));
         let (_, face) = hit.or_else(|| self.faces.first())?;
         let mut face = face.clone();
-        face.substituted = hit.is_none();
+        face.substituted = hit.is_none() || face.weight != f32::from(request.weight) || face.italic != request.italic;
         Some(face)
     }
     fn fallback_for(&self, _ch: char, exclude: &[FaceId]) -> Option<ResolvedFace> {
@@ -902,6 +902,21 @@ mod tests {
         assert_eq!(warning_lines("file.saveAs", &value), ["picture rejected", "budget"]);
         assert!(warning_lines("sheet.read", &value).is_empty(), "unrelated commands do not echo a warnings field");
         assert!(warning_lines("file.exportPdf", &json!({})).is_empty());
+    }
+
+    #[test]
+    fn bundled_resolver_marks_family_and_style_mismatches_as_substituted() {
+        let resolver = BundledHeadless::new();
+        let exact = resolver.resolve(&FontRequest { family: "Ubuntu", weight: 300, italic: false, charset: 1 }).expect("Ubuntu Light");
+        assert!(!exact.substituted, "exact family/style match is not substituted");
+        let wrong_style = resolver.resolve(&FontRequest { family: "Ubuntu", weight: 700, italic: true, charset: 1 }).expect("fallback face");
+        assert!(wrong_style.substituted, "weight/italic mismatch is a substitution");
+        assert_eq!(wrong_style.weight, 300.0);
+        assert!(!wrong_style.italic);
+        let hack = resolver.resolve(&FontRequest { family: "Hack", weight: 400, italic: false, charset: 1 }).expect("Hack Regular");
+        assert!(!hack.substituted, "Hack Regular exact match stays unmarked");
+        let unknown = resolver.resolve(&FontRequest { family: "NoSuchFamily", weight: 400, italic: false, charset: 1 }).expect("fallback face");
+        assert!(unknown.substituted, "unknown family is substituted");
     }
 
     /// CR-007: an automatic-MCP fallback session (Headless::new plus the

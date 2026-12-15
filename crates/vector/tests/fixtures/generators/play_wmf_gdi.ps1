@@ -131,7 +131,7 @@ $bmp = [System.Drawing.Bitmap]::new($Width, $Height, [System.Drawing.Imaging.Pix
 $data = $bmp.LockBits([System.Drawing.Rectangle]::new(0, 0, $Width, $Height), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
 [System.Runtime.InteropServices.Marshal]::Copy($bgra, 0, $data.Scan0, $bgra.Length)
 $bmp.UnlockBits($data)
-$outPath = [System.IO.Path]::GetFullPath($Output)
+$outPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $parent = [System.IO.Path]::GetDirectoryName($outPath)
 if ($parent -and -not [System.IO.Directory]::Exists($parent)) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }
 $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)

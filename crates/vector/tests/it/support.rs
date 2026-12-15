@@ -74,18 +74,24 @@ fn emf_file(records: &[u8], record_count: u32) -> Vec<u8> {
     out
 }
 
+fn emf_eof() -> Vec<u8> {
+    let mut payload = [0u8; 12];
+    payload[8..12].copy_from_slice(&20u32.to_le_bytes()); // SizeLast: this 20-byte record
+    emf_record(14, &payload)
+}
+
 /// A valid EMF: header, one SETMAPMODE and EOF.
 pub fn minimal_emf() -> Vec<u8> {
     let mut records = emf_record(17, &1u32.to_le_bytes());
-    records.extend(emf_record(14, &[0u8; 12]));
-    emf_file(&records, 2)
+    records.extend(emf_eof());
+    emf_file(&records, 3)
 }
 
 /// A valid EMF with a record type the reader does not play.
 pub fn emf_with_unknown_record() -> Vec<u8> {
     let mut records = emf_record(999, &[]);
-    records.extend(emf_record(14, &[0u8; 12]));
-    emf_file(&records, 2)
+    records.extend(emf_eof());
+    emf_file(&records, 3)
 }
 
 fn wmf_record(function: u16, params: &[u8]) -> Vec<u8> {
@@ -114,13 +120,23 @@ fn placeable_header() -> Vec<u8> {
 
 fn wmf_file(placeable: bool, records: &[u8]) -> Vec<u8> {
     let mut out = if placeable { placeable_header() } else { Vec::new() };
-    let total_words = ((out.len() + 18 + records.len()) / 2) as u32;
+    // The standard stream starts after any placeable prefix.
+    let total_words = ((18 + records.len()) / 2) as u32;
+    let mut max_record = 0u32;
+    let mut at = 0usize;
+    while at + 4 <= records.len() {
+        let words = u32::from_le_bytes(records[at..at + 4].try_into().expect("record size"));
+        assert!(words >= 3, "WMF records are at least 3 words");
+        max_record = max_record.max(words);
+        at += words as usize * 2;
+    }
+    assert_eq!(at, records.len(), "WMF records cover the stream");
     out.extend(1u16.to_le_bytes()); // memory metafile
     out.extend(9u16.to_le_bytes()); // header words
     out.extend(0x0300u16.to_le_bytes());
     out.extend(total_words.to_le_bytes());
     out.extend(0u16.to_le_bytes()); // objects
-    out.extend(4u32.to_le_bytes()); // largest record, words
+    out.extend(max_record.to_le_bytes()); // largest record, words
     out.extend(0u16.to_le_bytes()); // parameters
     out.extend(records);
     out

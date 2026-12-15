@@ -110,6 +110,48 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
     });
 }
 
+/// The printable body rectangle and printed-block origin in preview pixels, taken from the
+/// engine page's effective margins and block origin (points) so the miniature matches the PDF's
+/// margin adjustment, heading/title space and centering (CR4-06/07). Falls back to the sheet's
+/// own margins/body corner only for a page payload without them.
+fn preview_page_geometry(page: &Json, sh: &gridcraft_engine::model::Sheet, rect: Rect, per_pt: f32) -> Option<(Rect, egui::Pos2)> {
+    let margins: [f32; 4] = page
+        .get("margins")
+        .and_then(Json::as_array)
+        .filter(|a| a.len() >= 4)
+        .and_then(|a| {
+            let mut out = [0.0f32; 4];
+            for (i, slot) in out.iter_mut().enumerate() {
+                *slot = a[i].as_f64()? as f32;
+                if !slot.is_finite() {
+                    return None;
+                }
+            }
+            Some(out)
+        })
+        .unwrap_or_else(|| {
+            let raw = |i: usize, default: f32| sh.print.margins.get(i).copied().filter(|m| m.is_finite()).unwrap_or(default).clamp(0.0, 20.0) * 72.0;
+            [raw(0, 0.7), raw(1, 0.7), raw(2, 0.75), raw(3, 0.75)]
+        });
+    let body = Rect::from_min_max(
+        pos2(rect.left() + margins[0] * per_pt, rect.top() + margins[2] * per_pt),
+        pos2(rect.right() - margins[1] * per_pt, rect.bottom() - margins[3] * per_pt),
+    );
+    if !body.is_positive() {
+        return None;
+    }
+    let origin = page
+        .get("origin")
+        .and_then(Json::as_array)
+        .and_then(|a| {
+            let x = a.first()?.as_f64()? as f32;
+            let y = a.get(1)?.as_f64()? as f32;
+            (x.is_finite() && y.is_finite()).then_some(pos2(rect.left() + x * per_pt, rect.top() + y * per_pt))
+        })
+        .unwrap_or(body.min);
+    Some((body, origin))
+}
+
 /// Most rows and columns one preview page draws (a page holds far fewer at any readable scale).
 const PREVIEW_ROWS: u32 = 200;
 
@@ -144,23 +186,27 @@ impl PreviewLayout {
     }
 }
 
-fn preview_layout(
-    sh: &gridcraft_engine::model::Sheet,
+struct PreviewFrame {
     body: Rect,
     page_rect: Rect,
+    origin: egui::Pos2,
+}
+
+fn preview_layout(
+    sh: &gridcraft_engine::model::Sheet,
+    frame: PreviewFrame,
     per_px: f32,
     range: &gridcraft_engine::core::RangeRef,
     col_index: &gridcraft_engine::model::LineIndex,
     row_index: &gridcraft_engine::model::LineIndex,
 ) -> PreviewLayout {
+    let PreviewFrame { body, page_rect, origin } = frame;
     // Full print band extent from sheet coordinates (B1): two O(log n)
     // index lookups per axis, independent of the painted-cell cap and of
-    // how many cells the band contains.
+    // how many cells the band contains. The origin itself comes from the
+    // engine's page layout (CR4-06/07).
     let range_w = (col_index.start(range.end.col.saturating_add(1)) - col_index.start(range.start.col)) as f32 * per_px;
     let range_h = (row_index.start(range.end.row.saturating_add(1)) - row_index.start(range.start.row)) as f32 * per_px;
-    let off_x = if sh.print.center_h { ((body.width() - range_w) / 2.0).max(0.0) } else { 0.0 };
-    let off_y = if sh.print.center_v { ((body.height() - range_h) / 2.0).max(0.0) } else { 0.0 };
-    let origin = pos2(body.left() + off_x, body.top() + off_y);
     let rtl = sh.right_to_left;
     let mut layout = PreviewLayout { origin, range_rect: Rect::from_min_size(origin, vec2(range_w, range_h)), body_clip: body, rtl, page_rect };
     layout.range_rect = Rect::from_min_size(pos2(layout.mirror_x(origin.x, range_w), origin.y), vec2(range_w, range_h));
@@ -180,15 +226,7 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
     let print_scale =
         page.get("scale").and_then(Json::as_f64).filter(|s| s.is_finite() && *s > 0.0).map_or(1.0, |s| (s / 100.0) as f32).clamp(0.1, 4.0);
     let per_px = per_pt * 0.75 * print_scale;
-    let margin =
-        |i: usize, default: f32| sh.print.margins.get(i).copied().filter(|m| m.is_finite()).unwrap_or(default).clamp(0.0, 3.0) * 72.0 * per_pt;
-    let body = Rect::from_min_max(
-        pos2(rect.left() + margin(0, 0.7), rect.top() + margin(2, 0.75)),
-        pos2(rect.right() - margin(1, 0.7), rect.bottom() - margin(3, 0.75)),
-    );
-    if !body.is_positive() {
-        return;
-    }
+    let Some((body, origin)) = preview_page_geometry(page, sh, rect, per_pt) else { return };
     let font = theme::ui_font((11.0 * per_pt * print_scale).clamp(3.0, 14.0));
     let last_row = range.end.row.min(range.start.row.saturating_add(PREVIEW_ROWS));
     let last_col = range.end.col.min(range.start.col.saturating_add(PREVIEW_COLS));
@@ -200,7 +238,7 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
     // override rescans (1000 pictures × 100k row overrides → one sweep).
     let col_index = gridcraft_engine::model::LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_engine::core::MAX_COLS);
     let row_index = gridcraft_engine::model::LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_engine::core::MAX_ROWS);
-    let layout = preview_layout(sh, body, rect, per_px, &range, &col_index, &row_index);
+    let layout = preview_layout(sh, PreviewFrame { body, page_rect: rect, origin }, per_px, &range, &col_index, &row_index);
     let origin_x = layout.origin.x;
     let origin_y = layout.origin.y;
     let rtl = layout.rtl;
@@ -295,12 +333,10 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
         // the PDF excludes pictures outside the printed block.
         let clip = p.with_clip_rect(r.intersect(layout.body_clip).intersect(range_rect));
         match crate::floating_pictures::texture(p.ctx(), doc, im, r) {
-            Some(tex) => {
+            crate::floating_pictures::PictureTexture::Ready(tex) => {
                 clip.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
             }
-            None => {
-                clip.rect_filled(r, 0.0, t.sheet_track);
-            }
+            status => crate::floating_pictures::paint_placeholder(&clip, r, status.failure()),
         }
     }
 }
@@ -318,7 +354,7 @@ mod tests {
         sh.clone()
     }
 
-    fn layout_of(sh: &gridcraft_engine::model::Sheet, range: &gridcraft_engine::core::RangeRef) -> PreviewLayout {
+    fn layout_at(sh: &gridcraft_engine::model::Sheet, range: &gridcraft_engine::core::RangeRef, origin: egui::Pos2) -> PreviewLayout {
         // Asymmetric horizontal margins on the 400-wide page: mirroring the
         // printable body must move it (x=40..320 -> x=80..360), not leave it
         // unchanged as equal margins would.
@@ -326,32 +362,37 @@ mod tests {
         let page = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
         let col_index = gridcraft_engine::model::LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_engine::core::MAX_COLS);
         let row_index = gridcraft_engine::model::LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_engine::core::MAX_ROWS);
-        preview_layout(sh, body, page, 1.0, range, &col_index, &row_index)
+        preview_layout(sh, PreviewFrame { body, page_rect: page, origin }, 1.0, range, &col_index, &row_index)
     }
 
-    /// CR-028/029/030 + GC-EMF-012 B1/B2/B3: centering offsets the origin
-    /// inside the body, RTL mirrors positions and the printable clip
-    /// across the page, the range rect uses the full print band, and an
-    /// RTL overflow span flows leftwards from the mirrored cell.
+    fn layout_of(sh: &gridcraft_engine::model::Sheet, range: &gridcraft_engine::core::RangeRef) -> PreviewLayout {
+        layout_at(sh, range, pos2(40.0, 30.0))
+    }
+
+    /// CR-028/029/030 + GC-EMF-012 B1/B2/B3 + CR4-06/07: the layout uses the
+    /// engine-provided block origin (already including margins, heading/title
+    /// offsets and centering), RTL mirrors positions and the printable clip
+    /// across the page, the range rect uses the full print band, and an RTL
+    /// overflow span flows leftwards from the mirrored cell.
     #[test]
-    fn preview_layout_centers_mirrors_and_bounds_the_range() {
+    fn preview_layout_uses_engine_origin_and_mirrors_and_bounds_the_range() {
         let range = gridcraft_engine::core::RangeRef::parse("A1:B2").unwrap();
         let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(320.0, 270.0));
 
         let plain_sheet = sheet_with(false, false);
         let plain = layout_of(&plain_sheet, &range);
-        assert_eq!(plain.origin, pos2(40.0, 30.0), "no centering: origin at the body corner");
+        assert_eq!(plain.origin, pos2(40.0, 30.0), "origin is the engine block origin");
         assert_eq!(plain.mirror_x(40.0, 10.0), 40.0, "LTR positions pass through");
         assert_eq!(plain.body_clip, body, "LTR clip stays at x=40..320");
         let w = (0..=1).map(|c| plain_sheet.col_width(c)).sum::<f32>();
         assert!((plain.range_rect.width() - w).abs() <= 0.01, "range rect spans the printed cols");
         assert_eq!(plain.span_x(100.0, 20.0, 50.0), 100.0, "LTR span starts at the cell");
 
-        let centered = layout_of(&sheet_with(true, false), &range);
-        assert!(centered.origin.x > body.left(), "centerH moves the origin right of the margin: {:?}", centered.origin);
-        assert!(centered.origin.y > body.top(), "centerV moves the origin down: {:?}", centered.origin);
-        let expect_x = body.left() + ((body.width() - w) / 2.0).max(0.0);
-        assert!((centered.origin.x - expect_x).abs() <= 0.01, "centered origin {} vs {expect_x}", centered.origin.x);
+        // A centered/headed block origin supplied by the engine is used as-is.
+        let centered_origin = pos2(body.left() + 25.0, body.top() + 12.0);
+        let centered = layout_at(&plain_sheet, &range, centered_origin);
+        assert_eq!(centered.origin, centered_origin, "engine origin passes through unchanged");
+        assert_eq!(centered.range_rect.min, centered_origin, "range starts at the engine origin");
 
         let rtl = layout_of(&sheet_with(false, true), &range);
         assert_eq!(rtl.mirror_x(40.0, 10.0), 400.0 - 40.0 - 10.0, "RTL mirrors across the page width");
@@ -377,5 +418,29 @@ mod tests {
             wide_layout.range_rect.width()
         );
         assert!(wide_layout.range_rect.width() > 61.0 * plain_sheet.col_width(0), "band extends past the painting cap");
+    }
+
+    /// CR4-06/07: the preview takes the engine's effective margins and block origin without an
+    /// independent 3-inch clamp, at any thumbnail scale.
+    #[test]
+    fn preview_page_uses_engine_effective_margins_and_origin() {
+        use super::preview_page_geometry;
+        let mut wb = gridcraft_engine::model::Workbook::new();
+        let sh = wb.sheet_mut(0).expect("sheet");
+        let page = json!({
+            "margins": [288.0, 50.4, 54.0, 50.4, 36.0, 36.0],
+            "origin": [305.0, 74.0],
+        });
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(612.0, 792.0));
+        let (body, origin) = preview_page_geometry(&page, sh, rect, 1.0).expect("geometry");
+        assert!((body.left() - 288.0).abs() < 0.01, "4-inch left margin is not clamped: {:?}", body);
+        assert!((body.right() - (612.0 - 50.4)).abs() < 0.01, "right effective margin: {:?}", body);
+        assert!((body.top() - 54.0).abs() < 0.01 && (body.bottom() - (792.0 - 50.4)).abs() < 0.01, "{:?}", body);
+        assert!((origin.x - 305.0).abs() < 0.01 && (origin.y - 74.0).abs() < 0.01, "engine origin with headings: {origin:?}");
+
+        let half = Rect::from_min_max(pos2(0.0, 0.0), pos2(306.0, 396.0));
+        let (body, origin) = preview_page_geometry(&page, sh, half, 0.5).expect("scaled geometry");
+        assert!((body.left() - 144.0).abs() < 0.01 && (body.top() - 27.0).abs() < 0.01, "points scale with the miniature: {body:?}");
+        assert!((origin.x - 152.5).abs() < 0.01 && (origin.y - 37.0).abs() < 0.01, "origin scales with the miniature: {origin:?}");
     }
 }
