@@ -340,7 +340,9 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 act(app, "home.accounting", json!({}));
             }
             egui::Popup::menu(&ca).show(|ui| {
-                let mut items: Vec<_> = ACCOUNTING_SYMBOLS.iter().map(|(label, code)| (*label, "home.numberFormat", json!({"code": code}))).collect();
+                // The codes are canonical, so they go as `format`; `code` is read in the region.
+                let mut items: Vec<_> =
+                    ACCOUNTING_SYMBOLS.iter().map(|(label, code)| (*label, "home.numberFormat", json!({"format": code}))).collect();
                 items.push(("-", "", json!(null)));
                 items.push(("More Accounting Formats…", "dialog:formatCells", json!({"tab": "Number"})));
                 menu_items(app, ui, &items);
@@ -693,8 +695,11 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let items: Vec<(&str, String)> = names
         .iter()
         .map(|n| {
-            let code = gridcraft_engine::cmd::format::format_code_for(n);
-            let preview = app.session.active().map(|d| gridcraft_engine::display::format(&sample, code, &d.wb).text).unwrap_or_default();
+            let preview = app
+                .session
+                .active()
+                .map(|d| gridcraft_engine::display::format(&sample, &gridcraft_engine::cmd::format::format_code_in(n, d.wb.region), &d.wb).text)
+                .unwrap_or_default();
             (*n, format!("{:<12}   {preview}", lang.tr(n)))
         })
         .chain(std::iter::once(("__more", format!("{:>12}", lang.tr("More Number Formats…")))))
@@ -803,7 +808,12 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
 mod accounting_symbol_tests {
     use super::*;
     use gridcraft_engine::core::{DateSystem, Value};
-    use gridcraft_engine::numfmt::{NumberFormat, format_value};
+    use gridcraft_engine::numfmt::NumberFormat;
+
+    // The en-US entry point, called through its region form with en-US explicit.
+    fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> gridcraft_engine::numfmt::Formatted {
+        gridcraft_engine::numfmt::format_value_in(v, fmt, sys, &gridcraft_engine::core::region::EN_US)
+    }
 
     #[test]
     fn accounting_dropdown_offers_the_issue_currencies_with_excel_codes() {

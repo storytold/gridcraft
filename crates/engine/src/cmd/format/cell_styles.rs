@@ -2,6 +2,12 @@ use super::{
     ACCOUNTING, BorderLine, BorderStyle, Borders, COMMA, Color, Fill, Json, NumFmt, Result, Session, Style, Theme, apply_style, bad, str_param,
 };
 
+/// The Currency [0] style's code: Accounting without decimals, in the currency `symbol`.
+fn whole_accounting_format(symbol: &str) -> String {
+    let symbol = format!("\"{symbol}\"");
+    format!("_({symbol}* #,##0_);_({symbol}* \\(#,##0\\);_({symbol}* \"-\"_);_(@_)")
+}
+
 /// Built-in cell styles (our own palette).
 pub fn builtin_cell_style(name: &str, theme: &Theme) -> Option<Style> {
     let _ = theme;
@@ -96,7 +102,7 @@ pub fn builtin_cell_style(name: &str, theme: &Theme) -> Option<Style> {
         "Currency" => s.num_fmt = NumFmt::new(ACCOUNTING),
         "Comma" => s.num_fmt = NumFmt::new(COMMA),
         "Percent" => s.num_fmt = NumFmt::new("0%"),
-        "Currency [0]" => s.num_fmt = NumFmt::new("_(\"$\"* #,##0_);_(\"$\"* \\(#,##0\\);_(\"$\"* \"-\"_);_(@_)"),
+        "Currency [0]" => s.num_fmt = NumFmt::new(&whole_accounting_format("$")),
         "Comma [0]" => s.num_fmt = NumFmt::new("_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)"),
         n => {
             // AccentN, 20%/40%/60% - AccentN
@@ -176,12 +182,17 @@ pub const CELL_STYLE_NAMES: &[&str] = &[
 pub(super) fn cell_style(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").unwrap_or("Normal").to_string();
     let d = s.doc()?;
-    let style =
-        d.wb.cell_styles
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(&name))
-            .map(|(_, s)| s.clone())
-            .or_else(|| builtin_cell_style(&name, &d.wb.theme));
+    let style = d.wb.cell_styles.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, s)| s.clone()).or_else(|| {
+        let mut st = builtin_cell_style(&name, &d.wb.theme)?;
+        // Currency and Currency [0] are Accounting formats in the workbook region's currency
+        // (`R$` in pt-BR); en-US keeps the `$` codes.
+        if name.eq_ignore_ascii_case("Currency") {
+            st.num_fmt = NumFmt::new(&super::accounting_format(d.wb.region.currency));
+        } else if name.eq_ignore_ascii_case("Currency [0]") {
+            st.num_fmt = NumFmt::new(&whole_accounting_format(d.wb.region.currency));
+        }
+        Some(st)
+    });
     let Some(style) = style else { return Err(bad("home.cellStyle", format!("unknown cell style `{name}`"))) };
     // Number-format styles only change the number format.
     let only_fmt = matches!(name.as_str(), "Comma" | "Comma [0]" | "Currency" | "Currency [0]" | "Percent");

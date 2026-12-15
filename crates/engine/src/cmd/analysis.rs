@@ -237,12 +237,15 @@ fn n_or_div0(x: f64) -> Value {
     if x.is_finite() { Value::number(x) } else { div0() }
 }
 
-/// Host services for calling worksheet functions directly.
-struct FnHost;
+/// Host services for calling worksheet functions directly, in the region their text is written in.
+struct FnHost(&'static gridcraft_core::Region);
 
 impl gridcraft_functions::Ctx for FnHost {
     fn date_system(&self) -> DateSystem {
         DateSystem::D1900
+    }
+    fn region(&self) -> &'static gridcraft_core::Region {
+        self.0
     }
     fn now_serial(&self) -> f64 {
         0.0
@@ -254,12 +257,17 @@ impl gridcraft_functions::Ctx for FnHost {
 
 /// Calls a worksheet function on numeric arguments (and `cumulative` flags as booleans).
 fn call(name: &str, args: &[Value]) -> Value {
+    call_in(&gridcraft_core::region::EN_US, name, args)
+}
+
+/// [`call`] in `region`, for functions that read or write text such as `1,5+2i` in pt-BR.
+fn call_in(region: &'static gridcraft_core::Region, name: &str, args: &[Value]) -> Value {
     let Some(spec) = gridcraft_functions::lookup(name) else { return Value::Error(CellError::Name) };
     if args.iter().any(|a| a.as_f64().is_some_and(|v| !v.is_finite())) {
         return Value::Error(CellError::Num);
     }
     let a: Vec<gridcraft_functions::Arg> = args.iter().cloned().map(gridcraft_functions::Arg::val).collect();
-    gridcraft_functions::call(spec, &a, &mut FnHost)
+    gridcraft_functions::call(spec, &a, &mut FnHost(region))
 }
 
 fn callf(name: &str, args: &[f64]) -> Value {
@@ -1382,9 +1390,11 @@ fn fourier_analysis(s: &Session, p: &Json) -> Result<Grid> {
     if n == 0 || n > MAX_FOURIER || !n.is_power_of_two() {
         return Err(EngineError::Other(format!("Fourier Analysis needs 1, 2, 4, 8 … {MAX_FOURIER} input values (a power of two).")));
     }
+    // Complex text in the input and the output is written with the workbook region's decimal.
+    let region = s.doc()?.wb.region;
     let mut a = Vec::with_capacity(n);
     for x in &v.vals {
-        let part = |f: &str| call(f, std::slice::from_ref(x)).as_f64();
+        let part = |f: &str| call_in(region, f, std::slice::from_ref(x)).as_f64();
         match (x, part("IMREAL"), part("IMAGINARY")) {
             (Value::Empty, ..) => return Err(non_numeric()),
             (_, Some(re), Some(im)) => a.push((re, im)),
@@ -1416,7 +1426,7 @@ fn fourier_analysis(s: &Session, p: &Json) -> Result<Grid> {
         g.txt(0, 0, &v.name);
     }
     for (i, (re, im)) in a.into_iter().enumerate() {
-        g.put(first + idx(i), 0, callf("COMPLEX", &[clean(re), clean(im)]));
+        g.put(first + idx(i), 0, call_in(region, "COMPLEX", &[Value::Number(clean(re)), Value::Number(clean(im))]));
     }
     Ok(g)
 }

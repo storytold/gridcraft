@@ -1,5 +1,7 @@
 //! GridCraft number formats: Excel format codes (`#,##0.00;[Red](#,##0.00)`, dates, fractions,
-//! scientific…), the General display format and the `TEXT()` worksheet function. en-US only.
+//! scientific…), the General display format and the `TEXT()` worksheet function. The decimal
+//! point, the thousands separator, month and day names, AM/PM and the system long date and time
+//! come from a [`gridcraft_core::Region`]; [`format_value`] uses en-US.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -10,11 +12,11 @@ mod render;
 
 use std::sync::Arc;
 
-use gridcraft_core::{CellError, DateSystem, Value};
+use gridcraft_core::{CellError, DateSystem, Region, Value};
 
-pub use decimal::format_general_fit;
+pub use decimal::{format_general_fit, format_general_fit_in};
 
-use parse::{DatePart, SecKind, Section, Tok};
+use parse::{DatePart, LocaleTag, SecKind, Section, Tok};
 use render::Out;
 
 /// Width (in characters) of General output in a cell.
@@ -130,6 +132,17 @@ fn too_long(code: &str) -> bool {
     code.len() > MAX_FORMAT_CODE_CHARS && code.chars().count() > MAX_FORMAT_CODE_CHARS
 }
 
+impl Section {
+    /// A system tag overrides the date and time fields of the written code.
+    fn system_date_shape(&self) -> Option<(bool, bool)> {
+        match self.locale {
+            LocaleTag::LongDate => Some((true, false)),
+            LocaleTag::LongTime => Some((false, true)),
+            LocaleTag::None | LocaleTag::Lcid(_) => None,
+        }
+    }
+}
+
 impl NumberFormat {
     /// Parses a format code. Never fails: unknown or malformed parts degrade to literal text, and
     /// a code longer than [`MAX_FORMAT_CODE_CHARS`] characters, or one Excel rejects for a
@@ -179,6 +192,15 @@ impl NumberFormat {
         NumberFormat { inner: Arc::new(Inner { code: code.to_string(), general: false, sections, num_sections, text_section, invalid: false }) }
     }
 
+    /// Parses a format code typed with the region's own separators. Excel stores the canonical
+    /// `.` decimal and `,` grouping, but people type the code their region uses (`#.##0,00` in
+    /// it-IT, `# ##0,00` with a non-breaking space in fr-FR), so a code entered by hand is
+    /// translated with [`canonical_code`] before parsing. Quoted text, bracket tags and escaped
+    /// characters keep their own separators.
+    pub fn parse_in(code: &str, region: &Region) -> NumberFormat {
+        NumberFormat::parse(&canonical_code(code, region))
+    }
+
     pub fn general() -> NumberFormat {
         NumberFormat::parse("General")
     }
@@ -195,16 +217,22 @@ impl NumberFormat {
         self.inner.sections.get(..self.inner.num_sections).unwrap_or(&[])
     }
 
-    /// True when the code contains date or time tokens.
+    /// True when a numeric section displays a date or time.
     pub fn is_date(&self) -> bool {
-        self.num_sections().iter().any(|s| s.kind == SecKind::Date)
+        self.num_sections().iter().any(|s| s.kind == SecKind::Date || s.system_date_shape().is_some())
     }
 
     /// For a date or time format, whether the section that formats `value` shows calendar parts (year, month,
     /// day) and whether it shows time parts, as `(date, time)`. `None` for any other format and for
     /// elapsed-time codes like `[h]:mm`, whose value is a duration, not a moment.
     pub fn date_shape(&self, value: f64) -> Option<(bool, bool)> {
-        let s = self.select(value).map(|(s, _)| s).filter(|s| s.kind == SecKind::Date)?;
+        let (s, _) = self.select(value)?;
+        if let Some(shape) = s.system_date_shape() {
+            return Some(shape);
+        }
+        if s.kind != SecKind::Date {
+            return None;
+        }
         let parts = || s.toks.iter().filter_map(|t| if let Tok::Date(d) = t { Some(*d) } else { None });
         if parts().any(|d| matches!(d, DatePart::ElapsedH(_) | DatePart::ElapsedM(_) | DatePart::ElapsedS(_))) {
             return None;
@@ -213,7 +241,7 @@ impl NumberFormat {
     }
 
     pub fn is_percent(&self) -> bool {
-        self.num_sections().iter().any(|s| s.kind == SecKind::Number && s.percent > 0)
+        self.num_sections().iter().any(|s| s.kind == SecKind::Number && s.percent > 0 && s.system_date_shape().is_none())
     }
 
     /// True for a pure text format such as `@`.
@@ -234,6 +262,9 @@ impl NumberFormat {
             return FormatKind::Special;
         }
         let Some(s) = self.inner.sections.first() else { return FormatKind::Custom };
+        if let Some((calendar, _)) = s.system_date_shape() {
+            return if calendar { FormatKind::Date } else { FormatKind::Time };
+        }
         match s.kind {
             SecKind::General => return FormatKind::General,
             SecKind::Text => return FormatKind::Text,
@@ -294,14 +325,30 @@ impl NumberFormat {
 
     /// Formats a number. The flag is true when the value cannot be shown (date out of range).
     /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
-    fn format_number(&self, n: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
-        let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
+    fn format_number(&self, n: f64, sys: DateSystem, full: bool, region: &Region) -> (Formatted, bool) {
+        let general_text =
+            |n: f64, width: usize| if full { Some(general_full(n, region.decimal)) } else { format_general_fit_in(n, width, region.decimal) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
         if self.is_general() {
             return (general(n), false);
         }
         let Some((sec, drop_sign)) = self.select(n) else { return (general(n), false) };
+        // `[$-F800]` and `[$-F400]` show the region's long date or time instead of the section.
+        // The region's own codes carry no such tag, so this recurses once at most. A section
+        // that drops the sign (`0;[$-F800]` for a negative) hands over the absolute value.
+        if let Some((calendar, _)) = sec.system_date_shape() {
+            let code = if calendar { region.long_date } else { region.long_time };
+            let shown = if drop_sign { n.abs() } else { n };
+            let (mut f, overflow) = NumberFormat::parse_cached(code).format_number(shown, sys, full, region);
+            f.color = sec.color.or(f.color);
+            return (f, overflow);
+        }
+        // `[$-416]` names months and days in the region with that locale id, or in `region`.
+        let names = match sec.locale {
+            LocaleTag::Lcid(id) => gridcraft_core::region::all().iter().copied().find(|r| r.lcid == id).unwrap_or(region),
+            _ => region,
+        };
         let minus = n < 0.0 && !drop_sign;
         let out: Option<Out> = match sec.kind {
             SecKind::Text => Some(render::render_text(sec, &general_text(n, GENERAL_WIDTH).unwrap_or_default())),
@@ -314,10 +361,10 @@ impl NumberFormat {
                 if minus {
                     None
                 } else {
-                    render::render_date(sec, n.abs(), sys)
+                    render::render_date(sec, n.abs(), sys, names)
                 }
             }
-            SecKind::Number => Some(render::render_number(sec, n.abs())),
+            SecKind::Number => Some(render::render_number(sec, n.abs(), region)),
         };
         let Some(mut out) = out else {
             return (Formatted { text: OVERFLOW.into(), color: sec.color, fill: None, numeric: true }, true);
@@ -342,7 +389,8 @@ impl NumberFormat {
             return n;
         }
         let Some(sec) = self.rounding_section(n) else { return n };
-        if sec.kind != SecKind::Number {
+        // A `[$-F800]`/`[$-F400]` section shows the region's long date or time, never its digits.
+        if sec.kind != SecKind::Number || sec.system_date_shape().is_some() {
             return n;
         }
         let Some(m) = render::shown_value(sec, n) else { return n };
@@ -379,7 +427,7 @@ impl NumberFormat {
         } else {
             0
         };
-        let empty = |s: &Section| s.toks.is_empty() && s.color.is_none() && s.cond.is_none();
+        let empty = |s: &Section| s.toks.is_empty() && s.color.is_none() && s.cond.is_none() && s.system_date_shape().is_none();
         secs.get(slot..)?.iter().find(|s| !empty(s))
     }
 
@@ -402,9 +450,151 @@ impl NumberFormat {
     }
 }
 
-/// Formats a cell value for display.
+/// `code` with the canonical separators replaced by the region's: `.` becomes the region's
+/// decimal and `,` its thousands separator, so a stored code shows the way the region writes it.
+/// Quoted text, bracket tags and escaped characters keep their own separators. A region that
+/// writes the canonical characters gets the code back unchanged.
+pub fn regional_code(code: &str, region: &Region) -> String {
+    remap_separators(code, region, true)
+}
+
+/// `code` with the region's separators replaced by the canonical `,` thousands and `.` decimal,
+/// which is what Excel stores and what [`NumberFormat::parse`] reads. It covers the direction
+/// [`regional_code`] cannot: a region whose thousands separator is not `,` (fr-FR writes a
+/// non-breaking space) needs one function for showing a code and another for reading it back.
+pub fn canonical_code(code: &str, region: &Region) -> String {
+    remap_separators(code, region, false)
+}
+
+/// Translate separators between canonical and regional format codes. In a number section,
+/// decimal points count after a digit placeholder, even across literals, or just before a digit.
+/// Group separators count after the first digit, including runs for grouping or scaling. Date
+/// sections keep their punctuation, including separators before the first date token.
+/// Quoted text, `[...]` tags and `\` escapes are copied untouched because theirs belong to the
+/// text, not to the format, and so is the character after `*` (fill) and `_` (space). A
+/// condition tag (`[>=1.5]`) is the exception: its number is written with the decimal.
+///
+/// With `escape_literals`, a character copied unconverted that the reverse translation would
+/// read as a separator (a literal `,` before the digits, shown in a region whose decimal is `,`)
+/// is escaped with `\`, so reading the shown code back keeps it a literal.
+fn remap_separators(code: &str, region: &Region, escape_literals: bool) -> String {
+    let (from_decimal, to_decimal, from_group, to_group) =
+        if escape_literals { ('.', region.decimal, ',', region.group) } else { (region.decimal, '.', region.group, ',') };
+    if (from_decimal == to_decimal && from_group == to_group) || too_long(code) {
+        return code.to_string();
+    }
+    let chars: Vec<char> = code.chars().collect();
+    // A `[` opens a tag only when a `]` follows it, as the parser reads it (`split_sections`).
+    let last_close = chars.iter().rposition(|&c| c == ']');
+    // Only sections with letters can contain date tokens, including elapsed time tags.
+    let mut dates = code.bytes().any(|b| b.is_ascii_alphabetic()).then(|| parse::date_sections(code)).into_iter().flatten();
+    let mut date = dates.next().unwrap_or(false);
+    let mut out = String::with_capacity(code.len());
+    let mut quoted = false;
+    let mut bracketed = false;
+    let mut escaped = false;
+    // The last character copied outside quoted text, a `[...]` tag or an escape.
+    let mut prev: Option<char> = None;
+    // The current section has a digit placeholder before this character.
+    let mut seen_digit = false;
+    // The `[...]` tag being copied is a condition (`[>=1.5]`).
+    let mut condition = false;
+    for (i, &c) in chars.iter().enumerate() {
+        let next = chars.get(i + 1).copied();
+        let decimal_position = seen_digit || next.is_some_and(is_digit_placeholder);
+        let between_digits = prev.is_some_and(is_digit_placeholder) && next.is_some_and(is_digit_placeholder);
+        // Accept typed group aliases only between digits. A space before a fraction
+        // numerator (`# ??/??`) separates the whole part, and trailing aliases must not scale.
+        let group_alias = between_digits
+            && !date
+            && c != region.group
+            && region.is_group(c)
+            && chars.iter().skip(i + 1).find(|&&d| !is_digit_placeholder(d)) != Some(&'/');
+        match c {
+            _ if escaped => {
+                escaped = false;
+                out.push(c);
+                prev = None;
+            }
+            '\\' if !quoted && !bracketed => {
+                escaped = true;
+                out.push(c);
+                prev = None;
+            }
+            '"' if !bracketed => {
+                quoted = !quoted;
+                out.push(c);
+                prev = None;
+            }
+            '[' if !quoted && !bracketed && last_close.is_some_and(|l| l > i) => {
+                bracketed = true;
+                condition = matches!(next, Some('<' | '>' | '='));
+                out.push(c);
+                prev = None;
+            }
+            ']' if bracketed => {
+                bracketed = false;
+                out.push(c);
+                prev = None;
+            }
+            _ if bracketed && condition && c == from_decimal => {
+                out.push(to_decimal);
+                prev = None;
+            }
+            _ if quoted || bracketed => {
+                out.push(c);
+                prev = None;
+            }
+            '*' | '_' => {
+                escaped = true;
+                out.push(c);
+                prev = None;
+            }
+            ';' => {
+                date = dates.next().unwrap_or(false);
+                seen_digit = false;
+                out.push(c);
+                prev = Some(c);
+            }
+            _ if date => out.push(c),
+            // All separators in a run after the first digit must travel together: the
+            // number parser decides whether they group (`0,,0`) or scale (`0,,`).
+            _ if (c == from_group && seen_digit) || (!escape_literals && group_alias) => {
+                out.push(to_group);
+                prev = Some(c);
+            }
+            _ if c == from_decimal && decimal_position => {
+                out.push(to_decimal);
+                prev = Some(c);
+            }
+            _ => {
+                let reads_back = (c == to_group && seen_digit) || (c == to_decimal && decimal_position);
+                if escape_literals && (reads_back || group_alias) {
+                    out.push('\\');
+                }
+                seen_digit |= is_digit_placeholder(c);
+                out.push(c);
+                prev = Some(c);
+            }
+        }
+    }
+    out
+}
+
+/// A digit placeholder in a format code: the characters a decimal or thousands separator sits
+/// between in a number, and the ones a date or time code never has around its own `.`.
+fn is_digit_placeholder(c: char) -> bool {
+    matches!(c, '0' | '#' | '?')
+}
+
+/// Formats a cell value for display in `region`.
+pub fn format_value_in(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &Region) -> Formatted {
+    format_value_with(v, fmt, sys, false, region)
+}
+
+/// Formats a cell value for display with the en-US separators.
 pub fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
-    format_value_with(v, fmt, sys, false)
+    format_value_in(v, fmt, sys, &gridcraft_core::region::EN_US)
 }
 
 /// Formats a cell value as Save As CSV/Text writes it: like [`format_value`], except that a number
@@ -412,7 +602,12 @@ pub fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted
 /// narrowed to the cell width but written by `general_full`: `124412140710`, not `1.24412E+11`.
 /// Excel writes the cell display here; GridCraft keeps the digits.
 pub fn format_value_full(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
-    format_value_with(v, fmt, sys, true)
+    format_value_full_in(v, fmt, sys, &gridcraft_core::region::EN_US)
+}
+
+/// [`format_value_full`] in `region`: General writes the region's decimal (`1234,5` in `pt-BR`).
+pub fn format_value_full_in(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &Region) -> Formatted {
+    format_value_with(v, fmt, sys, true, region)
 }
 
 /// General for Save As CSV/Text: the text `&` gives (15 significant digits), but never with an
@@ -420,7 +615,13 @@ pub fn format_value_full(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Form
 /// on the next save. Where `&` writes an exponent, a number of 1 or more is written as the
 /// shortest digits that read back as the same value (every integer f64 holds below 1e16 exactly,
 /// so 16-digit card numbers survive), and a smaller one as its 15 significant digits in full.
-fn general_full(n: f64) -> String {
+/// The decimal point is written as `decimal`.
+fn general_full(n: f64, decimal: char) -> String {
+    let text = general_full_en(n);
+    if decimal == '.' { text } else { text.replace('.', decimal.encode_utf8(&mut [0; 4])) }
+}
+
+fn general_full_en(n: f64) -> String {
     let text = gridcraft_core::number_to_text(n);
     if !text.contains('E') {
         text
@@ -432,17 +633,17 @@ fn general_full(n: f64) -> String {
     }
 }
 
-fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, full: bool) -> Formatted {
+fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, full: bool, region: &Region) -> Formatted {
     match v {
         Value::Empty => Formatted::default(),
         Value::Number(n) if !n.is_finite() => Formatted { text: CellError::Num.as_str().into(), ..Formatted::default() },
-        Value::Number(n) => fmt.format_number(*n, sys, full).0,
+        Value::Number(n) => fmt.format_number(*n, sys, full, region).0,
         Value::Text(t) => fmt.format_text(t),
         Value::Bool(b) => Formatted { text: if *b { "TRUE" } else { "FALSE" }.into(), ..Formatted::default() },
         Value::Error(e) => Formatted { text: e.as_str().into(), ..Formatted::default() },
         Value::Array(a) => match a.data.first() {
             Some(Value::Array(_)) | None => Formatted::default(),
-            Some(first) => format_value_with(first, fmt, sys, full),
+            Some(first) => format_value_with(first, fmt, sys, full, region),
         },
     }
 }
@@ -519,21 +720,29 @@ impl NumberFormat {
     }
 }
 
-/// The `TEXT()` worksheet function: formats a value with a format code. Numeric text is
-/// converted to a number first; other text and booleans (as `TRUE`/`FALSE`) go through the text
-/// section, or are returned as is.
 /// Longest text a cell holds, in UTF-16 code units (Excel's 32,767 characters, which XLSB also
 /// stores that way), and so the longest `TEXT` result.
 const MAX_CELL_TEXT_CHARS: usize = 32_767;
 
+/// The `TEXT()` worksheet function: formats a value with a format code. Numeric text is
+/// converted to a number first; other text and booleans (as `TRUE`/`FALSE`) go through the text
+/// section, or are returned as is. en-US: [`text_function_in`] with [`gridcraft_core::region::EN_US`].
 pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, CellError> {
+    text_function_in(v, code, sys, &gridcraft_core::region::EN_US)
+}
+
+/// `TEXT()` in a workbook's region, as Excel evaluates it there: the code is written with the
+/// region's separators (`#.##0,00` in pt-BR, translated with [`canonical_code`]), numeric text
+/// is read as the region writes numbers, and the result uses the region's separators, month
+/// and day names and AM/PM.
+pub fn text_function_in(v: &Value, code: &str, sys: DateSystem, region: &Region) -> Result<String, CellError> {
     if code.is_empty() {
         return Ok(String::new());
     }
     if too_long(code) {
         return Err(CellError::Value);
     }
-    let fmt = NumberFormat::parse_cached(code);
+    let fmt = NumberFormat::parse_cached(&canonical_code(code, region));
     if fmt.inner.invalid {
         return Err(CellError::Value);
     }
@@ -542,7 +751,7 @@ pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, C
         Value::Empty => 0.0,
         Value::Number(n) => n,
         Value::Bool(b) => return Ok(fmt.format_text(if b { "TRUE" } else { "FALSE" }).text),
-        Value::Text(t) => match gridcraft_core::parse::parse_number_text(&t) {
+        Value::Text(t) => match gridcraft_core::parse::parse_number_text_in_region(&t, sys, region) {
             Some(n) => n,
             // Every `@` repeats the text: a result past a cell's limit is `#VALUE!`, so nested
             // TEXT calls can't multiply it further.
@@ -553,7 +762,7 @@ pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, C
     if !n.is_finite() {
         return Err(CellError::Num);
     }
-    let (f, overflow) = fmt.format_number(n, sys, false);
+    let (f, overflow) = fmt.format_number(n, sys, false, region);
     if overflow { Err(CellError::Value) } else { Ok(f.text) }
 }
 

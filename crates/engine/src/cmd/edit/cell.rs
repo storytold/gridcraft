@@ -12,8 +12,37 @@ pub(crate) const PY_FORMULA: &str = "Python cells are made with the python.set c
 /// isn't a number on its own, as Excel takes `+5+4` and `+SUM(1)` (see
 /// [`gridcraft_core::parse::starts_formula`]). A `+…`/`-…` entry that doesn't parse as a formula
 /// still enters as text (`--`), see [`input_to_cell`].
+/// Reads numbers in en-US: it only serves finding the functions a formula calls, and a number
+/// calls none.
 pub(crate) fn is_formula_input(input: &str) -> bool {
     gridcraft_core::parse::starts_formula(input)
+}
+
+/// Parse a typed constant using the destination's format, without modifying the workbook.
+pub(crate) fn typed_constant(input: &str, wb: &gridcraft_model::Workbook, style: StyleId) -> gridcraft_core::parse::Parsed {
+    let format = wb.styles.get(style).num_fmt.as_str();
+    if format == "@" && !input.is_empty() {
+        return gridcraft_core::parse::Parsed { value: gridcraft_core::cap_value(Value::text(input)), format: None };
+    }
+    let mut parsed = gridcraft_core::parse::parse_input_in(input, wb.date_system, wb.region);
+    parsed.value = gridcraft_core::cap_value(parsed.value);
+    // Percentage cells treat bare amounts of at least one as percentages, smaller ones as fractions.
+    if parsed.format.is_none()
+        && !input.contains('%')
+        && format.ends_with('%')
+        && let Value::Number(n) = parsed.value
+        && n.abs() >= 1.0
+    {
+        parsed.value = Value::Number(n / 100.0);
+    }
+    parsed
+}
+
+/// Like is_formula_input, with numbers read in the workbook region: a negative amount in the
+/// region currency, typed in pt-BR, is a number and not a formula.
+pub(crate) fn is_formula_input_in(input: &str, sys: gridcraft_core::DateSystem, region: &gridcraft_core::Region) -> bool {
+    input.starts_with('=')
+        || (gridcraft_core::parse::starts_formula(input) && gridcraft_core::parse::parse_number_text_in_region(input, sys, region).is_none())
 }
 
 /// What typing `input` into a cell produces (constant or formula, plus an automatic number
@@ -27,9 +56,9 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     }
     let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
     if fmt_is_text {
-        return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }));
+        return Ok(Some(Cell { value: typed_constant(input, wb, style).value, formula: None, style, py: None }));
     }
-    let is_formula = is_formula_input(input);
+    let is_formula = is_formula_input_in(input, wb.date_system, wb.region);
     if is_formula && gridcraft_model::python::is_py_formula(input) {
         return Err(EngineError::Other(PY_FORMULA.into()));
     }
@@ -70,19 +99,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         }
         return Ok(Some(cell));
     }
-    let mut parsed = gridcraft_core::parse::parse_input(input, wb.date_system);
-    // Excel cuts typed text to 32,767 characters (after any leading apostrophe is dropped).
-    parsed.value = gridcraft_core::cap_value(parsed.value);
-    // Like Excel's automatic percent entry: a bare number of 1 or more typed into a cell already
-    // formatted as a percentage is a percent (3 -> 3%); smaller numbers are taken as fractions.
-    if parsed.format.is_none()
-        && !input.contains('%')
-        && wb.styles.get(style).num_fmt.as_str().ends_with('%')
-        && let Value::Number(n) = parsed.value
-        && n.abs() >= 1.0
-    {
-        parsed.value = Value::Number(n / 100.0);
-    }
+    let parsed = typed_constant(input, wb, style);
     let mut style = style;
     if let Some(code) = parsed.format {
         let cur = wb.styles.get(style).num_fmt.as_str().to_string();
@@ -134,7 +151,12 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let region = s.doc()?.wb.region;
+    let input = p
+        .get("input")
+        .or_else(|| p.get("value"))
+        .map(|v| json_to_input_in(v, region))
+        .ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
@@ -243,6 +265,19 @@ pub(crate) fn json_to_input(v: &Json) -> String {
         Json::Number(n) => n.to_string(),
         Json::String(s) => s.clone(),
         other => other.to_string(),
+    }
+}
+
+/// The same text as [`json_to_input`], but written the way `region` reads a number: the dot that
+/// JSON gives a number is the decimal separator there, unless the region writes a comma.
+pub(crate) fn json_to_input_in(v: &Json, region: &gridcraft_core::Region) -> String {
+    let text = json_to_input(v);
+    if region.decimal == '.' {
+        return text;
+    }
+    match v {
+        Json::Number(_) => text.replace('.', &region.decimal.to_string()),
+        _ => text,
     }
 }
 

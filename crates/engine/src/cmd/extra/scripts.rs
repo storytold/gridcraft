@@ -61,7 +61,7 @@ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
 /// an [`crate::io::ScriptSandbox`] (file access refused whatever the parameter is called) and
 /// [`run_script`] drops any `OpenUrl` request a step raises.
 fn denied_script_step(id: &str, params: &Json) -> Option<String> {
-    if id.starts_with("file.") || id.starts_with("link.") {
+    if id.starts_with("file.") || id.starts_with("link.") || id == "app.region.set" {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
     // Scripts are scoped to their workbook: a step that switches the active window would

@@ -16,6 +16,36 @@ use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
 use gridcraft_engine::model::PageOrder;
 
+/// Send numbers entered in the session's region as numbers before the command's canonical parser runs.
+fn typed_numbers_in_region(app: &SheetApp, rule: &mut Map<String, Json>, keys: &[&str]) {
+    let region = app.session.region();
+    let sys = app.session.active().map(|doc| doc.wb.date_system).unwrap_or_default();
+    for &key in keys {
+        let typed =
+            rule.get(key).and_then(Json::as_str).and_then(|t| gridcraft_engine::core::parse::parse_number_text_in_region(t.trim(), sys, region));
+        if let Some(n) = typed {
+            rule.insert(key.into(), json!(n));
+        }
+    }
+}
+
+impl Dialog {
+    /// The OK button and programmatic confirmation share the same regional input rules.
+    pub(crate) fn confirmation_params(&self, app: &SheetApp) -> Json {
+        let mut params = super::build_params(self);
+        if self.name == "cfQuick"
+            && let Some(rule) = params.get_mut("rule").and_then(Json::as_object_mut)
+        {
+            typed_numbers_in_region(app, rule, &["value", "value2"]);
+        } else if self.name == "forecastSheet"
+            && let Some(fields) = params.as_object_mut()
+        {
+            typed_numbers_in_region(app, fields, &["end", "forecastStart"]);
+        }
+        params
+    }
+}
+
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
@@ -490,7 +520,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         confirm = false;
     }
     if confirm && let Some(cmd) = d.command {
-        let params = build_params(&d);
+        let params = d.confirmation_params(app);
         match d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params)) {
             Ok(r) => {
                 open = false;

@@ -244,7 +244,7 @@ pub(super) fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
             if seen.insert(*c) {
                 changing.push(*c);
             }
-            m.insert(*c, json_value(v, &d.wb));
+            m.insert(*c, json_value(v, &d.wb, sh.style_id(*c)));
         }
         per.push(m);
     }

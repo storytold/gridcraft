@@ -94,7 +94,7 @@ impl<'h> Evaluator<'h> {
 
     fn indirect_ref_syntax(&mut self, flag: Option<&Expr>) -> Result<ReferenceTextSyntax, CellError> {
         let workbook = self.host.workbook();
-        let date_system = workbook.date_system;
+        let (date_system, region) = (workbook.date_system, workbook.region);
         let Some(syntax) = workbook.calc.indirect_reference_syntax else {
             // Preserve GridCraft's existing Excel behavior for workbooks without the extension.
             let a1 = match flag {
@@ -108,7 +108,7 @@ impl<'h> Evaluator<'h> {
         let force_r1c1 = match flag {
             None => false,
             Some(Expr::Missing) => true,
-            Some(expr) => self.value(expr).scalar().to_number_in(date_system)? == 0.0,
+            Some(expr) => self.value(expr).scalar().to_number_region(date_system, region)? == 0.0,
         };
         if force_r1c1 {
             return Ok(ReferenceTextSyntax::ExcelR1C1);
@@ -147,7 +147,8 @@ impl<'h> Evaluator<'h> {
             Err(e) => return err(e),
         };
         let two = args.len() == 2;
-        let num = |v: &Option<Value>| v.as_ref().map_or(Ok(0.0), |v| v.to_number()).map(|n| n.trunc() as i64);
+        let (sys, region) = (self.host.workbook().date_system, self.host.workbook().region);
+        let num = |v: &Option<Value>| v.as_ref().map_or(Ok(0.0), |v| v.to_number_region(sys, region)).map(|n| n.trunc() as i64);
         // Arrays of positions pick a value for each: INDEX(A1:C10,{1;2},{1,3}) is 2×2.
         if let (Some(Value::Array(_)), _) | (_, Some(Value::Array(_))) = (&rows, &cols) {
             let as_array = |v: &Option<Value>| match v {
@@ -477,10 +478,11 @@ impl<'h> Evaluator<'h> {
                 Input::Values(v) => values.push(v),
             }
         }
+        let ctx = FnCtx { ev: self, criteria: None, lambda: None };
         if let Some(k) = k {
-            return Ev::V(gridcraft_functions::aggregate_values_k(func, &values, &k));
+            return Ev::V(gridcraft_functions::aggregate_values_k(func, &values, &k, &ctx));
         }
-        Ev::V(gridcraft_functions::aggregate_values(func, &values))
+        Ev::V(gridcraft_functions::aggregate_values(func, &values, &ctx))
     }
 }
 

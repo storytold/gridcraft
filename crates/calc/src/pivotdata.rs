@@ -17,8 +17,8 @@ fn same_text(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-/// A number matches an item with that value (dates as serials) or with that label; anything
-/// else matches the label as text. With `exact`, a number matches only an item of that value.
+/// A number matches its value (dates as serials) or, unless `exact`, its label.
+/// Text can name a date group by its stored label or its displayed region-specific value.
 fn item_matches(item: &PivotItemRef, v: &Value, exact: bool) -> bool {
     if let Value::Number(n) = v {
         if let Value::Number(x) = &item.value
@@ -32,6 +32,9 @@ fn item_matches(item: &PivotItemRef, v: &Value, exact: bool) -> bool {
     }
     if let Value::Bool(b) = v {
         return item.value == Value::Bool(*b);
+    }
+    if let Value::Text(t) = v {
+        return same_text(t, &item.label) || item.value.as_text().is_some_and(|shown| same_text(t, shown));
     }
     v.to_text().is_ok_and(|t| same_text(&t, &item.label))
 }

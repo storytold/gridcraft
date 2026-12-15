@@ -20,8 +20,26 @@ impl SheetApp {
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
-        if id.starts_with("file.") || switches_window {
+        // Reject invalid requests before committing edits in their original region.
+        let requested_region =
+            (id == "app.region.set").then(|| gridcraft_engine::Session::region_from_params(&params)).transpose().map_err(|e| e.to_string())?;
+        if id.starts_with("file.") || switches_window || requested_region.is_some() {
             self.settle_drafts()?;
+        }
+        if requested_region.is_some_and(|r| r.unwrap_or_else(gridcraft_engine::core::region::system).tag != self.session.region().tag)
+            && let Some(home) = self.session.active_window()
+        {
+            // The region applies to every workbook. Settle drafts in the old region
+            // and keep a refused edit open in its own window.
+            while let Some(window) = self.parked_window_with_draft() {
+                if self.session.window(window).is_none() {
+                    self.parked.remove(&window);
+                    continue;
+                }
+                self.show_window(window);
+                self.settle_drafts()?;
+            }
+            self.show_window(home);
         }
         if matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
             self.store_view_state();
@@ -71,7 +89,11 @@ impl SheetApp {
             }
             params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
         }
+        let previous_region = requested_region.map(|_| self.session.region().tag);
         let r = self.session.run(id, params);
+        if r.is_ok() && previous_region.is_some_and(|tag| tag != self.session.region().tag) {
+            self.close_region_filter_menus();
+        }
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
         }
@@ -165,6 +187,13 @@ impl SheetApp {
             self.open_switch_windows = true;
             return;
         }
+        // Open uses the session region. Saves use the active workbook region; programmatic
+        // callers of `run` (scripts, the control channel) stay canonical en-US unless they name one.
+        let params = if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.exportCsv") {
+            self.with_file_region(params, id == "file.open")
+        } else {
+            params
+        };
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
@@ -176,6 +205,18 @@ impl SheetApp {
             Err(e) => self.alert(e),
             Ok(_) => {}
         }
+    }
+
+    /// Preserve explicit regions and distinguish opening from exporting.
+    pub(crate) fn with_file_region(&self, params: Json, opening: bool) -> Json {
+        let mut params = if params.is_object() { params } else { json!({}) };
+        if let Some(map) = params.as_object_mut()
+            && !map.contains_key("region")
+        {
+            let region = if opening { self.session.region() } else { self.session.active().map_or_else(|| self.session.region(), |d| d.wb.region) };
+            map.insert("region".into(), json!(region.tag));
+        }
+        params
     }
 
     /// Runs AutoSum on the active cell without entering it (`enter: false`) and points the

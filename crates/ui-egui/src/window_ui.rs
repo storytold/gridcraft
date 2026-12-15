@@ -53,6 +53,14 @@ impl WindowUi {
 }
 
 impl SheetApp {
+    /// Pending filter choices and searches use the region in which the popup was opened.
+    pub(crate) fn close_region_filter_menus(&mut self) {
+        self.grid.close_filter_menu();
+        for window in self.parked.values_mut() {
+            window.grid.close_filter_menu();
+        }
+    }
+
     /// Exchanges the per-window fields with `w`. Destructured in full, so a field added to
     /// [`WindowUi`] can't be left out of the swap.
     fn swap_window_ui(&mut self, w: &mut WindowUi) {

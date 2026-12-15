@@ -38,7 +38,15 @@ pub(super) fn from_clipboard_form(app: &mut SheetApp, at: Option<&str>) -> Optio
         Text { key: "other", label: "Other separator:" },
     ]);
     let title = if at.is_some() { "Paste Data" } else { "Import from Clipboard" };
-    Some(Dialog::form("fromClipboard", title, "data.fromTextCsv", fields, json!({"separator": separator, "other": "", "at": at, "text": text})))
+    // The interface reads text in the session region; the bare command stays en-US.
+    let region = app.session.region().tag;
+    Some(Dialog::form(
+        "fromClipboard",
+        title,
+        "data.fromTextCsv",
+        fields,
+        json!({"separator": separator, "other": "", "at": at, "text": text, "region": region}),
+    ))
 }
 
 /// Initial values of the Data Validation form: the rule stored on the active cell, so OK without

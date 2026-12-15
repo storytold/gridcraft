@@ -279,9 +279,17 @@ pub fn pivot_key(data_field: &str, items: &[(&str, &str, bool)]) -> String {
 }
 
 #[derive(Default)]
+struct LookupKeys {
+    by_label: std::collections::HashMap<String, usize>,
+    // Regional date groups show text such as Trim1 while files use Qtr1. Store each
+    // field's aliases once rather than indexing every combination of translated items.
+    aliases: std::collections::HashMap<(String, String), String>,
+}
+
+#[derive(Default)]
 struct LookupInner {
     cells: std::sync::OnceLock<Vec<PivotDataCell>>,
-    keys: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
+    keys: std::sync::OnceLock<LookupKeys>,
 }
 
 /// A PivotTable's GETPIVOTDATA index. Clones share it, so `Workbook` clones per command stay
@@ -305,16 +313,59 @@ impl PivotLookup {
     pub fn find(&self, data_field: &str, items: &[(&str, &str, bool)]) -> Option<&PivotDataCell> {
         let cells = self.0.cells.get()?;
         let keys = self.0.keys.get_or_init(|| {
-            let mut m = std::collections::HashMap::with_capacity(cells.len());
+            let mut by_label = std::collections::HashMap::with_capacity(cells.len());
+            let mut aliases = std::collections::HashMap::new();
             for (i, c) in cells.iter().enumerate() {
-                let items: Vec<(&str, &str, bool)> =
-                    c.items.iter().map(|it| (it.field.as_str(), it.label.as_str(), matches!(it.value, Value::Bool(_)))).collect();
-                m.entry(pivot_key(&c.data_field, &items)).or_insert(i);
-                m.entry(pivot_key(&c.source_col, &items)).or_insert(i);
+                let items: Vec<_> = c
+                    .items
+                    .iter()
+                    .map(|it| {
+                        if let Some(shown) = it.value.as_text()
+                            && shown != it.label
+                        {
+                            aliases.entry((norm(&it.field), norm(shown))).or_insert_with(|| it.label.clone());
+                        }
+                        (it.field.as_str(), it.label.as_str(), matches!(it.value, Value::Bool(_)))
+                    })
+                    .collect();
+                by_label.entry(pivot_key(&c.data_field, &items)).or_insert(i);
+                by_label.entry(pivot_key(&c.source_col, &items)).or_insert(i);
             }
-            m
+            LookupKeys { by_label, aliases }
         });
-        keys.get(&pivot_key(data_field, items)).and_then(|i| cells.get(*i))
+        if let Some(&i) = keys.by_label.get(&pivot_key(data_field, items)) {
+            return cells.get(i);
+        }
+        if keys.aliases.is_empty() {
+            return None;
+        }
+        let mut canonical = items.to_vec();
+        for (field, label, is_bool) in &mut canonical {
+            if !*is_bool && let Some(name) = keys.aliases.get(&(norm(field), norm(label))) {
+                *label = name;
+            }
+        }
+        if canonical == items {
+            return None;
+        }
+        if let Some(&i) = keys.by_label.get(&pivot_key(data_field, &canonical)) {
+            return cells.get(i);
+        }
+        // A literal item can also be a date alias, such as "abr" and April in pt-BR.
+        // A mixed key may need the literal in one field and an alias in another.
+        let field = norm(data_field);
+        let requested: Vec<_> = items.iter().map(|(f, label, boolean)| (norm(f), norm(label), *boolean)).collect();
+        cells.iter().find(|cell| {
+            cell.items.len() == requested.len()
+                && (norm(&cell.data_field) == field || norm(&cell.source_col) == field)
+                && requested.iter().all(|(f, label, boolean)| {
+                    cell.items.iter().any(|item| {
+                        matches!(item.value, Value::Bool(_)) == *boolean
+                            && norm(&item.field) == *f
+                            && (norm(&item.label) == *label || item.value.as_text().is_some_and(|shown| norm(shown) == *label))
+                    })
+                })
+        })
     }
 }
 
