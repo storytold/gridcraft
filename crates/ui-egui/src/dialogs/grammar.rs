@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn grammar_checks_only_stored_text_in_the_scan_range() {
+    fn grammar_checks_stored_text_on_the_active_sheet() {
         let mut session = Session::new();
         session.new_workbook();
         let prose = "Caf\u{e9}  caf\u{e9} .";
@@ -160,8 +160,9 @@ mod tests {
         assert!(formula.formula.is_some());
         assert_eq!(formula.value, Value::text(prose));
         let findings = scan(sheet);
-        assert_eq!(findings.findings.len(), 3);
-        assert!(findings.findings.iter().all(|finding| finding["cell"] == "A1"));
+        assert_eq!(findings.findings.len(), 6);
+        assert_eq!(findings.findings.iter().filter(|finding| finding["cell"] == "A1").count(), 3);
+        assert_eq!(findings.findings.iter().filter(|finding| finding["cell"] == "B1").count(), 3);
         assert!(findings.findings.iter().any(|finding| finding["message"].as_str().is_some_and(|msg| msg.contains("caf"))));
         assert!(findings.findings.iter().any(|finding| finding["suggestions"].get(0).and_then(Json::as_str) == Some(".")));
         assert!(!findings.incomplete);
