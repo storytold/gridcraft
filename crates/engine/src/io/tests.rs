@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn template_extensions_are_case_insensitive() {
+    for path in ["Book.xltx", "Book.xltm", "Book.XLTX", "Book.XltM"] {
+        assert!(is_template_path(path), "{path}");
+    }
+    for path in ["Book.xlsx", "Book.xlsm", "xltx", "Book.xltx.txt"] {
+        assert!(!is_template_path(path), "{path}");
+    }
+}
+
+#[test]
 fn imported_indirect_convention_applies_after_xlsx_reopen() {
     use gridcraft_core::Value;
     use gridcraft_model::IndirectReferenceSyntax;
