@@ -1,4 +1,9 @@
-//! Merged-cell edits must read and write the visible, top-left cell.
+//! Merged-cell editing and painting.
+//!
+//! Edits started from any cell of a merge must read and write the merge's
+//! stored top-left anchor. The rendering regression checks that, after an
+//! AutoFilter hides some of a merge's rows, the anchor's label is painted
+//! once over the rows that are still visible.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape};
 use egui_kittest::kittest::Queryable as _;
