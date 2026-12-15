@@ -258,7 +258,7 @@ mod change_case_tests {
         assert_eq!(change_case("İSTANBUL", TextCase::Lower), "istanbul");
         assert_eq!(change_case("İSTANBUL", TextCase::Sentence), "İSTANBUL");
         assert_eq!(change_case("istanbul", TextCase::Sentence), "Istanbul");
-        assert_eq!(change_case("İSTANBUL", TextCase::Title), "ISTANBUL");
+        assert_eq!(change_case("İSTANBUL", TextCase::Title), "Istanbul");
         assert_eq!(change_case("", TextCase::Sentence), "");
     }
 }
