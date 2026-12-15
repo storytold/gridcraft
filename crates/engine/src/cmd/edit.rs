@@ -400,8 +400,7 @@ fn change_case(s: &mut Session, p: &Json) -> Result<Json> {
     let targets: Vec<(CellRef, Cell)> = {
         let d = s.doc()?;
         let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::Other("no such sheet".into())) };
-        let explicit_ranges = p.get("range").is_some() || p.get("cell").is_some();
-        let mut seen = (explicit_ranges && ranges.len() > 1).then(std::collections::BTreeSet::new);
+        let mut seen = (ranges.len() > 1).then(std::collections::BTreeSet::new);
         let mut targets = Vec::new();
         for whole in &ranges {
             let skip = filtered_rows(sh, *whole);
