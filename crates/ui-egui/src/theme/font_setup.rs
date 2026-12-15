@@ -523,10 +523,10 @@ fn workbook_proportional_chain(ui: &[String]) -> Vec<String> {
 }
 
 #[cfg(any(windows, test))]
-fn japanese_ui_font_data(bytes: Vec<u8>, index: u32) -> FontData {
+fn japanese_ui_font_data(bytes: Vec<u8>, index: u32, bold: bool) -> (&'static str, FontData) {
     let mut data = FontData::from_blob(Arc::new(bytes), index);
     data.tweak.set_baseline_fallback(true);
-    data
+    (if bold { MEIRYO_UI_BOLD } else { MEIRYO_UI_REGULAR }, data)
 }
 
 /// Loads one verified Japanese UI face from the installed-font catalog. A missing, unreadable,
@@ -538,8 +538,8 @@ fn load_japanese_ui_face(fonts: &mut FontDefinitions, bold: bool) -> Option<Stri
     if !font_parses(&bytes, face.index) {
         return None;
     }
-    let key = if bold { MEIRYO_UI_BOLD } else { MEIRYO_UI_REGULAR };
-    fonts.font_data.insert(key.into(), Arc::new(japanese_ui_font_data(bytes, face.index)));
+    let (key, data) = japanese_ui_font_data(bytes, face.index, bold);
+    fonts.font_data.insert(key.into(), Arc::new(data));
     Some(key.into())
 }
 
@@ -734,8 +734,11 @@ mod font_binding_tests {
     #[test]
     fn japanese_ui_regular_and_bold_faces_share_the_cjk_baseline() {
         use egui::epaint::text::FallbackAlign;
-        let data = japanese_ui_font_data(vec![0], 0);
-        assert_eq!(data.tweak.fallback_align, FallbackAlign::Baseline);
+        for (bold, key) in [(false, MEIRYO_UI_REGULAR), (true, MEIRYO_UI_BOLD)] {
+            let (selected, data) = japanese_ui_font_data(vec![0], 0, bold);
+            assert_eq!(selected, key);
+            assert_eq!(data.tweak.fallback_align, FallbackAlign::Baseline, "{key} uses a Japanese baseline");
+        }
     }
 
     /// Synthetic bytes make this metadata check independent of the host's installed fonts.
