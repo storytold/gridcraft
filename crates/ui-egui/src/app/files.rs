@@ -2,12 +2,15 @@ use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_e
 
 impl SheetApp {
     pub fn open_path(&mut self, path: &str) {
-        match self.run("file.open", json!({"path": path})) {
+        let region = self.session.region().tag;
+        match self.run("file.open", json!({"path": path, "region": region})) {
             Ok(r) => self.after_open(Some(path), &r),
             // A password-protected workbook: ask for the password; the dialog opens it.
-            Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => self.open_dialog("openPassword", json!({"path": path})),
+            Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => {
+                self.open_dialog("openPassword", json!({"path": path, "region": region}))
+            }
             Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
-                self.open_dialog("openPassword", json!({"path": path, "modify": true}))
+                self.open_dialog("openPassword", json!({"path": path, "region": region, "modify": true}))
             }
             Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
         }
@@ -86,9 +89,10 @@ impl SheetApp {
             .as_ref()
             .map(|i| std::mem::take(&mut *i.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
             .unwrap_or_default();
+        let region = self.session.region().tag;
         for (name, bytes) in arrived {
             let b64 = gridcraft_engine::io::base64_encode(&bytes);
-            match self.run("file.open", json!({"name": &name, "base64": &b64})) {
+            match self.run("file.open", json!({"name": &name, "base64": &b64, "region": region})) {
                 // A file picked from File › Open (web) arrives here: show it, not the Backstage.
                 Ok(r) => {
                     self.backstage = None;
@@ -96,11 +100,11 @@ impl SheetApp {
                 }
                 Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => {
                     self.backstage = None;
-                    self.open_dialog("openPassword", json!({"name": name, "base64": b64}));
+                    self.open_dialog("openPassword", json!({"name": name, "base64": b64, "region": region}));
                 }
                 Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
                     self.backstage = None;
-                    self.open_dialog("openPassword", json!({"name": name, "base64": b64, "modify": true}));
+                    self.open_dialog("openPassword", json!({"name": name, "base64": b64, "region": region, "modify": true}));
                 }
                 Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
             }

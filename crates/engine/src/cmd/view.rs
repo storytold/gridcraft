@@ -12,6 +12,15 @@ use super::{
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            noundo "app.region.set",
+            "Set Region",
+            [],
+            None,
+            "{region: locale tag or 'auto' for the system region; alias: tag} → {region} for this session",
+            always,
+            set_region
+        ),
+        cmd!(
             "view.freezePanes",
             "Freeze Panes",
             ["View", "Window", "Freeze Panes"],
@@ -171,6 +180,19 @@ pub fn specs() -> Vec<CommandSpec> {
             theme
         ),
     ]
+}
+
+fn set_region(s: &mut Session, p: &Json) -> Result<Json> {
+    let region = Session::region_from_params(p)?.unwrap_or_else(gridcraft_core::region::system);
+    // The command affects inactive documents too. Check every lock before changing any of them.
+    if let Some(debug) = &s.macro_debug
+        && !debug.stepping()
+        && s.documents().iter().any(|d| d.wb.region.tag != region.tag && debug.locks(d.uid))
+    {
+        return Err(EngineError::Disabled("app.region.set".into(), crate::macros::debug::BUSY.into()));
+    }
+    s.set_region(region);
+    Ok(json!({"region": region.tag}))
 }
 
 fn freeze_panes(s: &mut Session, p: &Json) -> Result<Json> {
