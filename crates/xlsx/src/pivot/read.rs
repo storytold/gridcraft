@@ -128,7 +128,7 @@ fn item_label_el(e: &El, sys: DateSystem) -> String {
         "d" => crate::sheet_read::parse_iso_datetime_with(v, |y, m, d| serial_from_iso_ymd(sys, y, m, d))
             .map(number_to_text)
             .unwrap_or_else(|| v.to_string()),
-        _ => v.to_string(),
+        _ => decode_xstring(v),
     }
 }
 
