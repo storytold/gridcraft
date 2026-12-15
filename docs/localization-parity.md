@@ -108,7 +108,6 @@ separators, number/date formats, machine translation with agent review, and scri
 
 | Language | Code | UI strings translated | Dialogs / tooltips / help | Script support | Native review | Status | Estimate to full |
 |---|---|---|---|---|---|---|---|
-| 2026-12-14 | minor | Clarified that missing translations do not fail `i18n-report`, while invalid external catalog configuration or rows do fail. Diagnostic coverage uses producer-based samples and remains non-exhaustive (#3663). |
 | English | en | ~2,200 / ~2,200 (100%, source) | yes | Latin: yes | yes | full | — |
 | Simplified Chinese (Mandarin) | zh-Hans | 266 (~12%) | no | CJK system-font fallback (#38); IME unverified; PDF can't export | no | menus only | 8–13 h |
 | Spanish | es | 0 (0%) | no | Latin: yes | no | none | 6–10 h |

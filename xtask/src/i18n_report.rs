@@ -1358,6 +1358,16 @@ pub(super) const INTERFACE: &[&str] = &[
         let plain_catalog = fixture(PLAIN_EXACT);
         assert_eq!(plain_catalog.exact(&aligned_message).as_deref(), Some(aligned_message.as_str()));
         assert!(!diagnostic_translation_exists(&[&plain_catalog], ALIGNEDAT, &diagnostic_template_keys()));
+
+        static PLURAL_EXACT: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msgplural\t\\\\@char with invalid code point 1114113|\\\\@char with invalid code point 1114114\t\\\\@char with invalid code point 1114113|\\\\@char with invalid code point 1114113\n@msg\t\\\\@char with invalid code point {code}\tPoint invalide {code}\n",
+        )];
+        let plural_catalog = fixture(PLURAL_EXACT);
+        let codepoint_message = r"\@char with invalid code point 1114113";
+        assert_eq!(plural_catalog.template(codepoint_message, &|_, _, value| Some(value.to_owned())).as_deref(), Some(codepoint_message));
+        assert!(!diagnostic_translation_exists(&[&plural_catalog], r"\@char with invalid code point {code}", &diagnostic_template_keys()));
     }
 
     #[cfg(feature = "engine")]

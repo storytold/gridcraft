@@ -360,6 +360,152 @@ mod tests {
     }
 
     #[test]
+    fn quoted_digit_named_captures_reject_ambiguous_split() {
+        static CATALOGS: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\tinvalid cell reference `{cell_1}` for `{key_2}`\tClé `{key_2}`, cellule `{cell_1}`\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "{:?}", i18n.check_all());
+        assert_eq!(
+            i18n.get(i18n.from_code("fr").unwrap(), "@msg", "invalid cell reference `{cell_1}` for `{key_2}`"),
+            Some("Clé `{key_2}`, cellule `{cell_1}`")
+        );
+        assert_eq!(
+            message_translation_in(CATALOGS, Language::Fr, "invalid cell reference `x` for `destination`").as_deref(),
+            Some("Clé `destination`, cellule `x`")
+        );
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, "invalid cell reference `x` for `y` for `destination`"), None);
+    }
+
+    #[test]
+    fn plural_source_forms_reject_ambiguous_split() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msgplural\tinvalid cell reference `{cell}` for `{key}`|invalid cell references `{cell}` for `{key}`\tSingulier `{key}` puis `{cell}`|Pluriel `{key}` puis `{cell}`\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "{:?}", i18n.check_all());
+        assert_eq!(
+            message_translation_in(CATALOGS, Language::Fr, "invalid cell references `x` for `destination`").as_deref(),
+            Some("Pluriel `destination` puis `x`")
+        );
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, "invalid cell reference `x` for `y` for `destination`"), None);
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, "invalid cell references `x` for `y` for `destination`"), None);
+    }
+
+    #[test]
+    fn external_capture_guard_follows_quoted_and_literal_brace_grammar() {
+        for (row, source, safe, safe_translation, ambiguous) in [
+            (
+                "@msg\tinvalid '{cell_1}' for '{key_2}'\tClé '{key_2}', cellule '{cell_1}'\n",
+                "invalid '{cell_1}' for '{key_2}'",
+                "invalid 'x' for 'destination'",
+                "Clé 'destination', cellule 'x'",
+                "invalid 'x' for 'y' for 'destination'",
+            ),
+            (
+                "@msg\tinvalid \"{cell_1}\" for \"{key_2}\"\tClé \"{key_2}\", cellule \"{cell_1}\"\n",
+                "invalid \"{cell_1}\" for \"{key_2}\"",
+                "invalid \"x\" for \"destination\"",
+                "Clé \"destination\", cellule \"x\"",
+                "invalid \"x\" for \"y\" for \"destination\"",
+            ),
+            (
+                "@msg\t{{log}} invalid `{cell_1}` for `{key_2}`\t{{log}} clé `{key_2}`, cellule `{cell_1}`\n",
+                "{{log}} invalid `{cell_1}` for `{key_2}`",
+                "{log} invalid `x` for `destination`",
+                "{log} clé `destination`, cellule `x`",
+                "{log} invalid `x` for `y` for `destination`",
+            ),
+            (
+                "@msg\tinvalid “{cell_1}” for “{key_2}”\tClé “{key_2}”, cellule “{cell_1}”\n",
+                "invalid “{cell_1}” for “{key_2}”",
+                "invalid “x” for “destination”",
+                "Clé “destination”, cellule “x”",
+                "invalid “x” for “y” for “destination”",
+            ),
+        ] {
+            let rows = [("fr", "", row)];
+            let (i18n, problems) = I18n::from_owned([("fr".to_owned(), String::new(), row.to_owned())], &["fr"]);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert!(i18n.check_all().is_empty(), "{:?}", i18n.check_all());
+            assert!(i18n.get(i18n.from_code("fr").unwrap(), "@msg", source).is_some());
+            assert_eq!(message_translation_in(&rows, Language::Fr, safe).as_deref(), Some(safe_translation));
+            assert_eq!(message_translation_in(&rows, Language::Fr, ambiguous), None);
+        }
+    }
+
+    #[test]
+    fn external_capture_probe_handles_repeated_names_and_empty_quotes() {
+        let rows: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\tseen `{x_1}` then `{x_1}`\tVu `{x_1}` puis `{x_1}`\n@msg\tempty `{name_2}` allowed\tVide `{name_2}` admis\n")];
+        let (i18n, problems) = I18n::new(rows, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "{:?}", i18n.check_all());
+        assert!(i18n.get(i18n.from_code("fr").unwrap(), "@msg", "seen `{x_1}` then `{x_1}`").is_some());
+        assert_eq!(message_translation_in(rows, Language::Fr, "seen `x` then `x`").as_deref(), Some("Vu `x` puis `x`"));
+        assert_eq!(message_translation_in(rows, Language::Fr, "seen `x` then `y`"), None);
+        assert_eq!(i18n.message(i18n.from_code("fr").unwrap(), "empty `` allowed"), "Vide `` admis");
+        assert_eq!(message_translation_in(rows, Language::Fr, "empty `` allowed").as_deref(), Some("Vide `` admis"));
+    }
+
+    #[test]
+    fn external_template_matches_at_the_pinned_message_length_limit() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\tinvalid `{detail}`\tInvalide `{detail}`\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "{:?}", i18n.check_all());
+        let detail = "x".repeat(2_000 - "invalid ``".len());
+        let message = format!("invalid `{detail}`");
+        assert_eq!(message.len(), 2_000);
+        assert_eq!(i18n.message(i18n.from_code("fr").unwrap(), &message), format!("Invalide `{detail}`"));
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, &message), Some(format!("Invalide `{detail}`")));
+        let embedded_quote = format!("{}{}", "x".repeat(detail.len() - "x` for `y".len()), "x` for `y");
+        let ambiguous = format!("invalid `{embedded_quote}`");
+        assert_eq!(ambiguous.len(), 2_000);
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, &ambiguous), None);
+
+        static QUOTED_NAME: &craft_i18n::Embedded = &[("fr", "", "@msg\tinvalid `{x``x}` for `{key}`\tClé `{key}`, cellule `{x``x}`\n")];
+        let (quoted_i18n, problems) = I18n::new(QUOTED_NAME, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(quoted_i18n.check_all().is_empty(), "{:?}", quoted_i18n.check_all());
+        let prefix = "invalid `x` for `y` for `";
+        let adversarial = format!("{prefix}{}`", "z".repeat(2_000 - prefix.len() - 1));
+        assert_eq!(adversarial.len(), 2_000);
+        assert_eq!(message_translation_in(QUOTED_NAME, Language::Fr, &adversarial), None);
+    }
+
+    #[test]
+    fn generated_external_placeholder_names_follow_the_pinned_matcher() {
+        let mut seed = 0x9e37_79b9_u32;
+        let alphabet = ['a', 'z', '1', '9', '_', '-', 'é'];
+        for _ in 0..48 {
+            let name: String = (0..5)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    alphabet[(seed as usize) % alphabet.len()]
+                })
+                .collect();
+            let source = format!("invalid `{{{name}}}` for `{{key_2}}`");
+            let row = format!("@msg\t{source}\tClé `{{key_2}}`, cellule `{{{name}}}`\n");
+            let (i18n, problems) = I18n::from_owned([("fr".to_owned(), String::new(), row.clone())], &["fr"]);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert!(i18n.check_all().is_empty(), "{name:?}: {:?}", i18n.check_all());
+            let locale = i18n.from_code("fr").unwrap();
+            assert!(i18n.get(locale, "@msg", &source).is_some());
+            let catalog = MessageCatalog::new("fr", "", &row).unwrap();
+            assert_eq!(
+                catalog.template("invalid `x` for `destination`", &|_, _, value| Some(value.to_owned())).as_deref(),
+                Some("Clé `destination`, cellule `x`"),
+                "{name:?}"
+            );
+            assert_eq!(catalog.template("invalid `x` for `y` for `destination`", &|_, _, value| Some(value.to_owned())), None, "{name:?}");
+        }
+    }
+
+    #[test]
     fn selected_row_marker_preserves_captured_user_data() {
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\tinvalid {detail}\tInvalide {detail}\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
