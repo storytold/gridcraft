@@ -116,12 +116,16 @@ impl SheetApp {
     ///
     /// [`logic`]: SheetApp::logic
     pub fn setup_context(ctx: &egui::Context, dark: bool) {
+        crate::fonts::start_scan(ctx);
         Self::setup_context_for_language(ctx, dark, i18n::Language::En);
     }
 
-    /// Starts the installed-font scan and sets up fonts and visuals for a persisted interface language.
+    /// Starts the Windows Japanese installed-font scan when applicable, then sets up fonts and
+    /// visuals for a persisted interface language.
     pub fn setup_context_for_language(ctx: &egui::Context, dark: bool, language: i18n::Language) {
-        crate::fonts::start_scan(ctx);
+        if cfg!(windows) && language == i18n::Language::Ja {
+            crate::fonts::start_scan(ctx);
+        }
         craft_ui::fonts::load(ctx, theme::font_definitions_for_language(language));
         theme::apply(ctx, dark);
     }
