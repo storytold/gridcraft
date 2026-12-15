@@ -322,3 +322,26 @@ mod tooltip_tests {
         assert!(mac_only.is_empty(), "Command-key glyph in ribbon text: {mac_only:?}");
     }
 }
+
+#[cfg(test)]
+mod home_change_case_layout_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn change_case_is_reachable_in_the_default_home_ribbon() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let app = SheetApp::new(session, Default::default());
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(900.0, 160.0)).build_ui_state(|ui, app: &mut SheetApp| show(app, ui), app);
+
+        harness.run_steps(2);
+        let overflow = RibbonOverflow::get(&harness.ctx);
+        assert!(overflow.content_height <= overflow.visible_height + 0.5, "the default Home ribbon clips its controls: {overflow:?}");
+        harness.get_by_label("Change Case").click();
+        harness.run_steps(2);
+        for choice in ["lowercase", "UPPERCASE", "Title Case", "Sentence case"] {
+            harness.get_by_label(choice);
+        }
+    }
+}
