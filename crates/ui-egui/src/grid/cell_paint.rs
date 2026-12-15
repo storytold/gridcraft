@@ -262,16 +262,30 @@ pub(super) fn shrink_font(p: &Painter, text: &str, font: &FontId, room: f32) -> 
     Some(FontId::new(size, font.family.clone()))
 }
 
+/// Worksheet edges use a tighter double line. Keep the center distance in whole pixels so
+/// egui's snapping preserves it as the cell edge moves between pixels.
+pub(super) fn paint_worksheet_edge(p: &Painter, pts: [Pos2; 2], style: BorderStyle, col: Color32) {
+    if style == BorderStyle::Double {
+        let pixels_per_point = p.ctx().pixels_per_point();
+        let center_distance_px = (2.0 * pixels_per_point).round().max(2.0);
+        paint_double_border(p, pts, 0.5 * center_distance_px / pixels_per_point, col);
+    } else {
+        paint_border(p, pts, style, col);
+    }
+}
+
+fn paint_double_border(p: &Painter, [a, b]: [Pos2; 2], offset: f32, col: Color32) {
+    let horiz = (a.y - b.y).abs() < 0.5;
+    let off = if horiz { vec2(0.0, offset) } else { vec2(offset, 0.0) };
+    p.line_segment([a - off, b - off], Stroke::new(1.0, col));
+    p.line_segment([a + off, b + off], Stroke::new(1.0, col));
+}
+
 pub(crate) fn paint_border(p: &Painter, pts: [Pos2; 2], style: BorderStyle, col: Color32) {
     let w = style.width();
     let (a, b) = (pts[0], pts[1]);
     match style {
-        BorderStyle::Double => {
-            let horiz = (a.y - b.y).abs() < 0.5;
-            let off = if horiz { vec2(0.0, 1.5) } else { vec2(1.5, 0.0) };
-            p.line_segment([a - off, b - off], Stroke::new(1.0, col));
-            p.line_segment([a + off, b + off], Stroke::new(1.0, col));
-        }
+        BorderStyle::Double => paint_double_border(p, pts, 1.5, col),
         BorderStyle::Dashed
         | BorderStyle::MediumDashed
         | BorderStyle::DashDot
