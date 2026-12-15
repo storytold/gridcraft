@@ -529,6 +529,22 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
+        let case = small_button(ui, Icon::Letter, "Case", "Change Case", true);
+        for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["edit.changeCase"]) {
+            keytip(app, ui, sequence, case.rect.center_bottom());
+        }
+        egui::Popup::menu(&case).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("lowercase", "edit.changeCase", json!({"mode": "lower"})),
+                    ("UPPERCASE", "edit.changeCase", json!({"mode": "upper"})),
+                    ("Title Case", "edit.changeCase", json!({"mode": "title"})),
+                    ("Sentence case", "edit.changeCase", json!({"mode": "sentence"})),
+                ],
+            );
+        });
     });
     let sf = big_button(ui, Icon::SortFilter, "Sort &\nFilter", "Sort & Filter", true);
     for sequence in keytip_table::group_extension(

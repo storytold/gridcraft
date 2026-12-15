@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "parse": false, "values": [["hELLO world. mIXED Case! Keep NASA."], ["Not selected"], ["selected hidden"], ["=\"formula text\""], [null], ["\u{0130}STANBUL"], ["picture"]]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "42"})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let date_style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.num_fmt = gridcraft_model::NumFmt::new("yyyy-mm-dd"));
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.cells.set(gridcraft_core::CellRef::new(0, 2), gridcraft_model::Cell::styled(gridcraft_core::Value::Number(46_000.0), date_style));
+        let bold = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.bold = true);
+        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), bold);
+    }
+    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+    let picture = std::sync::Arc::new(gridcraft_model::CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: "kept".into() });
+    {
+        let d = s.doc_mut().unwrap();
+        let sh = std::sync::Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+        sh.set_picture(gridcraft_core::CellRef::new(6, 0), picture.clone());
+    }
+    s.execute("cell.set", json!({"cell": "A4", "input": "=\"formula text\""})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:C1,A3:A7"})).unwrap();
+    let before_style = s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0));
+    let before_formula = s.execute("cell.get", json!({"cell": "A4"})).unwrap();
+    let result = s.execute("edit.changeCase", json!({"mode": "sentence"})).unwrap();
+    assert_eq!(result["changed"], 3);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], "Not selected");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], 42.0);
+    assert_eq!(s.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"], 46_000.0);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap(), before_formula);
+    assert_eq!(s.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], 42.0);
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0)), before_style);
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cell_pictures.get(&gridcraft_core::CellRef::new(6, 0)), Some(&picture));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "hELLO world. mIXED Case! Keep NASA.");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "selected hidden");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
+}
+
+#[test]
+fn change_case_uses_exact_formula_casing_helpers_and_noops_without_history() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Straße"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    assert_eq!(s.execute("edit.changeCase", json!({"mode": "upper"})).unwrap()["changed"], 1);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "STRAßE");
+    let history = s.execute("history.list", json!({})).unwrap();
+    assert_eq!(s.execute("edit.changeCase", json!({"mode": "upper"})).unwrap()["changed"], 0);
+    assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+    assert_ne!(history, json!([]));
+}
+
+#[test]
 fn markdown_copy_preserves_table_shape_and_workbook_history() {
     let mut s = Session::new();
     s.new_workbook();

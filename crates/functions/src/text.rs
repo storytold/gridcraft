@@ -173,32 +173,80 @@ fn proper_upper_char(ch: char) -> char {
     if ch == '\u{130}' { 'I' } else { upper_char(ch) }
 }
 
+/// A character transformation shared by worksheet functions and the Change Case editing command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextCase {
+    Lower,
+    Upper,
+    Title,
+    Sentence,
+}
+
+/// Changes text casing with the same single-character rules used by LOWER, UPPER, and PROPER.
+/// Sentence case preserves existing letters and capitalizes the first letter and letters after
+/// conventional sentence terminators. It intentionally does not infer sentence boundaries from
+/// abbreviations or change the casing of acronyms and proper nouns.
+pub fn change_case(s: &str, case: TextCase) -> String {
+    match case {
+        TextCase::Lower => s.chars().map(lower_char).collect(),
+        TextCase::Upper => s.chars().map(upper_char).collect(),
+        TextCase::Title => {
+            let mut out = String::with_capacity(s.len());
+            let mut previous_letter = false;
+            for ch in s.chars() {
+                if ch.is_alphabetic() {
+                    out.push(if previous_letter { lower_char(ch) } else { proper_upper_char(ch) });
+                    previous_letter = true;
+                } else {
+                    out.push(ch);
+                    previous_letter = false;
+                }
+            }
+            out
+        }
+        TextCase::Sentence => {
+            let mut out = String::with_capacity(s.len());
+            let mut capitalize = true;
+            for ch in s.chars() {
+                if ch.is_alphabetic() {
+                    out.push(if capitalize { proper_upper_char(ch) } else { ch });
+                    capitalize = false;
+                } else {
+                    out.push(ch);
+                    if matches!(ch, '.' | '?' | '!' | '。' | '？' | '！') {
+                        capitalize = true;
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
 fn lower(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    text_val(text(a, 0)?.chars().map(lower_char).collect::<String>())
+    text_val(change_case(&text(a, 0)?, TextCase::Lower))
 }
 
 fn upper(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    text_val(text(a, 0)?.chars().map(upper_char).collect::<String>())
+    text_val(change_case(&text(a, 0)?, TextCase::Upper))
 }
 
 fn proper(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let s = text(a, 0)?;
-    let mut out = String::with_capacity(s.len());
-    let mut prev_letter = false;
-    for ch in s.chars() {
-        if ch.is_alphabetic() {
-            if prev_letter {
-                out.push(lower_char(ch));
-            } else {
-                out.push(proper_upper_char(ch));
-            }
-            prev_letter = true;
-        } else {
-            out.push(ch);
-            prev_letter = false;
-        }
+    text_val(change_case(&text(a, 0)?, TextCase::Title))
+}
+
+#[cfg(test)]
+mod change_case_tests {
+    use super::{TextCase, change_case};
+
+    #[test]
+    fn modes_share_formula_casing_and_sentence_case_preserves_noninitial_letters() {
+        assert_eq!(change_case("Straße", TextCase::Upper), "STRAßE");
+        assert_eq!(change_case("2-way street's", TextCase::Title), "2-Way Street'S");
+        assert_eq!(change_case("hELLO NASA. mIXED Case! next? yes.", TextCase::Sentence), "HELLO NASA. MIXED Case! Next? Yes.");
+        assert_eq!(change_case("İSTANBUL", TextCase::Lower), "istanbul");
+        assert_eq!(change_case("", TextCase::Sentence), "");
     }
-    text_val(out)
 }
 
 fn trim(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
