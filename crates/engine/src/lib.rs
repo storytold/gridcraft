@@ -29,6 +29,7 @@ pub mod selection;
 pub mod tables;
 pub mod windows;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_calc::Calc;
@@ -264,6 +265,7 @@ fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
 
 fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     let mut bytes = std::mem::size_of::<Workbook>();
+    let mut old_notes = HashMap::new();
     for (index, sheet) in older.sheets.iter().enumerate() {
         // Moving or inserting sheets must not charge unchanged sheets at a new index.
         if newer.sheets.iter().any(|next| Arc::ptr_eq(sheet, next)) {
@@ -274,6 +276,25 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
         let next = newer.sheets.get(index).map_or(&empty, |next| &next.cells);
         bytes = bytes.saturating_add(sheet.cells.retained_bytes_against(next));
         bytes = bytes.saturating_add(sheet_text_bytes(sheet));
+        old_notes.extend(
+            sheet.comments.values().filter_map(|comment| comment.preserved_note_text.as_deref()).map(|note| (std::ptr::from_ref(note), note)),
+        );
+    }
+    // A copied or moved note can share the same formatted text, even on a different sheet.
+    for sheet in &newer.sheets {
+        if old_notes.is_empty() {
+            break;
+        }
+        for note in sheet.comments.values().filter_map(|comment| comment.preserved_note_text.as_deref()) {
+            old_notes.remove(&std::ptr::from_ref(note));
+        }
+    }
+    for note in old_notes.into_values() {
+        bytes = bytes
+            .saturating_add(std::mem::size_of_val(note))
+            .saturating_add(note.author.capacity())
+            .saturating_add(note.text.capacity())
+            .saturating_add(note.xml.capacity());
     }
     // Snapshots share the macro list until a change to it; a snapshot with its own list keeps it.
     if !older.macros.shares(&newer.macros) {
