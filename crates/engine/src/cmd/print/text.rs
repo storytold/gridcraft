@@ -361,9 +361,10 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let across = if spans { center_across_width(&wb.styles, sh, c, merges) * b.k } else { 0.0 };
     let (mut clip_l, mut clip_r) = (x, x + w + across);
     // Wrap Text controls spill even when the displayed value stays on one line.
-    // Match the grid: Wrap Text confines single-line values at 0° and stacked (255°),
-    // while other valid angles retain their established neighbour-overflow behavior.
-    if !(wrap && matches!(rot, 0 | 255)) && !merged && !is_num && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
+    // Match the grid's clip rule, which uses the raw setting even when a value cannot wrap.
+    // Other angles retain their established neighbour-overflow behavior.
+    let wrap_blocks_overflow = st.align.wrap && matches!(rot, 0 | 255);
+    if !wrap_blocks_overflow && !merged && !is_num && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
         let need = tw + 2.0 * pad + indent - w;
         (clip_l, clip_r) = extend_text_bounds(sh, c, merges, b.k, need, h_align, (clip_l, clip_r));
     }
