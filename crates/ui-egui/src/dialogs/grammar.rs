@@ -190,11 +190,25 @@ mod tests {
     fn grammar_review_skips_an_oversized_cell_without_checking_a_prefix() {
         let mut session = Session::new();
         session.new_workbook();
-        let text = "Caf\u{e9}  caf\u{e9} .";
-        assert!(!craft_proof::check_grammar(text).is_empty());
+        let flagged_prefix = "Hello ,";
+        let text = "Hello , world.";
+        assert!(!craft_proof::check_grammar(flagged_prefix).is_empty());
         session.execute("cell.set", json!({"cell": "A1", "input": text})).unwrap();
         let sheet = session.active().unwrap().wb.active().unwrap();
-        let result = scan_with_limits(sheet, 10, MAX_TEXT_BYTES, 4);
+        let result = scan_with_limits(sheet, 10, MAX_TEXT_BYTES, flagged_prefix.len());
+        assert!(result.findings.is_empty());
+        assert!(result.incomplete);
+    }
+
+    #[test]
+    fn grammar_review_enforces_the_aggregate_text_byte_limit() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let first = "A clean sentence.";
+        let second = "Hello , world.";
+        session.execute("range.setValues", json!({"range": "A1:A2", "values": [[first], [second]]})).unwrap();
+        let sheet = session.active().unwrap().wb.active().unwrap();
+        let result = scan_with_limits(sheet, 10, first.len(), second.len());
         assert!(result.findings.is_empty());
         assert!(result.incomplete);
     }
