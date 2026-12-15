@@ -618,7 +618,7 @@ fn item_xml(v: &Value, sys: DateSystem, date: bool) -> String {
             }
             format!("<n v=\"{}\"/>", crate::xml::num(*n))
         }
-        Value::Text(t) => format!("<s v=\"{}\"/>", esc_attr(t)),
+        Value::Text(t) => format!("<s v=\"{}\"/>", esc_attr(&encode_xstring(t))),
         Value::Bool(b) => format!("<b v=\"{}\"/>", u8::from(*b)),
         Value::Error(e) => format!("<e v=\"{}\"/>", esc_attr(e.as_str())),
         Value::Array(_) => item_xml(&v.scalar(), sys, date),
@@ -707,7 +707,7 @@ fn cache_xml(c: &Cache, records_rid: Option<&str>, sys: DateSystem, refresh_on_l
             }
             let _ = write!(s, "/><groupItems count=\"{}\">", g.items.len());
             for it in &g.items {
-                let _ = write!(s, "<s v=\"{}\"/>", esc_attr(it));
+                let _ = write!(s, "<s v=\"{}\"/>", esc_attr(&encode_xstring(it)));
             }
             s.push_str("</groupItems></fieldGroup>");
         }

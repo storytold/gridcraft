@@ -1145,6 +1145,27 @@ fn filter_selection_missing_from_source_round_trips() {
 }
 
 #[test]
+fn missing_filter_labels_with_control_chars_round_trip_through_the_native_cache() {
+    // A retained label goes into `<sharedItems>`, not the GridCraft extension, so the cache text
+    // itself must keep a NUL and leave escape-like literal text alone.
+    let mut wb = workbook();
+    {
+        let pivots = &mut wb.sheet_mut(1).unwrap().pivots;
+        pivots[0].filters = vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Mail\0Box".into()]) }];
+        pivots[1].filters = vec![PivotFilter { source_col: "Product".into(), selected: Some(vec!["_x0041_".into()]) }];
+    }
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = unzip(&bytes);
+    let t1 = String::from_utf8(parts["xl/pivotTables/pivotTable1.xml"].clone()).unwrap();
+    assert!(!t1.contains("gc:filter"), "single missing page item uses native OOXML: {t1}");
+
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    let read = &back.sheet(1).unwrap().pivots;
+    assert_eq!(read[0].filters, vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Mail\0Box".into()]) }]);
+    assert_eq!(read[1].filters, vec![PivotFilter { source_col: "Product".into(), selected: Some(vec!["_x0041_".into()]) }]);
+}
+
+#[test]
 fn filter_selection_matching_every_item_round_trips_distinct_from_all() {
     // #5346 case 2: an explicit selection matching every current item (multi-item page/axis or
     // single-item axis on a one-item column) stays an explicit selection rather than becoming
