@@ -13,6 +13,7 @@ mod chart_svg;
 mod clip_html;
 pub mod cmd;
 pub mod display;
+pub mod file_access;
 pub mod fill;
 pub mod io;
 pub mod links;
@@ -28,6 +29,7 @@ pub mod selection;
 pub mod tables;
 pub mod windows;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_calc::Calc;
@@ -263,6 +265,7 @@ fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
 
 fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     let mut bytes = std::mem::size_of::<Workbook>();
+    let mut old_notes = HashMap::new();
     for (index, sheet) in older.sheets.iter().enumerate() {
         // Moving or inserting sheets must not charge unchanged sheets at a new index.
         if newer.sheets.iter().any(|next| Arc::ptr_eq(sheet, next)) {
@@ -273,6 +276,25 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
         let next = newer.sheets.get(index).map_or(&empty, |next| &next.cells);
         bytes = bytes.saturating_add(sheet.cells.retained_bytes_against(next));
         bytes = bytes.saturating_add(sheet_text_bytes(sheet));
+        old_notes.extend(
+            sheet.comments.values().filter_map(|comment| comment.preserved_note_text.as_deref()).map(|note| (std::ptr::from_ref(note), note)),
+        );
+    }
+    // A copied or moved note can share the same formatted text, even on a different sheet.
+    for sheet in &newer.sheets {
+        if old_notes.is_empty() {
+            break;
+        }
+        for note in sheet.comments.values().filter_map(|comment| comment.preserved_note_text.as_deref()) {
+            old_notes.remove(&std::ptr::from_ref(note));
+        }
+    }
+    for note in old_notes.into_values() {
+        bytes = bytes
+            .saturating_add(std::mem::size_of_val(note))
+            .saturating_add(note.author.capacity())
+            .saturating_add(note.text.capacity())
+            .saturating_add(note.xml.capacity());
     }
     // Snapshots share the macro list until a change to it; a snapshot with its own list keeps it.
     if !older.macros.shares(&newer.macros) {
@@ -954,11 +976,15 @@ impl Session {
             Ok(Err(e)) => {
                 // The error from `f` is the one to report. A rollback fails only when the group
                 // has already ended, and then there is nothing left to undo.
-                let _ = self.group_rollback(token);
+                if let Err(rollback) = self.group_rollback(token) {
+                    log::debug!("group rollback after a failed command: {rollback}");
+                }
                 Err(e)
             }
             Err(panic) => {
-                let _ = self.group_rollback(token);
+                if let Err(rollback) = self.group_rollback(token) {
+                    log::debug!("group rollback after a panic: {rollback}");
+                }
                 std::panic::resume_unwind(panic)
             }
         }
@@ -1030,8 +1056,10 @@ impl Session {
         let opened: Vec<(u64, u64)> = self.groups.iter().filter(|g| g.id >= first).map(|g| (g.id, g.doc)).collect();
         for (id, doc) in opened {
             // A group inside one rolled back before it is already gone.
-            if self.groups.iter().any(|g| g.id == id) {
-                let _ = self.group_rollback(GroupToken { id, doc });
+            if self.groups.iter().any(|g| g.id == id)
+                && let Err(e) = self.group_rollback(GroupToken { id, doc })
+            {
+                log::debug!("group {id} rollback: {e}");
             }
         }
     }

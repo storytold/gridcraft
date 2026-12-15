@@ -35,8 +35,8 @@ use sort::{quick_sort, sort};
 use tools::split_delimited;
 use tools::{remove_duplicates, text_to_columns};
 pub use validation::{
-    LIST_MATCH_CAP, LIST_SOURCE_BUDGET, ListSource, check_validation, filter_list_items, list_items, list_search_source, search_fold, search_matches,
-    search_term,
+    LIST_MATCH_CAP, LIST_SOURCE_BUDGET, ListSource, check_validation, display_validation_list_source, filter_list_items, list_items,
+    list_search_source, search_fold, search_matches, search_term,
 };
 use validation::{circle_invalid, validate_cmd, validation, validation_list_cmd};
 pub(super) use validation::{move_rule_formula, moved_rule_parts, remove_rule_cells, remove_validation_cells};
@@ -173,7 +173,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{range?, groupBy: \"A\", function?: sum|count|average|max|min|product, columns: [\"C\"], header?: true}",
             has_doc,
-            subtotal
+            |s, p| s.grouped("Subtotal", |s| subtotal(s, p))
         ),
         cmd!("data.flashFill", "Flash Fill", ["Data", "Data Tools"], None, "{range?}", has_doc, |s, p| s.execute("edit.flashFill", p.clone())),
     ]

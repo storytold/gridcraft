@@ -26,6 +26,7 @@ struct InteractionInput<'a> {
     selection_modifiers: egui::Modifiers,
     position: Option<Pos2>,
     primary_clicked: bool,
+    label_hit: Option<CellRef>,
     in_cells: bool,
     in_column_header: bool,
     in_row_header: bool,
@@ -49,7 +50,15 @@ impl InteractionInput<'_> {
     }
 }
 
-pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &Geo, sh: &Sheet, wb: &Workbook) {
+pub(super) fn interact(
+    app: &mut SheetApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    geo: &Geo,
+    sh: &Sheet,
+    wb: &Workbook,
+    label_hit: Option<CellRef>,
+) {
     // Text selection and editing must not also move the object or edit worksheet cells.
     if app.text_box_editor.is_some() || app.grid.hf_edit.is_some() {
         return;
@@ -101,6 +110,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
         selection_modifiers,
         position: pos,
         primary_clicked,
+        label_hit,
         in_cells,
         in_column_header: in_col_header,
         in_row_header,
@@ -563,10 +573,10 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         }
     } else if mods.command || sel_mods.command {
         // Ctrl+click (without Alt) on a hyperlink's text follows it instead of adding the cell to the selection.
-        if let Some(h) = current_cell_link(app, c)
-            && acts
+        if acts
             && !mods.alt
-            && p.x < geo.cell_rect(sh, c).left() + geo.cell_rect(sh, c).width() * 0.8
+            && input.label_hit == Some(c)
+            && let Some(h) = current_cell_link(app, c)
         {
             follow_link(app, &h.target);
         } else {
@@ -580,14 +590,12 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
             let _ = app.run("cell.toggleCheckbox", json!({"cell": c.a1()}));
         }
         // A click on a hyperlink's text follows it (like Excel); elsewhere in the cell selects.
-        if let Some(h) = current_cell_link(app, c)
-            && acts
+        if acts
             && !mods.any()
+            && input.label_hit == Some(c)
+            && let Some(h) = current_cell_link(app, c)
         {
-            let r = geo.cell_rect(sh, c);
-            if p.x < r.left() + r.width() * 0.8 {
-                follow_link(app, &h.target);
-            }
+            follow_link(app, &h.target);
         }
     }
     app.grid.drag = Drag::Select;
@@ -1383,10 +1391,23 @@ fn chart_data_target(geo: &Geo, sh: &Sheet, orig: RangeRef, corner: crate::objec
     let (sx, sy) = corner.sides();
     let (x, y) = (p.x.clamp(geo.cells.left() + 1.0, geo.cells.right() - 1.0), p.y.clamp(geo.cells.top() + 1.0, geo.cells.bottom() - 1.0));
     // Gridline `k` is the top (left) edge of row (column) `k`; the last one closes the sheet.
-    let row = geo.row_at(sh, y);
-    let row_line = nearest_line(geo.y(sh, row), sh.row_height(row) * geo.z, row, y, MAX_ROWS);
-    let col = geo.col_at(sh, x);
-    let col_line = nearest_line(geo.x(sh, col), sh.col_width(col) * geo.z, col, x, MAX_COLS);
+    // A frozen corner can sit exactly on the split. Hit-testing assigns that pixel to the
+    // scrolling pane, but the grabbed frozen edge still represents the frozen gridline.
+    let seam = |point: f32, split: f32| (point - split).abs() <= 0.01;
+    let grabbed_row = if sy < 0 { orig.start.row } else { orig.end.row };
+    let row_line = if grabbed_row < geo.fr && seam(y, geo.cells.top() + geo.frozen_h) {
+        geo.fr
+    } else {
+        let row = geo.row_at(sh, y);
+        nearest_line(geo.y(sh, row), sh.row_height(row) * geo.z, row, y, MAX_ROWS)
+    };
+    let grabbed_col = if sx < 0 { orig.start.col } else { orig.end.col };
+    let col_line = if grabbed_col < geo.fc && seam(x, geo.cells.left() + geo.frozen_w) {
+        geo.fc
+    } else {
+        let col = geo.col_at(sh, x);
+        nearest_line(geo.x(sh, col), sh.col_width(col) * geo.z, col, x, MAX_COLS)
+    };
     let (r0, r1) = between_lines(if sy < 0 { orig.end.row.saturating_add(1) } else { orig.start.row }, row_line, sy);
     let (c0, c1) = between_lines(if sx < 0 { orig.end.col.saturating_add(1) } else { orig.start.col }, col_line, sx);
     RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1))
