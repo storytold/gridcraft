@@ -12,6 +12,7 @@ impl SheetApp {
         self.fonts_ready = true;
         self.fonts_set = true;
         self.fonts_rebind = false;
+        self.japanese_ui_font_scan_pending = false;
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
         self.fonts_bound = self.used_fonts();
         self.fonts_seen = self.fonts_key();
@@ -56,6 +57,15 @@ impl SheetApp {
         // before it handles input, so a font change requested now would consume the step without
         // applying it. Delay the change one frame; the hidden-paint request keeps it coming.
         let defer_font_change = self.synthetic_pending || !self.synthetic.is_empty();
+        if !defer_font_change && self.japanese_ui_font_scan_pending {
+            if self.ui.language == crate::i18n::Language::Ja && fonts::scan_done() {
+                self.japanese_ui_font_scan_pending = false;
+                self.fonts_ready = false;
+                self.fonts_set = false;
+            } else if self.ui.language != crate::i18n::Language::Ja {
+                self.japanese_ui_font_scan_pending = false;
+            }
+        }
         if !defer_font_change && self.fonts_han.is_some_and(|han| han != theme::HanOrder::of(self.ui.language)) {
             self.fonts_ready = false;
             self.fonts_set = false;
@@ -91,6 +101,8 @@ impl SheetApp {
         self.fonts_bound.clear();
         self.fonts_seen = (0, 0);
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
+        self.japanese_ui_font_scan_pending =
+            cfg!(windows) && !self.prepared_fonts && self.ui.language == crate::i18n::Language::Ja && !fonts::scan_done();
         ctx.request_repaint();
     }
 

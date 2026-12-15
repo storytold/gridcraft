@@ -327,6 +327,9 @@ pub struct SheetApp {
     /// Han face order the installed fonts were built with; a language switch rebuilds the fonts
     /// only when it changes this (see `theme::HanOrder`).
     fonts_han: Option<theme::HanOrder>,
+    /// A Japanese Windows font setup made before the background catalog finished; retry once the
+    /// exact Meiryo UI faces can be resolved without blocking the first frame.
+    japanese_ui_font_scan_pending: bool,
     effective_dark: bool,
     /// The desktop's light/dark choice, watched while the app runs (Linux has no winit answer).
     desktop_theme: desktop_theme::DesktopTheme,
