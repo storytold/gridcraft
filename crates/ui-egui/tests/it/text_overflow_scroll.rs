@@ -95,6 +95,33 @@ fn wrapped_booleans_and_errors_stay_inside_their_grid_cells() {
 }
 
 #[test]
+fn wrapped_booleans_and_errors_keep_diagonal_overflow_until_a_neighbor_is_occupied() {
+    let h = harness(|s| {
+        for (cell, input) in [("A1", "=TRUE()"), ("A2", "=1/0"), ("A3", "=TRUE()"), ("A4", "=1/0")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        for (cell, input) in [("B3", "occupied"), ("B4", "occupied")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 24})).unwrap();
+        s.execute("home.fontSize", json!({"range": "A1:A4", "size": 24})).unwrap();
+        s.execute("home.alignLeft", json!({"range": "A1:A4"})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1:A4", "on": true})).unwrap();
+        s.execute("home.orientation", json!({"range": "A1:A4", "angle": 30})).unwrap();
+    });
+
+    for (text, cell, blank_neighbor, occupied_neighbor) in [("TRUE", "A1", "B1", "B3"), ("#DIV/0!", "A2", "B2", "B4")] {
+        let visible = text_visible_rects(&h, text);
+        let cell = cell_rect(&h, cell);
+        let blank_neighbor = cell_rect(&h, blank_neighbor).shrink(1.0);
+        let occupied_neighbor = cell_rect(&h, occupied_neighbor).shrink(1.0);
+        assert!(visible.iter().any(|r| r.intersect(cell).is_positive()), "wrapped {text} remains visible in its cell");
+        assert!(visible.iter().any(|r| r.intersect(blank_neighbor).is_positive()), "30° Wrap Text preserves {text} overflow into a blank neighbor");
+        assert!(!visible.iter().any(|r| r.intersect(occupied_neighbor).is_positive()), "an occupied neighbor confines wrapped {text}");
+    }
+}
+
+#[test]
 fn wrap_text_keeps_dates_on_one_line_in_the_grid() {
     let h = harness(|s| {
         s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
