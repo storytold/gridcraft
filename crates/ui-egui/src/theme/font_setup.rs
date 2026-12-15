@@ -522,6 +522,13 @@ fn workbook_proportional_chain(ui: &[String]) -> Vec<String> {
     ui.iter().filter(|key| key.as_str() != MEIRYO_UI_REGULAR && key.as_str() != MEIRYO_UI_BOLD).cloned().collect()
 }
 
+#[cfg(any(windows, test))]
+fn japanese_ui_font_data(bytes: Vec<u8>, index: u32) -> FontData {
+    let mut data = FontData::from_blob(Arc::new(bytes), index);
+    data.tweak.set_baseline_fallback(true);
+    data
+}
+
 /// Loads one verified Japanese UI face from the installed-font catalog. A missing, unreadable,
 /// or malformed candidate leaves the existing system and script fallbacks intact.
 #[cfg(all(windows, not(target_arch = "wasm32")))]
@@ -532,7 +539,7 @@ fn load_japanese_ui_face(fonts: &mut FontDefinitions, bold: bool) -> Option<Stri
         return None;
     }
     let key = if bold { MEIRYO_UI_BOLD } else { MEIRYO_UI_REGULAR };
-    fonts.font_data.insert(key.into(), Arc::new(FontData::from_blob(Arc::new(bytes), face.index)));
+    fonts.font_data.insert(key.into(), Arc::new(japanese_ui_font_data(bytes, face.index)));
     Some(key.into())
 }
 
@@ -722,6 +729,13 @@ mod font_binding_tests {
         assert_eq!(chain, ["sys-ui", MEIRYO_UI_REGULAR, "bundled-proportional", "sys-cjk-han-ja"]);
         assert_eq!(workbook_proportional_chain(&chain), ["sys-ui", "bundled-proportional", "sys-cjk-han-ja"]);
         assert!(japanese_ui_face(&[], false).is_none(), "missing installed face keeps the existing fallback");
+    }
+
+    #[test]
+    fn japanese_ui_regular_and_bold_faces_share_the_cjk_baseline() {
+        use egui::epaint::text::FallbackAlign;
+        let data = japanese_ui_font_data(vec![0], 0);
+        assert_eq!(data.tweak.fallback_align, FallbackAlign::Baseline);
     }
 
     /// Synthetic bytes make this metadata check independent of the host's installed fonts.
