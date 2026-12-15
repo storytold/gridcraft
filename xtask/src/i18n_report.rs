@@ -236,24 +236,71 @@ fn diagnostic_translation_exists(chain: &[&MessageCatalog], key: &str, templates
     }
     let plain_equation_fallback =
         equation_template && chain.iter().find_map(|catalog| catalog.i18n.get(catalog.locale, "", key)).is_some_and(|translation| translation != key);
-    dynamic_template_translated(key, |message| lookup(message).map_or(plain_equation_fallback, |translation| translation != message))
+    let mut covered = |message: &str| lookup(message).map_or(plain_equation_fallback, |translation| translation != message);
+    dynamic_template_translated(key, &mut covered)
+        && chain
+            .iter()
+            .flat_map(|catalog| catalog.message_sources())
+            .filter(|source| !source.contains('{'))
+            .all(|source| !producer_exception(key, source) || covered(source))
 }
 
 const ALIGNEDAT: &str = "Too many math in a row: expected {expected}, but got {got}";
+const FORMULA_LIMIT: &str = "formula is longer than {limit} characters";
+const PREMISES: &str = "{command} needs {count} premise(s), but only {available} available";
+
+fn producer_exception(template: &str, message: &str) -> bool {
+    let Some(captures) = messages::unfill(template, message) else { return false };
+    let number = |name| captures.iter().find(|(key, _)| *key == name).and_then(|(_, value)| value.parse::<u64>().ok());
+    match template {
+        FORMULA_LIMIT => number("limit") == Some(8_192),
+        r"\@char with invalid code point {code}" => {
+            number("code").and_then(|value| u32::try_from(value).ok()).is_some_and(|value| char::from_u32(value).is_none())
+        }
+        ALIGNEDAT => {
+            matches!((number("expected"), number("got")), (Some(expected), Some(got)) if (1..=50).contains(&expected) && got > expected && got <= 1_250)
+        }
+        _ => false,
+    }
+}
 
 // shortcut: probe sample counts, extend when a producer reveals an uncovered value.
 fn dynamic_template_translated(template: &str, mut covered: impl FnMut(&str) -> bool) -> bool {
+    if template == FORMULA_LIMIT {
+        return covered("formula is longer than 8192 characters");
+    }
+    if template == PREMISES {
+        // RaTeX's supported prooftree commands have arities 1..=5, including short aliases.
+        for (arity, commands) in [
+            (1, &[r"\UnaryInfC", r"\UnaryInf", r"\UIC"][..]),
+            (2, &[r"\BinaryInfC", r"\BinaryInf", r"\BIC"][..]),
+            (3, &[r"\TrinaryInfC", r"\TrinaryInf", r"\TIC"][..]),
+            (4, &[r"\QuaternaryInfC", r"\QuaternaryInf"][..]),
+            (5, &[r"\QuinaryInfC", r"\QuinaryInf"][..]),
+        ] {
+            for command in commands {
+                for available in 0..arity {
+                    if !covered(&format!("{command} needs {arity} premise(s), but only {available} available")) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
     let (_, slots) = fill_template_with_sample(template, 'a', None);
     for (slot, name) in slots.iter().enumerate().filter(|(_, name)| takes_count(template, name)) {
         if template == r"\@char with invalid code point {code}" {
-            // RaTeX emits this diagnostic for rejected code points, not for 0..=1000.
-            if !covered(&fill_template_with_sample(template, 'a', Some((slot, 268435455))).0) {
-                return false;
+            // Surrogate, first out-of-range scalar, a producer fixture, and u32 maximum.
+            for code in [55_296, 1_114_112, 268_435_455, u64::from(u32::MAX)] {
+                if !covered(&fill_template_with_sample(template, 'a', Some((slot, code))).0) {
+                    return false;
+                }
             }
             continue;
         }
-        let start = u64::from(template == ALIGNEDAT && *name == "got");
-        for count in start..=1000 {
+        let (start, end) = if template == ALIGNEDAT { if *name == "expected" { (1, 50) } else { (2, 1_250) } } else { (0, 1000) };
+        for count in start..=end {
             if !covered(&fill_template_with_sample(template, 'a', Some((slot, count))).0) {
                 return false;
             }
@@ -552,9 +599,40 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    struct TestRoot(PathBuf);
+
+    impl TestRoot {
+        fn new(tag: &str) -> Self {
+            for attempt in 0..10_000 {
+                let path = env::temp_dir().join(format!("gridcraft-i18n-{tag}-{}-{attempt}", std::process::id()));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("{}: {error}", path.display()),
+                }
+            }
+            panic!("could not create a fresh i18n test directory")
+        }
+    }
+
+    impl std::ops::Deref for TestRoot {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn fixture(rows: &craft_i18n::Embedded) -> MessageCatalog {
         let [(code, common, app)] = rows else { panic!("expected a single locale") };
         let catalog = MessageCatalog::new(code, common, app).unwrap();
+        assert!(catalog.i18n.check_all().is_empty(), "invalid fixture: {:?}", catalog.i18n.check_all());
         catalog
     }
 
@@ -1024,8 +1102,9 @@ pub(super) const INTERFACE: &[&str] = &[
 
         let repeated_template = "Too many math in a row: expected {expected}, but got {got}";
         static REPEATED_CAPTURE: &craft_i18n::Embedded =
-            &[("fr", "", "@msg\tToo many math in a row: expected {x}, but got {x}\tTrop de mathématiques en ligne\n")];
+            &[("fr", "", "@msg\tToo many math in a row: expected {x}, but got {x}\tTrop de mathématiques : {x}, {x}\n")];
         let i18n = fixture(REPEATED_CAPTURE);
+        assert!(i18n.template("Too many math in a row: expected 1, but got 1", &|_, _, value| Some(value.to_owned())).is_some());
         assert!(!external_translation_exists_test(&i18n, repeated_template, &diagnostic_template_keys()));
 
         static DISTINCT_CAPTURE: &craft_i18n::Embedded = &[(
@@ -1061,8 +1140,9 @@ pub(super) const INTERFACE: &[&str] = &[
         let template = "no sheet named `{sheet}`";
         assert!(diagnostic_template_keys().contains(template));
 
-        static LITERAL: &craft_i18n::Embedded = &[("fr", "", "@msg\tno sheet named `{{sheet}}`\tAucune feuille littérale\n")];
+        static LITERAL: &craft_i18n::Embedded = &[("fr", "", "@msg\tno sheet named `{{sheet}}`\tAucune feuille littérale `{{sheet}}`\n")];
         let i18n = fixture(LITERAL);
+        assert!(i18n.template("no sheet named `{sheet}`", &|_, _, value| Some(value.to_owned())).is_some());
         assert!(!external_translation_exists_test(&i18n, template, &diagnostic_template_keys()));
 
         static MESSAGE: &craft_i18n::Embedded = &[("fr", "", "@msg\tno sheet named `{name}`\tFeuille inconnue : `{name}`\n")];
@@ -1186,8 +1266,9 @@ pub(super) const INTERFACE: &[&str] = &[
 
     #[test]
     fn plain_rows_do_not_cover_dynamic_diagnostic_templates() {
-        static PLAIN: &craft_i18n::Embedded = &[("fr", "", "\tno sheet named `{sheet}`\tFeuille introuvable\n")];
+        static PLAIN: &craft_i18n::Embedded = &[("fr", "", "\tno sheet named `{sheet}`\tFeuille introuvable `{sheet}`\n")];
         let i18n = fixture(PLAIN);
+        assert_eq!(i18n.exact("no sheet named `{sheet}`").as_deref(), Some("Feuille introuvable `{sheet}`"));
         assert!(!external_translation_exists_test(&i18n, "no sheet named `{sheet}`", &diagnostic_template_keys()));
 
         static MESSAGE: &craft_i18n::Embedded = &[("fr", "", "@msg\tno sheet named `{sheet}`\tFeuille introuvable : `{sheet}`\n")];
@@ -1217,28 +1298,116 @@ pub(super) const INTERFACE: &[&str] = &[
     }
 
     #[test]
+    fn selected_safe_external_template_is_covered_by_the_report() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tinvalid cell reference `{cell}` for `{key}`\tRéférence `{cell}` invalide pour `{key}`\n@msg\tinvalid cell reference `x` for `y` for `{key}`\tRéférence spéciale pour `{key}`\n",
+        )];
+        let catalog = fixture(CATALOGS);
+        let message = "invalid cell reference `x` for `y` for `destination`";
+        assert_eq!(catalog.template(message, &|_, _, value| Some(value.to_owned())).as_deref(), Some("Référence spéciale pour `destination`"));
+        assert_eq!(catalog.template("invalid cell reference `a` for `b` for `destination`", &|_, _, value| Some(value.to_owned())), None);
+        let key = "invalid cell reference `{cell}` for `{key}`";
+        assert!(diagnostic_translation_exists(&[&catalog], key, &diagnostic_template_keys()));
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn formula_length_coverage_uses_the_producer_limit() {
+        let limit = gridcraft_engine::formula::MAX_FORMULA_LEN;
+        assert_eq!(limit, 8_192);
+        let message = gridcraft_engine::formula::parse(&"x".repeat(limit + 1)).unwrap_err().msg;
+        assert_eq!(message, format!("formula is longer than {limit} characters"));
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\tformula is longer than 8192 characters\tFormule trop longue\n")];
+        let catalog = fixture(CATALOGS);
+        assert_eq!(catalog.exact(&message).as_deref(), Some("Formule trop longue"));
+        assert!(diagnostic_translation_exists(&[&catalog], FORMULA_LIMIT, &diagnostic_template_keys()));
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn producer_numeric_exceptions_block_coverage() {
+        let aligned = format!("\\begin{{alignedat}}{{1}}a{}\\end{{alignedat}}", "&".repeat(2001));
+        let aligned_message = gridcraft_engine::math::layout(&aligned).unwrap_err().message;
+        assert_eq!(aligned_message, "Too many math in a row: expected 1, but got 1001");
+        static ALIGNED: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tToo many math in a row: expected 1, but got 1001\tToo many math in a row: expected 1, but got 1001\n@msg\tToo many math in a row: expected {expected}, but got {got}\tTrop de maths : {expected}, {got}\n",
+        )];
+        let aligned_catalog = fixture(ALIGNED);
+        assert!(!diagnostic_translation_exists(&[&aligned_catalog], ALIGNEDAT, &diagnostic_template_keys()));
+
+        for (input, value) in [("\\char\"D800", 55_296), ("\\char\"110000", 1_114_112), ("\\char\"110001", 1_114_113)] {
+            assert_eq!(gridcraft_engine::math::layout(input).unwrap_err().message, format!("\\@char with invalid code point {value}"));
+        }
+        static CODEPOINT: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\t\\\\@char with invalid code point 1114113\t\\\\@char with invalid code point 1114113\n@msg\t\\\\@char with invalid code point {code}\tPoint invalide {code}\n",
+        )];
+        let codepoint_catalog = fixture(CODEPOINT);
+        assert!(!diagnostic_translation_exists(&[&codepoint_catalog], r"\@char with invalid code point {code}", &diagnostic_template_keys()));
+
+        static PLAIN_EXACT: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "\tToo many math in a row: expected 1, but got 1001\tToo many math in a row: expected 1, but got 1001\n@msg\tToo many math in a row: expected {expected}, but got {got}\tTrop de maths : {expected}, {got}\n",
+        )];
+        let plain_catalog = fixture(PLAIN_EXACT);
+        assert_eq!(plain_catalog.exact(&aligned_message).as_deref(), Some(aligned_message.as_str()));
+        assert!(!diagnostic_translation_exists(&[&plain_catalog], ALIGNEDAT, &diagnostic_template_keys()));
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn premise_coverage_uses_real_commands_and_related_counts() {
+        let actual = gridcraft_engine::math::layout(r"\begin{prooftree}\BinaryInfC{x}\end{prooftree}").unwrap_err().message;
+        assert_eq!(actual, r"\BinaryInfC needs 2 premise(s), but only 0 available");
+        static MARKER_ONLY: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\t__gridcraft_report_probe_a_0__ needs {count} premise(s), but only {available} available\tSonde : {count} / {available}\n",
+        )];
+        let marker = fixture(MARKER_ONLY);
+        assert_eq!(marker.template(&actual, &|_, _, value| Some(value.to_owned())), None);
+        assert!(!diagnostic_translation_exists(&[&marker], PREMISES, &diagnostic_template_keys()));
+        static GENERAL: &craft_i18n::Embedded =
+            &[("fr", "", "@msg\t{command} needs {count} premise(s), but only {available} available\t{command} : {count} / {available}\n")];
+        let general = fixture(GENERAL);
+        assert!(diagnostic_translation_exists(&[&general], PREMISES, &diagnostic_template_keys()));
+    }
+
+    #[test]
+    fn filesystem_fixtures_use_distinct_existing_roots() {
+        let first = TestRoot::new("isolation");
+        let second = TestRoot::new("isolation");
+        assert_ne!(*first, *second);
+        assert!(first.is_dir() && second.is_dir());
+    }
+
+    #[test]
     fn external_report_rejects_placeholder_mismatches() {
-        let root = env::temp_dir().join(format!("gridcraft-i18n-report-{}", std::process::id()));
+        let root = TestRoot::new("report");
         let locale = root.join("locales/fr");
         std::fs::create_dir_all(&locale).unwrap();
         std::fs::write(locale.join("gridcraft.tsv"), "@msg\tBad {name}\tCassé {other}\n").unwrap();
 
         let result = report_external(&root, &BTreeSet::new(), &BTreeSet::new());
-        std::fs::remove_dir_all(&root).unwrap();
 
         assert!(result.unwrap_err().contains("placeholders differ"));
     }
 
     #[test]
     fn external_report_ignores_common_rows_when_application_catalog_is_empty() {
-        let root = env::temp_dir().join(format!("gridcraft-i18n-empty-app-{}", std::process::id()));
+        let root = TestRoot::new("empty-app");
         let locale = root.join("locales/fr");
         std::fs::create_dir_all(&locale).unwrap();
         std::fs::write(locale.join("gridcraft.tsv"), "").unwrap();
         std::fs::write(locale.join("common.tsv"), "\tPaste\tColler\n").unwrap();
 
         let report = report_external(&root, &BTreeSet::from(["Paste".to_owned()]), &BTreeSet::new()).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
 
         assert!(report.starts_with("i18n-report: 1 GridCraft interface strings across 0 craft-i18n catalogs"), "{report}");
         assert!(!report.contains("Coller"), "{report}");
@@ -1249,9 +1418,8 @@ pub(super) const INTERFACE: &[&str] = &[
     fn external_report_rejects_locale_symlinks_outside_checkout() {
         use std::os::unix::fs::symlink;
 
-        let suffix = std::process::id();
-        let root = env::temp_dir().join(format!("gridcraft-i18n-report-link-{suffix}"));
-        let outside = env::temp_dir().join(format!("gridcraft-i18n-report-outside-{suffix}"));
+        let root = TestRoot::new("report-link");
+        let outside = TestRoot::new("report-outside");
         let locales = root.join("locales");
         let external_locale = outside.join("fr");
         std::fs::create_dir_all(&locales).unwrap();
@@ -1260,8 +1428,6 @@ pub(super) const INTERFACE: &[&str] = &[
         symlink(&external_locale, locales.join("fr")).unwrap();
 
         let result = report_external(&root, &BTreeSet::new(), &BTreeSet::new());
-        std::fs::remove_dir_all(&root).unwrap();
-        std::fs::remove_dir_all(&outside).unwrap();
 
         assert!(result.unwrap_err().contains("outside"));
     }

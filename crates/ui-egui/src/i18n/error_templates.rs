@@ -55,7 +55,7 @@ fn fill(
     translate_token: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
     let values = super::unfill(source, message)?;
-    if ambiguous(source, &values) {
+    if super::messages::ambiguous(source, &values) {
         return None;
     }
     let locale = language.formula_locale();
@@ -74,19 +74,6 @@ fn fill(
     }
     let args: Vec<(&str, &str)> = rendered.iter().map(|(key, value)| (*key, value.as_str())).collect();
     Some(super::fill(translated, &args))
-}
-
-pub(super) fn has_ambiguous_capture(message: &str, catalog: &super::messages::MessageCatalog) -> bool {
-    TEMPLATES.iter().any(|source| {
-        catalog.i18n.get(catalog.locale, "@msg", source).is_some() && super::unfill(source, message).is_some_and(|values| ambiguous(source, &values))
-    })
-}
-
-fn ambiguous(source: &str, values: &[(&str, &str)]) -> bool {
-    values.iter().any(|(name, value)| {
-        let slot = format!("{{{name}}}");
-        value.contains('`') && (source.contains(&format!("`{slot}")) || source.contains(&format!("{slot}`")))
-    })
 }
 
 #[cfg(test)]
@@ -175,6 +162,7 @@ mod tests {
         let catalogs: &craft_i18n::Embedded = &[("ru", "", "@msg\tunexpected {token}\tНеожиданный элемент: {token}\n")];
         let (_i18n, problems) = craft_i18n::I18n::new(catalogs, &["ru"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_i18n.check_all().is_empty(), "invalid fixture: {:?}", _i18n.check_all());
         let message = "There's a problem with this formula: unexpected end of formula";
         let result = crate::i18n::Language::Ru.tr_error_with(
             message,
@@ -193,6 +181,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "\tend of formula\tконец формулы\n\tnumber\tчисло\n")];
         let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         let message = "There's a problem with this formula: unexpected end of formula";
         let translated = crate::i18n::Language::Ru.tr_error_with(
             message,
@@ -216,6 +205,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "\tThere's a problem with this formula:\tОшибка внешнего каталога\n")];
         let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         for (detail, expected) in
             [("unexpected end of formula", "Неожиданный элемент: end of formula"), ("Double superscript", "Два верхних индекса")]
         {

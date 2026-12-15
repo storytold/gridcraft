@@ -418,75 +418,7 @@ pub(crate) fn external_message_in(rows: &craft_i18n::Embedded, language: Languag
     external::message_translation_in(rows, language, message)
 }
 
-/// Fills in the `{name}` placeholders of a translated template in one pass, so a value that itself
-/// holds `{…}` (a macro or sheet name) is shown as it is and never filled again. A placeholder
-/// without a value stays as written.
-pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some((before, after)) = rest.split_once('{') {
-        out.push_str(before);
-        let value = after.split_once('}').and_then(|(name, tail)| values.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value, tail)));
-        match value {
-            Some((value, tail)) => {
-                out.push_str(value);
-                rest = tail;
-            }
-            None => {
-                out.push('{');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The values that [`fill`] puts into `template` to give `text`, or `None` when `text` has
-/// another shape. A `{name}` of lowercase letters and `_` is a placeholder; any other `{` is
-/// text. Each placeholder takes the text up to the first copy of the literal after it (the last
-/// one takes the rest), and a match counts only when filling the values back in gives `text`.
-pub fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
-    enum Part<'a> {
-        Text(String),
-        Value(&'a str),
-    }
-    let mut parts = Vec::new();
-    let mut literal = String::new();
-    let mut rest = template;
-    while let Some((before, after)) = rest.split_once('{') {
-        literal.push_str(before);
-        match after.split_once('}').filter(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')) {
-            Some((name, tail)) => {
-                parts.push(Part::Text(std::mem::take(&mut literal)));
-                parts.push(Part::Value(name));
-                rest = tail;
-            }
-            None => {
-                literal.push('{');
-                rest = after;
-            }
-        }
-    }
-    literal.push_str(rest);
-    parts.push(Part::Text(literal));
-
-    // `parts` alternates text and placeholder, starting and ending with (maybe empty) text.
-    let mut values = Vec::new();
-    let mut rest = text;
-    for (i, part) in parts.iter().enumerate() {
-        match part {
-            Part::Text(literal) => rest = rest.strip_prefix(literal.as_str())?,
-            Part::Value(name) => {
-                let Some(Part::Text(next)) = parts.get(i + 1) else { return None };
-                let len = if i + 2 == parts.len() { rest.strip_suffix(next.as_str())?.len() } else { rest.find(next.as_str())? };
-                values.push((*name, &rest[..len]));
-                rest = &rest[len..];
-            }
-        }
-    }
-    (rest.is_empty() && fill(template, &values) == text).then_some(values)
-}
+pub use messages::{fill, unfill};
 
 #[cfg(test)]
 thread_local! {
@@ -570,6 +502,10 @@ fn name_sort_key(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_valid_catalog(i18n: &craft_i18n::I18n) {
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
+    }
 
     #[test]
     fn interface_inventory_includes_quick_analysis_and_dialog_labels() {
@@ -682,6 +618,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("ru", "", "Tab\tInsert\tВставка из каталога\n")];
         let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["ru"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert_valid_catalog(&i18n);
         assert_eq!(Language::Ru.tr_tab_owned_with("Insert", || external::translation_in(&i18n, Language::Ru, "Tab|Insert")), "Вставка из каталога");
         assert_eq!(Language::Ru.tr("Insert"), "Вставить");
         assert_eq!(Language::Ru.tr_tab("Data"), "Данные");
@@ -697,6 +634,7 @@ mod tests {
         static ERROR_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "\tSelect a chart first.\tSelect a chart first.\n")];
         let (i18n, problems) = craft_i18n::I18n::new(ERROR_CATALOG, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert_valid_catalog(&i18n);
         assert_eq!(
             Language::PtBr.tr_error_with(
                 "Select a chart first.",
@@ -708,6 +646,7 @@ mod tests {
         static IDENTITY_MESSAGE_CATALOG: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tSelect a chart first.\tSelect a chart first.\n")];
         let (i18n, problems) = craft_i18n::I18n::new(IDENTITY_MESSAGE_CATALOG, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert_valid_catalog(&i18n);
         set_test_catalog(&[("Select a chart first.", "Selecione um gráfico.")]);
         assert_eq!(
             Language::PtBr.tr_error_with(
@@ -720,6 +659,7 @@ mod tests {
         static IDENTITY_TEMPLATE: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tunexpected {token}\tunexpected {token}\n")];
         let (i18n, problems) = craft_i18n::I18n::new(IDENTITY_TEMPLATE, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert_valid_catalog(&i18n);
         set_test_catalog(&[("unexpected {token}", "LEGACY {token}")]);
         assert_eq!(
             Language::PtBr.tr_error_with(
@@ -732,6 +672,7 @@ mod tests {
         static UNREGISTERED_IDENTITY_TEMPLATE: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tSelect {kind} first.\tSelect {kind} first.\n")];
         let (i18n, problems) = craft_i18n::I18n::new(UNREGISTERED_IDENTITY_TEMPLATE, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert_valid_catalog(&i18n);
         set_test_catalog(&[("Select a chart first.", "Selecione um gráfico.")]);
         assert_eq!(
             Language::PtBr.tr_error_with(
@@ -775,6 +716,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tmissing picture {target}\tExterne : {target}\n")];
         let (i18n, problems) = craft_i18n::I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         assert_eq!(
             Language::Fr.open_warning_with(
                 "missing picture logo.png",
@@ -790,6 +732,7 @@ mod tests {
         )];
         let (exact_warnings, problems) = craft_i18n::I18n::new(EXACT_WARNINGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(exact_warnings.check_all().is_empty(), "invalid fixture: {:?}", exact_warnings.check_all());
         for (warning, expected) in [
             ("missing picture logo.png", "Image de logo précise"),
             ("chart Quarterly has no supported plot and was skipped", "Graphique trimestriel ignoré"),
@@ -810,6 +753,7 @@ mod tests {
         )];
         let (drawing_warnings, problems) = craft_i18n::I18n::new(DRAWING_WARNINGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(drawing_warnings.check_all().is_empty(), "invalid fixture: {:?}", drawing_warnings.check_all());
         for (warning, expected) in [
             (
                 "a histogram, waterfall, treemap… chart without its chart part was skipped (xl/drawings/drawing1.xml, object 7)",
@@ -832,6 +776,7 @@ mod tests {
         static CONTEXTUAL: &craft_i18n::Embedded = &[("fr", "", "\tOpen\tOuvrir\n@msg\tOpen\tOuvrir\n")];
         let (contextual, problems) = craft_i18n::I18n::new(CONTEXTUAL, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(contextual.check_all().is_empty(), "invalid fixture: {:?}", contextual.check_all());
         let warning = "missing part xl/foo|Open";
         assert_eq!(
             Language::Fr.open_warning_with(

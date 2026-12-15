@@ -137,9 +137,6 @@ fn message_translation_in_locale(catalog: &MessageCatalog, language: Language, m
     if let Some(translation) = catalog.exact(message) {
         return Some(translation);
     }
-    if crate::i18n::error_templates::has_ambiguous_capture(message, catalog) {
-        return None;
-    }
     catalog.template(message, &|matched, key, value| captured(capture_locales, language, matched, key, value))
 }
 
@@ -189,6 +186,7 @@ mod tests {
     fn contextual_lookup_uses_the_craft_catalog_then_plain_fallback() {
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         let language = i18n.from_code("fr");
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "menu|Open")), Some("Ouvrir menu".into()));
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "other|Open")), Some("Ouvrir".into()));
@@ -200,6 +198,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tSelect a chart first.\tSélectionnez un graphique.\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         assert_eq!(exact_translation_in(&i18n, Language::Fr, "Select a chart first."), Some("Sélectionnez un graphique.".into()));
     }
 
@@ -208,6 +207,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "format|number\tdecimal\tDécimal\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         assert_eq!(translation_in(&i18n, Language::Fr, "format|number|decimal"), Some("Décimal".into()));
     }
 
@@ -216,6 +216,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tText(\"a|b\")\tTexte\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         let language = i18n.from_code("fr").unwrap();
         assert_eq!(literal_translation(&i18n, language, "Text(\"a|b\")"), Some("Texte".into()));
         assert_eq!(literal_translation(&i18n, language, "Text(\"missing|value\")"), None);
@@ -231,6 +232,7 @@ mod tests {
         let offered: Vec<_> = Language::ALL.iter().copied().map(catalog_code).collect();
         let (i18n, problems) = I18n::new(CATALOGS, &offered);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         for (language, expected) in
             [(Language::PtBr, "Análise rápida (Ctrl+Q)"), (Language::Zh, "快速分析 (Ctrl+Q)"), (Language::Sr, "Brza analiza (Ctrl+Q)")]
         {
@@ -245,6 +247,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "\tQuick Analysis (Ctrl+Q)\tOuverture rapide\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         let translated = owned_in(&i18n, Language::Fr, "Quick Analysis (Ctrl+Q)", || "Quick Analysis (Ctrl+Q)".into());
         assert_eq!(translated, "Ouverture rapide");
     }
@@ -258,6 +261,7 @@ mod tests {
         )];
         let (_i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_i18n.check_all().is_empty(), "invalid fixture: {:?}", _i18n.check_all());
         let message = r#"unexpected Text("a|b")"#;
         assert_eq!(message_in(CATALOGS, Language::Fr, message), r#"Inattendu : Text("a|b")"#);
         let message = "expected {token}`a|b`, found Text(\"c|d\")";
@@ -269,6 +273,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tno sheet named `{sheet}`\tno sheet named `{sheet}`\n")];
         let (_i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_i18n.check_all().is_empty(), "invalid fixture: {:?}", _i18n.check_all());
         let message = "no sheet named `Report`";
         assert_eq!(message_translation_in(CATALOGS, Language::PtBr, message).as_deref(), Some(message));
     }
@@ -278,6 +283,7 @@ mod tests {
         static CATALOGS: &craft_i18n::Embedded = &[("pt-br", "", "@msg\tInvalid color: '{color}'\tInvalid color: '{color}'\n")];
         let (_i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_i18n.check_all().is_empty(), "invalid fixture: {:?}", _i18n.check_all());
         let message = "Invalid color: 'zz!'";
         assert_eq!(message_translation_in(CATALOGS, Language::PtBr, message).as_deref(), Some(message));
     }
@@ -298,9 +304,13 @@ mod tests {
     #[test]
     fn escaped_braces_do_not_count_as_external_captures() {
         static CATALOGS: &craft_i18n::Embedded =
-            &[("it", "", "@msg\tMismatch: \\begin{{begin}} matched by \\end{{end}}\tMismatch: \\begin{{begin}} matched by \\end{{end}}\n")];
+            &[("it", "", "@msg\tMismatch: \\\\begin{{begin}} matched by \\\\end{{end}}\tMismatch: \\\\begin{{begin}} matched by \\\\end{{end}}\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["it"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty());
+        let literal = "Mismatch: \\begin{begin} matched by \\end{end}";
+        let catalog = MessageCatalog::new("it", "", CATALOGS[0].2).unwrap();
+        assert_eq!(catalog.template(literal, &|_, _, value| Some(value.to_owned())).as_deref(), Some(literal));
         let message = "Mismatch: \\begin{matrix} matched by \\end{pmatrix}";
         assert_eq!(i18n.message(i18n.from_code("it").unwrap(), message), message);
         assert_eq!(message_translation_in(CATALOGS, Language::It, message), None);
@@ -319,6 +329,7 @@ mod tests {
         )];
         let (_i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_i18n.check_all().is_empty(), "invalid fixture: {:?}", _i18n.check_all());
         let ambiguous = "invalid cell reference `x` for `y` for `destination`";
         assert_eq!(message_in(CATALOGS, Language::Fr, ambiguous), ambiguous);
         assert_eq!(message_in(CATALOGS, Language::Fr, "invalid cell reference `a` for `b` for `destination`"), "Traduction exacte");
@@ -334,10 +345,47 @@ mod tests {
     }
 
     #[test]
+    fn selected_safe_template_wins_over_ambiguous_legacy_shape() {
+        static CATALOGS: &craft_i18n::Embedded = &[(
+            "fr",
+            "",
+            "@msg\tinvalid cell reference `{cell}` for `{key}`\tRéférence `{cell}` invalide pour `{key}`\n@msg\tinvalid cell reference `x` for `y` for `{key}`\tRéférence spéciale pour `{key}`\n",
+        )];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty());
+        let message = "invalid cell reference `x` for `y` for `destination`";
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, message).as_deref(), Some("Référence spéciale pour `destination`"));
+        assert_eq!(message_translation_in(CATALOGS, Language::Fr, "invalid cell reference `a` for `b` for `destination`"), None);
+    }
+
+    #[test]
+    fn selected_row_marker_preserves_captured_user_data() {
+        static CATALOGS: &craft_i18n::Embedded = &[("fr", "", "@msg\tinvalid {detail}\tInvalide {detail}\n")];
+        let (i18n, problems) = I18n::new(CATALOGS, &["fr"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty());
+        let alphabet = ['é', '界', '`', '\\', '{', '}', '|', '\u{e000}', '\t', '\n', 'x'];
+        let mut seed = 0x9e37_79b9_u32;
+        for detail in ["\\", "``", "{{}}", "|||", "\u{e000}", "a\tb\nc", "été界"].into_iter().map(str::to_owned).chain((0..256).map(|_| {
+            (0..12)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    alphabet[(seed as usize) % alphabet.len()]
+                })
+                .collect::<String>()
+        })) {
+            let message = format!("invalid {detail}");
+            assert_eq!(message_translation_in(CATALOGS, Language::Fr, &message), Some(format!("Invalide {detail}")), "{detail:?}");
+        }
+    }
+
+    #[test]
     fn regional_plain_rows_precede_parent_context_rows() {
         static CATALOGS: &craft_i18n::Embedded = &[("pt", "", "menu\tOpen\tAbrir contextual\n"), ("pt-br", "", "\tOpen\tAbrir regional\n")];
         let (i18n, problems) = I18n::new(CATALOGS, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
         let language = i18n.from_code("pt-br");
         assert_eq!(language.and_then(|lang| lookup(&i18n, lang, "menu|Open")), Some("Abrir regional".into()));
     }
@@ -349,6 +397,7 @@ mod tests {
         assert!(offered.contains(&"pt"));
         let (i18n, problems) = I18n::new(CATALOGS, &offered);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(i18n.check_all().is_empty(), "invalid fixture: {:?}", i18n.check_all());
 
         assert_eq!(translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
         assert_eq!(exact_translation_in(&i18n, Language::PtBr, "Open"), Some("Abrir".into()));
@@ -363,12 +412,16 @@ mod tests {
         static PARENT_MESSAGE: &craft_i18n::Embedded = &[("pt", "", "@msg\tno styles part\tParent exact\n")];
         let (_regional_message, problems) = I18n::new(REGIONAL_MESSAGE, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_regional_message.check_all().is_empty(), "invalid fixture: {:?}", _regional_message.check_all());
         let (_regional_plain, problems) = I18n::new(REGIONAL_PLAIN, &["pt-br"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_regional_plain.check_all().is_empty(), "invalid fixture: {:?}", _regional_plain.check_all());
         let (_parent_plain, problems) = I18n::new(PARENT_PLAIN, &["pt"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_parent_plain.check_all().is_empty(), "invalid fixture: {:?}", _parent_plain.check_all());
         let (_parent_message, problems) = I18n::new(PARENT_MESSAGE, &["pt"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_parent_message.check_all().is_empty(), "invalid fixture: {:?}", _parent_message.check_all());
 
         let chain = [MessageCatalog::new("pt-br", "", REGIONAL_MESSAGE[0].2).unwrap(), MessageCatalog::new("pt", "", PARENT_PLAIN[0].2).unwrap()];
         let chain = [&chain[0], &chain[1]];
@@ -384,6 +437,7 @@ mod tests {
             &[("fr", "", "@msg\tunexpected {token}\tInattendu : {token}\n@msg\tend of formula\tfin de la formule\n")];
         let (_i18n, problems) = I18n::new(CATALOGS, &["fr"]);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(_i18n.check_all().is_empty(), "invalid fixture: {:?}", _i18n.check_all());
         assert_eq!(message_translation_in(CATALOGS, Language::Fr, "unexpected end of formula").as_deref(), Some("Inattendu : fin de la formule"));
     }
 
