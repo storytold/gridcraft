@@ -11,6 +11,7 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    Tr,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -33,6 +34,7 @@ const SPANISH: &[(&str, &str)] = &[
 ];
 
 mod pl;
+pub mod tr;
 
 impl FormulaLocale {
     /// `(English, localized)` function names; functions not listed keep their English name.
@@ -41,11 +43,16 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::Tr => tr::TURKISH,
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
     fn error_names(self) -> &'static [(CellError, &'static str)] {
-        if self == Self::Pl { pl::ERRORS } else { &[] }
+        match self {
+            Self::Pl => pl::ERRORS,
+            Self::Tr => tr::ERRORS,
+            _ => &[],
+        }
     }
     fn table_items(self) -> &'static [(&'static str, &'static str)] {
         if self == Self::Pl { pl::TABLE_ITEMS } else { &[] }
@@ -57,11 +64,12 @@ impl FormulaLocale {
     /// spellings stay accepted, as English function names do.
     pub fn error_prefix(self, src: &str) -> Option<(CellError, usize)> {
         let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
+        let same = |a: &str, b: &str| self.same_word(a, b);
         let localized = aliases.iter().chain(self.error_names()).map(|(e, t)| (*e, *t));
-        localized.chain(CellError::ALL.iter().map(|e| (*e, e.as_str()))).find_map(|(e, t)| {
+        localized.chain(CellError::ALL.iter().chain([CellError::Circ].iter()).map(|e| (*e, e.as_str()))).find_map(|(e, t)| {
             let len = t.chars().count();
             let head: String = src.chars().take(len).collect();
-            crate::same_name(&head, t).then_some((e, len))
+            same(&head, t).then_some((e, len))
         })
     }
     /// Converts the inside of a structured reference (`#Dane`, `[#Nagłówki];[Kol]`) to canonical
@@ -140,6 +148,33 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::Tr => ("DOĞRU", "YANLIŞ"),
+        }
+    }
+    pub fn uppercase(self, text: &str) -> String {
+        match self {
+            Self::Tr => text
+                .chars()
+                .flat_map(|c| match c {
+                    'i' => vec!['İ'],
+                    'ı' => vec!['I'],
+                    other => other.to_uppercase().collect(),
+                })
+                .collect(),
+            _ => text.to_uppercase(),
+        }
+    }
+    pub fn lowercase(self, text: &str) -> String {
+        match self {
+            Self::Tr => text
+                .chars()
+                .flat_map(|c| match c {
+                    'İ' => vec!['i'],
+                    'I' => vec!['ı'],
+                    other => other.to_lowercase().collect(),
+                })
+                .collect(),
+            _ => text.to_lowercase(),
         }
     }
     pub fn list_separator(self) -> char {
@@ -149,13 +184,32 @@ impl FormulaLocale {
         if self == Self::En { '.' } else { ',' }
     }
     pub fn array_column_separator(self) -> char {
-        if self == Self::En { ',' } else { '\\' }
+        match self {
+            Self::En => ',',
+            Self::Tr => ';',
+            _ => '\\',
+        }
+    }
+    pub fn array_row_separator(self) -> char {
+        if self == Self::Tr { '\\' } else { ';' }
+    }
+    /// Case-insensitive name comparison; Turkish folds `I`/`ı`/`İ`/`i` together.
+    pub(crate) fn same_word(self, a: &str, b: &str) -> bool {
+        if self == Self::Tr { tr::turkish_eq_ignore_case(a, b) } else { crate::same_name(a, b) }
     }
     pub fn function_name(self, canonical: &str) -> &str {
-        self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
+        self.aliases().iter().find(|(en, _)| self.same_word(en, canonical)).map(|(_, local)| *local).unwrap_or(canonical)
     }
     pub fn canonical_name(self, localized: &str) -> &str {
-        self.aliases().iter().find(|(_, local)| crate::same_name(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
+        // Turkish also accepts the older compatibility spellings, and the English name itself.
+        let extra: &[(&str, &str)] = if self == Self::Tr { tr::TURKISH_ALIASES } else { &[] };
+        let table = self.aliases().iter().chain(extra.iter());
+        table
+            .clone()
+            .find(|(_, local)| self.same_word(local, localized))
+            .or_else(|| if self == Self::Tr { table.clone().find(|(en, _)| self.same_word(en, localized)) } else { None })
+            .map(|(en, _)| *en)
+            .unwrap_or(localized)
     }
 }
 
@@ -164,7 +218,7 @@ impl FormulaLocale {
 pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> Result<Expr, ParseError> {
     let mut expr = parser::parse_syntax(src, locale)?;
     if locale != FormulaLocale::En {
-        normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false)?;
+        normalize(&mut expr, locale, &known_name, &mut Bindings::new(locale), 0, false)?;
     }
     Ok(expr)
 }
@@ -199,7 +253,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
         return Ok(crate::print(expr));
     }
     let mut expr = expr.clone();
-    normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
+    normalize(&mut expr, locale, &known_name, &mut Bindings::new(locale), 0, true)?;
     let canonical = crate::print(&expr);
     let tokens = crate::lexer::tokenize(&canonical).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
     let mut out = String::new();
@@ -218,6 +272,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
             }
             Tok::Number(_) => out.push_str(&text.replace('.', &locale.decimal_separator().to_string())),
             Tok::Comma => out.push(if array_depth > 0 { locale.array_column_separator() } else { locale.list_separator() }),
+            Tok::Semicolon if array_depth > 0 => out.push(locale.array_row_separator()),
             Tok::Error(e) => out.push_str(locale.error_name(e)),
             Tok::Struct(body) => {
                 out.push('[');
@@ -234,9 +289,9 @@ pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
     let (truth, falsity) = locale.boolean_names();
     if locale == FormulaLocale::En {
         None
-    } else if crate::same_name(name, truth) {
+    } else if locale.same_word(name, truth) {
         Some(true)
-    } else if crate::same_name(name, falsity) {
+    } else if locale.same_word(name, falsity) {
         Some(false)
     } else {
         None
@@ -247,17 +302,26 @@ pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
 /// instead of a scan of every binding for each call.
 #[derive(Default)]
 struct Bindings {
+    locale: FormulaLocale,
     stack: Vec<String>,
     counts: std::collections::HashMap<String, usize>,
 }
 
 impl Bindings {
+    fn new(locale: FormulaLocale) -> Self {
+        Self { locale, stack: Vec::new(), counts: std::collections::HashMap::new() }
+    }
+
+    fn fold(&self, name: &str) -> String {
+        if self.locale == FormulaLocale::Tr { tr_fold_name(name) } else { crate::fold_name(name) }
+    }
+
     fn len(&self) -> usize {
         self.stack.len()
     }
 
     fn push(&mut self, name: &str) {
-        let key = crate::fold_name(name);
+        let key = self.fold(name);
         *self.counts.entry(key.clone()).or_default() += 1;
         self.stack.push(key);
     }
@@ -275,8 +339,14 @@ impl Bindings {
     }
 
     fn contains(&self, name: &str) -> bool {
-        self.counts.contains_key(&crate::fold_name(name))
+        self.counts.contains_key(&self.fold(name))
     }
+}
+
+/// Turkish case folding for LET/LAMBDA names: `I`, `ı`, `İ` and `i` are the same letter.
+fn tr_fold_name(s: &str) -> String {
+    let folded: String = s.chars().map(|c| if matches!(c, 'ı' | 'İ' | 'I') { 'i' } else { c }).collect();
+    crate::fold_name(&folded)
 }
 
 fn normalize(
