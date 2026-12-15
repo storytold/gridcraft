@@ -916,6 +916,32 @@ fn pivot_dims(header_rows: usize, body_rows: usize, col_keys: usize, value_cols:
     (header_rows.saturating_add(body_rows), col_keys.saturating_mul(value_cols).saturating_add(lead))
 }
 
+struct PivotKey {
+    fields: Vec<Value>,
+    sorted_total: Option<Value>,
+}
+
+/// An aggregate sort starts in ascending key order, so a stable sort leaves ties in that order.
+/// The measure used for ordering is also the one displayed in the corresponding total.
+fn pivot_keys(
+    keys: Vec<Vec<Value>>,
+    groups: &HashMap<String, Vec<usize>>,
+    order: Option<i64>,
+    mut total: impl FnMut(&[usize]) -> Value,
+) -> Vec<PivotKey> {
+    let mut keys: Vec<_> = keys
+        .into_iter()
+        .map(|fields| {
+            let sorted_total = order.map(|_| total(groups.get(&row_key(&fields)).map_or(&[][..], Vec::as_slice)));
+            PivotKey { fields, sorted_total }
+        })
+        .collect();
+    if let Some(direction) = order {
+        keys.sort_by(|a, b| cmp_keys(a.sorted_total.as_slice(), b.sorted_total.as_slice(), &[direction]));
+    }
+    keys
+}
+
 fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
     let rf = arr_arg(args, 0)?;
     let cf = arr_arg(args, 1)?;
@@ -950,28 +976,41 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
         let vs: Vec<&Value> = rows.iter().filter_map(|&r| vals.get(r, c)).collect();
         aggregate_with(f, &vs, ctx)
     };
-    let rows_for = |r: Option<&Vec<Value>>, c: Option<&Vec<Value>>| -> Vec<usize> {
-        match (r, c) {
-            (Some(r), Some(c)) => cell.get(&(row_key(r), row_key(c))).cloned().unwrap_or_default(),
-            (Some(r), None) => by_row.get(&row_key(r)).cloned().unwrap_or_default(),
-            (None, Some(c)) => by_col.get(&row_key(c)).cloned().unwrap_or_default(),
-            (None, None) => p.rows.clone(),
-        }
-    };
-    let mut cols: Vec<Option<&Vec<Value>>> = ck.iter().map(Some).collect();
-    if col_total > 0 {
-        cols.push(None);
-    } else if col_total < 0 {
-        cols.insert(0, None);
-    }
     let lead = rf.cols;
     let value_row = vals.cols > 1 || p.show_headers;
     let header_rows = cf.cols.saturating_add(usize::from(value_row));
     let body_rows = rk.len().saturating_add(usize::from(row_total != 0));
-    // Reject before building any header or body row: every column-field header row is as wide as the whole grid.
-    let (height, width) = pivot_dims(header_rows, body_rows, cols.len(), vals.cols, lead);
+    let col_keys = ck.len().saturating_add(usize::from(col_total != 0));
+    // Reject before computing sort totals or building any header or body row.
+    let (height, width) = pivot_dims(header_rows, body_rows, col_keys, vals.cols, lead);
     if height.saturating_mul(width) > MAX_CELLS {
         return Err(CellError::Num);
+    }
+    // With one label field and one value, ±2 refers to the opposite grand total.
+    // Without that total, retain the ascending label order.
+    let total_order = |fields, order: i64, opposite_total, input: Option<&Arg>| {
+        (fields == 1
+            && vals.cols == 1
+            && order.unsigned_abs() == 2
+            && opposite_total != 0
+            && !matches!(input.map(|arg| &arg.value), Some(Value::Array(_))))
+        .then_some(order.signum())
+    };
+    let rk = pivot_keys(rk, &by_row, total_order(rf.cols, row_sort, col_total, args.get(6)), |rows| agg(rows, 0));
+    let ck = pivot_keys(ck, &by_col, total_order(cf.cols, col_sort, row_total, args.get(8)), |rows| agg(rows, 0));
+    let rows_for = |r: Option<&PivotKey>, c: Option<&PivotKey>| -> Vec<usize> {
+        match (r, c) {
+            (Some(r), Some(c)) => cell.get(&(row_key(&r.fields), row_key(&c.fields))).cloned().unwrap_or_default(),
+            (Some(r), None) => by_row.get(&row_key(&r.fields)).cloned().unwrap_or_default(),
+            (None, Some(c)) => by_col.get(&row_key(&c.fields)).cloned().unwrap_or_default(),
+            (None, None) => p.rows.clone(),
+        }
+    };
+    let mut cols: Vec<Option<&PivotKey>> = ck.iter().map(Some).collect();
+    if col_total > 0 {
+        cols.push(None);
+    } else if col_total < 0 {
+        cols.insert(0, None);
     }
     let mut out: Vec<Vec<Value>> = Vec::new();
     // Column header rows: one per column field, plus value names when several value columns.
@@ -980,7 +1019,7 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
         for c in &cols {
             for _ in 0..vals.cols {
                 line.push(match c {
-                    Some(k) => k.get(level).cloned().unwrap_or(Value::Empty),
+                    Some(k) => k.fields.get(level).cloned().unwrap_or(Value::Empty),
                     None if level == 0 => Value::from("Total"),
                     None => Value::Empty,
                 });
@@ -996,9 +1035,9 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
         }
         out.push(line);
     }
-    let mut body_line = |r: Option<&Vec<Value>>| -> Vec<Value> {
+    let mut body_line = |r: Option<&PivotKey>| -> Vec<Value> {
         let mut line: Vec<Value> = match r {
-            Some(k) => k.clone(),
+            Some(k) => k.fields.clone(),
             None => {
                 let mut l = vec![Value::from("Total")];
                 l.resize(lead, Value::Empty);
@@ -1006,6 +1045,14 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
             }
         };
         for c in &cols {
+            let sorted_total = match (r, *c) {
+                (Some(k), None) | (None, Some(k)) => k.sorted_total.as_ref(),
+                _ => None,
+            };
+            if let Some(value) = sorted_total {
+                line.push(value.clone());
+                continue;
+            }
             let rows = rows_for(r, *c);
             for vc in 0..vals.cols {
                 line.push(agg(&rows, vc));
@@ -1235,6 +1282,21 @@ mod tests {
         assert_eq!(rows_of(&r), vec![vec![nv(2.0), nv(1.0)]]);
         is_err(ev("SORTBY", vec![av(col(&[1.0, 2.0, 3.0])), av(col(&[1.0, 2.0]))]), CellError::Value);
         is_err(ev("SORTBY", vec![av(col(&[1.0, 2.0])), av(col(&[1.0, 2.0])), n(0.0)]), CellError::Value);
+    }
+
+    /// SORT and SORTBY order numbers exactly, not at 15 digits (observed in Excel 365).
+    #[test]
+    fn sort_orders_numbers_exactly() {
+        for (t, e) in [(0.3, 0.1 + 0.2), (100.0, 100.0 + 1e-14), (3.3, 1.1 * 3.0)] {
+            for input in [[e, t], [t, e]] {
+                let asc = vec![vec![nv(t)], vec![nv(e)]];
+                let desc = vec![vec![nv(e)], vec![nv(t)]];
+                assert_eq!(rows_of(&ev("SORT", vec![av(col(&input))])), asc);
+                assert_eq!(rows_of(&ev("SORT", vec![av(col(&input)), n(1.0), n(-1.0)])), desc);
+                assert_eq!(rows_of(&ev("SORTBY", vec![av(col(&input)), av(col(&input))])), asc);
+                assert_eq!(rows_of(&ev("SORTBY", vec![av(col(&input)), av(col(&input)), n(-1.0)])), desc);
+            }
+        }
     }
 
     #[test]
