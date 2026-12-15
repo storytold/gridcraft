@@ -12,6 +12,8 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 use std::sync::OnceLock;
 
 /// A font file is skipped by the scan past this size: a catalog only needs each face's name, and a
@@ -206,6 +208,33 @@ pub fn scan_dirs(_dirs: &[PathBuf]) -> Vec<Face> {
 
 static CATALOG: OnceLock<Vec<Face>> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ScanWakeState {
+    started: bool,
+    contexts: Vec<egui::Context>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static SCAN_WAKE: OnceLock<Mutex<ScanWakeState>> = OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn register_scan_wake_context(state: &mut ScanWakeState, ctx: &egui::Context) {
+    if !state.contexts.iter().any(|registered| registered.ptr_eq(ctx)) {
+        state.contexts.push(ctx.clone());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn take_scan_wake_contexts() -> Vec<egui::Context> {
+    let Some(wake) = SCAN_WAKE.get() else {
+        return Vec::new();
+    };
+    let mut state = wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.started = false;
+    std::mem::take(&mut state.contexts)
+}
+
 /// The catalog of installed faces, scanned on first use. Blocks until the scan finishes.
 pub fn catalog() -> &'static [Face] {
     CATALOG.get_or_init(|| scan_dirs(&system_font_dirs()))
@@ -218,26 +247,38 @@ fn catalog_now() -> Option<&'static [Face]> {
 
 /// Start cataloging the installed fonts on a background thread, so the first frame doesn't wait for
 /// it. Request one repaint after completion so pending UI and workbook bindings can use the catalog.
-/// A no-op on wasm and after the scan has started.
+/// Repeated calls while scanning register any additional contexts waiting on it. A no-op on wasm
+/// and once the catalog is ready.
 pub fn start_scan(ctx: &egui::Context) {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        #[cfg(target_arch = "wasm32")]
-        let _ = ctx;
-        #[cfg(not(target_arch = "wasm32"))]
-        if CATALOG.get().is_none() {
-            // A failed spawn leaves the scan to the first blocking lookup.
-            let ctx = ctx.clone();
-            let _ = std::thread::Builder::new().name("font-scan".into()).spawn(move || {
-                scan_then_request_repaint(
-                    || {
-                        catalog();
-                    },
-                    &ctx,
-                );
-            });
+    #[cfg(target_arch = "wasm32")]
+    let _ = ctx;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let wake = SCAN_WAKE.get_or_init(|| Mutex::new(ScanWakeState::default()));
+        let mut state = wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if CATALOG.get().is_some() {
+            return;
         }
-    });
+        register_scan_wake_context(&mut state, ctx);
+        if state.started {
+            return;
+        }
+        state.started = true;
+        drop(state);
+
+        let result = std::thread::Builder::new().name("font-scan".into()).spawn(|| {
+            scan_then_request_repaint(
+                || {
+                    catalog();
+                },
+                take_scan_wake_contexts,
+            );
+        });
+        if result.is_err() {
+            let mut state = wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.started = false;
+        }
+    }
 }
 
 /// Whether the background scan has finished.
@@ -246,10 +287,12 @@ pub fn scan_done() -> bool {
 }
 
 /// Publish completion to the egui event loop after the catalog is visible to readers.
-#[cfg(any(not(target_arch = "wasm32"), test))]
-fn scan_then_request_repaint(scan: impl FnOnce(), ctx: &egui::Context) {
+#[cfg(not(target_arch = "wasm32"))]
+fn scan_then_request_repaint(scan: impl FnOnce(), take_contexts: impl FnOnce() -> Vec<egui::Context>) {
     scan();
-    ctx.request_repaint();
+    for ctx in take_contexts() {
+        ctx.request_repaint();
+    }
 }
 
 /// The faces of one installed family, by any of its names, regular-weight first (the order roles
@@ -453,24 +496,38 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn catalog_completion_wakes_an_idle_context_after_publication() {
-        let ctx = egui::Context::default();
+    fn catalog_completion_wakes_each_registered_idle_context_after_publication() {
+        let first = egui::Context::default();
+        let second = egui::Context::default();
         let published = std::sync::Arc::new(AtomicBool::new(false));
-        let callback_saw_published = std::sync::Arc::clone(&published);
-        let (tx, rx) = std::sync::mpsc::channel();
-        ctx.set_request_repaint_callback(move |_| {
-            let _ = tx.send(callback_saw_published.load(Ordering::Acquire));
+        let first_published = std::sync::Arc::clone(&published);
+        let second_published = std::sync::Arc::clone(&published);
+        let (first_tx, first_rx) = std::sync::mpsc::channel();
+        let (second_tx, second_rx) = std::sync::mpsc::channel();
+        first.set_request_repaint_callback(move |_| {
+            let _ = first_tx.send(first_published.load(Ordering::Acquire));
         });
+        second.set_request_repaint_callback(move |_| {
+            let _ = second_tx.send(second_published.load(Ordering::Acquire));
+        });
+        let mut state = ScanWakeState::default();
+        register_scan_wake_context(&mut state, &first);
+        register_scan_wake_context(&mut state, &first);
+        register_scan_wake_context(&mut state, &second);
 
         // No frame or user event is queued here: the completion notification itself must wake
-        // the runner, after the completed catalog is visible to the retrying logic pass.
-        scan_then_request_repaint(|| published.store(true, Ordering::Release), &ctx);
+        // every waiting runner, after the completed catalog is visible to retrying logic passes.
+        scan_then_request_repaint(|| published.store(true, Ordering::Release), || std::mem::take(&mut state.contexts));
 
-        assert!(rx.try_recv().expect("scan completion requests a repaint"));
-        assert!(rx.try_recv().is_err(), "completion requests only one wake");
+        assert!(first_rx.try_recv().expect("first context receives the completion wake"));
+        assert!(second_rx.try_recv().expect("later context receives the completion wake"));
+        assert!(first_rx.try_recv().is_err(), "the first context is registered only once");
+        assert!(second_rx.try_recv().is_err(), "the later context receives one wake");
     }
 
     #[test]
