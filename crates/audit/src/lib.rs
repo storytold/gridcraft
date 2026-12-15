@@ -227,7 +227,7 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
     // re-parse the central directory every time (quadratic on hostile input).
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| AuditError::Zip(e.to_string()))?;
     let mut total: u64 = 0;
-    let names = part_names(&mut archive)?;
+    let names = part_names(&mut archive, bytes)?;
     let mut parts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for name in names.iter().filter(|n| is_scanned_part(n)) {
         let data = read_part(&mut archive, name, &mut total)?;
@@ -235,7 +235,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
     }
     // Legacy comment parts live at Excel-style paths (`xl/comments1.xml`);
     // discover them through their relationships, not path prefixes.
-    let mut comment_targets = comment_part_targets(&parts)?;
+    // A relationship target may spell the part with different case (or
+    // percent-escapes) than the ZIP entry: resolve to the entry's own
+    // spelling so `by_name` reads it and findings report the real name.
+    let original_by_norm: BTreeMap<String, &String> = names.iter().map(|n| (normalize_part_name(n), n)).collect();
+    let mut comment_targets: Vec<String> = comment_part_targets(&parts)?
+        .into_iter()
+        .map(|t| original_by_norm.get(&normalize_part_name(&t)).map(|n| (*n).clone()).unwrap_or(t))
+        .collect();
     comment_targets.sort();
     comment_targets.dedup();
     for target in &comment_targets {
@@ -246,8 +253,8 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
     }
 
     let mut findings = Vec::new();
-    let workbook = match parts.get("xl/workbook.xml") {
-        Some(xml) => xml,
+    let (workbook_name, workbook) = match get_part(&parts, "xl/workbook.xml") {
+        Some((name, xml)) => (name.clone(), xml),
         None => {
             return Err(AuditError::Xml("xl/workbook.xml".to_string(), "missing: not a spreadsheet package".to_string()));
         }
@@ -255,15 +262,18 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
     // Fail closed on an unrecognized workbook vocabulary: skipping every
     // element of a Strict (or otherwise unknown) workbook would report a
     // false clean result.
-    if !is_sml(&root_namespace(workbook, "xl/workbook.xml")?) {
-        return Err(AuditError::Xml("xl/workbook.xml".to_string(), "unrecognized workbook namespace".to_string()));
+    if !is_sml(&root_namespace(workbook, &workbook_name)?) {
+        return Err(AuditError::Xml(workbook_name.clone(), "unrecognized workbook namespace".to_string()));
     }
-    let sheet_names = scan_workbook(workbook, &names, &parts, &mut findings)?;
+    let sheet_names = scan_workbook(workbook, &workbook_name, &names, &parts, &mut findings)?;
     for (part, data) in parts.iter().filter(|(n, _)| is_worksheet_part(n)) {
         // Labels are matched case-insensitively too: the rel target and the
         // part name may differ in case while naming the same part.
-        let sheet_label =
-            sheet_names.iter().find(|(target, _)| target.eq_ignore_ascii_case(part)).map(|(_, n)| format!(" ({n})")).unwrap_or_default();
+        let sheet_label = sheet_names
+            .iter()
+            .find(|(target, _)| normalize_part_name(target) == normalize_part_name(part))
+            .map(|(_, n)| format!(" ({n})"))
+            .unwrap_or_default();
         scan_worksheet(part, &sheet_label, data, &mut findings)?;
     }
     for target in &comment_targets {
@@ -272,14 +282,14 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
         }
     }
     let persons = collect_persons(&parts)?;
-    for (part, data) in parts.iter().filter(|(n, _)| n.starts_with("xl/threadedComments/") && n.ends_with(".xml")) {
+    for (part, data) in parts.iter().filter(|(n, _)| is_under_xml(n, "xl/threadedcomments/")) {
         scan_threaded_comments(part, data, &persons, &mut findings)?;
     }
-    if let Some(xml) = parts.get("docProps/core.xml") {
-        scan_core_properties(xml, &mut findings)?;
+    if let Some((name, xml)) = get_part(&parts, "docprops/core.xml") {
+        scan_core_properties(name, xml, &mut findings)?;
     }
-    if let Some(xml) = parts.get("docProps/app.xml") {
-        scan_extended_properties(xml, &mut findings)?;
+    if let Some((name, xml)) = get_part(&parts, "docprops/app.xml") {
+        scan_extended_properties(name, xml, &mut findings)?;
     }
     scan_package_parts(&names, &mut findings);
     scan_orphans(&names, &parts, &mut findings)?;
@@ -313,31 +323,190 @@ fn is_relationship_part(name: &str) -> bool {
 /// Legacy comment parts are discovered through relationships (see
 /// [`comment_part_targets`]), not by path prefix.
 fn is_scanned_part(name: &str) -> bool {
-    name == "xl/workbook.xml"
+    // Selection is on the normalized name: OPC part names are
+    // case-insensitive, so `XL/WORKBOOK.XML` or `DocProps/Core.XML` must
+    // not escape the scan (or error as missing) over spelling alone.
+    let norm = normalize_part_name(name);
+    norm == "xl/workbook.xml"
         || is_worksheet_part(name)
-        || (name.starts_with("xl/threadedComments/") && name.ends_with(".xml"))
-        || (name.starts_with("xl/persons/") && name.ends_with(".xml"))
-        || name == "docProps/core.xml"
-        || name == "docProps/app.xml"
+        || is_under_xml(name, "xl/threadedcomments/")
+        || is_under_xml(name, "xl/persons/")
+        || norm == "docprops/core.xml"
+        || norm == "docprops/app.xml"
         || is_relationship_part(name)
+}
+
+/// An XML part under `prefix` (already normalized), matched on the
+/// normalized name so case variants count.
+fn is_under_xml(name: &str, prefix: &str) -> bool {
+    let norm = normalize_part_name(name);
+    norm.starts_with(prefix) && norm.ends_with(".xml")
+}
+
+/// Look a part up by its normalized name, returning the entry's original
+/// spelling alongside the bytes so findings report the name in the file.
+fn get_part<'a>(parts: &'a BTreeMap<String, Vec<u8>>, normalized: &str) -> Option<(&'a String, &'a Vec<u8>)> {
+    parts.iter().find(|(n, _)| normalize_part_name(n) == normalized)
+}
+
+/// OPC part names are case-insensitive and may be percent-encoded in
+/// relationship targets: matching is on the decoded, lowercased form.
+fn normalize_part_name(name: &str) -> String {
+    percent_decode(name).to_ascii_lowercase()
+}
+
+/// Decode `%XX` escapes; a `%` not followed by two hex digits stays as-is.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Every non-directory entry name in the ZIP, in archive order. The archive
 /// is opened once by the caller and reused for every read.
-fn part_names(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String>, AuditError> {
-    let len = archive.len();
-    if len > MAX_PARTS {
-        return Err(AuditError::Limit(format!("too many ZIP entries: {len}")));
+///
+/// Duplicate names fail closed: reading is by name, so a second entry with
+/// the same name is unreachable to the audit while a recipient's unzipper
+/// may resolve the duplicate to the other entry's content. The raw
+/// central-directory count is cross-checked against `archive.len()`
+/// because a name-keyed reader can collapse duplicates before enumeration
+/// sees them; names colliding after OPC normalization
+/// (`xl/worksheets/sheet1.xml` vs `XL/WORKSHEETS/SHEET1.XML`) are rejected
+/// for the same reason.
+fn part_names(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, bytes: &[u8]) -> Result<Vec<String>, AuditError> {
+    let total = central_directory_entry_count(bytes)?;
+    if total > MAX_PARTS as u64 {
+        return Err(AuditError::Limit(format!("too many ZIP entries: {total}")));
     }
+    if total as usize != archive.len() {
+        return Err(AuditError::Limit(format!(
+            "duplicate ZIP entry names: central directory lists {total} entries but only {} distinct names",
+            archive.len()
+        )));
+    }
+    let len = archive.len();
     let mut names = Vec::with_capacity(len.min(1024));
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     for i in 0..len {
         let file = archive.by_index(i).map_err(|e| AuditError::Zip(e.to_string()))?;
         let name = file.name().map(|n| n.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(file.name_raw()).into_owned());
         if !name.ends_with('/') {
+            if !seen.insert(normalize_part_name(&name)) {
+                return Err(AuditError::Limit(format!("duplicate ZIP entry: {name}")));
+            }
             names.push(name);
         }
     }
     Ok(names)
+}
+
+/// Little-endian readers that fail softly on a short slice (no panics on
+/// hostile input): `None` means "not enough bytes".
+fn le_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn le_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    bytes.get(at..at + 8).map(|s| u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+/// Number of entries in the ZIP central directory, read from the raw
+/// end-of-central-directory record (and the ZIP64 record when the count
+/// does not fit in 16 bits).
+fn central_directory_entry_count(bytes: &[u8]) -> Result<u64, AuditError> {
+    const EOCD_SIG: &[u8] = b"PK\x05\x06";
+    const EOCD_LEN: usize = 22;
+    // The EOCD record is 22 bytes plus a comment of at most 2^16-1 bytes,
+    // so it starts within the last 65557 bytes of the file. Scan backwards
+    // for its signature; a candidate inside a comment (or file data) fails
+    // the validation in `eocd_entry_count_at` and the search continues
+    // before it.
+    let search_from = bytes.len().saturating_sub(EOCD_LEN + u16::MAX as usize);
+    let mut end = bytes.len();
+    loop {
+        let Some(rel) = bytes[search_from..end].windows(EOCD_SIG.len()).rposition(|w| w == EOCD_SIG) else {
+            return Err(AuditError::Zip("missing end-of-central-directory record".to_string()));
+        };
+        let pos = search_from + rel;
+        if let Some(count) = eocd_entry_count_at(bytes, pos)? {
+            return Ok(count);
+        }
+        end = pos;
+    }
+}
+
+/// Entry count for one end-of-central-directory candidate at `pos`, or
+/// `Ok(None)` when the candidate fails validation (a `PK\x05\x06` inside a
+/// comment or file data, not the record).
+fn eocd_entry_count_at(bytes: &[u8], pos: usize) -> Result<Option<u64>, AuditError> {
+    const CD_SIG: &[u8] = b"PK\x01\x02";
+    const ZIP64_LOCATOR_SIG: &[u8] = b"PK\x06\x07";
+    const ZIP64_EOCD_SIG: &[u8] = b"PK\x06\x06";
+    // The comment length must reach exactly the end of the file.
+    let Some(comment_len) = le_u16(bytes, pos + 20) else { return Ok(None) };
+    if pos.checked_add(22).and_then(|e| e.checked_add(comment_len as usize)) != Some(bytes.len()) {
+        return Ok(None);
+    }
+    let Some(total) = le_u16(bytes, pos + 10) else { return Ok(None) };
+    if total != u16::MAX {
+        // Plain record: the central directory it points at must start with
+        // a `PK\x01\x02` record and end at or before this record.
+        let (Some(cd_offset), Some(cd_size)) = (le_u32(bytes, pos + 16), le_u32(bytes, pos + 12)) else {
+            return Ok(None);
+        };
+        if (cd_offset as u64).checked_add(cd_size as u64).is_none_or(|end| end > pos as u64) {
+            return Ok(None);
+        }
+        if cd_size > 0 {
+            let head = (cd_offset as usize).checked_add(4).and_then(|e| bytes.get(cd_offset as usize..e));
+            if head != Some(CD_SIG) {
+                return Ok(None);
+            }
+        }
+        return Ok(Some(total as u64));
+    }
+    // ZIP64: the count lives in the ZIP64 end-of-central-directory record,
+    // located through the 20-byte locator immediately before this record.
+    let Some(locator) = pos.checked_sub(20) else { return Ok(None) };
+    if bytes.get(locator..locator + 4) != Some(ZIP64_LOCATOR_SIG) {
+        return Ok(None);
+    }
+    let Some(record_offset) = le_u64(bytes, locator + 8).map(|v| v as usize) else { return Ok(None) };
+    if bytes.get(record_offset..record_offset + 4) != Some(ZIP64_EOCD_SIG) {
+        return Ok(None);
+    }
+    let Some(total64) = le_u64(bytes, record_offset + 32) else { return Ok(None) };
+    // Validate the directory the ZIP64 record points at, as above.
+    let (Some(cd_offset), Some(cd_size)) = (le_u64(bytes, record_offset + 48), le_u64(bytes, record_offset + 40)) else {
+        return Ok(None);
+    };
+    if cd_offset.checked_add(cd_size).is_none_or(|end| end > pos as u64) {
+        return Ok(None);
+    }
+    if cd_size > 0 {
+        let head = cd_offset.checked_add(4).and_then(|e| bytes.get(cd_offset as usize..e as usize));
+        if head != Some(CD_SIG) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(total64))
 }
 
 /// Read one part from the already-open archive, capped against decompression
@@ -473,10 +642,7 @@ fn element_of(reader: &mut NsReader<&[u8]>, ns: &str, e: &BytesStart<'_>, part: 
             _ => String::new(),
         };
         let alocal = alocal.as_ref().to_string();
-        let value = attr
-            .normalized_value(XmlVersion::Explicit1_0)
-            .map(|v| v.into_owned())
-            .unwrap_or_else(|_| attr.value.clone().into_owned());
+        let value = attr.normalized_value(XmlVersion::Explicit1_0).map(|v| v.into_owned()).unwrap_or_else(|_| attr.value.clone().into_owned());
         attrs.push((ans, alocal, value));
     }
     Ok(Element { ns, local, attrs })
@@ -601,14 +767,15 @@ fn col_letters(mut n: u32) -> String {
 /// references. Returns the sheet part -> sheet name map for worksheet locations.
 fn scan_workbook(
     xml: &[u8],
+    workbook_name: &str,
     names: &[String],
     parts: &BTreeMap<String, Vec<u8>>,
     findings: &mut Vec<AuditFinding>,
 ) -> Result<BTreeMap<String, String>, AuditError> {
     // r:id -> relationship target, from xl/_rels/workbook.xml.rels.
     let mut rel_targets: BTreeMap<String, String> = BTreeMap::new();
-    if let Some(rels) = parts.get("xl/_rels/workbook.xml.rels") {
-        for_each_element(rels, "xl/_rels/workbook.xml.rels", &mut |el| {
+    if let Some((rels_name, rels)) = get_part(parts, "xl/_rels/workbook.xml.rels") {
+        for_each_element(rels, rels_name, &mut |el| {
             if el.ns.as_str() == NS_RELS
                 && el.local == "Relationship"
                 && let (Some(id), Some(target)) = (attr(el, "", "Id"), attr(el, "", "Target"))
@@ -622,7 +789,7 @@ fn scan_workbook(
 
     let mut sheet_names: BTreeMap<String, String> = BTreeMap::new();
     let mut external_targets: BTreeSet<String> = BTreeSet::new();
-    for_each_element(xml, "xl/workbook.xml", &mut |el| {
+    for_each_element(xml, workbook_name, &mut |el| {
         if !is_sml(&el.ns) {
             return Ok(());
         }
@@ -638,7 +805,7 @@ fn scan_workbook(
                     Some("hidden") | Some("veryHidden") => {
                         findings.push(AuditFinding::new(
                             FindingKind::HiddenSheet,
-                            format!("xl/workbook.xml <sheet name=\"{name}\">"),
+                            format!("{workbook_name} <sheet name=\"{name}\">"),
                             format!("state=\"{}\"", attr(el, "", "state").unwrap_or("?")),
                         ));
                     }
@@ -650,7 +817,7 @@ fn scan_workbook(
                     let name = attr(el, "", "name").unwrap_or("?");
                     findings.push(AuditFinding::new(
                         FindingKind::HiddenDefinedName,
-                        "xl/workbook.xml <definedName>".to_string(),
+                        format!("{workbook_name} <definedName>"),
                         format!("name=\"{name}\""),
                     ));
                 }
@@ -666,11 +833,11 @@ fn scan_workbook(
         Ok(())
     })?;
     for target in &external_targets {
-        findings.push(AuditFinding::new(FindingKind::ExternalLink, "xl/workbook.xml <externalReference>".to_string(), target.clone()));
+        findings.push(AuditFinding::new(FindingKind::ExternalLink, format!("{workbook_name} <externalReference>"), target.clone()));
     }
     // Belt and suspenders: an externalLink part nothing references still counts.
-    for name in names.iter().filter(|n| n.starts_with("xl/externalLinks/")) {
-        if !external_targets.contains(name) {
+    for name in names.iter().filter(|n| normalize_part_name(n).starts_with("xl/externallinks/")) {
+        if !external_targets.iter().any(|t| normalize_part_name(t) == normalize_part_name(name)) {
             findings.push(AuditFinding::new(FindingKind::ExternalLink, name.clone(), "external workbook link part".to_string()));
         }
     }
@@ -744,7 +911,7 @@ fn scan_comments(part: &str, xml: &[u8], findings: &mut Vec<AuditFinding>) -> Re
 /// `person id` -> `displayName` from `xl/persons/*.xml`.
 fn collect_persons(parts: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, String>, AuditError> {
     let mut persons = BTreeMap::new();
-    for (part, xml) in parts.iter().filter(|(n, _)| n.starts_with("xl/persons/") && n.ends_with(".xml")) {
+    for (part, xml) in parts.iter().filter(|(n, _)| is_under_xml(n, "xl/persons/")) {
         for_each_element(xml, part, &mut |el| {
             if (is_sml(&el.ns) || el.ns.as_str() == NS_THREADED)
                 && el.local == "person"
@@ -780,12 +947,12 @@ fn scan_threaded_comments(part: &str, xml: &[u8], persons: &BTreeMap<String, Str
 }
 
 /// `dc:creator` / `cp:lastModifiedBy` in `docProps/core.xml`.
-fn scan_core_properties(xml: &[u8], findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
+fn scan_core_properties(part: &str, xml: &[u8], findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
     for (ns, local, element) in [(NS_DC, "creator", "dc:creator"), (NS_CP, "lastModifiedBy", "cp:lastModifiedBy")] {
-        for value in texts_of(xml, "docProps/core.xml", ns, local)? {
+        for value in texts_of(xml, part, ns, local)? {
             let value = value.trim();
             if !value.is_empty() {
-                findings.push(AuditFinding::new(FindingKind::CorePropertiesAuthor, format!("docProps/core.xml <{element}>"), value.to_string()));
+                findings.push(AuditFinding::new(FindingKind::CorePropertiesAuthor, format!("{part} <{element}>"), value.to_string()));
             }
         }
     }
@@ -794,15 +961,15 @@ fn scan_core_properties(xml: &[u8], findings: &mut Vec<AuditFinding>) -> Result<
 
 /// `Company` / `Manager` in `docProps/app.xml`: organizational, not personal,
 /// but still identifying — reported at `info` severity.
-fn scan_extended_properties(xml: &[u8], findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
+fn scan_extended_properties(part: &str, xml: &[u8], findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
     for local in ["Company", "Manager"] {
         // Transitional and Strict extended-properties namespaces.
-        let mut values = texts_of(xml, "docProps/app.xml", NS_EP, local)?;
-        values.extend(texts_of(xml, "docProps/app.xml", NS_EP_STRICT, local)?);
+        let mut values = texts_of(xml, part, NS_EP, local)?;
+        values.extend(texts_of(xml, part, NS_EP_STRICT, local)?);
         for value in values {
             let value = value.trim();
             if !value.is_empty() {
-                findings.push(AuditFinding::new(FindingKind::ExtendedProperties, format!("docProps/app.xml <{local}>"), value.to_string()));
+                findings.push(AuditFinding::new(FindingKind::ExtendedProperties, format!("{part} <{local}>"), value.to_string()));
             }
         }
     }
@@ -814,11 +981,14 @@ fn scan_extended_properties(xml: &[u8], findings: &mut Vec<AuditFinding>) -> Res
 /// blocked or removed.
 fn scan_package_parts(names: &[String], findings: &mut Vec<AuditFinding>) {
     for name in names {
-        if name.starts_with("xl/pivotCache/") {
+        // Matched on the normalized name: `XL/VBAPROJECT.BIN` is a macro
+        // project too, and must not slip past on spelling.
+        let norm = normalize_part_name(name);
+        if norm.starts_with("xl/pivotcache/") {
             findings.push(AuditFinding::new(FindingKind::PivotCache, name.clone(), "pivot cache part (may embed source data)".to_string()));
-        } else if name == "xl/vbaProject.bin" {
-            findings.push(AuditFinding::new(FindingKind::VbaProject, "xl/vbaProject.bin".to_string(), "VBA macro project present".to_string()));
-        } else if name.starts_with("xl/embeddings/") {
+        } else if norm == "xl/vbaproject.bin" {
+            findings.push(AuditFinding::new(FindingKind::VbaProject, name.clone(), "VBA macro project present".to_string()));
+        } else if norm.starts_with("xl/embeddings/") {
             findings.push(AuditFinding::new(FindingKind::OleEmbedding, name.clone(), "embedded object present".to_string()));
         }
     }
@@ -843,12 +1013,12 @@ fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &
     // but only parsed once their source part is reachable.
     let mut rels_by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for name in names.iter().filter(|n| is_relationship_part(n)) {
-        reachable.insert(name.to_ascii_lowercase());
+        reachable.insert(normalize_part_name(name));
         if let Some(source) = source_part_of_rels(name) {
-            rels_by_source.entry(source.to_ascii_lowercase()).or_default().push(name.clone());
+            rels_by_source.entry(normalize_part_name(&source)).or_default().push(name.clone());
         }
     }
-    let mut queue: VecDeque<String> = names.iter().filter(|n| n.eq_ignore_ascii_case("_rels/.rels")).cloned().collect();
+    let mut queue: VecDeque<String> = names.iter().filter(|n| normalize_part_name(n) == "_rels/.rels").cloned().collect();
     while let Some(name) = queue.pop_front() {
         let Some(xml) = parts.get(&name) else { continue };
         let source_dir = source_dir_of_rels(&name);
@@ -858,7 +1028,7 @@ fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &
                 && let Some(target) = attr(el, "", "Target")
                 && attr(el, "", "TargetMode") != Some("External")
             {
-                let resolved = resolve_target(&source_dir, target).to_ascii_lowercase();
+                let resolved = normalize_part_name(&resolve_target(&source_dir, target));
                 if reachable.insert(resolved.clone())
                     && let Some(rels) = rels_by_source.remove(&resolved)
                 {
@@ -869,7 +1039,7 @@ fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &
         })?;
     }
     for name in names {
-        if !reachable.contains(&name.to_ascii_lowercase()) {
+        if !reachable.contains(&normalize_part_name(name)) {
             findings.push(AuditFinding::new(FindingKind::OrphanPart, name.clone(), "no relationship targets this part".to_string()));
         }
     }
@@ -883,7 +1053,7 @@ fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &
 /// (`xl/_RELS/WORKBOOK.XML.RELS`) resolve too; the returned source is already
 /// lowercase, which is what the reachability index keys on.
 fn source_part_of_rels(rels: &str) -> Option<String> {
-    let lower = rels.to_ascii_lowercase();
+    let lower = normalize_part_name(rels);
     if lower == "_rels/.rels" {
         return None;
     }

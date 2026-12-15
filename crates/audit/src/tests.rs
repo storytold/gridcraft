@@ -576,3 +576,131 @@ fn cased_relationship_part_is_traversed() {
     assert!(authors[0].detail.contains("Wren Kessler"), "{fs:?}");
     assert!(fs.iter().all(|f| f.id != "package/orphan-part"), "{fs:?}");
 }
+
+#[test]
+fn cased_workbook_properties_and_active_content_are_scanned() {
+    // Selection used to match exact lower-case names for the workbook,
+    // document properties, threaded comments, persons and package parts,
+    // so case variants escaped the scan (or errored as missing) while the
+    // audit exited clean. Findings report the spelling in the file.
+    let persons =
+        format!(r#"<personList xmlns="{NS_X}"><person displayName="Ona Vettel" id="{{11111111-1111-1111-1111-111111111111}}"/></personList>"#);
+    let threaded =
+        r#"<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"><threadedComment ref="D4" personId="{11111111-1111-1111-1111-111111111111}"><text><t>Threaded note.</t></text></threadedComment></ThreadedComments>"#.to_string();
+    let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Quill Ramsey</dc:creator></cp:coreProperties>"#;
+    let pkg = zip(&[
+        ("[Content_Types].xml", content_types()),
+        ("_rels/.rels", root_rels()),
+        ("XL/WORKBOOK.XML", workbook(&sheet("Secret", "rId1", "veryHidden"), "")),
+        ("XL/_RELS/WORKBOOK.XML.RELS", workbook_rels(&[("rId1", "worksheets/sheet1.xml")])),
+        ("xl/worksheets/sheet1.xml", format!(r#"<worksheet xmlns="{NS_X}"><sheetData/></worksheet>"#)),
+        ("XL/Persons/Person.XML", persons),
+        ("XL/ThreadedComments/ThreadedComment1.XML", threaded),
+        ("DocProps/Core.XML", core.to_string()),
+        ("XL/VBAPROJECT.BIN", "fake".to_string()),
+        ("XL/PivotCache/pivotCacheDefinition1.xml", "<pivotCacheDefinition/>".to_string()),
+    ]);
+    let fs = findings(&pkg);
+    let kinds = ids(&fs);
+    for expected in ["hidden/sheet", "author-pii/threaded-comment", "author-pii/core-properties", "active-content/vba", "pivot-cache"] {
+        assert!(kinds.contains(&expected), "missing {expected} in {fs:?}");
+    }
+    let sheet_hit = fs.iter().find(|f| f.id == "hidden/sheet").unwrap();
+    assert!(sheet_hit.location.contains("XL/WORKBOOK.XML"), "{fs:?}");
+    let vba_hit = fs.iter().find(|f| f.id == "active-content/vba").unwrap();
+    assert_eq!(vba_hit.location, "XL/VBAPROJECT.BIN");
+}
+
+#[test]
+fn cased_comment_relationship_target_is_resolved() {
+    // The relationship spells the target `../Comments1.xml` while the entry
+    // is `xl/comments1.xml`: the same OPC part, so it must be read, not
+    // error in `by_name` or pass unscanned.
+    let comments = format!(
+        r#"<comments xmlns="{NS_X}"><authors><author>Wren Kessler</author></authors><commentList><comment ref="A1" authorId="0"><text><t>Note.</t></text></comment></commentList></comments>"#
+    );
+    let pkg = zip(&[
+        ("[Content_Types].xml", content_types()),
+        ("_rels/.rels", root_rels()),
+        ("xl/workbook.xml", workbook(&sheet("Budget", "rId1", ""), "")),
+        ("xl/_rels/workbook.xml.rels", workbook_rels(&[("rId1", "worksheets/sheet1.xml")])),
+        ("xl/worksheets/sheet1.xml", format!(r#"<worksheet xmlns="{NS_X}"><sheetData/></worksheet>"#)),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{RT}comments" Target="../Comments1.xml"/></Relationships>"#
+            ),
+        ),
+        ("xl/comments1.xml", comments),
+    ]);
+    let fs = findings(&pkg);
+    let authors: Vec<_> = fs.iter().filter(|f| f.id == "author-pii/comment").collect();
+    assert_eq!(authors.len(), 1, "{fs:?}");
+    assert!(authors[0].detail.contains("Wren Kessler"), "{fs:?}");
+    assert!(authors[0].location.contains("xl/comments1.xml"), "{fs:?}");
+}
+
+/// Splice a second central-directory record for `name` into `bytes`, so the
+/// directory lists the entry twice while pointing at the same local data.
+fn with_duplicate_central_entry(bytes: &[u8], name: &str) -> Vec<u8> {
+    // End of central directory: the last 22 bytes, no comment.
+    let eocd = bytes.len() - 22;
+    assert_eq!(&bytes[eocd..eocd + 4], b"PK\x05\x06");
+    let total = u16::from_le_bytes(bytes[eocd + 10..eocd + 12].try_into().unwrap());
+    let cd_size = u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
+    let cd_offset = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    // Find the central-directory record for `name`.
+    let mut pos = cd_offset;
+    let mut record: Option<(usize, usize)> = None;
+    while pos < cd_offset + cd_size {
+        assert_eq!(&bytes[pos..pos + 4], b"PK\x01\x02");
+        let name_len = u16::from_le_bytes(bytes[pos + 28..pos + 30].try_into().unwrap()) as usize;
+        let extra_len = u16::from_le_bytes(bytes[pos + 30..pos + 32].try_into().unwrap()) as usize;
+        let comment_len = u16::from_le_bytes(bytes[pos + 32..pos + 34].try_into().unwrap()) as usize;
+        let len = 46 + name_len + extra_len + comment_len;
+        if &bytes[pos + 46..pos + 46 + name_len] == name.as_bytes() {
+            record = Some((pos, len));
+            break;
+        }
+        pos += len;
+    }
+    let (start, len) = record.expect("entry to duplicate not found");
+    let mut out = Vec::with_capacity(bytes.len() + len);
+    out.extend_from_slice(&bytes[..eocd]);
+    out.extend_from_slice(&bytes[start..start + len]);
+    out.extend_from_slice(&bytes[eocd..]);
+    // Bump the end-of-central-directory counts: one more entry, and the
+    // central directory is one record larger. Its offset is unchanged.
+    let new_eocd = out.len() - 22;
+    out[new_eocd + 8..new_eocd + 10].copy_from_slice(&(total + 1).to_le_bytes());
+    out[new_eocd + 10..new_eocd + 12].copy_from_slice(&(total + 1).to_le_bytes());
+    out[new_eocd + 12..new_eocd + 16].copy_from_slice(&((cd_size + len) as u32).to_le_bytes());
+    out
+}
+
+#[test]
+fn duplicate_zip_part_names_are_rejected() {
+    // Two central-directory entries share one part name. Reading is by
+    // name, so one copy is unreachable to the audit while a recipient's
+    // unzipper may resolve the duplicate to the other copy: fail closed
+    // instead of scanning one and blessing the other.
+    let bytes = with_duplicate_central_entry(&clean_fixture(), "xl/workbook.xml");
+    assert!(matches!(audit_bytes(&bytes), Err(AuditError::Limit(_))), "{:?}", audit_bytes(&bytes).map(|_| ()));
+}
+
+#[test]
+fn case_variant_duplicate_names_are_rejected() {
+    // `xl/worksheets/sheet1.xml` and `XL/WORKSHEETS/SHEET1.XML` are the
+    // same OPC part. A reader may resolve either one's bytes, so the pair
+    // is rejected like an exact duplicate.
+    let sheet_xml = format!(r#"<worksheet xmlns="{NS_X}"><sheetData/></worksheet>"#);
+    let pkg = zip(&[
+        ("[Content_Types].xml", content_types()),
+        ("_rels/.rels", root_rels()),
+        ("xl/workbook.xml", workbook(&sheet("Budget", "rId1", ""), "")),
+        ("xl/_rels/workbook.xml.rels", workbook_rels(&[("rId1", "worksheets/sheet1.xml")])),
+        ("xl/worksheets/sheet1.xml", sheet_xml.clone()),
+        ("XL/WORKSHEETS/SHEET1.XML", sheet_xml),
+    ]);
+    assert!(matches!(audit_bytes(&pkg), Err(AuditError::Limit(_))), "{:?}", audit_bytes(&pkg).map(|_| ()));
+}
