@@ -343,12 +343,13 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                             ed.request_focus();
                                         }
                                         let return_key = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
-                                        let enter_committed = ed.has_focus() && ui.input_mut(|input| {
-                                            let pointer_pressed_outside_editor = input.events.iter().any(|event| {
-                                                matches!(event, egui::Event::PointerButton { pos, pressed: true, .. } if !ed.rect.contains(*pos))
+                                        let enter_committed = ed.has_focus()
+                                            && ui.input_mut(|input| {
+                                                let pointer_pressed_outside_editor = input.events.iter().any(|event| {
+                                                    matches!(event, egui::Event::PointerButton { pos, pressed: true, .. } if !ed.rect.contains(*pos))
+                                                });
+                                                !pointer_pressed_outside_editor && input.consume_shortcut(&return_key)
                                             });
-                                            !pointer_pressed_outside_editor && input.consume_shortcut(&return_key)
-                                        });
                                         if enter_committed {
                                             ed.surrender_focus();
                                         }
