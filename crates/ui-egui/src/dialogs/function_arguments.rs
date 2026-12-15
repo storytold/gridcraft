@@ -175,7 +175,7 @@ pub(crate) fn preview(app: &mut SheetApp, ctx: &egui::Context, text: &str) -> Op
     if cache.wb != wb || cache.values.len() > 256 {
         cache = Cache { wb, values: HashMap::new() };
     }
-    let key = format!("{}|{sheet:?}|{}|{formula}", doc.revision, cell.a1());
+    let key = format!("{}|{sheet:?}|{}|{locale:?}|{formula}", doc.revision, cell.a1());
     if let Some(v) = cache.values.get(&key) {
         return v.clone();
     }

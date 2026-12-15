@@ -188,11 +188,11 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
         let sep = app.ui.decimal_separator;
         egui::ComboBox::from_id_salt("backstage_decimal_separator")
             .width(160.0)
-            .selected_text(decimal_separator_label(sep))
+            .selected_text(lang.tr(decimal_separator_label(sep)))
             .show_ui(ui, |ui| {
                 for s in [DecimalSeparator::Dot, DecimalSeparator::Comma] {
                     if ui.selectable_label(s == sep, lang.tr(decimal_separator_label(s))).clicked() {
-                        app.ui.decimal_separator = s;
+                        app.run_or_alert("options.decimalSeparator", json!({"separator": s}));
                     }
                 }
             })

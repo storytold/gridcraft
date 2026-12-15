@@ -319,6 +319,21 @@ impl SheetApp {
                 self.ui.edit_directly_in_cells = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.edit_directly_in_cells);
                 Ok(json!({"on": self.ui.edit_directly_in_cells}))
             }
+            "options.decimalSeparator" => {
+                // `{"separator": "dot"}` or `{"separator": "comma"}` sets it; without a separator
+                // the current one is reported. Dot is the general default; Comma forces the Spanish
+                // (and, on a Spanish or Polish interface, the matching) formula locale.
+                let sep = match p.get("separator").and_then(Json::as_str) {
+                    Some("dot") => crate::DecimalSeparator::Dot,
+                    Some("comma") => crate::DecimalSeparator::Comma,
+                    Some(other) => {
+                        return Some(Err(format!("unknown decimal separator {other:?} (use \"dot\" or \"comma\")")));
+                    }
+                    None => self.ui.decimal_separator,
+                };
+                self.ui.decimal_separator = sep;
+                Ok(json!({"separator": sep}))
+            }
             "options.agents" => self.agents_option(p),
             "options.highlightActiveRow" => {
                 self.ui.highlight_active_row = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.highlight_active_row);

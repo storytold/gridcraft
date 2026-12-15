@@ -826,6 +826,41 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_decimal_separator_defaults_from_the_interface_language() {
+        use crate::DecimalSeparator;
+        // A `ui.json` saved before the preference existed keeps Spanish and Polish formula syntax.
+        let es: crate::UiState = serde_json::from_str(r#"{"language": "es"}"#).unwrap();
+        assert_eq!(es.decimal_separator, DecimalSeparator::Comma);
+        let pl: crate::UiState = serde_json::from_str(r#"{"language": "pl"}"#).unwrap();
+        assert_eq!(pl.decimal_separator, DecimalSeparator::Comma);
+        // Other languages and an unset one default to Dot.
+        let de: crate::UiState = serde_json::from_str(r#"{"language": "de"}"#).unwrap();
+        assert_eq!(de.decimal_separator, DecimalSeparator::Dot);
+        let none: crate::UiState = serde_json::from_str("{}").unwrap();
+        assert_eq!(none.decimal_separator, DecimalSeparator::Dot);
+        // An explicitly saved Dot is retained even for Spanish and Polish.
+        let dot: crate::UiState = serde_json::from_str(r#"{"language": "es", "decimalSeparator": "dot"}"#).unwrap();
+        assert_eq!(dot.decimal_separator, DecimalSeparator::Dot);
+    }
+
+    #[test]
+    fn decimal_separator_command_validates_and_sets_the_preference() {
+        use crate::DecimalSeparator;
+        let mut app = crate::SheetApp::new(gridcraft_engine::Session::default(), Default::default());
+        assert_eq!(app.ui.decimal_separator, DecimalSeparator::Dot);
+        app.run("options.decimalSeparator", serde_json::json!({"separator": "comma"})).unwrap();
+        assert_eq!(app.ui.decimal_separator, DecimalSeparator::Comma);
+        // Without a separator it reports the current one without changing it.
+        let r = app.run("options.decimalSeparator", serde_json::json!({})).unwrap();
+        assert_eq!(r["separator"], serde_json::json!("comma"));
+        assert_eq!(app.ui.decimal_separator, DecimalSeparator::Comma);
+        // An unknown separator is an error, not a silent fallback.
+        assert!(app.run("options.decimalSeparator", serde_json::json!({"separator": "semicolon"})).is_err());
+        app.run("options.decimalSeparator", serde_json::json!({"separator": "dot"})).unwrap();
+        assert_eq!(app.ui.decimal_separator, DecimalSeparator::Dot);
+    }
+
+    #[test]
     fn language_commands_switch_and_persist() {
         let mut app = crate::SheetApp::new(gridcraft_engine::Session::default(), Default::default());
         for language in Language::ALL {
