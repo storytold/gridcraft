@@ -35,6 +35,7 @@ fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state
     s.execute("cell.set", json!({"cell": "A4", "input": "=\"formula text\""})).unwrap();
     s.execute("selection.set", json!({"range": "A1:C1,A3:A8,D10,A1"})).unwrap();
     let before_style = s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0));
+    assert!(s.doc().unwrap().wb.styles.get(before_style).font.bold, "the preservation control is a genuinely bold cell");
     let before_formula = s.execute("cell.get", json!({"cell": "A4"})).unwrap();
     let result = s.execute("edit.changeCase", json!({"mode": "sentence"})).unwrap();
     assert_eq!(result["changed"], 4);
