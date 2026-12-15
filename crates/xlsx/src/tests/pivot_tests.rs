@@ -318,6 +318,52 @@ fn pivot_filter_order_keeps_explicit_all_items_axis_selection() {
 }
 
 #[test]
+fn pivot_filter_order_keeps_a_sole_all_selected_axis_filter() {
+    for selected in [vec!["East", "West", "North"], vec!["East"]] {
+        let mut wb = workbook();
+        let expected = vec![PivotFilter { source_col: "Region".into(), selected: Some(selected.into_iter().map(String::from).collect()) }];
+        wb.sheet_mut(1).unwrap().pivots[0].filters = expected.clone();
+        for _ in 0..2 {
+            let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+            assert_eq!(reopened.sheet(1).unwrap().pivots[0].filters, expected);
+            wb = reopened;
+        }
+    }
+}
+
+#[test]
+fn pivot_filter_order_recovers_all_selected_items_from_the_first_date_axis() {
+    for in_columns in [false, true] {
+        let mut wb = workbook();
+        let pivot = &mut wb.sheet_mut(1).unwrap().pivots[1];
+        if in_columns {
+            pivot.columns = std::mem::take(&mut pivot.rows);
+        }
+        // Select every actual Years item, including the cache's boundary captions. Selecting
+        // only 2024 and 2025 would hide the boundaries and survive without this metadata.
+        let parts = unzip(&write_xlsx(&wb).unwrap());
+        let cache = xml::parse(parts.get("xl/pivotCache/pivotCacheDefinition2.xml").unwrap()).unwrap();
+        let years = cache
+            .child("cacheFields")
+            .unwrap()
+            .kids("cacheField")
+            .find(|field| field.path(&["fieldGroup", "rangePr"]).and_then(|range| range.attr("groupBy")) == Some("years"))
+            .unwrap();
+        let selected = years.path(&["fieldGroup", "groupItems"]).unwrap().kids("s").map(|item| item.attr("v").unwrap().to_string()).collect();
+        let expected = vec![
+            PivotFilter { source_col: "Date".into(), selected: Some(selected) },
+            PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]) },
+        ];
+        wb.sheet_mut(1).unwrap().pivots[1].filters = expected.clone();
+        for _ in 0..2 {
+            let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+            assert_eq!(reopened.sheet(1).unwrap().pivots[1].filters, expected, "Years before Months; columns: {in_columns}");
+            wb = reopened;
+        }
+    }
+}
+
+#[test]
 fn pivot_package_structure() {
     let parts = unzip(&write_xlsx(&workbook()).unwrap());
     assert_pivot_content_types(&parts);

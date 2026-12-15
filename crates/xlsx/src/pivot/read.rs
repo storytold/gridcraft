@@ -358,7 +358,7 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
 /// `filters` in the display order of the optional GridCraft extension: the native page and axis
 /// lists lose their interleaving. The order applies only if it accounts for every native filter
 /// exactly once; otherwise the native order stays.
-fn ordered_filters(x: &El, cache: &CacheIn, pt: &PivotTable, filters: Vec<PivotFilter>) -> Vec<PivotFilter> {
+fn ordered_filters(x: &El, cache: &CacheIn, pt: &PivotTable, axis_ix: &[usize], filters: Vec<PivotFilter>) -> Vec<PivotFilter> {
     let mut exts = x.child("extLst").into_iter().flat_map(|list| list.kids("ext"));
     let Some(order) = exts.find(|ext| ext.attr("uri") == Some(EXT_FILTER_ORDER)).and_then(|ext| ext.child("filterOrder")) else {
         return filters;
@@ -373,10 +373,18 @@ fn ordered_filters(x: &El, cache: &CacheIn, pt: &PivotTable, filters: Vec<PivotF
     // extension names an actual axis field.
     let mut remaining = filters.clone();
     for (entry, field) in entries.iter().zip(&fields) {
-        let on_axis = pt.rows.iter().chain(&pt.columns).any(|axis| same(&axis.source_col, &field.name));
+        let labels = pt
+            .rows
+            .iter()
+            .chain(&pt.columns)
+            .position(|axis| same(&axis.source_col, &field.name))
+            .and_then(|p| axis_ix.get(p))
+            .and_then(|i| cache.fields.get(*i))
+            .map(FieldIn::labels)
+            .unwrap_or_default();
         let known = remaining.iter().any(|filter| same(&filter.source_col, &field.name));
-        if entry.flag("allSelected", false) && on_axis && !known && !field.labels().is_empty() {
-            remaining.push(PivotFilter { source_col: field.name.clone(), selected: Some(field.labels().to_vec()) });
+        if entry.flag("allSelected", false) && !known && !labels.is_empty() {
+            remaining.push(PivotFilter { source_col: field.name.clone(), selected: Some(labels.to_vec()) });
         }
     }
     let mut ordered = Vec::with_capacity(remaining.len());
@@ -567,7 +575,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         if pt.values_on_rows { rows_values.or_else(|| x.attr_u32("dataPosition").map(|p| p as usize)).filter(|p| *p < pt.rows.len()) } else { None };
     filters.extend(page_filters);
     filters.extend(axis_filters);
-    pt.filters = ordered_filters(x, cache, &pt, filters);
+    pt.filters = ordered_filters(x, cache, &pt, &axis_ix, filters);
 
     // Values.
     // dataFields position -> value index.

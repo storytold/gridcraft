@@ -675,15 +675,18 @@ struct PivotTableLayout<'a> {
 fn filter_order_ext(pt: &PivotTable, c: &Cache) -> Option<String> {
     let axis_pos = |filter: &PivotFilter| pt.rows.iter().chain(&pt.columns).position(|axis| same(&axis.source_col, &filter.source_col));
     let all_selected = |filter: &PivotFilter| {
-        let labels = find_db_field(&c.fields, &filter.source_col).and_then(|i| c.fields.get(i)).map(CField::item_labels).unwrap_or_default();
-        axis_pos(filter).is_some()
-            && !labels.is_empty()
+        let labels = axis_pos(filter)
+            .and_then(|p| c.axis_map.get(p).copied().flatten())
+            .and_then(|i| c.fields.get(i))
+            .map(CField::item_labels)
+            .unwrap_or_default();
+        !labels.is_empty()
             && filter
                 .selected
                 .as_ref()
                 .is_some_and(|selected| selected.len() == labels.len() && labels.iter().all(|label| selected.iter().any(|item| same(item, label))))
     };
-    if pt.filters.len() < 2 || (pt.filters.is_sorted_by_key(axis_pos) && !pt.filters.iter().any(all_selected)) {
+    if (pt.filters.len() < 2 || pt.filters.is_sorted_by_key(axis_pos)) && !pt.filters.iter().any(all_selected) {
         return None;
     }
     let mut s = format!("<ext uri=\"{EXT_FILTER_ORDER}\" xmlns:gc=\"{NS_FILTER_ORDER}\"><gc:filterOrder>");
