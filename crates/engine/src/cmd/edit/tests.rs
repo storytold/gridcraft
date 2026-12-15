@@ -42,6 +42,7 @@ fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state
     assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
     assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], "Not selected");
     assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A6"})).unwrap()["value"], "İSTANBUL");
     assert_eq!(s.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], 42.0);
     assert_eq!(s.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"], 46_000.0);
     assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap(), before_formula);

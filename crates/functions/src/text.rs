@@ -215,7 +215,7 @@ pub fn change_case(s: &str, case: TextCase) -> String {
             let chars: Vec<char> = s.chars().collect();
             for (i, &ch) in chars.iter().enumerate() {
                 if ch.is_alphabetic() {
-                    out.push(if capitalize { proper_upper_char(ch) } else { ch });
+                    out.push(if capitalize { upper_char(ch) } else { ch });
                     capitalize = false;
                 } else {
                     out.push(ch);
@@ -256,6 +256,9 @@ mod change_case_tests {
         assert_eq!(change_case("See example.com or v2.0beta. next NASA.", TextCase::Sentence), "See example.com or v2.0beta. Next NASA.");
         assert_eq!(change_case("He said, \"hello.\u{201D} next", TextCase::Sentence), "He said, \"hello.\u{201D} Next");
         assert_eq!(change_case("İSTANBUL", TextCase::Lower), "istanbul");
+        assert_eq!(change_case("İSTANBUL", TextCase::Sentence), "İSTANBUL");
+        assert_eq!(change_case("istanbul", TextCase::Sentence), "Istanbul");
+        assert_eq!(change_case("İSTANBUL", TextCase::Title), "ISTANBUL");
         assert_eq!(change_case("", TextCase::Sentence), "");
     }
 }
