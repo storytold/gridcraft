@@ -12,9 +12,9 @@ use crate::DecimalSeparator;
 /// with the workbook.
 pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
-    let decimal_separator = app.ui.decimal_separator;
     section(ui, lang, "Options|General");
     general_options(app, ui, lang);
+    let decimal_separator = app.ui.decimal_separator;
     ui.add_space(6.0);
     let mut formula_bar = app.session.prefs.formula_bar;
     if ui.checkbox(&mut formula_bar, lang.tr("Show formula bar")).changed() {
@@ -98,8 +98,8 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     );
 }
 
-/// The display theme, interface language, default zoom, default currency and currency position
-/// controls of the General section.
+/// The display theme, interface language, default zoom, default currency, currency position and
+/// decimal separator controls of the General section.
 fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     egui::Grid::new("backstage_options_general").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
         let label = ui.label(lang.tr("Display theme"));
@@ -183,7 +183,31 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             .response
             .labelled_by(label.id);
         ui.end_row();
+
+        let label = ui.label(lang.tr("Decimal separator"));
+        let sep = app.ui.decimal_separator;
+        egui::ComboBox::from_id_salt("backstage_decimal_separator")
+            .width(160.0)
+            .selected_text(decimal_separator_label(sep))
+            .show_ui(ui, |ui| {
+                for s in [DecimalSeparator::Dot, DecimalSeparator::Comma] {
+                    if ui.selectable_label(s == sep, lang.tr(decimal_separator_label(s))).clicked() {
+                        app.ui.decimal_separator = s;
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
     });
+}
+
+/// The interface name of a decimal separator choice ("Dot" / "Comma").
+fn decimal_separator_label(sep: DecimalSeparator) -> &'static str {
+    match sep {
+        DecimalSeparator::Dot => "Dot",
+        DecimalSeparator::Comma => "Comma",
+    }
 }
 
 /// The calculation mode, and iterative calculation, of the active workbook.
@@ -210,7 +234,14 @@ fn calc_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gridcraf
 }
 
 /// Maximum Iterations and Maximum Change, live only while iterative calculation is on.
-fn iteration_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gridcraft_engine::model::CalcSettings, iterative: bool, decimal_separator: DecimalSeparator) {
+fn iteration_options(
+    app: &mut SheetApp,
+    ui: &mut Ui,
+    lang: Language,
+    calc: &gridcraft_engine::model::CalcSettings,
+    iterative: bool,
+    decimal_separator: DecimalSeparator,
+) {
     ui.add_enabled_ui(iterative, |ui| {
         ui.horizontal(|ui| {
             ui.add_space(24.0);

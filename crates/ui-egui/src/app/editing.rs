@@ -550,6 +550,7 @@ mod localized_formula_entry_tests {
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
         app.ui.language = crate::i18n::Language::Es;
+        app.ui.decimal_separator = crate::DecimalSeparator::Comma;
         let formula = "=SUMA(1,2,3)";
 
         app.begin_edit(Some(formula.into()), false);

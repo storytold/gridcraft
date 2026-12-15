@@ -105,6 +105,7 @@ pub enum DecimalSeparator {
     Comma,
 }
 
+/// Parses a direction keyword into an `egui::ResizeDirection`, or `None` for an unknown one.
 fn parse_resize_direction(value: &str) -> Option<egui::ResizeDirection> {
     match value {
         "north" => Some(egui::ResizeDirection::North),
