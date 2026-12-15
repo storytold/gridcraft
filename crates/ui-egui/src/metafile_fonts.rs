@@ -9,13 +9,14 @@
 //!   theme policy filter, plus epaint's Ubuntu Light/Hack). This is the WASM resolver:
 //!   no browser font APIs, no file-system access.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-use craft_font_catalog::{Catalog, FontOutline};
+use craft_font_catalog::{Catalog, FaceInfo, FontOutline, Match};
 use gridcraft_vector::{FaceId, FontRequest, FontResolver, ResolvedFace};
 
 /// FNV-1a over the identity parts, so a face keeps one `FaceId` across resolves.
@@ -93,7 +94,7 @@ fn italic_of(style: &str) -> bool {
 /// Native resolver over the shared catalog, falling back to the included bundled faces.
 pub struct CatalogResolver {
     catalog: Arc<Catalog>,
-    bundled: BundledResolver,
+    bundled: Arc<BundledResolver>,
     // Keeps the background watcher thread alive; dropping it stops the watch.
     watch: Option<craft_font_catalog::Watch>,
     /// Owned repaint registration (standalone watched resolvers only):
@@ -118,7 +119,7 @@ impl CatalogResolver {
         }
         Self {
             catalog,
-            bundled: BundledResolver::embedded(),
+            bundled: shared_bundled(),
             watch: None,
             #[cfg(not(target_arch = "wasm32"))]
             registration: None,
@@ -156,16 +157,21 @@ impl CatalogResolver {
         self.catalog.is_ready()
     }
 
-    fn load_face(&self, info: &craft_font_catalog::FaceInfo, substituted: bool) -> Option<ResolvedFace> {
-        let data = self.catalog.load(info).ok()?;
-        let identity = info.path.as_ref().map_or_else(|| info.family.clone(), |p| p.to_string_lossy().into_owned());
-        let id = face_id(&[&identity, &info.style], data.index, &info.variations);
-        let variations: Arc<[(u32, f32)]> = info.variations.iter().map(|(tag, v)| (u32::from_be_bytes(*tag), *v)).collect();
-        ResolvedFace::from_bytes(id, data.bytes, data.index, variations, info.weight, info.italic).ok().map(|mut face| {
-            face.substituted = substituted;
-            face
-        })
+    fn load_face(&self, info: &FaceInfo, substituted: bool) -> Option<ResolvedFace> {
+        load_catalog_face(&self.catalog, info, substituted)
     }
+}
+
+/// Loads one catalog face into the resolver's face shape and metrics.
+fn load_catalog_face(catalog: &Catalog, info: &FaceInfo, substituted: bool) -> Option<ResolvedFace> {
+    let data = catalog.load(info).ok()?;
+    let identity = info.path.as_ref().map_or_else(|| info.family.clone(), |p| p.to_string_lossy().into_owned());
+    let id = face_id(&[&identity, &info.style], data.index, &info.variations);
+    let variations: Arc<[(u32, f32)]> = info.variations.iter().map(|(tag, v)| (u32::from_be_bytes(*tag), *v)).collect();
+    ResolvedFace::from_bytes(id, data.bytes, data.index, variations, info.weight, info.italic).ok().map(|mut face| {
+        face.substituted = substituted;
+        face
+    })
 }
 
 impl Default for CatalogResolver {
@@ -215,6 +221,226 @@ impl FontResolver for CatalogResolver {
 
     fn generation(&self) -> u64 {
         cache_revision(self.catalog.generation(), self.catalog.is_ready())
+    }
+
+    fn export_snapshot(&self) -> Option<Arc<dyn FontResolver>> {
+        let ready = self.catalog.is_ready();
+        let generation = cache_revision(self.catalog.generation(), ready);
+        let bundled = Arc::clone(&self.bundled);
+        let snapshot = if ready {
+            ExportSnapshotResolver::catalog(Arc::clone(&self.catalog), self.catalog.faces(), bundled, generation)
+        } else {
+            ExportSnapshotResolver::bundled(bundled, generation)
+        };
+        Some(Arc::new(snapshot))
+    }
+}
+
+/// Process-wide parsed bundled faces, shared by the screen resolver and per-export snapshots.
+fn shared_bundled() -> Arc<BundledResolver> {
+    static BUNDLED: std::sync::OnceLock<Arc<BundledResolver>> = std::sync::OnceLock::new();
+    Arc::clone(BUNDLED.get_or_init(|| Arc::new(BundledResolver::embedded())))
+}
+
+fn norm_name(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn style_key(style: &str) -> String {
+    let key = norm_name(style);
+    if key.is_empty() { "regular".into() } else { key }
+}
+
+/// Immutable lookup index over one catalog face-metadata snapshot. It mirrors the catalog's
+/// family/style selection over captured `FaceInfo`s so an export never consults a later
+/// rescan/readiness state (CR4-22 R1). File bytes are still loaded lazily through the catalog.
+struct CatalogSnapshotIndex {
+    faces: Arc<[FaceInfo]>,
+    by_family: HashMap<String, Vec<usize>>,
+    alias_families: HashMap<String, String>,
+    legacy: HashMap<String, Vec<(usize, String)>>,
+    face_aliases: HashMap<String, usize>,
+}
+
+impl CatalogSnapshotIndex {
+    fn build(faces: Arc<[FaceInfo]>) -> Self {
+        let mut by_family: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut alias_families: HashMap<String, String> = HashMap::new();
+        let mut legacy: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+        let mut face_aliases: HashMap<String, usize> = HashMap::new();
+        for (i, info) in faces.iter().enumerate() {
+            let family = info.family.to_ascii_lowercase();
+            by_family.entry(family.clone()).or_default().push(i);
+            for name in std::iter::once(info.family.as_str()).chain(info.localized_families.iter().map(|l| l.name.as_str())) {
+                let key = norm_name(name);
+                if !key.is_empty() {
+                    alias_families.entry(key).or_insert_with(|| family.clone());
+                }
+            }
+            if let (Some(legacy_family), Some(legacy_style)) = (&info.legacy_family, &info.legacy_style) {
+                let family_key = norm_name(legacy_family);
+                let style_key = style_key(legacy_style);
+                if !family_key.is_empty() && !style_key.is_empty() {
+                    legacy.entry(family_key).or_default().push((i, style_key));
+                }
+            }
+            for name in [info.full_name.as_deref(), info.postscript_name.as_deref()].into_iter().flatten() {
+                let key = norm_name(name);
+                if !key.is_empty() {
+                    face_aliases.entry(key).or_insert(i);
+                }
+            }
+        }
+        for list in by_family.values_mut() {
+            list.sort_by(|&a, &b| {
+                let (a, b) = (&faces[a], &faces[b]);
+                a.width.total_cmp(&b.width).then(a.weight.total_cmp(&b.weight)).then(a.italic.cmp(&b.italic))
+            });
+        }
+        Self { faces, by_family, alias_families, legacy, face_aliases }
+    }
+
+    fn pick_style(&self, faces: &[usize], style: &str) -> Option<(usize, Match)> {
+        let key = style_key(style);
+        if let Some(&i) = faces.iter().find(|&&i| norm_name(&self.faces[i].style) == key) {
+            return Some((i, Match::Exact));
+        }
+        let (weight, italic, width) =
+            (craft_font_catalog::style_weight(style), craft_font_catalog::style_italic(style), craft_font_catalog::style_width(style));
+        faces
+            .iter()
+            .copied()
+            .min_by(|&a, &b| {
+                let score = |i: usize| {
+                    let info = &self.faces[i];
+                    ((info.weight - weight).abs() + if info.italic != italic { 1000.0 } else { 0.0 }, (info.width - width).abs())
+                };
+                let (a, b) = (score(a), score(b));
+                a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+            })
+            .map(|i| (i, Match::NearestStyle))
+    }
+
+    fn resolve(&self, name: &str, style: &str) -> Option<(FaceInfo, Match)> {
+        let family_faces = self.by_family.get(&name.to_ascii_lowercase()).or_else(|| {
+            let alias = norm_name(name);
+            self.alias_families.get(&alias).and_then(|family| self.by_family.get(family))
+        });
+        if let Some(faces) = family_faces {
+            return self.pick_style(faces, style).map(|(i, matched)| (self.faces[i].clone(), matched));
+        }
+        let alias = norm_name(name);
+        if let Some(legacy) = self.legacy.get(&alias) {
+            let key = style_key(style);
+            if let Some((i, _)) = legacy.iter().find(|(_, style)| *style == key) {
+                return Some((self.faces[*i].clone(), Match::Exact));
+            }
+            let faces: Vec<usize> = legacy.iter().map(|(i, _)| *i).collect();
+            return self.pick_style(&faces, style).map(|(i, _)| (self.faces[i].clone(), Match::NearestStyle));
+        }
+        self.face_aliases.get(&alias).map(|&i| (self.faces[i].clone(), Match::Exact))
+    }
+}
+
+/// Resolution state captured at the start of one export. `Bundled` never looks at the catalog
+/// again; `Catalog` resolves only through the captured face metadata, so initial-scan readiness
+/// and later rescans cannot change which faces this export selects (CR4-22 R1).
+enum ExportSnapshotState {
+    Bundled {
+        bundled: Arc<BundledResolver>,
+        generation: u64,
+    },
+    Catalog {
+        catalog: Arc<Catalog>,
+        faces: Arc<[FaceInfo]>,
+        bundled: Arc<BundledResolver>,
+        generation: u64,
+        index: std::sync::OnceLock<Box<CatalogSnapshotIndex>>,
+    },
+}
+
+/// An immutable per-export resolver. `wake` lazily starts the normal shared resolver (and its
+/// background scan) on the first text resolution without blocking or changing this snapshot.
+struct ExportSnapshotResolver {
+    state: ExportSnapshotState,
+    wake: Option<egui::Context>,
+    awakened: std::sync::atomic::AtomicBool,
+}
+
+impl ExportSnapshotResolver {
+    fn bundled(bundled: Arc<BundledResolver>, generation: u64) -> Self {
+        Self { state: ExportSnapshotState::Bundled { bundled, generation }, wake: None, awakened: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    fn catalog(catalog: Arc<Catalog>, faces: Arc<[FaceInfo]>, bundled: Arc<BundledResolver>, generation: u64) -> Self {
+        Self {
+            state: ExportSnapshotState::Catalog { catalog, faces, bundled, generation, index: std::sync::OnceLock::new() },
+            wake: None,
+            awakened: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn with_wake(mut self, ctx: egui::Context) -> Self {
+        self.wake = Some(ctx);
+        self
+    }
+
+    /// Starts the shared scan on first text use, without waiting for it or consulting it.
+    fn wake_scan(&self) {
+        if let Some(ctx) = &self.wake
+            && !self.awakened.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _ = crate::floating_pictures::font_resolver(ctx);
+        }
+    }
+}
+
+impl FontResolver for ExportSnapshotResolver {
+    fn resolve(&self, request: &FontRequest) -> Option<ResolvedFace> {
+        self.wake_scan();
+        match &self.state {
+            ExportSnapshotState::Bundled { bundled, .. } => bundled.resolve(request),
+            ExportSnapshotState::Catalog { catalog, faces, bundled, index, .. } => {
+                let family = request.family.trim();
+                let named = if family.is_empty() { "Arial" } else { family };
+                let style = requested_style(request.weight, request.italic);
+                let index = index.get_or_init(|| Box::new(CatalogSnapshotIndex::build(Arc::clone(faces))));
+                if let Some((info, matched)) = index.resolve(named, &style)
+                    && let Some(face) = load_catalog_face(catalog, &info, matched != Match::Exact)
+                {
+                    return Some(face);
+                }
+                bundled.resolve(request)
+            }
+        }
+    }
+
+    fn fallback_for(&self, ch: char, exclude: &[FaceId]) -> Option<ResolvedFace> {
+        self.wake_scan();
+        let (bundled, catalog, faces, index) = match &self.state {
+            ExportSnapshotState::Bundled { bundled, .. } => return bundled.fallback_for(ch, exclude),
+            ExportSnapshotState::Catalog { catalog, faces, bundled, index, .. } => (bundled, catalog, faces, index),
+        };
+        if let Some(face) = bundled.fallback_for(ch, exclude) {
+            return Some(face);
+        }
+        let index = index.get_or_init(|| Box::new(CatalogSnapshotIndex::build(Arc::clone(faces))));
+        for family in ["Arial", "DejaVu Sans", "Noto Sans", "Source Sans 3"] {
+            if let Some((info, _)) = index.resolve(family, "Regular")
+                && let Some(face) = load_catalog_face(catalog, &info, true)
+                && !exclude.contains(&face.id)
+                && glyph_present(&face, ch)
+            {
+                return Some(face);
+            }
+        }
+        None
+    }
+
+    fn generation(&self) -> u64 {
+        match &self.state {
+            ExportSnapshotState::Bundled { generation, .. } | ExportSnapshotState::Catalog { generation, .. } => *generation,
+        }
     }
 }
 
@@ -623,6 +849,31 @@ impl FontResolver for LazyPrintResolver {
     fn generation(&self) -> u64 {
         crate::floating_pictures::peek_font_resolver(&self.ctx).map_or(0, |r| r.generation())
     }
+
+    fn export_snapshot(&self) -> Option<Arc<dyn FontResolver>> {
+        if let Some(existing) = crate::floating_pictures::peek_font_resolver(&self.ctx) {
+            return existing.export_snapshot();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Capture the catalogue state without starting or waiting for its first scan.
+            let catalog = Arc::clone(Catalog::global());
+            let ready = catalog.is_ready();
+            let generation = cache_revision(catalog.generation(), ready);
+            let bundled = shared_bundled();
+            let snapshot = if ready {
+                ExportSnapshotResolver::catalog(catalog.clone(), catalog.faces(), bundled, generation)
+            } else {
+                ExportSnapshotResolver::bundled(bundled, generation)
+            };
+            Some(Arc::new(snapshot.with_wake(self.ctx.clone())))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let bundled = shared_bundled();
+            Some(Arc::new(ExportSnapshotResolver::bundled(bundled, 0).with_wake(self.ctx.clone())))
+        }
+    }
 }
 
 /// Embedded-faces resolver: the WASM path and the deterministic last resort everywhere.
@@ -970,6 +1221,36 @@ mod tests {
         assert_ne!(cache_revision(1, false), cache_revision(1, true), "readiness at one generation is distinct");
         assert_ne!(cache_revision(1, true), cache_revision(2, true), "later catalog generations move the revision");
         assert_eq!(cache_revision(2, false), cache_revision(2, false), "same state is stable");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn catalog_export_snapshot_freezes_bundled_or_native_behaviour() {
+        use craft_font_catalog::{Limits, Os, Source};
+        let env = craft_font_catalog::FontEnv { os: Os::None, ..Default::default() };
+        let catalog = Arc::new(Catalog::new(env).with_font_service(false));
+        let added = catalog
+            .add_bytes(epaint_default_fonts::UBUNTU_LIGHT.to_vec(), Source::User, &Limits::default())
+            .expect("Ubuntu bytes parsed by the catalog");
+        assert!(added.iter().any(|face| face.family == "Ubuntu"), "premise: Ubuntu face added: {added:?}");
+        let resolver = CatalogResolver { catalog: Arc::clone(&catalog), bundled: shared_bundled(), watch: None, registration: None };
+        assert!(!catalog.is_ready(), "premise: first scan has not started");
+        let request = FontRequest { family: "Ubuntu", weight: 700, italic: true, charset: 1 };
+        let bundled_snapshot = resolver.export_snapshot().expect("bundled snapshot");
+        let bundled_face = bundled_snapshot.resolve(&request).expect("bundled resolves");
+        assert!(!bundled_face.substituted, "bundled resolver treats a family hit as non-substituted");
+
+        // Simulate the first scan landing: the next snapshot resolves natively, while the old
+        // snapshot keeps the bundled behaviour it captured (not merely its generation number).
+        let _ = catalog.faces();
+        assert!(catalog.is_ready(), "premise: catalog ready after its first scan");
+        let native_snapshot = resolver.export_snapshot().expect("native snapshot");
+        let native_face = native_snapshot.resolve(&request).expect("native resolves");
+        assert!(native_face.substituted, "native catalog resolved the request by nearest style");
+        let still_bundled = bundled_snapshot.resolve(&request).expect("old snapshot still resolves");
+        assert!(!still_bundled.substituted, "snapshot created before readiness keeps bundled behaviour");
+        assert_eq!(still_bundled.id, bundled_face.id);
+        assert_ne!(bundled_snapshot.generation(), native_snapshot.generation(), "snapshots keep their export revision");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

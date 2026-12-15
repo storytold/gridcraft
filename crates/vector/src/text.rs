@@ -110,6 +110,13 @@ pub trait FontResolver: Send + Sync {
     fn generation(&self) -> u64 {
         0
     }
+    /// An immutable view of this resolver's current resolution behaviour for one export or
+    /// document render. Implementations whose catalogue/readiness can move while rendering
+    /// return a snapshot that keeps using the state captured here for its whole lifetime;
+    /// static/immutable resolvers may return `None` and be used directly.
+    fn export_snapshot(&self) -> Option<Arc<dyn FontResolver>> {
+        None
+    }
 }
 
 /// Resource limits for one layout (004B §9). The per-picture totals are enforced by the

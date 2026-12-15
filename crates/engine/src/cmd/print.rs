@@ -87,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print Preview",
             ["File"],
             None,
-            "{page? (1-based), sheets?: active|all, range?, fitToPage?} → {pages, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order",
+            "{page? (1-based), sheets?: active|all, range?, fitToPage?} → {pages, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height, margins (effective points), origin (block origin points)}]} in print order",
             has_doc,
             print_preview
         ),
@@ -164,6 +164,11 @@ fn render_pdf_with_image_budget(
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
+    // One export uses one immutable view of the host font resolver (CR4-22 R1): a background
+    // catalogue scan completing mid-document must not change which faces later pages select.
+    // The snapshot lives until after the document is finished and is released by RAII.
+    let resolver_snapshot = resolver.and_then(|resolver| resolver.export_snapshot());
+    let resolver = resolver_snapshot.as_deref().or(resolver);
     let mut warnings: Vec<String> = Vec::new();
     // CR-041: placeholder placements warn once per render, not per page.
     let mut placeholder_warned: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();

@@ -1900,6 +1900,26 @@ mod tests {
     /// temp-data entry) with no force-release call, so a destroyed
     /// context is not retained by the resolver machinery.
     #[test]
+    fn lazy_print_resolver_snapshot_is_lazy_and_delegates_to_the_context_resolver() {
+        let ctx = egui::Context::default();
+        let lazy = crate::metafile_fonts::LazyPrintResolver::new(ctx.clone());
+        let snapshot = lazy.export_snapshot().expect("snapshot without a context resolver");
+        let _ = snapshot.generation();
+        assert!(peek_font_resolver(&ctx).is_none(), "creating an export snapshot does not start/store a resolver");
+        struct Delegating;
+        impl FontResolver for Delegating {
+            fn resolve(&self, _request: &gridcraft_vector::FontRequest) -> Option<gridcraft_vector::ResolvedFace> {
+                None
+            }
+            fn export_snapshot(&self) -> Option<Arc<dyn FontResolver>> {
+                Some(Arc::new(Delegating))
+            }
+        }
+        store_font_resolver(&ctx, Arc::new(Delegating));
+        assert!(lazy.export_snapshot().is_some(), "an existing context resolver provides the snapshot");
+    }
+
+    #[test]
     fn notify_reaches_all_contexts_and_last_drop_releases_the_slot() {
         let ctx1 = egui::Context::default();
         let ctx2 = egui::Context::default();
@@ -2352,6 +2372,12 @@ mod tests {
         assert_eq!(classify_metafile_failure(&MetafileError::Malformed("bad".into())), PictureFailure::Invalid);
         assert_eq!(classify_metafile_failure(&MetafileError::RasterTooLarge { width: 1, height: 1, reason: "cap" }), PictureFailure::TooLarge);
         assert_eq!(PictureFailure::Unsupported.message(), "This picture uses a feature that cannot be displayed.");
+        for failure in [PictureFailure::Unsupported, PictureFailure::Invalid, PictureFailure::TooLarge] {
+            let message = failure.message();
+            let russian = crate::i18n::Language::Ru.tr(message);
+            assert_ne!(russian, message, "Russian UI must translate the picture failure {message:?}");
+            assert!(russian.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)), "{message:?} -> {russian:?}");
+        }
     }
 
     #[test]

@@ -2543,6 +2543,119 @@ fn print_picture_cache_invalidates_text_metafiles_on_generation_change() {
     assert_eq!(textless_decodes.get(), 1);
 }
 
+/// CR4-22 R1: one export takes an immutable resolver snapshot at its start. A multi-page export
+/// that begins with the bundled resolver keeps using bundled faces on every page even after the
+/// native catalogue becomes ready mid-export; the next export snapshots the now-ready resolver
+/// and uses native faces throughout.
+#[test]
+fn one_export_uses_one_font_resolver_snapshot_and_the_next_sees_new_readiness() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct State {
+        native_ready: AtomicBool,
+        flip_after_first: AtomicBool,
+        log: Mutex<Vec<&'static str>>,
+        snapshots: AtomicUsize,
+    }
+    struct SwitchingResolver {
+        state: std::sync::Arc<State>,
+        bundled: gridcraft_vector::ResolvedFace,
+        native: gridcraft_vector::ResolvedFace,
+    }
+    struct FrozenExport {
+        state: std::sync::Arc<State>,
+        native: bool,
+        bundled: gridcraft_vector::ResolvedFace,
+        native_face: gridcraft_vector::ResolvedFace,
+    }
+    impl gridcraft_vector::FontResolver for FrozenExport {
+        fn resolve(&self, _request: &gridcraft_vector::FontRequest) -> Option<gridcraft_vector::ResolvedFace> {
+            let chosen = if self.native { "native" } else { "bundled" };
+            self.state.log.lock().expect("log").push(chosen);
+            if self.state.flip_after_first.swap(false, Ordering::SeqCst) {
+                self.state.native_ready.store(true, Ordering::SeqCst);
+            }
+            Some(if self.native { self.native_face.clone() } else { self.bundled.clone() })
+        }
+        fn generation(&self) -> u64 {
+            u64::from(self.native)
+        }
+    }
+    impl gridcraft_vector::FontResolver for SwitchingResolver {
+        fn resolve(&self, _request: &gridcraft_vector::FontRequest) -> Option<gridcraft_vector::ResolvedFace> {
+            let native = self.state.native_ready.load(Ordering::SeqCst);
+            self.state.log.lock().expect("log").push(if native { "native" } else { "bundled" });
+            if self.state.flip_after_first.swap(false, Ordering::SeqCst) {
+                self.state.native_ready.store(true, Ordering::SeqCst);
+            }
+            Some(if native { self.native.clone() } else { self.bundled.clone() })
+        }
+        fn generation(&self) -> u64 {
+            u64::from(self.state.native_ready.load(Ordering::SeqCst))
+        }
+        fn export_snapshot(&self) -> Option<std::sync::Arc<dyn gridcraft_vector::FontResolver>> {
+            self.state.snapshots.fetch_add(1, Ordering::SeqCst);
+            Some(std::sync::Arc::new(FrozenExport {
+                state: std::sync::Arc::clone(&self.state),
+                native: self.state.native_ready.load(Ordering::SeqCst),
+                bundled: self.bundled.clone(),
+                native_face: self.native.clone(),
+            }))
+        }
+    }
+
+    const TEXT_EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/text_latin.emf");
+    let wb = book_with_pictures(vec![
+        (2, 1, 200.0, 120.0, std::sync::Arc::new(TEXT_EMF.to_vec()), "image/x-emf"),
+        (47, 1, 280.0, 160.0, std::sync::Arc::new(TEXT_EMF.to_vec()), "image/x-emf"),
+    ]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    assert!(lays.iter().map(|l| l.pages.len()).sum::<usize>() >= 2, "premise: multi-page export");
+    let bundled = gridcraft_vector::ResolvedFace::from_bytes(
+        gridcraft_vector::FaceId(1),
+        std::sync::Arc::from(epaint_default_fonts::UBUNTU_LIGHT),
+        0,
+        Default::default(),
+        300.0,
+        false,
+    )
+    .expect("Ubuntu parses");
+    let native = gridcraft_vector::ResolvedFace::from_bytes(
+        gridcraft_vector::FaceId(2),
+        std::sync::Arc::from(epaint_default_fonts::HACK_REGULAR),
+        0,
+        Default::default(),
+        400.0,
+        false,
+    )
+    .expect("Hack parses");
+    let state = std::sync::Arc::new(State {
+        native_ready: AtomicBool::new(false),
+        flip_after_first: AtomicBool::new(true),
+        log: Mutex::new(Vec::new()),
+        snapshots: AtomicUsize::new(0),
+    });
+    let resolver = SwitchingResolver { state: std::sync::Arc::clone(&state), bundled, native };
+
+    let first = render_pdf_ex(&wb, &lays, "t", "", Some(&resolver), 150).expect("first export");
+    assert!(pdf_draws(&first.bytes) >= 2, "both pages drew their text metafile");
+    let first_log = state.log.lock().expect("log").clone();
+    assert!(!first_log.is_empty());
+    assert!(first_log.iter().all(|mode| *mode == "bundled"), "one export stayed on bundled faces: {first_log:?}");
+    assert!(state.native_ready.load(Ordering::SeqCst), "premise: native catalogue became ready during the export");
+    assert_eq!(state.snapshots.load(Ordering::SeqCst), 1, "one snapshot per export");
+
+    state.log.lock().expect("log").clear();
+    let second = render_pdf_ex(&wb, &lays, "t", "", Some(&resolver), 150).expect("second export");
+    assert!(pdf_draws(&second.bytes) >= 2, "second export drew both pages");
+    let second_log = state.log.lock().expect("log").clone();
+    assert!(!second_log.is_empty());
+    assert!(second_log.iter().all(|mode| *mode == "native"), "next export used the ready native faces: {second_log:?}");
+    assert_eq!(state.snapshots.load(Ordering::SeqCst), 2, "a fresh snapshot for the next export");
+    assert_ne!(first.bytes, second.bytes, "the new export uses different faces");
+}
+
 /// CR4-06/07: printPreview carries the engine's effective margins and block origin (points), so
 /// preview placement matches the PDF: 4-inch margins are not clamped, headings reserve space
 /// (zero when headings are off), centering offsets the block, and opposing over-wide margins
