@@ -22,6 +22,10 @@ pub(super) fn theme_colors(app: &SheetApp) -> [u32; 12] {
 
 /// Runs a command from a ribbon click (menu-style: no params may open a dialog).
 pub(super) fn act(app: &mut SheetApp, id: &str, params: serde_json::Value) {
+    // Ribbon items run before the grid handles focus loss in this frame.
+    if id == "edit.changeCase" && app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
+        return;
+    }
     app.run_or_alert(id, params);
 }
 
@@ -335,7 +339,7 @@ fn menu_focus(app: &mut SheetApp, ui: &Ui, buttons: &[egui::Response]) {
 }
 
 #[cfg(test)]
-mod checkbox_on_tests {
+mod ribbon_control_tests {
     use super::*;
 
     #[test]
@@ -346,5 +350,19 @@ mod checkbox_on_tests {
         // Key tip: the bool still holds the current setting, so toggle it.
         assert!(checkbox_on(false, false));
         assert!(!checkbox_on(false, true));
+    }
+
+    #[test]
+    fn change_case_menu_dispatch_commits_the_active_cell_draft_first() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("cell.set", serde_json::json!({"cell": "A1", "input": "before"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        app.begin_edit(Some("pending. next".into()), false);
+
+        act(&mut app, "edit.changeCase", serde_json::json!({"mode": "sentence"}));
+
+        assert!(app.editor.is_none());
+        assert_eq!(app.run("cell.get", serde_json::json!({"cell": "A1"})).unwrap()["value"], "Pending. Next");
     }
 }

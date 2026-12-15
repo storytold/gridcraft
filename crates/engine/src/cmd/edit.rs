@@ -403,9 +403,8 @@ fn change_case(s: &mut Session, p: &Json) -> Result<Json> {
         let mut seen = (ranges.len() > 1).then(std::collections::BTreeSet::new);
         let mut targets = Vec::new();
         for whole in &ranges {
-            let skip = filtered_rows(sh, *whole);
             for (at, cell) in sh.cells.iter_range(*whole) {
-                if skip.contains(&at.row) || seen.as_mut().is_some_and(|visited| !visited.insert(at)) || cell.formula.is_some() || cell.py.is_some() {
+                if seen.as_mut().is_some_and(|visited| !visited.insert(at)) || cell.formula.is_some() || cell.py.is_some() {
                     continue;
                 }
                 if let Value::Text(text) = &cell.value

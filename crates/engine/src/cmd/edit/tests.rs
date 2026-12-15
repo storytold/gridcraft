@@ -20,11 +20,12 @@ fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state
         wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), bold);
     }
     s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
-    s.execute("range.setValues", json!({"range": "D9", "values": [["Status"], ["filter hidden"], ["keep"]]})).unwrap();
-    s.execute("data.filter", json!({"range": "D9:D11"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D9", "values": [["Status"], ["filter hidden"], ["unselected hidden"], ["keep"]]})).unwrap();
+    s.execute("data.filter", json!({"range": "D9:D12"})).unwrap();
     s.execute("data.filterBy", json!({"column": "D", "values": ["keep"]})).unwrap();
     assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&2).is_some_and(|row| row.hidden), "Excel row 3 is manually hidden");
     assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&9).is_some_and(|row| row.hidden), "Excel row 10 is hidden by the applied filter");
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&10).is_some_and(|row| row.hidden), "Excel row 11 is hidden by the applied filter");
     let picture = std::sync::Arc::new(gridcraft_model::CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: "kept".into() });
     {
         let d = s.doc_mut().unwrap();
@@ -44,15 +45,20 @@ fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state
     assert_eq!(s.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"], 46_000.0);
     assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap(), before_formula);
     assert_eq!(s.execute("cell.get", json!({"cell": "A8"})).unwrap()["value"], "See example.com or v2.0beta. Next NASA.");
-    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "filter hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "Filter hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D11"})).unwrap()["value"], "unselected hidden");
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0)), before_style);
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cell_pictures.get(&gridcraft_core::CellRef::new(6, 0)), Some(&picture));
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "hELLO world. mIXED Case! Keep NASA.");
     assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "selected hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "filter hidden");
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
     assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "Filter hidden");
+    s.execute("edit.changeCase", json!({"mode": "lower", "range": "D10"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "filter hidden");
 }
 
 #[test]
