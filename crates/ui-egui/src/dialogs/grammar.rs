@@ -1,38 +1,72 @@
 //! Read-only English grammar review, opened from Spelling.
 
 use gridcraft_engine::Session;
-use gridcraft_engine::core::{RangeRef, Value};
+use gridcraft_engine::core::Value;
 use gridcraft_engine::model::Sheet;
 
 use super::{Dialog, Json, json};
 use crate::i18n::Language;
 
 const MAX_FINDINGS: usize = 500;
+const MAX_SCANNED_CELLS: usize = 10_000;
+const MAX_TEXT_BYTES: usize = 512 * 1024;
+const MAX_CELL_TEXT_BYTES: usize = 32 * 1024;
 
-fn scan(sheet: &Sheet, scope: RangeRef) -> impl Iterator<Item = Json> + '_ {
-    sheet
-        .cells
-        .iter_range(scope)
-        .filter_map(|(at, cell)| {
-            let Value::Text(text) = &cell.value else { return None };
-            cell.formula.is_none().then_some((at, text))
-        })
-        .flat_map(|(at, text)| {
-            craft_proof::check_grammar(text)
-                .into_iter()
-                .map(move |issue| json!({"cell": at.a1(), "message": issue.message, "suggestions": issue.suggestions}))
-        })
+struct ScanResult {
+    findings: Vec<Json>,
+    findings_truncated: bool,
+    incomplete: bool,
+}
+
+fn scan(sheet: &Sheet) -> ScanResult {
+    scan_with_limits(sheet, MAX_SCANNED_CELLS, MAX_TEXT_BYTES, MAX_CELL_TEXT_BYTES)
+}
+
+fn scan_with_limits(sheet: &Sheet, max_scanned_cells: usize, max_text_bytes: usize, max_cell_text_bytes: usize) -> ScanResult {
+    let mut findings = Vec::new();
+    let mut scanned_cells = 0;
+    let mut scanned_text_bytes = 0;
+    let mut incomplete = false;
+
+    for (at, cell) in sheet.cells.iter() {
+        if scanned_cells == max_scanned_cells {
+            incomplete = true;
+            break;
+        }
+        scanned_cells += 1;
+
+        let Value::Text(text) = &cell.value else { continue };
+        if cell.formula.is_some() {
+            continue;
+        }
+        if text.len() > max_cell_text_bytes || text.len() > max_text_bytes.saturating_sub(scanned_text_bytes) {
+            incomplete = true;
+            break;
+        }
+        scanned_text_bytes += text.len();
+
+        for issue in craft_proof::check_grammar(text) {
+            if findings.len() == MAX_FINDINGS {
+                return ScanResult { findings, findings_truncated: true, incomplete };
+            }
+            findings.push(json!({"cell": at.a1(), "message": issue.message, "suggestions": issue.suggestions}));
+        }
+    }
+
+    ScanResult { findings, findings_truncated: false, incomplete }
 }
 
 pub(super) fn open(session: &Session) -> Option<Dialog> {
     let doc = session.active()?;
     let sheet = doc.wb.active()?;
-    let scope = sheet.used_range().unwrap_or_else(|| RangeRef::cell(doc.selection.active));
-    let mut findings: Vec<_> = scan(sheet, scope).take(MAX_FINDINGS + 1).collect();
-    let truncated = findings.len() > MAX_FINDINGS;
-    findings.truncate(MAX_FINDINGS);
+    let result = scan(sheet);
     let mut dialog = Dialog::custom("spellingGrammar", "English grammar", json!({}));
-    dialog.result = Some(json!({"sheet": sheet.name, "findings": findings, "truncated": truncated}));
+    dialog.result = Some(json!({
+        "sheet": sheet.name,
+        "findings": result.findings,
+        "truncated": result.findings_truncated,
+        "incomplete": result.incomplete,
+    }));
     Some(dialog)
 }
 
@@ -56,7 +90,7 @@ pub(super) fn show(lang: Language, ui: &mut egui::Ui, dialog: &mut Dialog, open:
         }
         let findings = result["findings"].as_array().map(Vec::as_slice).unwrap_or_default();
         let issue = findings.get(dialog.list_index);
-        let status = if let Some(issue) = issue {
+        let mut status = if let Some(issue) = issue {
             let status = lang.tr_fill(
                 "{cell} ({current}/{total}): {message}",
                 &[
@@ -71,11 +105,17 @@ pub(super) fn show(lang: Language, ui: &mut egui::Ui, dialog: &mut Dialog, open:
             } else {
                 status
             }
+        } else if result["incomplete"] == true {
+            lang.tr("Grammar review is incomplete because a scan limit was reached.").into()
         } else if result["truncated"] == true {
             lang.tr("Reached the grammar review limit.").into()
         } else {
             lang.tr("No more grammar findings.").into()
         };
+        if result["incomplete"] == true && issue.is_some() {
+            status.push('\n');
+            status.push_str(&lang.tr("Grammar review is incomplete because a scan limit was reached."));
+        }
         let label = ui.push_id("grammar-review-status", |ui| ui.label(status)).inner;
         ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
 
@@ -121,10 +161,54 @@ mod tests {
         let formula = sheet.cell(CellRef::parse("A2").unwrap()).unwrap();
         assert!(formula.formula.is_some());
         assert_eq!(formula.value, Value::text(prose));
-        let findings: Vec<_> = scan(sheet, RangeRef::parse("A1:A4").unwrap()).collect();
-        assert_eq!(findings.len(), 3);
-        assert!(findings.iter().all(|finding| finding["cell"] == "A1"));
-        assert!(findings.iter().any(|finding| finding["message"].as_str().is_some_and(|msg| msg.contains("caf"))));
-        assert!(findings.iter().any(|finding| finding["suggestions"].get(0).and_then(Json::as_str) == Some(".")));
+        let findings = scan(sheet);
+        assert_eq!(findings.findings.len(), 3);
+        assert!(findings.findings.iter().all(|finding| finding["cell"] == "A1"));
+        assert!(findings.findings.iter().any(|finding| finding["message"].as_str().is_some_and(|msg| msg.contains("caf"))));
+        assert!(findings.findings.iter().any(|finding| finding["suggestions"].get(0).and_then(Json::as_str) == Some(".")));
+        assert!(!findings.incomplete);
+    }
+
+    #[test]
+    fn grammar_review_reports_work_limited_clean_sheet_as_incomplete() {
+        let mut session = Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "range.setValues",
+                json!({"range": "A1:A3", "values": [["A clean sentence."], ["Another clean sentence."], ["A final clean sentence."]]}),
+            )
+            .unwrap();
+        let sheet = session.active().unwrap().wb.active().unwrap();
+        let result = scan_with_limits(sheet, 2, MAX_TEXT_BYTES, MAX_CELL_TEXT_BYTES);
+        assert!(result.findings.is_empty());
+        assert!(result.incomplete);
+        assert!(!result.findings_truncated);
+    }
+
+    #[test]
+    fn grammar_review_skips_an_oversized_cell_without_checking_a_prefix() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let text = "Caf\u{e9}  caf\u{e9} .";
+        assert!(!craft_proof::check_grammar(text).is_empty());
+        session.execute("cell.set", json!({"cell": "A1", "input": text})).unwrap();
+        let sheet = session.active().unwrap().wb.active().unwrap();
+        let result = scan_with_limits(sheet, 10, MAX_TEXT_BYTES, 4);
+        assert!(result.findings.is_empty());
+        assert!(result.incomplete);
+    }
+
+    #[test]
+    fn grammar_review_keeps_the_finding_limit_separate_from_scan_limits() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let text = "A apple. ".repeat(MAX_FINDINGS + 1);
+        session.execute("cell.set", json!({"cell": "A1", "input": text})).unwrap();
+        let sheet = session.active().unwrap().wb.active().unwrap();
+        let result = scan_with_limits(sheet, 10, MAX_TEXT_BYTES, MAX_CELL_TEXT_BYTES);
+        assert_eq!(result.findings.len(), MAX_FINDINGS);
+        assert!(result.findings_truncated);
+        assert!(!result.incomplete);
     }
 }
