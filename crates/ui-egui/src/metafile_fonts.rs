@@ -236,6 +236,13 @@ impl Clone for Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
+        // Serialize the final release with slot acquisition (CR2 F4): a
+        // concurrent `with_repaint_watch` on a clone of the same context
+        // must either retain the shared slot before the count drops to
+        // zero, or observe no slot and install a fresh one; cleanup of
+        // the old slot can then never remove the replacement.
+        #[cfg(not(target_arch = "wasm32"))]
+        let _lifecycle = registration_lifecycle_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let last = {
             let mut owners = self.inner.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *owners = owners.saturating_sub(1);
@@ -245,6 +252,12 @@ impl Drop for Registration {
             release_registration(&self.inner);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn registration_lifecycle_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -272,16 +285,31 @@ pub(crate) fn register_context(ctx: &egui::Context) -> Option<Registration> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn register_context_inner(ctx: &egui::Context) -> Option<Registration> {
+    // Acquisition and final release are one synchronized transition
+    // (CR2 F4): if acquisition wins, the shared slot keeps its owner; if
+    // final release won, the slot was removed and this registration gets
+    // a fresh one whose cleanup cannot be confused with the old slot.
+    let _lifecycle = registration_lifecycle_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let existing = ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<Arc<RegistrationInner>>>(slot_id()).clone());
     if let Some(inner) = existing {
-        *inner.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ctx.clone());
-        let registration = Registration { inner };
-        *registration.inner.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
-        ensure_readiness_poll();
-        if Catalog::global().is_ready() {
-            ctx.request_repaint();
+        let acquired = {
+            let mut owners = inner.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *owners == 0 {
+                false
+            } else {
+                *owners = owners.saturating_add(1);
+                true
+            }
+        };
+        if acquired {
+            *inner.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ctx.clone());
+            drop(_lifecycle);
+            ensure_readiness_poll();
+            if Catalog::global().is_ready() {
+                ctx.request_repaint();
+            }
+            return Some(Registration { inner });
         }
-        return Some(registration);
     }
     let inner = Arc::new(RegistrationInner { ctx: Mutex::new(Some(ctx.clone())), owners: Mutex::new(1) });
     ctx.data_mut(|data| data.insert_temp(slot_id(), Some(Arc::clone(&inner))));
@@ -290,6 +318,7 @@ fn register_context_inner(ctx: &egui::Context) -> Option<Registration> {
         slots.retain(|s| s.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some());
         slots.push(Arc::clone(&inner));
     }
+    drop(_lifecycle);
     // Late registrants on an already-ready catalog repaint immediately
     // (the first-scan poll may already have fired): generation sync on
     // the next paint would also cover it, this just wakes idle windows.
@@ -318,7 +347,13 @@ fn release_registration_inner(inner: &Arc<RegistrationInner>) {
     let ctx = inner.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     if let Some(ctx) = ctx {
         ctx.data_mut(|data| {
-            data.remove_temp::<Option<Arc<RegistrationInner>>>(slot_id());
+            // Only remove the context's slot if it still points at this
+            // registration: cleanup of an old slot must never remove a
+            // replacement installed meanwhile.
+            let current = data.get_temp_mut_or_default::<Option<Arc<RegistrationInner>>>(slot_id()).clone();
+            if current.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, inner)) {
+                data.remove_temp::<Option<Arc<RegistrationInner>>>(slot_id());
+            }
         });
     }
     context_slots().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|s| !Arc::ptr_eq(s, inner));
@@ -578,6 +613,18 @@ impl FontResolver for BundledResolver {
     }
 }
 
+/// Test helper: wait out any in-flight notification snapshot holding an
+/// `Arc<RegistrationInner>` before asserting that the allocation is freed
+/// (CR2 F6). A new notification after this point finds no context.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn wait_until_released(weak: &std::sync::Weak<RegistrationInner>) {
+    let deadline = crate::monotonic_ms() + 5_000.0;
+    while weak.upgrade().is_some() {
+        assert!(crate::monotonic_ms() < deadline, "registration allocation was not released");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,6 +723,25 @@ mod tests {
     /// strong Context left in the global registry), without needing any
     /// manual forget call.
     #[cfg(not(target_arch = "wasm32"))]
+    fn repaint_delay(ctx: &egui::Context) -> Duration {
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
+        out.textures_delta.clear();
+        delay
+    }
+
+    /// Run empty frames until the context stops asking for immediate repaints
+    /// on its own (fresh contexts do so for their first layout passes).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn settle(ctx: &egui::Context) {
+        for _ in 0..16 {
+            if repaint_delay(ctx) != Duration::ZERO {
+                return;
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn standalone_watched_resolver_releases_registration_on_drop() {
         let ctx = egui::Context::default();
@@ -683,8 +749,63 @@ mod tests {
         let weak = resolver.registration.as_ref().map(|r| std::sync::Arc::downgrade(&r.inner)).expect("watched resolver owns a registration");
         assert!(weak.upgrade().is_some(), "registration alive while the resolver lives");
         drop(resolver);
-        assert!(weak.upgrade().is_none(), "dropping the resolver released its registration");
+        wait_until_released(&weak);
+        settle(&ctx);
+        notify_contexts();
+        assert_ne!(repaint_delay(&ctx), Duration::ZERO, "a new notification no longer finds the context");
         drop(ctx);
+    }
+
+    /// CR2 F4 / CR3-06: final owner release and a concurrent acquisition on
+    /// the same cloned context are one synchronized transition: whichever
+    /// wins, the surviving registration keeps receiving notifications and
+    /// old cleanup never clears the replacement slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn concurrent_final_release_and_acquisition_keep_the_surviving_registration() {
+        use std::sync::Barrier;
+        for _ in 0..32 {
+            let ctx = egui::Context::default();
+            let first = crate::metafile_fonts::register_context(&ctx).expect("registration");
+            let barrier = Arc::new(Barrier::new(2));
+            let other = Arc::clone(&barrier);
+            let thread = std::thread::spawn(move || {
+                other.wait();
+                drop(first);
+            });
+            barrier.wait();
+            let second = crate::metafile_fonts::register_context(&ctx).expect("acquisition or replacement");
+            thread.join().expect("release thread");
+            let second_weak = Arc::downgrade(&second.inner);
+            settle(&ctx);
+            notify_contexts();
+            assert_eq!(repaint_delay(&ctx), Duration::ZERO, "surviving owner still receives notifications");
+            drop(second);
+            wait_until_released(&second_weak);
+            settle(&ctx);
+            notify_contexts();
+            assert_ne!(repaint_delay(&ctx), Duration::ZERO, "new notification finds no registration after final release");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn watched_resolver_after_final_release_registers_a_fresh_slot() {
+        let ctx = egui::Context::default();
+        let first = CatalogResolver::with_repaint_watch(ctx.clone());
+        let first_inner = Arc::clone(&first.registration.as_ref().expect("registration").inner);
+        let first_weak = Arc::downgrade(&first_inner);
+        drop(first_inner);
+        drop(first);
+        wait_until_released(&first_weak);
+        let second = CatalogResolver::with_repaint_watch(ctx.clone());
+        assert!(first_weak.upgrade().is_none(), "a fresh registration replaces the released slot");
+        let second_weak = Arc::downgrade(&second.registration.as_ref().expect("registration").inner);
+        settle(&ctx);
+        notify_contexts();
+        assert_eq!(repaint_delay(&ctx), Duration::ZERO, "replacement registration receives notifications");
+        drop(second);
+        wait_until_released(&second_weak);
     }
 
     /// GC-EMF-012A §2.2: the shared readiness worker stops when the last

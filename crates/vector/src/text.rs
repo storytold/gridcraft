@@ -715,11 +715,24 @@ fn segment_boundaries(
     // retained by the boundary pass. Oversized first choices are skipped
     // by length in the main loop without a second charge; cacheable
     // faces are re-obtained from the byte-capped cache there.
+    // CR2 F3: repeated characters reuse the boundary pass's first-choice
+    // metadata (face id and byte length only) even when the face is
+    // oversized and therefore not retained in the byte-capped cache: an
+    // uncached oversized result must not spend another resolver query per
+    // occurrence or retain its bytes.
+    let mut first_meta: HashMap<char, Option<(FaceId, usize)>> = HashMap::new();
     let mut choice: Vec<Option<(FaceId, usize)>> = Vec::with_capacity(missing.len());
     for &gi in missing {
         budget.segment_visits += 1;
         let ch = text[ranges[gi].0..].chars().next().unwrap_or('\0');
-        choice.push(caches.first_choice(budget, limits, resolver, primary_id, ch)?.map(|f| (f.id, f.data.len())));
+        let meta = if let Some(&cached) = first_meta.get(&ch) {
+            cached
+        } else {
+            let found = caches.first_choice(budget, limits, resolver, primary_id, ch)?.map(|f| (f.id, f.data.len()));
+            first_meta.insert(ch, found);
+            found
+        };
+        choice.push(meta);
     }
     let mut seg_end_of: Vec<usize> = vec![0; missing.len()];
     let mut seg_start = 0;
@@ -1148,4 +1161,59 @@ pub fn layout_text_budgeted(
         missing_glyphs,
         substituted: primary.substituted,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GC-EMF-012 F2: both fallback caches share one distinct-allocation
+    /// byte cap. Drive first_choice and next_candidate with distinct fresh
+    /// allocations and check the combined occupancy after admission, not
+    /// only the peak lifetime measured by the integration test.
+    #[test]
+    fn fallback_caches_share_one_combined_occupancy_cap() {
+        let template = ResolvedFace::from_bytes(FaceId(1), Arc::from(epaint_default_fonts::UBUNTU_LIGHT), 0, Arc::default(), 300.0, false)
+            .expect("Ubuntu parses");
+        let len = template.data.len();
+        struct Fresh {
+            template: ResolvedFace,
+            len: usize,
+            next: std::sync::atomic::AtomicU64,
+        }
+        impl FontResolver for Fresh {
+            fn resolve(&self, _request: &FontRequest) -> Option<ResolvedFace> {
+                Some(self.template.clone())
+            }
+            fn fallback_for(&self, _ch: char, exclude: &[FaceId]) -> Option<ResolvedFace> {
+                let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 100;
+                if exclude.contains(&FaceId(id)) {
+                    return None;
+                }
+                let mut face = self.template.clone();
+                face.id = FaceId(id);
+                face.data = Arc::from(vec![0u8; self.len].into_boxed_slice());
+                Some(face)
+            }
+        }
+        let resolver = Fresh { template, len, next: std::sync::atomic::AtomicU64::new(0) };
+        let limits = TextLimits { max_font_bytes: 2 * len, ..TextLimits::default() };
+        let mut caches = FallbackCaches::default();
+        let mut budget = TextBudget::new();
+        let first = caches.first_choice(&mut budget, &limits, &resolver, FaceId(99), 'a').expect("first choice").expect("face");
+        let memo = caches.next_candidate(&mut budget, &limits, &resolver, 'a', &[FaceId(99), first.id]).expect("next candidate").expect("face");
+        assert_ne!(first.data.as_ptr(), memo.data.as_ptr(), "two fresh distinct allocations");
+        assert!(!caches.first.is_empty() && !caches.memo.is_empty(), "both maps hold an admitted face");
+        assert_eq!(caches.combined_bytes(), 2 * len, "both distinct allocations are charged to the combined cap");
+        assert!(caches.combined_bytes() <= limits.max_font_bytes);
+        // A third distinct allocation also stays within the shared cap.
+        let third = caches.first_choice(&mut budget, &limits, &resolver, FaceId(99), 'b').expect("third choice").expect("face");
+        assert_ne!(third.data.as_ptr(), memo.data.as_ptr());
+        assert!(
+            caches.combined_bytes() <= limits.max_font_bytes,
+            "combined occupancy {} exceeds cap {}",
+            caches.combined_bytes(),
+            limits.max_font_bytes
+        );
+    }
 }

@@ -122,6 +122,15 @@ struct DeferredKey {
     last_frame: u64,
 }
 
+/// Shared paint epoch for every viewport sharing this cache (CR2 F5): the
+/// root viewport paints each frame, and immediate child windows paint
+/// inside that root pass. Their per-viewport `cumulative_frame_nr` values
+/// differ, so retirement and frame accounting use the root's completed
+/// frame number instead; root and every child in one pass share it.
+fn paint_epoch(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)
+}
+
 /// Bound on queued deferred payloads; beyond it, new deferrals are simply
 /// not queued (they still get budget admission when their turn in paint
 /// order comes, and re-queue later if still uncacheable).
@@ -296,7 +305,7 @@ impl Cache {
     /// The texture for picture `key` drawn into `want` pixels, timed into the stats counters.
     fn texture(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, want: (u32, u32)) -> Option<TextureHandle> {
         let started = crate::monotonic_ms();
-        let frame = ctx.cumulative_frame_nr();
+        let frame = paint_epoch(ctx);
         let result = self.texture_inner(ctx, key, source, want);
         self.stats.note_work(frame, crate::monotonic_ms() - started);
         result
@@ -320,7 +329,7 @@ impl Cache {
     fn texture_inner(&mut self, ctx: &egui::Context, key: Key, source: &Arc<Vec<u8>>, want: (u32, u32)) -> Option<TextureHandle> {
         self.sync_font_generation(ctx);
         let data = source.as_slice();
-        let frame = ctx.cumulative_frame_nr();
+        let frame = paint_epoch(ctx);
         let longest = want.0.max(want.1).max(1);
         let side = texture_side(longest, ctx.input(|i| i.max_texture_side));
         let scale = f32::from(u16::try_from(side).unwrap_or(u16::MAX)) / longest as f32;
@@ -332,8 +341,8 @@ impl Cache {
         // a squashed stand-in at a very different aspect is worse than the placeholder the
         // grid paints for a missing texture (GC-EMF-003D-R1 §4).
         let mut previous: Option<(TextureHandle, (u32, u32))> = None;
+        let mut hit: Option<Option<TextureHandle>> = None;
         if let Some(variants) = self.entries.get_mut(&key) {
-            let mut hit = None;
             let mut best: Option<(usize, f64)> = None;
             for (i, entry) in variants.iter_mut().enumerate() {
                 let live = entry.source.strong_count() > 0;
@@ -352,21 +361,23 @@ impl Cache {
                     }
                 }
             }
-            if let Some(hit_texture) = hit {
-                self.stats.hits += 1;
-                // GC-EMF-012A §3: a hit must NOT retire other targets of
-                // this payload mid-frame — a later placement this frame
-                // may still request them. Retirement happens at the
-                // frame boundary in `note_request`, over the completed
-                // frame's request set.
-                return hit_texture;
-            }
             if let Some((i, _)) = best {
                 variants[i].used = frame;
                 if let Some(tex) = &variants[i].texture {
                     previous = Some((tex.clone(), variants[i].size));
                 }
             }
+        }
+        if let Some(hit_texture) = hit {
+            self.stats.hits += 1;
+            // A cached variant covers this exact queued target (including a
+            // smaller placement served by a larger variant): retire it now
+            // so it cannot block later queued pictures. Other targets of
+            // this payload stay queued for later placements this frame;
+            // obsolete ones retire at the frame boundary in `note_request`.
+            let source_weak = Arc::downgrade(source);
+            self.deferred_queue.retain(|e| !(e.key == key && e.source.ptr_eq(&source_weak) && e.target == target));
+            return hit_texture;
         }
         self.stats.misses += 1;
         let raster_format = image::guess_format(data).ok();
@@ -1358,6 +1369,122 @@ mod tests {
         assert_eq!(cache.deferred_queue.back().expect("back").key, newcomer_key, "newcomer queued at the back");
     }
 
+    /// CR2 F5: a cached variant satisfying a queued target retires that
+    /// exact queued target (including a smaller target covered by a larger
+    /// cached variant), so a later queued picture is not blocked behind a
+    /// target that needs no raster work.
+    #[test]
+    fn cached_larger_variant_retires_a_queued_smaller_target() {
+        let ctx = egui::Context::default();
+        let mut cache = Cache::default();
+        let a = Arc::new(EMF.to_vec());
+        let b = Arc::new(EMF.to_vec());
+        let a_key = key(1, 1, &a);
+        let b_key = key(1, 2, &b);
+        let now = paint_epoch(&ctx);
+        assert!(cache.admit_work(now, MAX_METAFILE_PIXELS_PER_FRAME), "spend this frame's raster budget");
+        // Budget spent: all three targets queue.
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 512).is_none(), "large A deferred");
+        assert!(tex(&mut cache, &ctx, 1, 1, &a, 256).is_none(), "small A deferred");
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 1024).is_none(), "B deferred behind A");
+        assert_eq!(cache.deferred_queue.len(), 3, "three targets queued");
+        frame(&ctx);
+        // Next frame: A's large raster is retained and covers the small placement.
+        let large = tex(&mut cache, &ctx, 1, 1, &a, 512).expect("large A rasterizes and caches");
+        let small = tex(&mut cache, &ctx, 1, 1, &a, 256).expect("smaller A hits the larger cached variant");
+        assert_eq!(small.id(), large.id());
+        assert!(!cache.deferred_queue.iter().any(|e| e.key == a_key && e.target == (256, 256)), "covered smaller target left the queue");
+        assert!(!cache.deferred_queue.iter().any(|e| e.key == a_key), "no A target remains queued");
+        assert_eq!(cache.deferred_queue.len(), 1, "only B remains queued");
+        assert!(cache.deferred_queue.front().is_some_and(|e| e.key == b_key));
+        assert!(tex(&mut cache, &ctx, 1, 2, &b, 1024).is_some(), "B is served in the same frame once the stale target retired");
+        assert!(cache.deferred_queue.is_empty(), "queue drained");
+    }
+
+    /// CR2 F5: root and immediate child viewports share one paint epoch, so
+    /// a child's request cannot trigger retirement against the root's
+    /// request set. With per-viewport frame numbers the child request
+    /// below would advance the epoch and retire the queued large target.
+    #[test]
+    fn child_viewports_share_the_root_paint_epoch_and_keep_queued_work() {
+        use std::cell::RefCell;
+        // Headless contexts embed immediate viewports unless a renderer is
+        // installed; emulate eframe's native immediate-viewport pass so the
+        // child has its own viewport frame counter, as in the two-window
+        // production case.
+        egui::Context::set_immediate_viewport_renderer(|ctx, immediate| {
+            let mut show = immediate.viewport_ui_cb;
+            let input = |id| egui::RawInput {
+                viewport_id: id,
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0))),
+                viewports: std::iter::once((id, egui::ViewportInfo::default())).collect(),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input(immediate.ids.this), |ui| show(ui));
+            out.textures_delta.clear();
+        });
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let a = Arc::new(EMF.to_vec());
+        let a_key = key(1, 1, &a);
+        let now = paint_epoch(&ctx);
+        let cache = RefCell::new(Cache::default());
+        // Small A retained; full cache so the large target cannot be retained.
+        {
+            let mut c = cache.borrow_mut();
+            assert!(tex(&mut c, &ctx, 1, 1, &a, 320).is_some());
+            c.bytes = MAX_CACHE_BYTES;
+            c.deferred_queue.push_back(DeferredKey { key: a_key, source: Arc::downgrade(&a), target: (2048, 2048), last_frame: now });
+            // The completed previous frame requested A at both targets.
+            c.frame_requests.clear();
+            c.frame_requests.insert((a_key, (320, 384)));
+            c.frame_requests.insert((a_key, (2048, 2048)));
+        }
+        let child_id = egui::ViewportId::from_hash_of("emf-child");
+        let root_input = || egui::RawInput {
+            viewport_id: egui::ViewportId::ROOT,
+            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0))),
+            viewports: std::iter::once((egui::ViewportId::ROOT, egui::ViewportInfo::default())).collect(),
+            ..Default::default()
+        };
+        // Create the child viewport once, then run the root alone for a few
+        // frames so the two viewports' own frame counters diverge.
+        let mut out = ctx.run_ui(root_input(), |ui| {
+            ui.ctx().show_viewport_immediate(child_id, egui::ViewportBuilder::default(), |_, _| {});
+        });
+        out.textures_delta.clear();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(root_input(), |_| {});
+            out.textures_delta.clear();
+        }
+        let mut root_epoch = 0;
+        let mut child_epoch = 0;
+        let mut root_own = 0;
+        let mut child_own = 0;
+        let mut out = ctx.run_ui(root_input(), |ui| {
+            root_epoch = paint_epoch(ui.ctx());
+            root_own = ui.ctx().cumulative_frame_nr();
+            {
+                let mut c = cache.borrow_mut();
+                c.note_request(root_epoch, a_key, (320, 384)); // root draws the small thumbnail
+            }
+            ui.ctx().show_viewport_immediate(child_id, egui::ViewportBuilder::default(), |child_ui, _| {
+                child_epoch = paint_epoch(child_ui.ctx());
+                child_own = child_ui.ctx().cumulative_frame_nr();
+                let mut c = cache.borrow_mut();
+                c.note_request(child_epoch, a_key, (2048, 2048)); // child still needs the large raster
+            });
+        });
+        out.textures_delta.clear();
+        assert_ne!(child_own, root_own, "the viewports' own frame numbers differ");
+        assert_eq!(child_epoch, root_epoch, "child immediate viewport shares the root paint epoch");
+        let c = cache.borrow();
+        assert!(
+            c.deferred_queue.iter().any(|e| e.key == a_key && e.target == (2048, 2048)),
+            "child demand is not retired by the root's smaller request set"
+        );
+    }
+
     /// GC-EMF-012 C3: a visible waiter that must yield still refreshes its
     /// last-seen frame, so it never expires while being painted; the
     /// never-observed front expires on schedule instead.
@@ -1410,6 +1537,14 @@ mod tests {
         delay
     }
 
+    fn settle(ctx: &egui::Context) {
+        for _ in 0..16 {
+            if repaint_delay(ctx) != std::time::Duration::ZERO {
+                return;
+            }
+        }
+    }
+
     /// GC-EMF-011B R1 (CR-033), lifecycle corrected in GC-EMF-012A
     /// §2.1: notification reaches every registered context, and
     /// dropping the last handle releases its slot (registry entry and
@@ -1433,8 +1568,15 @@ mod tests {
         // ...and is released by the last owner's drop alone, even
         // though ctx1 itself still lives here.
         drop(slot1);
-        assert!(weak1.upgrade().is_none(), "last-owner drop releases the slot allocation");
+        crate::metafile_fonts::wait_until_released(&weak1);
+        settle(&ctx1);
+        settle(&ctx2);
+        crate::metafile_fonts::notify_contexts();
+        assert_ne!(repaint_delay(&ctx1), std::time::Duration::ZERO, "a new notification no longer finds the dropped context");
+        assert_eq!(repaint_delay(&ctx2), std::time::Duration::ZERO, "the still-registered context is notified");
+        let weak2 = Arc::downgrade(&slot2.inner);
         drop(slot2);
+        crate::metafile_fonts::wait_until_released(&weak2);
     }
 
     /// GC-EMF-012 D1: two owners of the same context share one inner
@@ -1453,7 +1595,10 @@ mod tests {
         assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "remaining owner keeps notifications alive");
         assert!(weak.upgrade().is_some(), "inner still held by the second owner + registry");
         drop(second);
-        assert!(weak.upgrade().is_none(), "last owner releases the registration allocation");
+        crate::metafile_fonts::wait_until_released(&weak);
+        settle(&ctx);
+        crate::metafile_fonts::notify_contexts();
+        assert_ne!(repaint_delay(&ctx), std::time::Duration::ZERO, "a new notification no longer finds the context");
     }
 
     /// Drawing objects that share one payload allocation (the XLSX reader shares one `Arc` per

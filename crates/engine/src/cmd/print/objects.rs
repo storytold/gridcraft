@@ -454,13 +454,16 @@ fn restore_raster_placeholders(
     // CR2-002: occurrences sharing one planned-map key are restored (or
     // not) together — the committed target applies to every occurrence,
     // so the aggregate cost over all their pages must fit before any of
-    // them is restored.
+    // them is restored. Index groups by key so grouping stays linear in
+    // the number of restored placements.
     let mut groups: Vec<(PlannedKey, Vec<usize>)> = Vec::new();
+    let mut group_index: std::collections::HashMap<PlannedKey, usize> = std::collections::HashMap::new();
     for &li in raster_placeholders {
         let key = key_of(live[li]);
-        if let Some(group) = groups.iter_mut().find(|(k, _)| *k == key) {
-            group.1.push(li);
+        if let Some(&group) = group_index.get(&key) {
+            groups[group].1.push(li);
         } else {
+            group_index.insert(key, groups.len());
             groups.push((key, vec![li]));
         }
     }

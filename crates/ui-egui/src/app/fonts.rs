@@ -147,6 +147,18 @@ mod font_registration_lifecycle_tests {
         app
     }
 
+    fn wait_released(weak: &std::sync::Weak<crate::metafile_fonts::RegistrationInner>) {
+        crate::metafile_fonts::wait_until_released(weak);
+    }
+
+    fn settle(ctx: &egui::Context) {
+        for _ in 0..16 {
+            if repaint_delay(ctx) != std::time::Duration::ZERO {
+                return;
+            }
+        }
+    }
+
     /// GC-EMF-012A §2.1: two real `SheetApp`s sharing one context own
     /// their registrations independently. Destroying the first app must
     /// not silence the second (this is the production lifecycle the old
@@ -171,10 +183,10 @@ mod font_registration_lifecycle_tests {
         crate::metafile_fonts::notify_contexts();
         assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "surviving app still notified after the first app died");
         drop(second);
-        assert!(weak.upgrade().is_none(), "last app's death releases the registration completely");
-        let _ = repaint_delay(&ctx); // settle
+        wait_released(&weak);
+        settle(&ctx);
         crate::metafile_fonts::notify_contexts();
-        assert_ne!(repaint_delay(&ctx), std::time::Duration::ZERO, "no registration left to notify");
+        assert_ne!(repaint_delay(&ctx), std::time::Duration::ZERO, "a new notification no longer finds the context");
     }
 
     /// GC-EMF-012A §2.1: a standalone watched resolver and a `SheetApp`
@@ -195,6 +207,9 @@ mod font_registration_lifecycle_tests {
         crate::metafile_fonts::notify_contexts();
         assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "app still notified after standalone death");
         drop(app);
-        assert!(weak.upgrade().is_none(), "last owner (the app) releases the registration");
+        wait_released(&weak);
+        settle(&ctx);
+        crate::metafile_fonts::notify_contexts();
+        assert_ne!(repaint_delay(&ctx), std::time::Duration::ZERO, "a new notification no longer finds the context");
     }
 }

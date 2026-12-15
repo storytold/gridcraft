@@ -664,9 +664,10 @@ fn fallback_caches_stay_within_combined_byte_cap() {
     layout_text_budgeted(&run("B"), &shared, &limits, &mut budget).expect("same allocation again is free");
 }
 
-/// GC-EMF-012 F1: with only two fallback attempts, an oversized first
-/// candidate (deliberately uncached) must be charged once — the boundary
-/// pass's decision is reused, leaving the second attempt for Ubuntu.
+/// GC-EMF-012 F1/F3: with only two fallback attempts, an oversized first
+/// candidate (deliberately uncached) must be charged once - the boundary
+/// pass's decision is reused, leaving the second attempt for Ubuntu, even
+/// when the same grapheme repeats and metadata is memoized by character.
 #[test]
 fn oversized_first_candidate_charged_once() {
     let ubuntu_f = ubuntu();
@@ -678,6 +679,21 @@ fn oversized_first_candidate_charged_once() {
     let lay = layout_text(&run("a\u{307}"), &resolver, &limits).expect("Ubuntu reached within two attempts");
     assert_eq!(lay.missing_glyphs, 0);
     assert_eq!(lay.fallback_faces, 1);
+    let repeated_resolver = Chain::new(
+        hack(),
+        vec![
+            {
+                let mut oversized = with_id(&hack(), 50);
+                oversized.data = Arc::from(vec![0u8; ub + 1].into_boxed_slice());
+                oversized
+            },
+            ubuntu(),
+        ],
+    );
+    let repeated = layout_text(&run("a\u{307}a\u{307}"), &repeated_resolver, &limits).expect("repeated grapheme reaches Ubuntu in two queries");
+    assert_eq!(repeated.missing_glyphs, 0);
+    assert_eq!(repeated.fallback_faces, 1);
+    assert_eq!(repeated_resolver.fallback_calls.load(Ordering::Relaxed), 2, "one oversized query and one covering query");
 }
 
 /// GC-EMF-012 F2: retained candidate bytes are directly observed via Weak

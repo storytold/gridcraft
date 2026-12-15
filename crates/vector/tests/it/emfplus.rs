@@ -223,6 +223,71 @@ fn approximated_rop_is_not_accepted_as_exact() {
     assert!(rasterize(&parsed, RasterSize::new(320, 256).unwrap(), &limits()).is_err());
 }
 
+/// CR2 nitpick: unsupported approximated ROPs must be refused as
+/// unsupported rendering even when the record walk is sound and the reader
+/// reports no losses. A plain EMF with a valid source bitmap and SRCINVERT
+/// exercises exactly that path (no classic drawing outside GetDC).
+#[test]
+fn plain_emf_srcinvert_is_unsupported_rendering_not_structural() {
+    fn rec(typ: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + body.len());
+        out.extend_from_slice(&typ.to_le_bytes());
+        out.extend_from_slice(&((8 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+    // EMR_BITBLT (76): 24bpp 2x2 source bitmap, SRCINVERT ROP.
+    let mut bitblt = vec![0u8; 156];
+    bitblt[0..4].copy_from_slice(&76u32.to_le_bytes());
+    bitblt[4..8].copy_from_slice(&156u32.to_le_bytes());
+    for (at, v) in [(8usize, 0i32), (12, 0), (16, 10), (20, 10), (24, 0), (28, 0), (32, 10), (36, 10)] {
+        bitblt[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    bitblt[40..44].copy_from_slice(&0x0066_0046u32.to_le_bytes()); // SRCINVERT
+    bitblt[44..48].copy_from_slice(&0i32.to_le_bytes());
+    bitblt[48..52].copy_from_slice(&0i32.to_le_bytes());
+    bitblt[84..88].copy_from_slice(&100u32.to_le_bytes()); // BMI offset
+    bitblt[88..92].copy_from_slice(&40u32.to_le_bytes()); // BMI size
+    bitblt[92..96].copy_from_slice(&140u32.to_le_bytes()); // bits offset
+    bitblt[96..100].copy_from_slice(&16u32.to_le_bytes()); // bits size
+    let bmi = &mut bitblt[100..140];
+    bmi[0..4].copy_from_slice(&40u32.to_le_bytes());
+    bmi[4..8].copy_from_slice(&2i32.to_le_bytes());
+    bmi[8..12].copy_from_slice(&2i32.to_le_bytes());
+    bmi[12..14].copy_from_slice(&1u16.to_le_bytes());
+    bmi[14..16].copy_from_slice(&24u16.to_le_bytes());
+    bmi[20..24].copy_from_slice(&16u32.to_le_bytes());
+    for (i, b) in bitblt[140..156].iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(17).wrapping_add(3);
+    }
+    let eof = rec(14, &[0u8; 12]);
+    let body = [bitblt, eof].concat();
+    let mut header = vec![0u8; 88];
+    let total = (88 + body.len()) as u32;
+    header[0..4].copy_from_slice(&1u32.to_le_bytes());
+    header[4..8].copy_from_slice(&88u32.to_le_bytes());
+    for (at, v) in [(8usize, 0i32), (12, 0), (16, 10), (20, 10), (24, 0), (28, 0), (32, 10), (36, 10)] {
+        header[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    header[40..44].copy_from_slice(&0x464D_4520u32.to_le_bytes());
+    header[44..48].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    header[48..52].copy_from_slice(&total.to_le_bytes());
+    header[52..56].copy_from_slice(&2u32.to_le_bytes());
+    header[72..76].copy_from_slice(&100i32.to_le_bytes());
+    header[76..80].copy_from_slice(&100i32.to_le_bytes());
+    header[80..84].copy_from_slice(&100i32.to_le_bytes());
+    header[84..88].copy_from_slice(&100i32.to_le_bytes());
+    let bytes = [header, body].concat();
+    let parsed = parse(&bytes, &limits()).expect("parses");
+    assert!(!parsed.has_emfplus());
+    assert!(parsed.emfplus_scan_sound(), "the record walk is structurally sound");
+    assert!(parsed.diagnostics().is_complete(), "no reader losses reported: {:?}", parsed.diagnostics());
+    let err = parsed.ensure_complete().expect_err("approximated ROP must be refused");
+    assert!(parsed.unsupported_rendering());
+    assert!(err.to_string().contains("cannot represent exactly"), "unsupported-rendering reason: {err}");
+    assert!(rasterize(&parsed, RasterSize::new(32, 32).unwrap(), &limits()).is_err());
+}
+
 /// GC-EMF-011B CR-009/CR-014: a truncated EMR_EOF body refuses with the
 /// structural reason in the message, not zero counters alone.
 #[test]

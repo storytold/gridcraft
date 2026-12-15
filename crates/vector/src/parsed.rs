@@ -272,6 +272,62 @@ fn classify_rop(rop: u32) -> BlitClass {
     }
 }
 
+/// Reads a little-endian `u32` at `at` without wrapping.
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let end = at.checked_add(4)?;
+    bytes.get(at..end).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)
+}
+
+/// Whether `flags` names an image object whose continued assembly is pending.
+fn pending_image(partial: &Option<PartialObject>, flags: u16) -> bool {
+    partial.as_ref().is_some_and(|p| p.kind == 5 && p.id == flags & 0xFF)
+}
+
+/// DrawImage (0x401A): reject a draw against a pending image assembly.
+fn scan_draw_image(flags: u16, partial: &Option<PartialObject>, scan: &mut EmfPlusScan) {
+    if pending_image(partial, flags) {
+        scan.sound = false;
+    }
+}
+
+/// DrawImagePoints (0x401B): the pinned parser draws the image into the
+/// bounding rectangle of the destination parallelogram (emfplus.rs
+/// draw_image_points), losing any shear; only an axis-aligned placement
+/// (right corner level with the left, bottom-left corner vertically below
+/// it) is represented exactly. Unreadable/non-finite points lose the image
+/// silently. The parser also ignores the E-bit effect and reads three points
+/// regardless of the declared Count.
+fn scan_draw_image_points(flags: u16, data: &[u8], partial: &Option<PartialObject>, scan: &mut EmfPlusScan) {
+    if pending_image(partial, flags) {
+        scan.sound = false;
+    }
+    if flags & 0x2000 != 0 {
+        scan.unsupported = true;
+    }
+    if u32_at(data, 24) != Some(3) {
+        scan.sound = false;
+        return;
+    }
+    let compressed = flags & 0x4000 != 0;
+    let pt = |i: usize| -> Option<(f64, f64)> {
+        if compressed {
+            let at = 28usize.checked_add(i.checked_mul(4)?)?;
+            let x = i16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?);
+            let y = i16::from_le_bytes(data.get(at + 2..at + 4)?.try_into().ok()?);
+            Some((f64::from(x), f64::from(y)))
+        } else {
+            let at = 28usize.checked_add(i.checked_mul(8)?)?;
+            let x = f32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?);
+            let y = f32::from_le_bytes(data.get(at + 4..at + 8)?.try_into().ok()?);
+            (x.is_finite() && y.is_finite()).then_some((f64::from(x), f64::from(y)))
+        }
+    };
+    match (pt(0), pt(1), pt(2)) {
+        (Some(p0), Some(p1), Some(p2)) if p1.1 == p0.1 && p2.0 == p0.0 => {}
+        _ => scan.unsupported = true,
+    }
+}
+
 /// Record walk mirroring the pinned parser (`emf::parse` + `emfplus::Plus`):
 /// valid GDICOMMENT ("EMF+") payloads replay the dual flag (EMF+ header
 /// record 0x4001, flag bit 0) and GetDC windows (record 0x4004 opens one,
@@ -300,6 +356,7 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
     if pos > bytes.len() {
         return unsound;
     }
+    let records_start = pos;
     let mut scan = EmfPlusScan { has_emfplus: false, played_stubs: 0, sound: true, other_unplayed: false, unsupported: false };
     let mut dual = false;
     let mut saw_plus_header = false;
@@ -393,6 +450,13 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
                 gdi_window = false;
                 match ptyp {
                     0x4001 => {
+                        // The first EMF+ header must be the first record after
+                        // the EMF header (MS-EMFPLUS 2.3.1.2): classic drawing
+                        // records played before it are extra content the
+                        // pinned parser draws before learning the mode.
+                        if !saw_plus_header && !(pos == records_start && p == 0) {
+                            scan.sound = false;
+                        }
                         saw_plus_header = true;
                         dual = pflags & 1 != 0;
                     }
@@ -400,33 +464,8 @@ fn scan_emfplus(bytes: &[u8]) -> EmfPlusScan {
                     0x4008 => {
                         scan_object(&mut partial, pflags, pdata, &mut scan.sound);
                     }
-                    0x401B => {
-                        // DrawImagePoints: the pinned parser draws the image
-                        // into the bounding rectangle of the destination
-                        // parallelogram (emfplus.rs draw_image_points), losing
-                        // any shear. Only an axis-aligned placement (right
-                        // corner level with the left, bottom-left corner
-                        // vertically below it) is represented exactly;
-                        // unreadable/non-finite points lose the image silently.
-                        let compressed = pflags & 0x4000 != 0;
-                        let pt = |i: usize| -> Option<(f64, f64)> {
-                            if compressed {
-                                let at = 28usize.checked_add(i.checked_mul(4)?)?;
-                                let x = i16::from_le_bytes(pdata.get(at..at + 2)?.try_into().ok()?);
-                                let y = i16::from_le_bytes(pdata.get(at + 2..at + 4)?.try_into().ok()?);
-                                Some((f64::from(x), f64::from(y)))
-                            } else {
-                                let at = 28usize.checked_add(i.checked_mul(8)?)?;
-                                let x = f32::from_le_bytes(pdata.get(at..at + 4)?.try_into().ok()?);
-                                let y = f32::from_le_bytes(pdata.get(at + 4..at + 8)?.try_into().ok()?);
-                                (x.is_finite() && y.is_finite()).then_some((f64::from(x), f64::from(y)))
-                            }
-                        };
-                        match (pt(0), pt(1), pt(2)) {
-                            (Some(p0), Some(p1), Some(p2)) if p1.1 == p0.1 && p2.0 == p0.0 => {}
-                            _ => scan.unsupported = true,
-                        }
-                    }
+                    0x401A => scan_draw_image(pflags, &partial, &mut scan),
+                    0x401B => scan_draw_image_points(pflags, pdata, &partial, &mut scan),
                     _ => {}
                 }
                 let Some(next) = p.checked_add(psize) else {
@@ -619,8 +658,12 @@ fn scan_object(partial: &mut Option<PartialObject>, flags: u16, data: &[u8], sou
             return;
         }
         // First chunk of a new assembly (the parser likewise discards any
-        // mismatched partial). Assembled object data starts after the
-        // total field.
+        // mismatched partial, silently losing the abandoned object). An
+        // abandoned incomplete assembly makes the walk unsound; a fresh
+        // assembly still starts after the total field.
+        if partial.take().is_some() {
+            *sound = false;
+        }
         let assembled = chunk.len().min(total_usize);
         let mut prefix: Vec<u8> = chunk[..assembled.min(OBJECT_PREFIX_MAX)].to_vec();
         let mut judged = false;
@@ -639,7 +682,16 @@ fn scan_object(partial: &mut Option<PartialObject>, flags: u16, data: &[u8], sou
         *partial = Some(PartialObject { id, kind, total, assembled, prefix, judged });
     } else if partial.as_ref().is_some_and(|p| p.id == id && p.kind == kind) {
         // Final piece of a continued object: complete the pending prefix
-        // with this record's bytes and judge now.
+        // with this record's bytes and judge now. The final piece must supply
+        // exactly the declared remaining body; the pinned reader decodes even
+        // a short assembly as complete.
+        let short_or_long = partial.as_ref().is_some_and(|p| {
+            let remaining = (p.total as usize).saturating_sub(p.assembled);
+            data.len() != remaining
+        });
+        if short_or_long {
+            *sound = false;
+        }
         let slot = partial.take().unwrap_or(PartialObject { id, kind, total: 0, assembled: 0, prefix: Vec::new(), judged: true });
         if carries_image && !slot.judged {
             let room = (slot.total as usize).saturating_sub(slot.assembled);
@@ -649,7 +701,11 @@ fn scan_object(partial: &mut Option<PartialObject>, flags: u16, data: &[u8], sou
             judge_image_carrier(kind, &prefix, sound);
         }
     } else {
-        *partial = None;
+        // A final/standalone object that does not match the pending assembly
+        // discards it; the pending object is silently lost.
+        if partial.take().is_some() {
+            *sound = false;
+        }
         if carries_image {
             judge_image_carrier(kind, data, sound);
         }
@@ -824,21 +880,97 @@ mod tests {
     fn draw_image_points_shear_is_unsupported_not_structural() {
         // CR-011 + GC-EMF-012 E3: axis-aligned placement kept; a sheared
         // placement is well-formed but unsupported (the walk stays sound).
-        fn scan_with(points: [(f32, f32); 3]) -> EmfPlusScan {
+        fn scan_with_flags(points: [(f32, f32); 3], flags: u16, count: u32) -> EmfPlusScan {
             let mut data = vec![0u8; 52];
+            data[24..28].copy_from_slice(&count.to_le_bytes());
             for (i, (x, y)) in points.iter().enumerate() {
                 let at = 28 + i * 8;
                 data[at..at + 4].copy_from_slice(&x.to_le_bytes());
                 data[at + 4..at + 8].copy_from_slice(&y.to_le_bytes());
             }
             let mut payload = plus_header(false);
-            payload.extend_from_slice(&plus_rec(0x401B, 0, &data));
+            payload.extend_from_slice(&plus_rec(0x401B, flags, &data));
             scan_emfplus(&emf_file(&[comment(&payload)]))
         }
+        let scan_with = |points| scan_with_flags(points, 0, 3);
         let axis = scan_with([(10.0, 10.0), (30.0, 10.0), (10.0, 30.0)]);
         assert!(axis.sound && !axis.unsupported, "axis-aligned placement is exact");
         let sheared = scan_with([(10.0, 10.0), (30.0, 10.0), (20.0, 30.0)]);
         assert!(sheared.sound && sheared.unsupported, "shear is unsupported rendering, not structural damage: {sheared:?}");
+        // E flag (0x2000): the pinned parser ignores the serialized effect.
+        let effects = scan_with_flags([(10.0, 10.0), (30.0, 10.0), (10.0, 30.0)], 0x2000, 3);
+        assert!(effects.sound && effects.unsupported, "effect-bearing placement is unsupported rendering: {effects:?}");
+        // Count must be exactly 3; the parser reads three points regardless.
+        let bad_count = scan_with_flags([(10.0, 10.0), (30.0, 10.0), (10.0, 30.0)], 0, 2);
+        assert!(!bad_count.sound, "declared Count != 3 is a malformed record: {bad_count:?}");
+    }
+
+    fn split_bitmap_payload(total: u32, first_len: usize, second_len: usize) -> Vec<u8> {
+        let mut body = [0u8; 44];
+        body[4..8].copy_from_slice(&1u32.to_le_bytes()); // bitmap image object
+        let mut payload = plus_header(false);
+        let cont = 0x8000 | (5 << 8) | 3;
+        let mut chunk1 = total.to_le_bytes().to_vec();
+        chunk1.extend_from_slice(&body[..first_len]);
+        payload.extend_from_slice(&plus_rec(0x4008, cont, &chunk1));
+        payload.extend_from_slice(&plus_rec(0x4008, (5 << 8) | 3, &body[first_len..first_len + second_len]));
+        payload
+    }
+
+    #[test]
+    fn draw_image_before_pending_image_completion_is_unsound() {
+        let mut body = [0u8; 16];
+        body[4..8].copy_from_slice(&1u32.to_le_bytes()); // bitmap image object
+        let cont = 0x8000 | (5 << 8) | 3;
+        let mut chunk1 = 16u32.to_le_bytes().to_vec();
+        chunk1.extend_from_slice(&body[..4]);
+        let draw = vec![0u8; 40];
+        let mut pending = plus_header(false);
+        pending.extend_from_slice(&plus_rec(0x4008, cont, &chunk1));
+        pending.extend_from_slice(&plus_rec(0x401A, 3, &draw));
+        assert!(!scan_emfplus(&emf_file(&[comment(&pending)])).sound, "draw before the image object completes is rejected");
+        let mut completed = plus_header(false);
+        completed.extend_from_slice(&plus_rec(0x4008, cont, &chunk1));
+        completed.extend_from_slice(&plus_rec(0x4008, (5 << 8) | 3, &body[4..]));
+        completed.extend_from_slice(&plus_rec(0x401A, 3, &draw));
+        assert!(scan_emfplus(&emf_file(&[comment(&completed)])).sound, "same draw after completion is accepted");
+    }
+
+    #[test]
+    fn emfplus_header_must_follow_the_emf_header() {
+        let rect = rec(43, &[0u8; 16]);
+        let late_header = emf_file(&[rect.clone(), comment(&plus_header(false))]);
+        assert!(!scan_emfplus(&late_header).sound, "EMF+ header after classic drawing is rejected");
+        let early_header = emf_file(&[comment(&plus_header(false))]);
+        assert!(scan_emfplus(&early_header).sound, "header immediately after the EMF header is accepted");
+        let classic_only = emf_file(&[rect]);
+        assert!(scan_emfplus(&classic_only).sound, "classic-only files keep their behavior");
+    }
+
+    #[test]
+    fn abandoned_continued_image_is_unsound() {
+        let mut body = [0u8; 16];
+        body[4..8].copy_from_slice(&1u32.to_le_bytes());
+        let cont = 0x8000 | (5 << 8) | 3;
+        let mut chunk1 = 16u32.to_le_bytes().to_vec();
+        chunk1.extend_from_slice(&body[..4]);
+        let unrelated = plus_rec(0x4008, (1 << 8) | 4, &[0u8; 12]);
+        let mut payload = plus_header(false);
+        payload.extend_from_slice(&plus_rec(0x4008, cont, &chunk1));
+        payload.extend_from_slice(&unrelated);
+        assert!(!scan_emfplus(&emf_file(&[comment(&payload)])).sound, "abandoned continuation is unsound");
+        let mut cleared = plus_header(false);
+        cleared.extend_from_slice(&plus_rec(0x4008, cont, &chunk1));
+        cleared.extend_from_slice(&plus_rec(0x4008, (5 << 8) | 4, &[0u8; 16]));
+        assert!(!scan_emfplus(&emf_file(&[comment(&cleared)])).sound, "cleared continuation is unsound");
+    }
+
+    #[test]
+    fn final_piece_length_matches_declared_total() {
+        let exact = split_bitmap_payload(44, 20, 24);
+        assert!(scan_emfplus(&emf_file(&[comment(&exact)])).sound, "44-byte split into 20 and 24 is complete");
+        let short = split_bitmap_payload(48, 20, 24);
+        assert!(!scan_emfplus(&emf_file(&[comment(&short)])).sound, "declared 48 with 44 assembled is unsound");
     }
 
     #[test]

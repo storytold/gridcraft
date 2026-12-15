@@ -319,7 +319,10 @@ mod tests {
     }
 
     fn layout_of(sh: &gridcraft_engine::model::Sheet, range: &gridcraft_engine::core::RangeRef) -> PreviewLayout {
-        let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(360.0, 270.0));
+        // Asymmetric horizontal margins on the 400-wide page: mirroring the
+        // printable body must move it (x=40..320 -> x=80..360), not leave it
+        // unchanged as equal margins would.
+        let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(320.0, 270.0));
         let page = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
         let col_index = gridcraft_engine::model::LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_engine::core::MAX_COLS);
         let row_index = gridcraft_engine::model::LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_engine::core::MAX_ROWS);
@@ -333,13 +336,13 @@ mod tests {
     #[test]
     fn preview_layout_centers_mirrors_and_bounds_the_range() {
         let range = gridcraft_engine::core::RangeRef::parse("A1:B2").unwrap();
-        let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(360.0, 270.0));
+        let body = Rect::from_min_max(pos2(40.0, 30.0), pos2(320.0, 270.0));
 
         let plain_sheet = sheet_with(false, false);
         let plain = layout_of(&plain_sheet, &range);
         assert_eq!(plain.origin, pos2(40.0, 30.0), "no centering: origin at the body corner");
         assert_eq!(plain.mirror_x(40.0, 10.0), 40.0, "LTR positions pass through");
-        assert_eq!(plain.body_clip, body, "LTR clip is the body itself");
+        assert_eq!(plain.body_clip, body, "LTR clip stays at x=40..320");
         let w = (0..=1).map(|c| plain_sheet.col_width(c)).sum::<f32>();
         assert!((plain.range_rect.width() - w).abs() <= 0.01, "range rect spans the printed cols");
         assert_eq!(plain.span_x(100.0, 20.0, 50.0), 100.0, "LTR span starts at the cell");
@@ -354,9 +357,12 @@ mod tests {
         assert_eq!(rtl.mirror_x(40.0, 10.0), 400.0 - 40.0 - 10.0, "RTL mirrors across the page width");
         assert_eq!(rtl.range_rect.right(), 400.0 - 40.0, "mirrored range ends where the LTR range began");
         assert_eq!(rtl.range_rect.left(), 400.0 - (40.0 + w), "mirrored range rect position");
-        // B2 asymmetric margins (body 40..360 on a 400 page): mirrored clip shifts right.
-        assert_eq!(rtl.body_clip.left(), 400.0 - 40.0 - 320.0, "mirrored body clip");
-        assert_eq!(rtl.body_clip.right(), 400.0 - 40.0, "mirrored body clip right edge");
+        // B2 asymmetric margins (body 40..320 on a 400 page): mirrored clip
+        // shifts to x=80..360 while the LTR clip stays at x=40..320.
+        assert_eq!(rtl.body_clip.left(), 400.0 - 40.0 - 280.0, "mirrored body clip starts at x=80");
+        assert_eq!(rtl.body_clip.right(), 400.0 - 40.0, "mirrored body clip ends at x=360");
+        assert_eq!(rtl.body_clip.left(), 80.0);
+        assert_eq!(rtl.body_clip.right(), 360.0);
         // B3: overflow span flows left of the mirrored cell.
         assert_eq!(rtl.span_x(340.0, 20.0, 50.0), 340.0 - 30.0, "RTL span extends into logical neighbours");
 

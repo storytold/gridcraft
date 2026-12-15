@@ -123,11 +123,11 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     // GC-EMF-012 G: the engine accepts metafiles up to 64 MiB (print/export
     // profile), but the screen renderer caps encoded metafiles at 32 MiB
     // (ui-egui `floating_pictures::metafile_limits` — keep in sync). A larger
-    // picture is preserved byte-for-byte and prints normally, but shows as a
-    // placeholder on screen: say so explicitly instead of a silent placeholder.
+    // picture is preserved byte-for-byte and shows as a placeholder on screen;
+    // print/export still has the original bytes, subject to renderer support.
     let screen_warning = (metafile.is_some() && data.len() > SCREEN_METAFILE_LIMIT).then(|| {
         format!(
-            "metafile is {} bytes, over the 32 MiB screen rendering limit: it shows as a placeholder on screen but prints and exports normally",
+            "metafile is {} bytes, over the 32 MiB screen rendering limit: it shows as a placeholder on screen; the original bytes remain available for print/export, subject to renderer support",
             data.len()
         )
     });
