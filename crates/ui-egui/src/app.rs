@@ -2,7 +2,7 @@
 use super::clock::monotonic_ms;
 use super::clock::now_ms;
 use super::services::{Chrome, Services};
-use super::state::{NoticeKind, OpenWindow, SaveAnswer, SheetView};
+use super::state::{AfterSave, NoticeKind, OpenWindow, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetView};
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{
@@ -48,12 +48,25 @@ impl SheetApp {
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_input: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_changed: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_draft: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen_draft: None,
             grid: grid::GridState {
                 last_border: "bottom".into(),
                 last_fill: "#FFFF00".into(),
                 last_font_color: "#C00000".into(),
                 ..Default::default()
             },
+            tab_strip_ratio_request: None,
             perf: Perf::default(),
             fonts_ready: false,
             fonts_set: false,
@@ -75,6 +88,9 @@ impl SheetApp {
             chart_cache: Default::default(),
             clipboard_text_at_copy: None,
             cut_text: None,
+            accepted_losses: Default::default(),
+            held_losses: Default::default(),
+            after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
             started: now_ms(),
@@ -138,6 +154,8 @@ impl SheetApp {
         // issues the capture command (after every widget, so a command cannot be missed).
         control::drain_screenshots(self, ctx);
         control::poll(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
         // frames still see worker completion. `ui` and the desktop app no longer poll it.
         self.poll_printing(ctx);
@@ -228,6 +246,7 @@ impl SheetApp {
         }
         if self.backstage.is_some() {
             // File tab: the Backstage view replaces everything below the title bar.
+            self.grid.tab_strip_layout = None;
             backstage::show(self, ui);
         } else {
             ribbon::show(self, ui);
@@ -249,6 +268,7 @@ impl SheetApp {
                 self.perf.grid_ms = now_ms() - g0;
             });
         }
+        tabs::apply_tab_strip_ratio(self, &ctx);
         // An existing message owns Enter/Escape before the underlying dialog.
         // A newly created message is still shown in the same frame (#2189).
         let had_message = self.message.is_some();

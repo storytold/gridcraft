@@ -132,7 +132,7 @@ pub(crate) struct PagePaintInput<'a> {
     pub(crate) tokens: &'a Tokens,
 }
 
-pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache) -> Vec<grid::PaneQuad> {
+pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache, label_hit: &mut grid::LabelHit) -> Vec<grid::PaneQuad> {
     let PagePaintInput { app, painter: p, geo, workbook: wb, sheet_index: si, sheet: sh, selection: sel, outline, tokens: t } = input;
     let mut quads = Vec::new();
     let Some(pg) = geo.paper.clone() else { return quads };
@@ -172,6 +172,7 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache) -> Vec<gr
             rows,
             cols,
             cf,
+            label_hit,
             tokens: t,
             active_row,
         });
@@ -389,6 +390,9 @@ pub fn begin(app: &mut SheetApp, sheet: usize, sh: &Sheet, page: (usize, usize),
     }
     if app.grid.hf_edit.is_some() {
         commit(app);
+    }
+    if app.editor.is_some() && app.function_arguments_open() {
+        return;
     }
     // A cell being edited is entered first, as when clicking another cell.
     if app.editor.is_some() && !app.commit_edit(0, 0, false, false) {

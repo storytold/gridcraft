@@ -377,6 +377,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maximalizovať",
         "Restore Down" => "Obnoviť nadol",
         "Close" => "Zavrieť",
+        "Exit" => "Ukončiť",
         "Options" => "Možnosti",
         "Blank workbook" => "Prázdny zošit",
         "Recent" => "Nedávne",
