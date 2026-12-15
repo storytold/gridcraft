@@ -1,0 +1,823 @@
+//! Saved web connections in `xl/connections.xml` (ECMA-376 Part 1, §18.13).
+//!
+//! Each [`WebConnection`] is one `<connection>` with a GridCraft extension that holds the format,
+//! the page table and the worksheet table the connection fills, by name. An HTML table or CSV
+//! connection whose address fits Excel's limits is also a standard one: a web query (`type="4"`
+//! with `<webPr htmlTables="1">`) or a text source (`type="6"` with `<textPr>` and the
+//! `<textFields>` Excel requires, MS-OI29500 2.1.836), with the refresh interval in minutes
+//! (`interval`, left out when off) and refresh on open (`refreshOnLoad`). Everything else, a JSON
+//! connection included, names no standard type: the extension holds its address and refresh
+//! settings, so no other program refreshes it as something else. Every connection GridCraft adds
+//! says `saveData`: the cells keep the last data, and the workbook works offline. One read from the
+//! file keeps the `saveData` it had, off or left out (off by default) included.
+//!
+//! Only a `<connection>` in the SpreadsheetML namespace with that extension in the GridCraft
+//! namespace, every attribute its form needs and a complete address is read into the model. Every
+//! other connection (a database query, the Data Model, another program's, one of ours that is
+//! damaged, deleted (`deleted="1"`), from a newer build, past [`MAX_WEB_CONNECTIONS`], or with
+//! settings that change what a refresh fetches or how it reads the response, such as Excel's
+//! `<webPr><tables>` selection) is left as the file held it, and one of ours left so is counted in
+//! a warning on open, unless it was deleted. When the file had a connections part, pass-through
+//! keeps it, and a save keeps its root element and each such `<connection>` byte for byte, ids
+//! included. The model's connections take the place of the ones read, where the first of them
+//! was, each under the id it was read with while that is unique, since tables and query tables
+//! refer to connections by id; a new connection takes an id that no connection in the file, a
+//! removed one included, and no worksheet table or query table holds, a query table kept with a
+//! worksheet included. One of ours without a usable id (none, not a number, or another
+//! connection's too) is left as the file held it when it holds anything this build does not
+//! write, a `saveData` that is not on included, which writing it anew would lose. A connection
+//! read and not changed is written back byte for byte, with anything this build does not write (a
+//! description, Excel's `background`, another program's extension); a changed one is written
+//! anew with the other attributes its `<connection>` had, and a save fails rather than drop
+//! anything else from it, such as another program's extension. A part that would be left with no
+//! connection is dropped with its relationship, as the schema needs one. A save also fails on a
+//! connection that
+//! [`WebConnection::problem`] refuses, or on more than [`MAX_WEB_CONNECTIONS`], which a reopen
+//! would not give back, and on removing a connection it read while a worksheet table or query
+//! table still refers to its id; a reference the file already left dangling does not fail it.
+//! Warnings and errors name a connection by its place in the list, never by its name, which may
+//! hold an address.
+//!
+//! The reader matches elements and attributes by local name, so a GridCraft connection is read only
+//! when its standard elements are in the SpreadsheetML namespace and the attributes read have no
+//! prefix. Attribute values are read as an XML reader resolves them (`&#49;` is `1`), ids and
+//! `deleted` included, and attributes carried onto a connection written anew go back as the file
+//! wrote them.
+//!
+//! The design follows #1484 (setzor), which first kept From Web connections in this part.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+use gridcraft_model::{MAX_WEB_CONNECTIONS, WebConnection, WebFormat, Workbook};
+use quick_xml::events::attributes::Attribute;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
+
+use crate::IoError;
+use crate::package::{Rel, normalize};
+use crate::read::Ctx;
+use crate::write::{NS_MAIN, XML_DECL};
+use crate::xml::{self, El, esc_attr};
+
+pub(crate) const CT_CONNECTIONS: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml";
+const EXT_URI: &str = "{A8DD6010-3AD6-4AD6-81BC-61DC0A822334}";
+const NS_GC: &str = "https://gridcraft.app/ns/spreadsheetml/2026/webconnection";
+/// Longest `<webPr url>` Excel takes (MS-OI29500 2.1.837 b), in bytes, which is never fewer than
+/// its characters.
+const MAX_WEB_QUERY_URL: usize = 230;
+/// Longest `<textPr sourceFile>` Excel takes (MS-OI29500 2.1.836 f), in bytes.
+const MAX_SOURCE_FILE: usize = 218;
+
+/// A GridCraft connection as the file holds it, with its worksheet table by name.
+struct Saved {
+    conn: WebConnection,
+    table: Option<String>,
+    /// It also holds an interval or refresh on open where its form does not read them (on the
+    /// `<connection>` of one in GridCraft's own form, in the extension of a standard one): writing
+    /// it anew would drop them.
+    stray_timing: bool,
+}
+
+/// The GridCraft connection a `<connection>` holds: `c` has an extension in the GridCraft
+/// namespace ([`scan`] checks that). `None` when an attribute its form needs is missing or does not
+/// match its format, or the address is not complete: such a connection is kept as it is.
+fn saved(c: &El) -> Option<Saved> {
+    let gc = c.child("extLst")?.kids("ext").filter(|e| e.attr("uri") == Some(EXT_URI)).find_map(|e| e.child("webConnection"))?;
+    let name = c.attr("name")?;
+    let format = gc.attr("format")?;
+    let timing = |e: &El| e.attr("interval").is_some() || e.attr("refreshOnLoad").is_some();
+    let (url, interval, refresh_on_open, stray_timing) = match gc.attr("url") {
+        // GridCraft's own form: no standard type or source for another program to refresh.
+        Some(url) => {
+            if c.attr("type").is_some() || c.child("webPr").is_some() || c.child("textPr").is_some() {
+                return None;
+            }
+            (url, gc.attr_u32("interval"), gc.flag("refreshOnLoad", false), timing(c))
+        }
+        None => {
+            let url = match (format, c.attr("type")) {
+                ("html", Some("4")) => c.child("webPr").filter(|w| w.flag("htmlTables", false))?.attr("url"),
+                ("csv", Some("6")) => c.child("textPr").filter(|t| t.flag("comma", false))?.attr("sourceFile"),
+                _ => None,
+            }?;
+            (url, c.attr_u32("interval"), c.flag("refreshOnLoad", false), timing(gc))
+        }
+    };
+    let format = match format {
+        "html" => WebFormat::Html { table: gc.attr("pageTable")?.to_string(), occurrence: gc.attr_u32("occurrence").unwrap_or(0) },
+        "csv" => WebFormat::Csv,
+        "json" => WebFormat::Json,
+        _ => return None,
+    };
+    let conn = WebConnection {
+        name: name.to_string(),
+        url: url.to_string(),
+        format,
+        table_id: None,
+        interval_minutes: interval.unwrap_or(0).min(WebConnection::MAX_INTERVAL_MINUTES),
+        refresh_on_open,
+        connection_id: c.attr_u32("id"),
+    };
+    // What a save would refuse is not read, so the reader and the writer agree.
+    if conn.problem().is_some() {
+        return None;
+    }
+    Some(Saved { conn, table: gc.attr("table").map(str::to_string), stray_timing })
+}
+
+/// The id of the worksheet table named `name` (table names are unique in a workbook, in any case).
+fn table_id(wb: &Workbook, name: &str) -> Option<u32> {
+    wb.sheets.iter().flat_map(|s| s.tables.iter()).find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| t.id)
+}
+
+/// Reads the workbook's GridCraft connections, each bound to the worksheet table it names. Runs
+/// after the sheets, whose tables it looks up.
+pub(crate) fn read(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) {
+    let Some(r) = wb_rels.iter().find(|r| r.kind == "connections" && !r.external) else { return };
+    // A missing or damaged part was reported when the pivot caches read it.
+    let Ok(Some(bytes)) = cx.pkg.read(&r.target) else { return };
+    let decoded = xml::to_utf8(&bytes);
+    let Some(part) = std::str::from_utf8(&decoded).ok().and_then(scan) else { return };
+    // First, before the report's warnings run out.
+    if part.excess > 0 {
+        let n = part.excess;
+        cx.warn(format!("{n} web connection(s) past the first {MAX_WEB_CONNECTIONS} were not read; the file keeps them as they are"));
+    }
+    // Counted, not named: what such a connection holds is not known to be fit to show.
+    if part.unreadable > 0 {
+        let n = part.unreadable;
+        cx.warn(format!(
+            "{n} web connection(s) could not be read, being damaged, from a newer GridCraft or changed by another program; the file keeps them as they are"
+        ));
+    }
+    for s in part.blocks.into_iter().filter_map(|b| b.saved) {
+        let mut conn = s.conn;
+        // A connection that names no table, like a JSON feed not yet placed, fills none.
+        if let Some(name) = s.table {
+            conn.table_id = table_id(wb, &name);
+            if conn.table_id.is_none() {
+                // By its place: a name may hold an address.
+                let n = wb.web_connections.len() + 1;
+                cx.warn(format!("web connection number {n}: the table it fills was not found"));
+            }
+        }
+        wb.web_connections.push(conn);
+    }
+}
+
+/// Whether `c` fits Excel's standard web query or text source. A JSON connection never does: a
+/// web query would fetch it as a page.
+fn standard(c: &WebConnection) -> bool {
+    match c.format {
+        WebFormat::Html { .. } => c.url.len() <= MAX_WEB_QUERY_URL,
+        WebFormat::Csv => c.url.len() <= MAX_SOURCE_FILE,
+        WebFormat::Json => false,
+    }
+}
+
+/// `saveData` as this build writes it on a connection it adds.
+const SAVE_DATA: &str = " saveData=\"1\"";
+
+/// Appends one `<connection>`. `own_ns` declares SpreadsheetML on it, for a kept part whose root
+/// has a prefix and so may not make SpreadsheetML the default namespace. `carried` holds its
+/// `saveData` ([`SAVE_DATA`] for a new connection, the file's own for one read from it) and the
+/// attributes, as written, that the file's connection had and this build does not write.
+/// `unresolved` is the worksheet table it named that the workbook does not hold, kept while the
+/// connection is bound to no table.
+fn connection_xml(out: &mut String, wb: &Workbook, c: &WebConnection, id: u32, own_ns: bool, carried: &str, unresolved: Option<&str>) {
+    let ns = if own_ns { format!(" xmlns=\"{NS_MAIN}\"") } else { String::new() };
+    let _ = write!(out, "<connection{ns} id=\"{id}\" name=\"{}\"", esc_attr(&c.name));
+    let interval = c.interval_minutes.min(WebConnection::MAX_INTERVAL_MINUTES);
+    let url = esc_attr(&c.url);
+    let standard_form = standard(c);
+    if standard_form {
+        // §18.13.1 `type`: 4 is a web query, 6 a text-based source.
+        let kind = if c.format == WebFormat::Csv { 6 } else { 4 };
+        let _ = write!(out, " type=\"{kind}\"");
+    }
+    out.push_str(" refreshedVersion=\"6\"");
+    if standard_form && interval > 0 {
+        let _ = write!(out, " interval=\"{interval}\"");
+    }
+    if standard_form && c.refresh_on_open {
+        out.push_str(" refreshOnLoad=\"1\"");
+    }
+    let _ = write!(out, "{carried}>");
+    let format = match &c.format {
+        WebFormat::Html { .. } => "html",
+        WebFormat::Csv => "csv",
+        WebFormat::Json => "json",
+    };
+    match (&c.format, standard_form) {
+        (WebFormat::Html { .. }, true) => {
+            let _ = write!(out, "<webPr url=\"{url}\" htmlTables=\"1\"/>");
+        }
+        (WebFormat::Csv, true) => {
+            // UTF-8, comma-delimited, no file prompt on refresh (`prompt` and `tab` are on by
+            // default), and one general column: Excel requires `<textFields>`.
+            let _ = write!(
+                out,
+                "<textPr prompt=\"0\" codePage=\"65001\" sourceFile=\"{url}\" tab=\"0\" comma=\"1\"><textFields count=\"1\"><textField/></textFields></textPr>"
+            );
+        }
+        _ => {}
+    }
+    let _ = write!(out, "<extLst><ext uri=\"{EXT_URI}\" xmlns:gc=\"{NS_GC}\"><gc:webConnection format=\"{format}\"");
+    if !standard_form {
+        let _ = write!(out, " url=\"{url}\"");
+        if interval > 0 {
+            let _ = write!(out, " interval=\"{interval}\"");
+        }
+        if c.refresh_on_open {
+            out.push_str(" refreshOnLoad=\"1\"");
+        }
+    }
+    let table = match c.table_id {
+        Some(id) => wb.sheets.iter().flat_map(|s| s.tables.iter()).find(|t| t.id == id).map(|t| t.name.as_str()),
+        None => unresolved,
+    };
+    if let Some(name) = table {
+        let _ = write!(out, " table=\"{}\"", esc_attr(name));
+    }
+    if let WebFormat::Html { table, occurrence } = &c.format {
+        let _ = write!(out, " pageTable=\"{}\" occurrence=\"{occurrence}\"", esc_attr(table));
+    }
+    out.push_str("/></ext></extLst></connection>");
+}
+
+/// The id each of `conns` is written under: the one it was read with while no connection in
+/// `taken` or before it holds that, else the lowest id that none of these and nothing in
+/// `reserved` holds. `reserved` is what a new connection must not take, as something may still
+/// refer to it: the ids of the file's connections that were read, removed ones included, and the
+/// ids worksheet tables and query tables refer to. `None` when ids run out.
+fn ids(conns: &[WebConnection], taken: &HashSet<u32>, reserved: &HashSet<u32>) -> Option<Vec<u32>> {
+    let mut used = taken.clone();
+    let kept: Vec<Option<u32>> = conns.iter().map(|c| c.connection_id.filter(|&id| id > 0 && used.insert(id))).collect();
+    used.extend(reserved);
+    let mut next = 1u32;
+    let mut out = Vec::with_capacity(kept.len());
+    for id in kept {
+        let id = match id {
+            Some(id) => id,
+            None => {
+                while used.contains(&next) {
+                    next = next.checked_add(1)?;
+                }
+                used.insert(next);
+                next
+            }
+        };
+        out.push(id);
+    }
+    Some(out)
+}
+
+/// Whether a relationship type is of `kind` (its last segment, in any case).
+fn is_kind(rel_type: &str, kind: &str) -> bool {
+    rel_type.rsplit('/').next().is_some_and(|k| k.eq_ignore_ascii_case(kind))
+}
+
+/// The connection ids worksheet tables, query tables and kept PivotTables refer to: an XML table's
+/// or a query table's own, the one its query table part names, which a table need not repeat, the
+/// one each query table part kept with a worksheet, which the worksheet relates to directly, names,
+/// and the one each kept pivot cache's `cacheSource` names. A kept part is read in whatever
+/// encoding the file saved it; its bytes are not changed.
+fn table_refs(wb: &Workbook) -> HashSet<u32> {
+    let query = |q: &[u8]| xml::first_start(&xml::to_utf8(q), "queryTable").and_then(|e| e.attr_u32("connectionId"));
+    let tables = wb.sheets.iter().flat_map(|s| s.tables.iter());
+    let tables = tables.flat_map(|t| t.connection_id.into_iter().chain(t.query_table.as_deref().and_then(|q| query(q.as_bytes()))));
+    let kept = wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|p| {
+        let rels = p.rels.iter().filter(|r| !r.external && is_kind(&r.rel_type, "queryTable"));
+        rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target))).filter_map(move |q| query(&q.data))
+    });
+    let caches = wb.preserved.as_deref().into_iter().flat_map(|p| {
+        let rels = p.rels.iter().filter(|r| !r.external && is_kind(&r.rel_type, "pivotCacheDefinition"));
+        rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target)))
+            .filter_map(|q| xml::first_start(&xml::to_utf8(&q.data), "cacheSource").and_then(|e| e.attr_u32("connectionId")))
+    });
+    tables.chain(kept).chain(caches).collect()
+}
+
+/// The connections part of a workbook whose file had none.
+pub(crate) fn part(wb: &Workbook) -> Vec<u8> {
+    let mut x = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">");
+    // Ids can't run out among the model's own connections and what its sheets refer to.
+    let ids = ids(&wb.web_connections, &HashSet::new(), &table_refs(wb)).unwrap_or_default();
+    for (c, &id) in wb.web_connections.iter().zip(&ids) {
+        connection_xml(&mut x, wb, c, id, false, SAVE_DATA, None);
+    }
+    x.push_str("</connections>");
+    x.into_bytes()
+}
+
+/// Refuses a workbook with a connection that a reopen would not give back, or more than a reopen
+/// reads, so a save never loses one silently. Names a connection by its place in the list: a name
+/// may hold an address.
+fn check(wb: &Workbook) -> Result<(), IoError> {
+    if wb.web_connections.len() > MAX_WEB_CONNECTIONS {
+        return Err(IoError::Format(format!("a workbook can't hold more than {MAX_WEB_CONNECTIONS} web connections")));
+    }
+    for (i, c) in wb.web_connections.iter().enumerate() {
+        if let Some(why) = c.problem() {
+            let n = i + 1;
+            return Err(IoError::Format(format!("web connection number {n} can't be saved: {why}")));
+        }
+    }
+    Ok(())
+}
+
+/// What a save does with the connections part the file had.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Kept {
+    /// Writes it back unchanged.
+    Unchanged,
+    /// Writes these bytes in its place.
+    Merged(Vec<u8>),
+    /// Leaves it out with its relationship: it would hold no connection.
+    Dropped,
+}
+
+/// The file's connections part, from the workbook's pass-through content: its relationship id and
+/// what the save does with it. `None` when the file had none, and the model's connections then
+/// get a part of their own ([`part`]). An error when a connection can't be saved as it is.
+pub(crate) fn plan(wb: &Workbook) -> Result<Option<(String, Kept)>, IoError> {
+    check(wb)?;
+    let Some(p) = wb.preserved.as_deref() else { return Ok(None) };
+    let Some(rel) = p.rels.iter().find(|r| !r.external && is_kind(&r.rel_type, "connections")) else { return Ok(None) };
+    // A relationship whose part was not kept is not written either.
+    let target = normalize(&rel.target);
+    let Some(part) = p.parts.iter().find(|q| normalize(&q.name) == target) else { return Ok(None) };
+    Ok(Some((rel.id.clone(), merge(&part.data, wb)?)))
+}
+
+/// One `<connection>` child of the root, as byte offsets, with its id and, when it is one the
+/// model reads, what it holds.
+struct Block {
+    start: usize,
+    stop: usize,
+    id: Option<u32>,
+    saved: Option<Saved>,
+    /// It holds something this build does not write, beyond `carried`: writing it anew would
+    /// lose that.
+    extras: bool,
+    /// The attributes of its `<connection>` this build does not write, as ` name="value"`.
+    carried: String,
+    /// Its `saveData` as written when that is not on, or "" when it has none (off by default):
+    /// `None` when it is on, as this build writes it.
+    save_data: Option<String>,
+}
+
+/// A connections part as [`scan`] found it.
+struct Part {
+    /// The root's start tag.
+    root: usize,
+    blocks: Vec<Block>,
+    /// The root's end tag, start to end; `None` for a self-closing root.
+    end: Option<(usize, usize)>,
+    /// The root's name has a prefix (`<x:connections>`).
+    prefixed: bool,
+    /// Connections the model reads (at most [`MAX_WEB_CONNECTIONS`]).
+    read: usize,
+    /// GridCraft connections past that, kept as they are.
+    excess: usize,
+    /// GridCraft connections, not deleted, that are not read for another reason: kept as they are.
+    unreadable: usize,
+}
+
+/// Where an open element sits: the path to a GridCraft extension or to the source a connection
+/// fetches, or elsewhere.
+#[derive(Clone, Copy, PartialEq)]
+enum Level {
+    Root,
+    Connection,
+    WebPr,
+    TextPr,
+    TextFields,
+    TextField,
+    ExtLst,
+    Ext,
+    Gc,
+    Other,
+}
+
+/// The `<connection>` being scanned: where it starts, its id, whether its GridCraft extension holds
+/// a `webConnection` in the GridCraft namespace, whether it holds anything [`saved`] would
+/// misread (one in another namespace, a standard element in another namespace or an attribute it
+/// reads with a prefix), whether Excel marked it deleted, whether it holds a setting that changes
+/// what a refresh fetches or how it reads the response that [`saved`] does not read, the
+/// attributes of its own that this build does not write, and whether it holds anything else this
+/// build does not write.
+struct Open {
+    start: usize,
+    id: Option<u32>,
+    ours: bool,
+    other: bool,
+    deleted: bool,
+    unsupported: bool,
+    carried: String,
+    save_data: Option<String>,
+    extras: bool,
+}
+
+/// The attributes of a `<connection>` this build writes, so a connection written anew keeps them.
+const CONNECTION_ATTRS: [&str; 7] = ["id", "name", "type", "refreshedVersion", "interval", "refreshOnLoad", "saveData"];
+/// The attributes of the GridCraft `webConnection`. Another one may come from a newer build and
+/// change what a refresh does.
+const GC_ATTRS: [&str; 7] = ["format", "url", "interval", "refreshOnLoad", "table", "pageTable", "occurrence"];
+
+/// An xsd:boolean, read as [`El::flag`] reads it.
+fn truth(v: &str) -> Option<bool> {
+    match v.trim() {
+        "1" | "true" | "on" | "t" => Some(true),
+        "0" | "false" | "off" | "f" => Some(false),
+        _ => None,
+    }
+}
+
+/// An attribute's value as [`xml::parse`] reads it, references resolved, so `id="&#49;"` and
+/// `id="1"` are the same id here and in [`saved`].
+fn value(a: &Attribute<'_>) -> String {
+    a.normalized_value(XmlVersion::Explicit1_0).map_or_else(|_| a.value.to_string(), Cow::into_owned)
+}
+
+/// The attributes of `e` but namespace declarations, by qualified name, with their values read.
+fn plain_attrs(e: &BytesStart<'_>) -> Vec<(String, String)> {
+    e.attributes()
+        .with_checks(false)
+        .flatten()
+        .filter_map(|a| {
+            let key: &str = a.key.as_ref();
+            (key != "xmlns" && !key.starts_with("xmlns:")).then(|| (key.to_string(), value(&a)))
+        })
+        .collect()
+}
+
+/// Marks what the element `e`, at `level` under `parent` in the connection `o`, holds beyond what
+/// this build writes: `unsupported` when it changes the source or how it is read, else `extras`.
+fn classify(o: &mut Open, parent: Option<Level>, level: Level, e: &BytesStart<'_>) {
+    let attrs = plain_attrs(e);
+    let only = |known: &[&str]| attrs.iter().all(|(k, _)| known.contains(&k.as_str()));
+    match (parent, level) {
+        (_, Level::Connection) => {
+            for (k, v) in &attrs {
+                match k.as_str() {
+                    // Excel keeps a deleted connection that something still refers to: it stays inert.
+                    "deleted" if truth(v) == Some(true) => o.deleted = true,
+                    // The definition comes from a connection file.
+                    "sourceFile" | "odcFile" => o.unsupported = true,
+                    _ => {}
+                }
+            }
+            // The rest (a description, `background`, a revision id and the prefixes they use)
+            // goes back on the connection when it is written anew, as the file wrote it. The
+            // default namespace is the writer's to declare.
+            for a in e.attributes().with_checks(false).flatten() {
+                let key: &str = a.key.as_ref();
+                if key == "saveData" {
+                    // Kept as the file wrote it unless it is on, as this build writes it.
+                    o.save_data = (truth(&value(&a)) != Some(true)).then(|| format!(" saveData=\"{}\"", a.value.replace('"', "&quot;")));
+                } else if key != "xmlns" && !CONNECTION_ATTRS.contains(&key) {
+                    let _ = write!(o.carried, " {key}=\"{}\"", a.value.replace('"', "&quot;"));
+                }
+            }
+        }
+        // Excel's own table selection (`<tables>`), POST data, XML or preformatted import and the
+        // like: a refresh here would read the page differently.
+        (_, Level::WebPr) => o.unsupported |= !only(&["url", "htmlTables"]),
+        // UTF-8, comma-delimited only, as this build writes it; `tab` is on by default.
+        (_, Level::TextPr) => {
+            let fits = |k: &str, v: &str| match k {
+                "prompt" | "sourceFile" | "comma" => true,
+                "codePage" => v.trim() == "65001",
+                "tab" => truth(v) == Some(false),
+                "delimited" => truth(v) == Some(true),
+                _ => false,
+            };
+            let has = |k: &str| attrs.iter().any(|(key, _)| key == k);
+            o.unsupported |= !has("tab") || !has("codePage") || !attrs.iter().all(|(k, v)| fits(k, v));
+            // This build writes no prompt for a file on refresh; one that asks (`prompt` is on by
+            // default) keeps that only as the file held it.
+            o.extras |= !attrs.iter().any(|(k, v)| k == "prompt" && truth(v) == Some(false));
+        }
+        (_, Level::TextFields) => o.unsupported |= !only(&["count"]),
+        (_, Level::TextField) => o.unsupported |= !attrs.iter().all(|(k, v)| k == "type" && v.trim() == "general"),
+        (_, Level::ExtLst) => o.extras |= !attrs.is_empty(),
+        (_, Level::Ext) => o.extras |= !only(&["uri"]),
+        (_, Level::Gc) => o.unsupported |= !only(&GC_ATTRS),
+        // Another program's extension.
+        (Some(Level::ExtLst), _) => o.extras = true,
+        // Anything else in a connection or its source (`dbPr`, `parameters`, a `textPr`'s field
+        // settings, a second element in our extension) or in our `webConnection`.
+        (Some(Level::Connection | Level::WebPr | Level::TextPr | Level::TextFields | Level::TextField | Level::Ext | Level::Gc), _) => {
+            o.unsupported = true
+        }
+        // Inside another program's extension, already marked.
+        _ => {}
+    }
+}
+
+fn attr(e: &BytesStart<'_>, key: &str) -> Option<String> {
+    e.attributes().with_checks(false).flatten().find(|a| a.key.as_ref() == key).map(|a| value(&a))
+}
+
+/// The attributes [`saved`] reads, by local name: an `El` drops prefixes, so `o:type` would read as
+/// `type`.
+const READ_ATTRS: [&str; 14] = [
+    "id",
+    "name",
+    "type",
+    "interval",
+    "refreshOnLoad",
+    "url",
+    "htmlTables",
+    "sourceFile",
+    "comma",
+    "uri",
+    "format",
+    "table",
+    "pageTable",
+    "occurrence",
+];
+
+/// Whether `e` has an attribute with a prefix, a namespace declaration aside, that [`saved`] would
+/// read as one of its own.
+fn prefixed_read_attr(e: &BytesStart<'_>) -> bool {
+    e.attributes().with_checks(false).flatten().any(|a| {
+        let key: &str = a.key.as_ref();
+        key.split_once(':').is_some_and(|(prefix, local)| prefix != "xmlns" && READ_ATTRS.contains(&local))
+    })
+}
+
+/// The namespace declarations on `e`: (prefix, URI), with "" for the default namespace.
+fn declarations(e: &BytesStart<'_>) -> Vec<(String, String)> {
+    e.attributes()
+        .with_checks(false)
+        .flatten()
+        .filter_map(|a| {
+            let key: &str = a.key.as_ref();
+            let prefix = if key == "xmlns" { "" } else { key.strip_prefix("xmlns:")? };
+            Some((prefix.to_string(), value(&a)))
+        })
+        .collect()
+}
+
+/// Ends the `<connection>` at `stop` and reads it when it holds a GridCraft extension.
+fn close(part: &mut Part, text: &str, open: Open, stop: usize) {
+    let owned = open.ours && !open.deleted;
+    let found = if owned && !open.other && !open.unsupported {
+        text.get(open.start..stop).and_then(|t| xml::parse(t.as_bytes()).ok()).and_then(|c| saved(&c))
+    } else {
+        None
+    };
+    let extras = open.extras || found.as_ref().is_some_and(|s| s.stray_timing);
+    let saved = match found {
+        Some(_) if part.read >= MAX_WEB_CONNECTIONS => {
+            part.excess += 1;
+            None
+        }
+        Some(s) => {
+            part.read += 1;
+            Some(s)
+        }
+        None => {
+            part.unreadable += usize::from(owned);
+            None
+        }
+    };
+    part.blocks.push(Block { start: open.start, stop, id: open.id, saved, extras, carried: open.carried, save_data: open.save_data });
+}
+
+/// Leaves unread a connection with settings or attributes this build does not write, or a `saveData`
+/// that is not on, whose id is missing, not a number or another connection's too: a save would
+/// have to write it anew under another id, losing them.
+fn settle(part: &mut Part) {
+    let mut count: HashMap<u32, usize> = HashMap::new();
+    for id in part.blocks.iter().filter_map(|b| b.id) {
+        *count.entry(id).or_default() += 1;
+    }
+    for b in &mut part.blocks {
+        let unique = b.id.is_some_and(|id| id > 0 && count.get(&id) == Some(&1));
+        if b.saved.is_some() && (b.extras || !b.carried.is_empty() || b.save_data.is_some()) && !unique {
+            b.saved = None;
+            part.read -= 1;
+            part.unreadable += 1;
+        }
+    }
+}
+
+/// Finds the root, a SpreadsheetML `<connections>`, its `<connection>` children in that namespace,
+/// and reads the GridCraft ones. Namespaces are resolved by prefix, so an extension that uses the
+/// GridCraft element names in another namespace is not read. `None` when the XML is damaged or
+/// the root is something else.
+fn scan(text: &str) -> Option<Part> {
+    let mut reader = Reader::from_str(text);
+    let mut part = Part { root: 0, blocks: vec![], end: None, prefixed: false, read: 0, excess: 0, unreadable: 0 };
+    // Each open element's namespace declarations and level.
+    let mut stack: Vec<(Vec<(String, String)>, Level)> = vec![];
+    let mut open: Option<Open> = None;
+    loop {
+        let start = usize::try_from(reader.buffer_position()).ok()?;
+        let (e, empty) = match reader.read_event().ok()? {
+            Event::Start(e) => (e, false),
+            Event::Empty(e) => (e, true),
+            Event::End(_) => {
+                let stop = usize::try_from(reader.buffer_position()).ok()?;
+                match stack.pop()?.1 {
+                    Level::Root => {
+                        part.end = Some((start, stop));
+                        settle(&mut part);
+                        return Some(part);
+                    }
+                    Level::Connection => close(&mut part, text, open.take()?, stop),
+                    _ => {}
+                }
+                continue;
+            }
+            Event::Eof => return None,
+            Event::Decl(_) | Event::DocType(_) => continue,
+            // Layout between a connection's elements is not kept; anything else in one is.
+            Event::Text(_) => {
+                let stop = usize::try_from(reader.buffer_position()).ok()?;
+                if let Some(o) = open.as_mut() {
+                    o.extras |= !text.get(start..stop).is_some_and(|t| t.trim().is_empty());
+                }
+                continue;
+            }
+            _ => {
+                if let Some(o) = open.as_mut() {
+                    o.extras = true;
+                }
+                continue;
+            }
+        };
+        // Namespaces are looked up through every open element, so nesting is capped as `xml::parse`
+        // caps it: a deeply nested part would otherwise make every open quadratic.
+        if stack.len() >= xml::MAX_DEPTH {
+            return None;
+        }
+        let decls = declarations(&e);
+        let qname = e.name();
+        let qname: &str = qname.as_ref();
+        let (prefix, local) = qname.split_once(':').unwrap_or(("", qname));
+        let ns =
+            decls.iter().rev().chain(stack.iter().rev().flat_map(|(d, _)| d.iter().rev())).find(|(p, _)| p == prefix).map(|(_, uri)| uri.as_str());
+        let parent = stack.last().map(|s| s.1);
+        let level = match (parent, local, ns) {
+            (None, "connections", Some(NS_MAIN)) => {
+                part.root = start;
+                part.prefixed = !prefix.is_empty();
+                Level::Root
+            }
+            (None, ..) => return None,
+            (Some(Level::Root), "connection", Some(NS_MAIN)) => {
+                let id = attr(&e, "id").and_then(|v| v.trim().parse().ok());
+                let (carried, save_data) = (String::new(), Some(String::new()));
+                open = Some(Open { start, id, ours: false, other: false, deleted: false, unsupported: false, carried, save_data, extras: false });
+                Level::Connection
+            }
+            (Some(Level::Connection), "extLst", Some(NS_MAIN)) => Level::ExtLst,
+            (Some(Level::Connection), "webPr", Some(NS_MAIN)) => Level::WebPr,
+            (Some(Level::Connection), "textPr", Some(NS_MAIN)) => Level::TextPr,
+            (Some(Level::TextPr), "textFields", Some(NS_MAIN)) => Level::TextFields,
+            (Some(Level::TextFields), "textField", Some(NS_MAIN)) => Level::TextField,
+            (Some(Level::ExtLst), "ext", Some(NS_MAIN)) if attr(&e, "uri").as_deref() == Some(EXT_URI) => Level::Ext,
+            (Some(Level::Ext), "webConnection", ns) => {
+                if let Some(o) = open.as_mut() {
+                    if ns == Some(NS_GC) { o.ours = true } else { o.other = true }
+                }
+                Level::Gc
+            }
+            _ => Level::Other,
+        };
+        // [`saved`] reads the connection as an `El`, which drops namespaces: a connection whose
+        // standard elements come in another namespace, or whose attributes it reads have a prefix,
+        // is left as the file held it.
+        if let Some(o) = open.as_mut() {
+            let foreign = match parent {
+                Some(Level::Connection) => matches!(local, "webPr" | "textPr" | "extLst") && ns != Some(NS_MAIN),
+                Some(Level::ExtLst) => local == "ext" && ns != Some(NS_MAIN),
+                _ => false,
+            };
+            let read = level == Level::Connection
+                || matches!(
+                    (parent, local),
+                    (Some(Level::Connection), "webPr" | "textPr") | (Some(Level::ExtLst), "ext") | (Some(Level::Ext), "webConnection")
+                );
+            if foreign || (read && prefixed_read_attr(&e)) {
+                o.other = true;
+            }
+            classify(o, parent, level, &e);
+        }
+        if !empty {
+            stack.push((decls, level));
+            continue;
+        }
+        let stop = usize::try_from(reader.buffer_position()).ok()?;
+        match level {
+            // A self-closing root holds no connection.
+            Level::Root => return Some(part),
+            Level::Connection => close(&mut part, text, open.take()?, stop),
+            _ => {}
+        }
+    }
+}
+
+/// The file's connections part with the model's connections in place of the ones read from it.
+/// An error when the model has connections and the part can't take them, as a save must neither
+/// lose them silently nor drop the part's other connections, and when a connection read from the
+/// part was removed while a table or query table still refers to it.
+pub(crate) fn merge(data: &[u8], wb: &Workbook) -> Result<Kept, IoError> {
+    let fail = |why: &str| {
+        if wb.web_connections.is_empty() {
+            Ok(Kept::Unchanged)
+        } else {
+            Err(IoError::Format(format!("the workbook's data connections part {why}, so its web connections can't be saved")))
+        }
+    };
+    let decoded = xml::to_utf8(data);
+    let Ok(text) = std::str::from_utf8(&decoded) else { return fail("is not text") };
+    let Some(found) = scan(text) else { return fail("does not parse") };
+    if wb.web_connections.is_empty() && found.read == 0 {
+        return Ok(Kept::Unchanged);
+    }
+    let taken: HashSet<u32> = found.blocks.iter().filter(|b| b.saved.is_none()).filter_map(|b| b.id).collect();
+    let refs = table_refs(wb);
+    // A connection read from the file and removed since must not leave a table or query table
+    // that still uses it pointing at nothing. One the file already lacked is not this save's doing.
+    let live: HashSet<u32> = taken.iter().copied().chain(wb.web_connections.iter().filter_map(|c| c.connection_id)).collect();
+    if found.blocks.iter().filter(|b| b.saved.is_some()).filter_map(|b| b.id).any(|id| refs.contains(&id) && !live.contains(&id)) {
+        return Err(IoError::Format(
+            "a web connection that was removed is still used by a table, query table or PivotTable; unlink it from the connection first, then remove the connection"
+                .into(),
+        ));
+    }
+    if wb.web_connections.is_empty() && found.blocks.iter().all(|b| b.saved.is_some()) {
+        return Ok(Kept::Dropped);
+    }
+    let Some((end, end_stop)) = found.end else {
+        // A self-closing root holds no connection to keep.
+        return Ok(Kept::Merged(part(wb)));
+    };
+    // A removed connection's id too: a table or query table may still refer to it.
+    let mut reserved: HashSet<u32> = found.blocks.iter().filter_map(|b| b.id).collect();
+    reserved.extend(refs);
+    let Some(ids) = ids(&wb.web_connections, &taken, &reserved) else { return fail("has no connection id left") };
+    let ours = connections(text, &found, wb, &ids)?;
+    // The prolog is written anew: the text is UTF-8 now, whatever the original declaration says.
+    let mut x = String::from(XML_DECL);
+    let mut at = found.root;
+    let mut written = false;
+    for b in found.blocks.iter().filter(|b| b.saved.is_some()) {
+        let Some(kept) = text.get(at..b.start) else { return fail("could not be read") };
+        x.push_str(kept);
+        if !written {
+            // Where the first connection read was, so the model's come back in the same order.
+            x.push_str(&ours);
+            written = true;
+        }
+        at = b.stop;
+    }
+    let (Some(kept), Some(end_tag)) = (text.get(at..end), text.get(end..end_stop)) else { return fail("could not be read") };
+    x.push_str(kept);
+    if !written {
+        x.push_str(&ours);
+    }
+    x.push_str(end_tag);
+    Ok(Kept::Merged(x.into_bytes()))
+}
+
+/// The model's connections for a part the file had, under `ids`. One read from the part under the
+/// same id and not changed since is written as the part held it, which keeps what this build does
+/// not write; one changed since is written anew with the other attributes its `<connection>` had,
+/// and the worksheet table it named while that is still not in the workbook and the connection
+/// is bound to none, and an error when that would lose anything else, such as another program's
+/// extension.
+fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<String, IoError> {
+    let mut x = String::new();
+    for (i, (c, &id)) in wb.web_connections.iter().zip(ids).enumerate() {
+        let read = found.blocks.iter().find(|b| b.saved.is_some() && b.id == Some(id) && c.connection_id == Some(id));
+        let mut carried = Cow::Borrowed(SAVE_DATA);
+        let mut unresolved = None;
+        if let Some(b) = read {
+            carried = Cow::Owned(format!("{}{}", b.save_data.as_deref().unwrap_or(SAVE_DATA), b.carried));
+            let named = b.saved.as_ref().and_then(|s| s.table.as_deref());
+            unresolved = named.filter(|name| c.table_id.is_none() && table_id(wb, name).is_none());
+            let unchanged =
+                b.saved.as_ref().is_some_and(|s| *c == WebConnection { table_id: named.and_then(|name| table_id(wb, name)), ..s.conn.clone() });
+            if let Some(kept) = text.get(b.start..b.stop).filter(|_| unchanged) {
+                x.push_str(kept);
+                continue;
+            }
+            if b.extras {
+                let n = i + 1;
+                return Err(IoError::Format(format!(
+                    "web connection number {n} was changed, and its entry in the file holds settings that GridCraft can't keep with the change; remove the connection and add it again to save it"
+                )));
+            }
+        }
+        connection_xml(&mut x, wb, c, id, found.prefixed, &carried, unresolved);
+    }
+    Ok(x)
+}

@@ -10,6 +10,9 @@ pub struct KeptOut {
     n: u32,
     /// The highest VML shape block a kept header and footer drawing uses: notes go after it.
     vml_blocks: u32,
+    /// The file's connections part: its relationship id and what this save does with it
+    /// (`web_conn::plan`), applied when the workbook's kept parts are written.
+    pub(crate) connections: Option<(String, crate::web_conn::Kept)>,
     /// Package-root relationships (type, target, external), added when `_rels/.rels` is written.
     root: Vec<(String, String, bool)>,
     /// Names of the workbook's kept parts, which sheets' kept parts can refer to (the cache of a
@@ -505,8 +508,25 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             gone.remove(&n);
         }
     }
-    let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
-    let rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
+    let mut parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
+    let mut rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
+    // The connections part as `web_conn::plan` decided: merged with the model's web connections,
+    // or left out with its relationship when no connection would be left in it.
+    if let Some((id, kept)) = out.kept.connections.take() {
+        let target = rels.iter().find(|r| r.id == id).map(|r| normalize(&r.target));
+        match (kept, target) {
+            (crate::web_conn::Kept::Merged(data), Some(target)) => {
+                if let Some(q) = parts.iter_mut().find(|q| normalize(&q.name) == target) {
+                    q.data = data.into();
+                }
+            }
+            (crate::web_conn::Kept::Dropped, Some(target)) => {
+                parts.retain(|q| normalize(&q.name) != target);
+                rels.retain(|r| r.id != id);
+            }
+            _ => {}
+        }
+    }
     let names = write_parts(out, &parts);
     let ids = attach(wb_rels, &rels, &names);
     for r in &p.package_rels {
