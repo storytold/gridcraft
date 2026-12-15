@@ -634,7 +634,8 @@ fn a_tied_number_item_keeps_its_place_among_text_items() {
     s.execute("insert.pivotTable", json!({"rows": ["Item"], "values": ["N"]})).unwrap();
     s.execute("pivot.sort", json!({"field": "Item", "order": "desc", "by": "Sum of N"})).unwrap();
     // The sheet shows the number between the two texts.
-    let first = (3..10).find(|r| ["A", "B"].contains(&text(&s, &format!("A{r}")).as_str()) || val(&s, &format!("A{r}")) == Value::Number(1.0)).unwrap() - 1;
+    let first =
+        (3..10).find(|r| ["A", "B"].contains(&text(&s, &format!("A{r}")).as_str()) || val(&s, &format!("A{r}")) == Value::Number(1.0)).unwrap() - 1;
     {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
