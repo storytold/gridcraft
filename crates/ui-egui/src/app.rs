@@ -116,7 +116,7 @@ impl SheetApp {
     ///
     /// [`logic`]: SheetApp::logic
     pub fn setup_context(ctx: &egui::Context, dark: bool) {
-        crate::fonts::start_scan();
+        crate::fonts::start_scan(ctx);
         Self::setup_context_for_language(ctx, dark, i18n::Language::En);
     }
 

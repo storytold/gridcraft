@@ -217,15 +217,24 @@ fn catalog_now() -> Option<&'static [Face]> {
 }
 
 /// Start cataloging the installed fonts on a background thread, so the first frame doesn't wait for
-/// it. A no-op on wasm and after the scan has started.
-pub fn start_scan() {
+/// it. Request one repaint after completion so pending UI and workbook bindings can use the catalog.
+/// A no-op on wasm and after the scan has started.
+pub fn start_scan(ctx: &egui::Context) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
         #[cfg(not(target_arch = "wasm32"))]
         if CATALOG.get().is_none() {
             // A failed spawn leaves the scan to the first blocking lookup.
-            let _ = std::thread::Builder::new().name("font-scan".into()).spawn(|| {
-                catalog();
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new().name("font-scan".into()).spawn(move || {
+                scan_then_request_repaint(
+                    || {
+                        catalog();
+                    },
+                    &ctx,
+                );
             });
         }
     });
@@ -234,6 +243,13 @@ pub fn start_scan() {
 /// Whether the background scan has finished.
 pub fn scan_done() -> bool {
     CATALOG.get().is_some()
+}
+
+/// Publish completion to the egui event loop after the catalog is visible to readers.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn scan_then_request_repaint(scan: impl FnOnce(), ctx: &egui::Context) {
+    scan();
+    ctx.request_repaint();
 }
 
 /// The faces of one installed family, by any of its names, regular-weight first (the order roles
@@ -437,6 +453,25 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn catalog_completion_wakes_an_idle_context_after_publication() {
+        let ctx = egui::Context::default();
+        let published = std::sync::Arc::new(AtomicBool::new(false));
+        let callback_saw_published = std::sync::Arc::clone(&published);
+        let (tx, rx) = std::sync::mpsc::channel();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = tx.send(callback_saw_published.load(Ordering::Acquire));
+        });
+
+        // No frame or user event is queued here: the completion notification itself must wake
+        // the runner, after the completed catalog is visible to the retrying logic pass.
+        scan_then_request_repaint(|| published.store(true, Ordering::Release), &ctx);
+
+        assert!(rx.try_recv().expect("scan completion requests a repaint"));
+        assert!(rx.try_recv().is_err(), "completion requests only one wake");
+    }
 
     #[test]
     fn style_names_map_to_weight_and_slant() {
