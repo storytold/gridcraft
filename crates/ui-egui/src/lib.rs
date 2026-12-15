@@ -226,6 +226,7 @@ struct Raw {
     status_bar: bool,
     animations: bool,
     autocomplete: bool,
+    edit_directly_in_cells: bool,
     highlight_active_row: bool,
     autosave: bool,
     #[serde(deserialize_with = "i18n::lenient")]
@@ -249,6 +250,7 @@ impl Default for Raw {
             status_bar: u.status_bar,
             animations: u.animations,
             autocomplete: u.autocomplete,
+            edit_directly_in_cells: u.edit_directly_in_cells,
             highlight_active_row: u.highlight_active_row,
             autosave: u.autosave,
             language: u.language,
@@ -286,6 +288,7 @@ impl<'de> Deserialize<'de> for UiState {
             status_bar: raw.status_bar,
             animations: raw.animations,
             autocomplete: raw.autocomplete,
+            edit_directly_in_cells: raw.edit_directly_in_cells,
             highlight_active_row: raw.highlight_active_row,
             autosave: raw.autosave,
             decimal_separator,
