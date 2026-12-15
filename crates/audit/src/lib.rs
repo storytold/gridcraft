@@ -49,19 +49,19 @@ mod tests;
 // variants Excel writes for "Strict Open XML Spreadsheet" files. The OPC
 // relationships namespace and the Dublin Core / core-properties namespaces
 // are identical in both formats, so they need no Strict twin.
-const NS_X: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const NS_X_STRICT: &[u8] = b"http://purl.oclc.org/ooxml/spreadsheetml/main";
-const NS_THREADED: &[u8] = b"http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
-const NS_DC: &[u8] = b"http://purl.org/dc/elements/1.1/";
-const NS_CP: &[u8] = b"http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
-const NS_EP: &[u8] = b"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
-const NS_EP_STRICT: &[u8] = b"http://purl.oclc.org/ooxml/officeDocument/extendedProperties";
-const NS_R: &[u8] = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const NS_R_STRICT: &[u8] = b"http://purl.oclc.org/ooxml/officeDocument/relationships";
-const NS_RELS: &[u8] = b"http://schemas.openxmlformats.org/package/2006/relationships";
+const NS_X: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const NS_X_STRICT: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+const NS_THREADED: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
+const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
+const NS_CP: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+const NS_EP: &str = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
+const NS_EP_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/extendedProperties";
+const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const NS_R_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+const NS_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 /// SpreadsheetML element namespace, Transitional or Strict.
-fn is_sml(ns: &[u8]) -> bool {
+fn is_sml(ns: &str) -> bool {
     ns == NS_X || ns == NS_X_STRICT
 }
 
@@ -332,7 +332,7 @@ fn part_names(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String
     let mut names = Vec::with_capacity(len.min(1024));
     for i in 0..len {
         let file = archive.by_index(i).map_err(|e| AuditError::Zip(e.to_string()))?;
-        let name = file.name().to_string();
+        let name = file.name().map(|n| n.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(file.name_raw()).into_owned());
         if !name.ends_with('/') {
             names.push(name);
         }
@@ -360,7 +360,7 @@ fn read_part(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, total: &m
 }
 
 /// The namespace URI of a part's root element, for fail-closed format checks.
-fn root_namespace(xml: &[u8], part: &str) -> Result<Vec<u8>, AuditError> {
+fn root_namespace(xml: &[u8], part: &str) -> Result<String, AuditError> {
     let mut reader = NsReader::from_reader(xml);
     let mut buf = Vec::new();
     loop {
@@ -369,8 +369,8 @@ fn root_namespace(xml: &[u8], part: &str) -> Result<Vec<u8>, AuditError> {
         match event {
             Event::Start(_) | Event::Empty(_) => {
                 return Ok(match &resolution {
-                    ResolveResult::Bound(n) => n.0.to_vec(),
-                    _ => Vec::new(),
+                    ResolveResult::Bound(n) => n.0.to_string(),
+                    _ => String::new(),
                 });
             }
             Event::Eof => return Err(AuditError::Xml(part.to_string(), "no root element".to_string())),
@@ -387,11 +387,11 @@ fn comment_part_targets(parts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>
     for (name, xml) in parts.iter().filter(|(n, _)| is_relationship_part(n)) {
         let source_dir = source_dir_of_rels(name);
         for_each_element(xml, name, &mut |el| {
-            if el.ns.as_slice() == NS_RELS
+            if el.ns.as_str() == NS_RELS
                 && el.local == "Relationship"
-                && let Some(target) = attr(el, b"", "Target")
-                && attr(el, b"", "TargetMode") != Some("External")
-                && attr(el, b"", "Type").is_some_and(|t| t.ends_with("/comments"))
+                && let Some(target) = attr(el, "", "Target")
+                && attr(el, "", "TargetMode") != Some("External")
+                && attr(el, "", "Type").is_some_and(|t| t.ends_with("/comments"))
             {
                 targets.push(resolve_target(&source_dir, target));
             }
@@ -403,10 +403,10 @@ fn comment_part_targets(parts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>
 
 /// One element the walker saw: namespace URI, local name, decoded attributes.
 struct Element {
-    ns: Vec<u8>,
+    ns: String,
     local: String,
     /// (namespace URI, local name, decoded value) per attribute.
-    attrs: Vec<(Vec<u8>, String, String)>,
+    attrs: Vec<(String, String, String)>,
 }
 
 /// Call `f` for every start/empty element in `xml`, resolving names by
@@ -428,9 +428,9 @@ fn for_each_element(xml: &[u8], part: &str, f: &mut impl FnMut(&Element) -> Resu
         let (resolution, event) = reader.read_resolved_event_into(&mut buf).map_err(|e| AuditError::Xml(part.to_string(), e.to_string()))?;
         // Copy the namespace URI out so the reader borrow ends here; the
         // attribute resolver below needs `&mut reader` again.
-        let ns: Vec<u8> = match &resolution {
-            ResolveResult::Bound(n) => n.0.to_vec(),
-            _ => Vec::new(),
+        let ns: String = match &resolution {
+            ResolveResult::Bound(n) => n.0.to_string(),
+            _ => String::new(),
         };
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
@@ -457,26 +457,26 @@ fn for_each_element(xml: &[u8], part: &str, f: &mut impl FnMut(&Element) -> Resu
 }
 
 /// Resolve one start tag into an [`Element`].
-fn element_of(reader: &mut NsReader<&[u8]>, ns: &[u8], e: &BytesStart<'_>, part: &str) -> Result<Element, AuditError> {
-    let ns = ns.to_vec();
-    let local = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+fn element_of(reader: &mut NsReader<&[u8]>, ns: &str, e: &BytesStart<'_>, part: &str) -> Result<Element, AuditError> {
+    let ns = ns.to_string();
+    let local = e.local_name().as_ref().to_string();
     let mut attrs = Vec::new();
     for attr in e.attributes() {
         let attr = attr.map_err(|err| AuditError::Xml(part.to_string(), err.to_string()))?;
         let key = attr.key;
-        if key.as_ref() == b"xmlns" || key.as_ref().starts_with(b"xmlns:") {
+        if key.as_ref() == "xmlns" || key.as_ref().starts_with("xmlns:") {
             continue;
         }
         let (aresolution, alocal) = reader.resolver_mut().resolve_attribute(key);
         let ans = match aresolution {
-            ResolveResult::Bound(ns) => ns.0.to_vec(),
-            _ => Vec::new(),
+            ResolveResult::Bound(ns) => ns.0.to_string(),
+            _ => String::new(),
         };
-        let alocal = String::from_utf8_lossy(alocal.as_ref()).into_owned();
+        let alocal = alocal.as_ref().to_string();
         let value = attr
             .normalized_value(XmlVersion::Explicit1_0)
             .map(|v| v.into_owned())
-            .unwrap_or_else(|_| String::from_utf8_lossy(&attr.value).into_owned());
+            .unwrap_or_else(|_| attr.value.clone().into_owned());
         attrs.push((ans, alocal, value));
     }
     Ok(Element { ns, local, attrs })
@@ -485,8 +485,8 @@ fn element_of(reader: &mut NsReader<&[u8]>, ns: &[u8], e: &BytesStart<'_>, part:
 /// The value of the attribute with namespace `ns` and local name `local`, if present.
 /// SpreadsheetML attributes like `hidden`, `state` and `r` are unqualified:
 /// pass `b""` as the namespace.
-fn attr<'a>(el: &'a Element, ns: &[u8], local: &str) -> Option<&'a str> {
-    el.attrs.iter().find(|(ans, aname, _)| ans.as_slice() == ns && aname == local).map(|(_, _, v)| v.as_str())
+fn attr<'a>(el: &'a Element, ns: &str, local: &str) -> Option<&'a str> {
+    el.attrs.iter().find(|(ans, aname, _)| ans.as_str() == ns && aname == local).map(|(_, _, v)| v.as_str())
 }
 
 /// Boolean-ish attribute values: absent is false; only true-ish spellings count.
@@ -495,7 +495,7 @@ fn is_trueish(value: Option<&str>) -> bool {
 }
 
 /// Collect the text content of every element matching (`ns`, `local`).
-fn texts_of(xml: &[u8], part: &str, ns: &[u8], local: &str) -> Result<Vec<String>, AuditError> {
+fn texts_of(xml: &[u8], part: &str, ns: &str, local: &str) -> Result<Vec<String>, AuditError> {
     let mut reader = NsReader::from_reader(xml);
     {
         let config = reader.config_mut();
@@ -518,13 +518,11 @@ fn texts_of(xml: &[u8], part: &str, ns: &[u8], local: &str) -> Result<Vec<String
                 if count > MAX_XML_ELEMENTS {
                     return Err(AuditError::Limit(format!("{part}: too many XML elements")));
                 }
-                let el_ns: &[u8] = match &resolution {
+                let el_ns: &str = match &resolution {
                     ResolveResult::Bound(n) => n.0,
-                    _ => b"",
+                    _ => "",
                 };
-                let el_local = e.local_name();
-                let el_local = String::from_utf8_lossy(el_local.as_ref());
-                if depth == 0 && el_ns == ns && el_local.as_ref() == local {
+                if depth == 0 && el_ns == ns && e.local_name().as_ref() == local {
                     depth = 1;
                     current.clear();
                 } else if depth > 0 {
@@ -550,13 +548,12 @@ fn texts_of(xml: &[u8], part: &str, ns: &[u8], local: &str) -> Result<Vec<String
             }
             Event::Text(ref t) => {
                 if depth > 0 {
-                    let decoded = t.xml10_content().map(|v| v.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(t.as_ref()).into_owned());
-                    current.push_str(&decoded);
+                    current.push_str(&t.xml10_content());
                 }
             }
             Event::CData(ref t) => {
                 if depth > 0 {
-                    current.push_str(&String::from_utf8_lossy(t.as_ref()));
+                    current.push_str(t.as_ref());
                 }
             }
             // Entity and character references arrive as their own events:
@@ -567,13 +564,13 @@ fn texts_of(xml: &[u8], part: &str, ns: &[u8], local: &str) -> Result<Vec<String
                         current.push(c);
                     } else {
                         match r.as_ref() {
-                            b"amp" => current.push('&'),
-                            b"lt" => current.push('<'),
-                            b"gt" => current.push('>'),
-                            b"quot" => current.push('"'),
-                            b"apos" => current.push('\''),
+                            "amp" => current.push('&'),
+                            "lt" => current.push('<'),
+                            "gt" => current.push('>'),
+                            "quot" => current.push('"'),
+                            "apos" => current.push('\''),
                             other => {
-                                return Err(AuditError::Xml(part.to_string(), format!("unknown entity &{};", String::from_utf8_lossy(other))));
+                                return Err(AuditError::Xml(part.to_string(), format!("unknown entity &{other};")));
                             }
                         }
                     }
@@ -612,10 +609,10 @@ fn scan_workbook(
     let mut rel_targets: BTreeMap<String, String> = BTreeMap::new();
     if let Some(rels) = parts.get("xl/_rels/workbook.xml.rels") {
         for_each_element(rels, "xl/_rels/workbook.xml.rels", &mut |el| {
-            if el.ns.as_slice() == NS_RELS
+            if el.ns.as_str() == NS_RELS
                 && el.local == "Relationship"
-                && let (Some(id), Some(target)) = (attr(el, b"", "Id"), attr(el, b"", "Target"))
-                && attr(el, b"", "TargetMode") != Some("External")
+                && let (Some(id), Some(target)) = (attr(el, "", "Id"), attr(el, "", "Target"))
+                && attr(el, "", "TargetMode") != Some("External")
             {
                 rel_targets.insert(id.to_string(), resolve_target("xl", target));
             }
@@ -631,26 +628,26 @@ fn scan_workbook(
         }
         match el.local.as_str() {
             "sheet" => {
-                let name = attr(el, b"", "name").unwrap_or("?");
+                let name = attr(el, "", "name").unwrap_or("?");
                 if let Some(rid) = attr_rel(el, "id")
                     && let Some(target) = rel_targets.get(rid)
                 {
                     sheet_names.insert(target.clone(), name.to_string());
                 }
-                match attr(el, b"", "state") {
+                match attr(el, "", "state") {
                     Some("hidden") | Some("veryHidden") => {
                         findings.push(AuditFinding::new(
                             FindingKind::HiddenSheet,
                             format!("xl/workbook.xml <sheet name=\"{name}\">"),
-                            format!("state=\"{}\"", attr(el, b"", "state").unwrap_or("?")),
+                            format!("state=\"{}\"", attr(el, "", "state").unwrap_or("?")),
                         ));
                     }
                     _ => {}
                 }
             }
             "definedName" => {
-                if is_trueish(attr(el, b"", "hidden")) {
-                    let name = attr(el, b"", "name").unwrap_or("?");
+                if is_trueish(attr(el, "", "hidden")) {
+                    let name = attr(el, "", "name").unwrap_or("?");
                     findings.push(AuditFinding::new(
                         FindingKind::HiddenDefinedName,
                         "xl/workbook.xml <definedName>".to_string(),
@@ -690,16 +687,16 @@ fn scan_worksheet(part: &str, sheet_label: &str, xml: &[u8], findings: &mut Vec<
         }
         match el.local.as_str() {
             "row" => {
-                if is_trueish(attr(el, b"", "hidden")) {
-                    let detail = match attr(el, b"", "r") {
+                if is_trueish(attr(el, "", "hidden")) {
+                    let detail = match attr(el, "", "r") {
                         Some(r) => format!("hidden row {r}"),
                         None => "hidden row".to_string(),
                     };
                     findings.push(AuditFinding::new(FindingKind::HiddenRow, format!("{here} <row>"), detail));
                 }
             }
-            "col" if is_trueish(attr(el, b"", "hidden")) => {
-                let detail = match (attr(el, b"", "min"), attr(el, b"", "max")) {
+            "col" if is_trueish(attr(el, "", "hidden")) => {
+                let detail = match (attr(el, "", "min"), attr(el, "", "max")) {
                     (Some(min), Some(max)) => {
                         let lo = min.parse::<u32>().unwrap_or(0);
                         let hi = max.parse::<u32>().unwrap_or(0);
@@ -730,10 +727,10 @@ fn scan_comments(part: &str, xml: &[u8], findings: &mut Vec<AuditFinding>) -> Re
     for_each_element(xml, part, &mut |el| {
         if is_sml(&el.ns)
             && el.local == "comment"
-            && let Some(id) = attr(el, b"", "authorId")
+            && let Some(id) = attr(el, "", "authorId")
         {
             let name = id.parse::<usize>().ok().and_then(|i| authors.get(i)).map(|s| s.trim()).filter(|s| !s.is_empty());
-            let cell = attr(el, b"", "ref").unwrap_or("?");
+            let cell = attr(el, "", "ref").unwrap_or("?");
             let detail = match name {
                 Some(n) => format!("author=\"{n}\" cell=\"{cell}\""),
                 None => format!("authorId=\"{id}\" (unresolved) cell=\"{cell}\""),
@@ -749,9 +746,9 @@ fn collect_persons(parts: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String,
     let mut persons = BTreeMap::new();
     for (part, xml) in parts.iter().filter(|(n, _)| n.starts_with("xl/persons/") && n.ends_with(".xml")) {
         for_each_element(xml, part, &mut |el| {
-            if (is_sml(&el.ns) || el.ns.as_slice() == NS_THREADED)
+            if (is_sml(&el.ns) || el.ns.as_str() == NS_THREADED)
                 && el.local == "person"
-                && let (Some(id), Some(name)) = (attr(el, b"", "id"), attr(el, b"", "displayName"))
+                && let (Some(id), Some(name)) = (attr(el, "", "id"), attr(el, "", "displayName"))
                 && !name.is_empty()
             {
                 persons.insert(id.to_string(), name.to_string());
@@ -767,11 +764,11 @@ fn collect_persons(parts: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String,
 /// namespaces, since producers vary.
 fn scan_threaded_comments(part: &str, xml: &[u8], persons: &BTreeMap<String, String>, findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
     for_each_element(xml, part, &mut |el| {
-        if (is_sml(&el.ns) || el.ns.as_slice() == NS_THREADED)
+        if (is_sml(&el.ns) || el.ns.as_str() == NS_THREADED)
             && el.local == "threadedComment"
-            && let Some(pid) = attr(el, b"", "personId")
+            && let Some(pid) = attr(el, "", "personId")
         {
-            let cell = attr(el, b"", "ref").unwrap_or("?");
+            let cell = attr(el, "", "ref").unwrap_or("?");
             let detail = match persons.get(pid) {
                 Some(n) => format!("author=\"{n}\" cell=\"{cell}\""),
                 None => format!("personId=\"{pid}\" (unresolved) cell=\"{cell}\""),
@@ -856,10 +853,10 @@ fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &
         let Some(xml) = parts.get(&name) else { continue };
         let source_dir = source_dir_of_rels(&name);
         for_each_element(xml, &name, &mut |el| {
-            if el.ns.as_slice() == NS_RELS
+            if el.ns.as_str() == NS_RELS
                 && el.local == "Relationship"
-                && let Some(target) = attr(el, b"", "Target")
-                && attr(el, b"", "TargetMode") != Some("External")
+                && let Some(target) = attr(el, "", "Target")
+                && attr(el, "", "TargetMode") != Some("External")
             {
                 let resolved = resolve_target(&source_dir, target).to_ascii_lowercase();
                 if reachable.insert(resolved.clone())
