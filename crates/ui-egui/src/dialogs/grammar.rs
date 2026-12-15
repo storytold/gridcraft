@@ -24,16 +24,14 @@ fn scan(sheet: &Sheet) -> ScanResult {
 
 fn scan_with_limits(sheet: &Sheet, max_scanned_cells: usize, max_text_bytes: usize, max_cell_text_bytes: usize) -> ScanResult {
     let mut findings = Vec::new();
-    let mut scanned_cells = 0;
     let mut scanned_text_bytes = 0;
     let mut incomplete = false;
 
-    for (at, cell) in sheet.cells.iter() {
-        if scanned_cells == max_scanned_cells {
+    for (scanned_cells, (at, cell)) in sheet.cells.iter().enumerate() {
+        if scanned_cells >= max_scanned_cells {
             incomplete = true;
             break;
         }
-        scanned_cells += 1;
 
         let Value::Text(text) = &cell.value else { continue };
         if cell.formula.is_some() {
@@ -114,7 +112,7 @@ pub(super) fn show(lang: Language, ui: &mut egui::Ui, dialog: &mut Dialog, open:
         };
         if result["incomplete"] == true && issue.is_some() {
             status.push('\n');
-            status.push_str(&lang.tr("Grammar review is incomplete because a scan limit was reached."));
+            status.push_str(lang.tr("Grammar review is incomplete because a scan limit was reached."));
         }
         let label = ui.push_id("grammar-review-status", |ui| ui.label(status)).inner;
         ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
