@@ -35,15 +35,16 @@ fn active_cell(h: &egui_kittest::Harness<'static, SheetApp>) -> String {
 }
 
 #[test]
-fn enter_saves_the_sheet_name_and_closes_the_field() {
+fn enter_saves_the_sheet_name_before_later_text_and_closes_the_field() {
     let mut h = harness();
     assert_eq!(active_cell(&h), "A1");
     start_rename(&mut h, "Budget");
     h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.input_mut().events.push(Event::Text("x".to_owned()));
     h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert_eq!(h.state().grid.renaming_tab, None, "Enter must close the rename field");
-    assert_eq!(sheet_name(&h), "Budget");
+    assert_eq!(sheet_name(&h), "Budget", "text after Enter must not be appended to the sheet name");
     assert_eq!(active_cell(&h), "A1", "Enter on the rename field must not move the cell selection");
 }
 
@@ -76,7 +77,7 @@ fn clicking_a_cell_saves_the_sheet_name_and_closes_the_field() {
 }
 
 #[test]
-fn enter_with_a_click_away_still_reaches_the_grid() {
+fn enter_with_a_click_away_keeps_the_clicked_selection() {
     let mut h = harness();
     start_rename(&mut h, "Ledger");
     let app = h.state();
@@ -92,7 +93,12 @@ fn enter_with_a_click_away_still_reaches_the_grid() {
     ]);
     h.run_steps(3);
     assert_eq!(sheet_name(&h), "Ledger", "click-away must still commit the rename");
-    assert_eq!(active_cell(&h), "B3", "Enter accompanying a click-away must remain available to grid navigation");
+    assert_eq!(active_cell(&h), "B2", "the grid click path takes priority over later keyboard handling");
+
+    h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(active_cell(&h), "B3", "a separate worksheet Enter still moves down from the clicked cell");
 }
 
 #[test]

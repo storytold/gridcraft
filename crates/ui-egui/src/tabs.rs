@@ -330,30 +330,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     if renaming {
                                         let mut text = app.grid.rename_text.clone();
                                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(6.0, 5.0))));
+                                        let return_key = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
                                         let ed = child
-                                            .add(
-                                                egui::TextEdit::singleline(&mut text)
-                                                    .return_key(None)
-                                                    .font(theme::ui_font(13.0))
-                                                    .desired_width(r.width() - 12.0),
-                                            )
+                                            .add(egui::TextEdit::singleline(&mut text).font(theme::ui_font(13.0)).desired_width(r.width() - 12.0))
                                             .accessible_name(app.ui.language.tr("Sheet Name"));
                                         app.grid.rename_text = text.clone();
                                         if rename_needs_focus(ed.has_focus(), ed.lost_focus()) {
                                             ed.request_focus();
                                         }
-                                        let return_key = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
-                                        let enter_committed = ed.has_focus()
-                                            && ui.input_mut(|input| {
-                                                let pointer_pressed_outside_editor = input.events.iter().any(|event| {
-                                                    matches!(event, egui::Event::PointerButton { pos, pressed: true, .. } if !ed.rect.contains(*pos))
-                                                });
-                                                !pointer_pressed_outside_editor && input.consume_shortcut(&return_key)
-                                            });
-                                        if enter_committed {
-                                            ed.surrender_focus();
-                                        }
                                         if ed.lost_focus() {
+                                            let pointer_pressed_outside_editor = ui.input(|input| {
+                                                input.events.iter().any(|event| {
+                                                    matches!(event, egui::Event::PointerButton { pos, pressed: true, .. } if !ed.rect.contains(*pos))
+                                                })
+                                            });
+                                            if !pointer_pressed_outside_editor {
+                                                ui.input_mut(|input| input.consume_shortcut(&return_key));
+                                            }
                                             if !crate::framework::escape_pressed(ui.ctx()) && text != name {
                                                 app.run_or_alert("sheet.rename", json!({"sheet": i, "name": text}));
                                             }
