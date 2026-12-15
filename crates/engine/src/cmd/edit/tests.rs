@@ -16,7 +16,7 @@ fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state
         let date_style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.num_fmt = gridcraft_model::NumFmt::new("yyyy-mm-dd"));
         let sh = wb.sheet_mut(0).unwrap();
         sh.cells.set(gridcraft_core::CellRef::new(0, 2), gridcraft_model::Cell::styled(gridcraft_core::Value::Number(46_000.0), date_style));
-        let bold = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.bold = true);
+        let bold = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.font.bold = true);
         wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), bold);
     }
     s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();

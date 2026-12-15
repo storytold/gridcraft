@@ -529,7 +529,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
-        let case = small_button(ui, Icon::Letter, "Change Case", "Change Case", true);
+        let case = small_button(ui, Icon::FontColor, "Change Case", "Change Case", true);
         egui::Popup::menu(&case).show(|ui| {
             menu_items(
                 app,
