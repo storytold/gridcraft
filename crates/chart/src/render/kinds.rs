@@ -59,7 +59,8 @@ thread_local! {
 }
 
 impl<const N: usize> PixelRuns<N> {
-    fn new(merge: bool) -> Self {
+    fn new(ctx: &Ctx, spacing: f32) -> Self {
+        let merge = spacing < 1.0 && ctx.m.merge_subpixel_marks();
         #[cfg(test)]
         let merge = merge && !UNMERGED.with(std::cell::Cell::get);
         PixelRuns { merge, column: f32::NAN, runs: std::array::from_fn(|_| Vec::new()), labels: Vec::new() }
@@ -259,7 +260,7 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let mut pts = Vec::with_capacity(n);
     let mut cum = 0.0;
     // Columns closer than a pixel are merged per pixel column (every one of them starts at the zero line).
-    let mut runs = PixelRuns::<1>::new(cw < 1.0);
+    let mut runs = PixelRuns::<1>::new(ctx, cw);
     let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bw, false, s.color, None);
     for (j, v) in vals.iter().enumerate() {
         let x = plot.x + (j as f32 + 0.5) * cw;
@@ -334,10 +335,10 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         2 => DOWN,
         _ => s.color,
     };
-    // At subpixel spacing, merge each colour (total, up, down) per pixel column.
+    // On screen at subpixel spacing, merge each colour (total, up, down) per pixel column.
     // The merged extents approximate the source bars. Down can paint over Up
     // where the extents overlap within a column, regardless of source order.
-    let mut runs = PixelRuns::<3>::new(cw < 1.0);
+    let mut runs = PixelRuns::<3>::new(ctx, cw);
     let draw = |ctx: &mut Ctx, kind: usize, r: &Run| r.rect(ctx, bw, false, color(kind), None);
     for (j, (b, t, kind)) in bars.iter().enumerate() {
         let x = plot.x + (j as f32 + 0.5) * cw - bw / 2.0;
@@ -345,7 +346,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         let (top, h) = (yb.min(yt), (yb - yt).abs().max(0.5));
         runs.at(ctx, x + bw / 2.0, &draw);
         runs.add(ctx, usize::from(*kind), [x, top, bw, h], (x, top, top + h), &draw);
-        // Connectors only between bars a pixel or more apart; closer bars are merged.
+        // Keep the connector spacing independent of mark merging.
         if j + 1 < bars.len() && ncat <= 500 && cw >= 1.0 {
             ctx.out.push(Prim::Line { pts: vec![[x + bw, yt], [x + cw, yt]], color: AXIS, width: 0.75, dash: true });
         }
@@ -380,7 +381,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let f = Fmt::new(&s.number_format);
     let show = slot >= LABEL_SIZE * 0.9;
     // Rows closer than a pixel are merged per pixel row: the bars are centred, so the widest covers the rest.
-    let mut runs = PixelRuns::<1>::new(slot < 1.0);
+    let mut runs = PixelRuns::<1>::new(ctx, slot);
     let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bh, true, s.color, None);
     for (j, v) in vals.iter().enumerate() {
         let bw = (*v / max) as f32 * plot.w;
@@ -870,7 +871,7 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     const FALL: usize = 2;
     const TICK: usize = 3;
     const DOT: usize = 4;
-    let mut runs = PixelRuns::<5>::new(cw < 1.0);
+    let mut runs = PixelRuns::<5>::new(ctx, cw);
     let draw = |ctx: &mut Ctx, style: usize, r: &Run| {
         let [x, y, w, _] = r.first;
         match style {

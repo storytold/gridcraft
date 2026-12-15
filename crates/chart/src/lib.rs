@@ -106,6 +106,12 @@ pub enum Prim {
 /// Measures text width (the UI passes real font metrics; tests use a fixed-width approximation).
 pub trait Measure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32;
+
+    /// Screen renderers can combine marks within one pixel. Vector output keeps each
+    /// mark in source order so that zooming in reveals the original geometry.
+    fn merge_subpixel_marks(&self) -> bool {
+        true
+    }
 }
 
 /// Fixed-width approximation: `0.55 × size` per character (bold 10% wider).
