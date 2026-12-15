@@ -264,7 +264,14 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 
 /// The style a PivotTable's look and custom style give the report cell `oc` in column `ci` of a
 /// `rk` row (`last_header`: the last of the header rows).
-fn report_style(lk: &output::Look, custom: Option<&gridcraft_model::CustomTableStyle>, rk: RowKind, last_header: bool, ci: usize, oc: &OutCell) -> Style {
+fn report_style(
+    lk: &output::Look,
+    custom: Option<&gridcraft_model::CustomTableStyle>,
+    rk: RowKind,
+    last_header: bool,
+    ci: usize,
+    oc: &OutCell,
+) -> Style {
     let flag = match rk {
         RowKind::Header => last_header,
         RowKind::Filter => ci == 0,
