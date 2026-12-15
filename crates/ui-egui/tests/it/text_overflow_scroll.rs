@@ -110,14 +110,25 @@ fn wrapped_booleans_and_errors_keep_diagonal_overflow_until_a_neighbor_is_occupi
         s.execute("home.orientation", json!({"range": "A1:A4", "angle": 30})).unwrap();
     });
 
-    for (text, cell, blank_neighbor, occupied_neighbor) in [("TRUE", "A1", "B1", "B3"), ("#DIV/0!", "A2", "B2", "B4")] {
-        let visible = text_visible_rects(&h, text);
+    for (text, cell, blank_neighbor, occupied_cell, occupied_neighbor) in [("TRUE", "A1", "B1", "A3", "B3"), ("#DIV/0!", "A2", "B2", "A4", "B4")] {
+        let clips = text_clips(&h, text);
         let cell = cell_rect(&h, cell);
         let blank_neighbor = cell_rect(&h, blank_neighbor).shrink(1.0);
+        let occupied_cell = cell_rect(&h, occupied_cell);
         let occupied_neighbor = cell_rect(&h, occupied_neighbor).shrink(1.0);
-        assert!(visible.iter().any(|r| r.intersect(cell).is_positive()), "wrapped {text} remains visible in its cell");
-        assert!(visible.iter().any(|r| r.intersect(blank_neighbor).is_positive()), "30° Wrap Text preserves {text} overflow into a blank neighbor");
-        assert!(!visible.iter().any(|r| r.intersect(occupied_neighbor).is_positive()), "an occupied neighbor confines wrapped {text}");
+        assert_eq!(clips.len(), 2, "one {text} shape is emitted for each tested row");
+        let blank_clip = clips
+            .iter()
+            .find(|r| r.intersect(cell).is_positive() && r.intersect(blank_neighbor).is_positive())
+            .expect("the empty-neighbor row's clip reaches the blank cell");
+        assert!(blank_clip.intersect(cell).is_positive(), "wrapped {text} keeps its own cell in the clip");
+        assert!(blank_clip.right() > blank_neighbor.left(), "30° Wrap Text lets {text}'s clip reach the blank neighbor");
+        let occupied_clip = clips
+            .iter()
+            .find(|r| r.intersect(occupied_cell).is_positive() && !r.intersect(occupied_neighbor).is_positive())
+            .expect("the occupied-neighbor row emits a cell-bounded clip");
+        assert!(occupied_clip.intersect(occupied_cell).is_positive(), "the occupied-row {text} shape reaches its own cell");
+        assert!(occupied_clip.right() <= occupied_neighbor.left() + 1.0, "the occupied neighbor blocks wrapped {text}");
     }
 }
 

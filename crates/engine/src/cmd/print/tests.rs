@@ -206,6 +206,7 @@ fn wrapped_booleans_and_errors_stay_inside_their_pdf_cells() {
         let unwrapped = clip_width(&mut s);
         s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
         let wrapped = clip_width(&mut s);
+        s.execute("home.wrapText", json!({"range": "A1", "on": false})).unwrap();
         s.execute("cell.set", json!({"cell": "B1", "input": "x"})).unwrap();
         let blocked = clip_width(&mut s);
         assert!(unwrapped > blocked, "unwrapped {shown} spills into the empty neighbour");
