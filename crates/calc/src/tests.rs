@@ -1217,6 +1217,48 @@ fn functions_given_by_name() {
 }
 
 #[test]
+fn pivotby_sorts_both_axes_by_their_totals() {
+    // iluebbe reported the two value-sort cases in #1456 and tested them and the hidden-total
+    // fallback in #981. The retained Excel 16.0 build 20326 replay also checks both label sorts.
+    let row_fields = r#"{"a";"b";"c"}"#;
+    let repeated_col = r#"{"x";"x";"y"}"#;
+    let distinct_cols = r#"{"x";"y";"z"}"#;
+    let cases = [
+        (repeated_col, "{3;1;2}", ",,,2", "A1:D5", "|x|y|Total|b|1||1|c||2|2|a|3||3|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,2", "A1:E5", "|y|z|x|Total|a|||3|3|b|1|||1|c||2||2|Total|1|2|3|6"),
+        (repeated_col, "{3;1;2}", ",,,1", "A1:D5", "|x|y|Total|a|3||3|b|1||1|c||2|2|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,1", "A1:E5", "|x|y|z|Total|a|3|||3|b||1||1|c|||2|2|Total|3|1|2|6"),
+        (repeated_col, "{3;1;2}", ",,,2,0", "A1:C5", "|x|y|a|3||b|1||c||2|Total|4|2"),
+        (repeated_col, "{3;1;2}", ",,,-1", "A1:D5", "|x|y|Total|c||2|2|b|1||1|a|3||3|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,-1", "A1:E5", "|z|y|x|Total|a|||3|3|b||1||1|c|2|||2|Total|2|1|3|6"),
+        (distinct_cols, "{3;1;2}", ",,0,,,2", "A1:E4", "|x|y|z|Total|a|3|||3|b||1||1|c|||2|2"),
+        // Sort arrays retain the existing label-order fallback.
+        (repeated_col, "{3;1;2}", ",,,{2,1}", "A1:D5", "|x|y|Total|a|3||3|b|1||1|c||2|2|Total|4|2|6"),
+        (distinct_cols, "{3;1;2}", ",,,,,{2;1}", "A1:E5", "|x|y|z|Total|a|3|||3|b||1||1|c|||2|2|Total|3|1|2|6"),
+    ];
+    let mut t = T::new();
+    let mut check_spill = |formula: &str, extent: &str, expected: &str| {
+        t.set("A1", formula);
+        let sheet = t.wb.sheet(0).unwrap();
+        let extent = gridcraft_core::RangeRef::parse(extent).unwrap();
+        assert_eq!(sheet.spill_ranges.get(&c("A1")), Some(&extent), "{formula}");
+        let cells: Vec<_> = extent.iter().map(|cell| sheet.value(cell).display()).collect();
+        assert_eq!(cells, expected.split('|').collect::<Vec<_>>(), "{formula}");
+    };
+    for (cols, values, options, extent, expected) in cases {
+        let formula = format!("=PIVOTBY({row_fields},{cols},{values},SUM{options})");
+        check_spill(&formula, extent, expected);
+    }
+    // The first rows for b and c differ, but their totals tie. Both axes sort descending
+    // by total, keeping the tied labels ascending and their leading totals in place.
+    check_spill(
+        r#"=PIVOTBY({"c";"b";"a";"b";"c"},{"z";"y";"x";"y";"z"},{3;1;1;3;1},SUM,,-1,-2,-1,-2)"#,
+        "A1:E5",
+        "|Total|y|z|x|Total|9|4|4|1|b|4|4|||c|4||4||a|1|||1",
+    );
+}
+
+#[test]
 fn groupby_and_pivotby_take_a_lambda() {
     let mut t = T::new();
     for (i, (k, c, v)) in [("a", "x", 1), ("b", "x", 2), ("a", "y", 3)].iter().enumerate() {
@@ -2458,6 +2500,32 @@ fn aggregate_arguments_are_read_in_order() {
     t.set("A1", "=SUM(B1:B2,RAND())");
 
     assert_eq!((t.num("A1"), t.num("B2")), (4.968520165759784, 3.3112028100185356));
+}
+
+#[test]
+fn aggregate_intersects_bare_rank_and_percentile_ranges() {
+    let mut t = T::new();
+    for (at, input) in
+        [("A1", "10"), ("A2", "20"), ("A3", "30"), ("A4", "40"), ("B1", "1"), ("B2", "2"), ("B6", "2"), ("C6", "1"), ("C1", "0.25"), ("C2", "0.75")]
+    {
+        t.set(at, input);
+    }
+    let outside = Value::Error(CellError::Value);
+    for (formula, cells) in [
+        ("=AGGREGATE(14,6,A1:A4,B1:B2)", [("D1", Value::Number(40.0)), ("D2", Value::Number(30.0)), ("D3", outside.clone())]),
+        ("=AGGREGATE(14,6,A1:A4,B6:C6)", [("B8", Value::Number(30.0)), ("C8", Value::Number(40.0)), ("D8", outside.clone())]),
+        ("=AGGREGATE(16,6,A1:A4,C1:C2)", [("E1", Value::Number(17.5)), ("E2", Value::Number(32.5)), ("E3", outside)]),
+    ] {
+        for (at, expected) in cells {
+            t.set(at, formula);
+            assert_eq!(t.get(at), expected, "{at}: {formula}");
+        }
+    }
+
+    t.set("D5", "=AGGREGATE(14,6,A1:A4,B2)");
+    // A computed array stays on the value path even when the formula is outside the rank rows.
+    t.set("F5", "=AGGREGATE(14,6,A1:A4,SEQUENCE(2,1,2,-1))");
+    assert_eq!((t.num("D5"), t.num("F5")), (30.0, 30.0));
 }
 
 #[test]

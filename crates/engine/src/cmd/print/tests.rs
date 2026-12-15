@@ -16,6 +16,95 @@ fn pdf_of(s: &mut Session, p: Json) -> (Vec<u8>, u64) {
 fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
+fn three_print_sheets() -> Session {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Third"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    s.execute("pageLayout.printArea", json!({})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"sheet": "Third", "printArea": "D4:E5", "rowBreaks": [12], "colBreaks": ["G"]})).unwrap();
+    s
+}
+
+#[test]
+fn print_area_uses_the_qualified_sheet_and_survives_xlsx_reopen() {
+    let mut s = three_print_sheets();
+    let before_undo = s.doc().unwrap().undo.len();
+    s.execute("pageLayout.printArea", json!({"range": "'Second'!$F$6:$G$7"})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.undo.len(), before_undo + 1);
+
+    let check = |wb: &Workbook| {
+        assert_eq!(wb.active_sheet(), 0, "setting another sheet's print area does not activate it");
+        for (i, (name, area)) in [("Sheet1", "A1:B2"), ("Second", "F6:G7"), ("Third", "D4:E5")].into_iter().enumerate() {
+            let sheet = wb.sheet(i).unwrap();
+            assert_eq!(sheet.name, name);
+            assert_eq!(sheet.print.print_area, RangeRef::parse(area), "{name}");
+        }
+        let third = &wb.sheet(2).unwrap().print;
+        assert_eq!(third.row_breaks, [11]);
+        assert_eq!(third.col_breaks, [6]);
+    };
+    check(&d.wb);
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    check(&reopened);
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("xl/workbook.xml").unwrap(), &mut xml).unwrap();
+    for (index, reference) in ["Sheet1!$A$1:$B$2", "Second!$F$6:$G$7", "Third!$D$4:$E$5"].into_iter().enumerate() {
+        let name = format!(r#"<definedName name="_xlnm.Print_Area" localSheetId="{index}">{reference}</definedName>"#);
+        assert!(xml.contains(&name), "{name}");
+    }
+
+    s.execute("edit.undo", json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.undo.len(), before_undo);
+    assert_eq!(d.wb.active_sheet(), 0);
+    assert_eq!(d.wb.sheet(0).unwrap().print.print_area, RangeRef::parse("A1:B2"));
+    assert_eq!(d.wb.sheet(1).unwrap().print.print_area, None);
+    assert_eq!(d.wb.sheet(2).unwrap().print.print_area, RangeRef::parse("D4:E5"));
+    assert_eq!(d.wb.sheet(2).unwrap().print.row_breaks, [11]);
+    assert_eq!(d.wb.sheet(2).unwrap().print.col_breaks, [6]);
+}
+
+#[test]
+fn print_area_checks_explicit_targets_before_editing() {
+    let mut s = three_print_sheets();
+    let second_area = |s: &Session| s.doc().unwrap().wb.sheet(1).unwrap().print.print_area;
+    s.execute("pageLayout.printArea", json!({"sheet": "Second", "range": "C3:D4"})).unwrap();
+    assert_eq!(second_area(&s), RangeRef::parse("C3:D4"));
+    s.execute("pageLayout.printArea", json!({"sheet": 1, "range": "second!E5:F6"})).unwrap();
+    assert_eq!(second_area(&s), RangeRef::parse("E5:F6"));
+
+    let d = s.doc().unwrap();
+    let (before, undo, redo) = (d.wb.clone(), d.undo.len(), d.redo.len());
+    for args in [
+        json!({"sheet": "Third", "range": "Second!A1"}),
+        json!({"sheet": 0, "range": "Second!A1"}),
+        json!({"range": "Missing!A1"}),
+        json!({"sheet": 9, "range": "A1"}),
+        json!({"sheet": false, "range": "A1"}),
+        json!({"sheet": "Second"}),
+        json!({"sheet": "Third", "range": "Second!A1", "clear": true}),
+    ] {
+        assert!(s.execute("pageLayout.printArea", args.clone()).is_err(), "{args}");
+        let d = s.doc().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&d.wb, &before), "{args}");
+        assert_eq!((d.undo.len(), d.redo.len()), (undo, redo), "{args}");
+    }
+
+    s.execute("pageLayout.printArea", json!({"sheet": "Second", "clear": true})).unwrap();
+    assert_eq!(second_area(&s), None);
+    let d = s.doc().unwrap();
+    assert_eq!(d.wb.active_sheet(), 0);
+    assert_eq!(d.wb.sheet(0).unwrap().print.print_area, RangeRef::parse("A1:B2"));
+    assert_eq!(d.wb.sheet(2).unwrap().print.print_area, RangeRef::parse("D4:E5"));
+}
+
 fn arabic_face_available() -> bool {
     let mut doc = gridcraft_pdf::PdfDoc::new();
     doc.add_page(100.0, 100.0).text(0.0, 50.0, 10.0, Font::Helvetica, [0, 0, 0], "مرحبا");

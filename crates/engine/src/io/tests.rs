@@ -28,6 +28,54 @@ fn imported_indirect_convention_applies_after_xlsx_reopen() {
     assert_eq!(book.sheet(0).unwrap().value(b1), Value::Number(73.0));
 }
 
+#[test]
+fn bare_aggregate_rank_recalculates_after_xlsx_reopen() {
+    use gridcraft_core::{CellError, Value};
+    use gridcraft_model::{Cell, Formula};
+    use serde_json::json;
+
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for (at, n) in [("A1", 10.0), ("A2", 20.0), ("A3", 30.0), ("A4", 40.0), ("B1", 1.0), ("B2", 2.0)] {
+        sh.set_value(CellRef::parse(at).unwrap(), Value::Number(n));
+    }
+    let text = "AGGREGATE(14,6,A1:A4,B1:B2)";
+    for (column, dynamic) in [(3, false), (5, true)] {
+        for row in 0..3 {
+            let mut formula = Formula::new(text);
+            formula.dynamic = dynamic;
+            sh.cells.set(CellRef::new(row, column), Cell::formula(formula));
+        }
+    }
+
+    let expected = [Value::Number(40.0), Value::Number(30.0), Value::Error(CellError::Value)];
+    let assert_values = |session: &crate::Session, middle: f64| {
+        let sh = session.doc().unwrap().wb.sheet(0).unwrap();
+        for (column, dynamic) in [(3, false), (5, true)] {
+            for (row, original) in expected.iter().enumerate() {
+                let at = CellRef::new(row as u32, column);
+                let cell = sh.cell(at).unwrap();
+                let formula = cell.formula.as_ref().unwrap();
+                assert_eq!(formula.text, text);
+                assert_eq!(formula.dynamic, dynamic);
+                let value = if row == 1 { Value::Number(middle) } else { original.clone() };
+                assert_eq!(sh.value(at), value, "row {row}, dynamic {dynamic}");
+            }
+        }
+    };
+
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "ranks.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    assert_values(&session, 30.0);
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "ranks.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_values(&reopened, 30.0);
+    reopened.execute("cell.set", json!({"cell": "B2", "input": "3"})).unwrap();
+    assert_values(&reopened, 20.0);
+}
+
 fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlign)]) -> Workbook {
     let mut wb = Workbook::new();
     let ids: Vec<_> = cells.iter().map(|(_, _, h)| wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.align.h = *h)).collect();
@@ -409,6 +457,39 @@ fn html_export_of_latin_ltr_sheet_is_unchanged() {
                  <tr><td style=\"{cell}text-align:left;\">Apples &amp; &lt;pears&gt;</td><td style=\"{cell}text-align:right;\">3</td></tr></table>"
         )
     );
+}
+
+#[test]
+fn html_export_collapses_hidden_columns_and_keeps_the_table_slots() {
+    use gridcraft_core::Value;
+    use gridcraft_model::{HAlign, LineInfo};
+
+    let mut wb = book(
+        false,
+        &[
+            ("A1", Value::text("Left"), HAlign::General),
+            ("B1", Value::text("Hidden column value"), HAlign::General),
+            ("C1", Value::text("Right"), HAlign::General),
+            ("A2", Value::text("Omitted row"), HAlign::General),
+            ("A3", Value::text("Across A and B"), HAlign::General),
+            ("C3", Value::text("After merge"), HAlign::General),
+        ],
+    );
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.rows.insert(1, LineInfo { hidden: true, ..Default::default() });
+    sh.merges.push(RangeRef::parse("A3:B3").unwrap());
+    let visible = to_html(&wb, 0).unwrap();
+
+    wb.sheet_mut(0).unwrap().cols.insert(1, LineInfo { hidden: true, ..Default::default() });
+    let hidden = to_html(&wb, 0).unwrap();
+    let columns = "<colgroup><col><col style=\"visibility:collapse;width:0\"><col></colgroup>";
+    assert!(hidden.contains(&format!("<table>{columns}<tr>")), "{hidden}");
+    assert_eq!(hidden.replacen(columns, "", 1), visible);
+    assert_eq!(hidden.matches("<tr>").count(), 2);
+    let cells: Vec<_> = hidden.split("<td ").skip(1).map(|cell| cell.split_once("</td>").unwrap().0.split_once('>').unwrap()).collect();
+    let values: Vec<_> = cells.iter().map(|&(_, text)| text).collect();
+    assert_eq!(values, ["Left", "Hidden column value", "Right", "Across A and B", "After merge"]);
+    assert!(cells[3].0.contains("colspan=\"2\""), "{hidden}");
 }
 
 #[test]
