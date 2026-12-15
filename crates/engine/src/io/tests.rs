@@ -1209,6 +1209,14 @@ fn sylk_rejects_other_files_and_survives_damage() {
     assert_eq!(warnings.len(), 1, "skipped records are reported: {warnings:?}");
 }
 
+#[test]
+fn sylk_unquoted_comma_decimal_is_numeric_quoted_is_text() {
+    let (wb, _) = open_bytes("comma.slk", b"ID;P\nC;Y1;X1;K0,125\nC;X2;K\"0,125\"\nE\n").unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::Number(0.125), "an unquoted comma decimal is a number");
+    assert_eq!(sh.value(CellRef::parse("B1").unwrap()), gridcraft_core::Value::Text("0,125".into()), "a quoted comma decimal stays text");
+}
+
 /// #4360: Excel marks a SYLK file written with the 1904 date system in the options record's `V`
 /// field (`V4`; `V0` is the 1900 system). Reading that field keeps the dates the file shows, and
 /// saving as XLSX keeps the calendar, instead of moving every date back 1,462 days.

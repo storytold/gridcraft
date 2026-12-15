@@ -42,9 +42,90 @@ fn uses_1904_calendar(bytes: &[u8]) -> bool {
     false
 }
 
+/// The offset of the comma in a comma-decimal number token, if the token is one: an optional
+/// sign, digits, a comma, fraction digits, and an optional exponent. Surrounding whitespace is
+/// ignored, as the reader's number parse tolerates it.
+fn comma_decimal_offset(token: &[u8]) -> Option<usize> {
+    let token = token.trim_ascii();
+    let digits = |bytes: &[u8], mut i: usize| {
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        i
+    };
+    let mut i = 0;
+    if i < token.len() && (token[i] == b'+' || token[i] == b'-') {
+        i += 1;
+    }
+    i = digits(token, i);
+    if i >= token.len() || token[i] != b',' {
+        return None;
+    }
+    let comma = i;
+    let fraction = digits(token, i + 1);
+    if fraction == i + 1 {
+        return None;
+    }
+    i = fraction;
+    if i < token.len() && (token[i] == b'e' || token[i] == b'E') {
+        i += 1;
+        if i < token.len() && (token[i] == b'+' || token[i] == b'-') {
+            i += 1;
+        }
+        let exponent = digits(token, i);
+        if exponent == i {
+            return None;
+        }
+        i = exponent;
+    }
+    (i == token.len()).then_some(comma)
+}
+
+/// Rewrites a comma decimal separator to a dot in unquoted `K` number fields. SYLK separates
+/// fields with semicolons, so a writer in a comma-decimal locale can write `K0,125`; the reader
+/// parses numbers with a dot, so that token would fall back to text. A quoted `K` value is text
+/// and keeps its comma, as do commas anywhere else (formula arguments, quoted strings).
+fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut in_quotes = false;
+    let mut field_start = true;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            in_quotes = !in_quotes;
+            field_start = false;
+        } else if in_quotes {
+            // Inside a quoted value a semicolon or `K` is part of the text, not a field.
+        } else if b == b';' || b == 13 || b == 10 {
+            field_start = true;
+        } else if field_start && b == b'K' && bytes.get(i + 1).is_some_and(|&next| next != b'"') {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && !matches!(bytes[end], b';' | 13 | 10) {
+                end += 1;
+            }
+            let token = &bytes[start..end];
+            let leading = token.len() - token.trim_ascii_start().len();
+            if let Some(offset) = comma_decimal_offset(token) {
+                out[start + leading + offset] = b'.';
+                i = end;
+                field_start = false;
+                continue;
+            }
+            field_start = false;
+        } else {
+            field_start = false;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Reads a SYLK file into a one-sheet workbook. Returns the workbook and its warnings.
 pub fn read(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
-    let file = sylk::read(bytes).map_err(|e| match e {
+    let normalized = normalize_comma_decimals(bytes);
+    let file = sylk::read(&normalized).map_err(|e| match e {
         sylk::Error::TooLarge => EngineError::Other(format!("We can't open '{name}': the SYLK file is larger than {} MB.", sylk::MAX_BYTES >> 20)),
         _ => EngineError::Other(format!("We can't open '{name}': it isn't a SYLK file (it doesn't start with an ID record).")),
     })?;
