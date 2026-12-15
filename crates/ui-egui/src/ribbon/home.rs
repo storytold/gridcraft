@@ -529,10 +529,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 ],
             );
         });
-        let case = small_button(ui, Icon::Letter, "Case", "Change Case", true);
-        for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["edit.changeCase"]) {
-            keytip(app, ui, sequence, case.rect.center_bottom());
-        }
+        let case = small_button(ui, Icon::Letter, "Change Case", "Change Case", true);
         egui::Popup::menu(&case).show(|ui| {
             menu_items(
                 app,

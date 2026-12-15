@@ -397,34 +397,32 @@ fn change_case(s: &mut Session, p: &Json) -> Result<Json> {
         Some(other) => return Err(bad("edit.changeCase", format!("unknown mode `{other}`"))),
         None => return Err(bad("edit.changeCase", "mode is required")),
     };
-    let mut targets: Vec<(CellRef, Cell)> = {
+    let targets: Vec<(CellRef, Cell)> = {
         let d = s.doc()?;
         let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::Other("no such sheet".into())) };
-        ranges
-            .iter()
-            .flat_map(|whole| {
-                let skip = filtered_rows(sh, *whole);
-                let Some(used) = sh.used_range().and_then(|used| whole.intersection(&used)) else { return Vec::new() };
-                sh.cells
-                    .iter_range(used)
-                    .filter(|(at, cell)| !skip.contains(&at.row) && cell.formula.is_none() && cell.py.is_none())
-                    .filter_map(|(at, cell)| match &cell.value {
-                        Value::Text(text) if !text.is_empty() => {
-                            let changed = change_text_case(text, mode);
-                            (changed != text.as_ref()).then(|| {
-                                let mut updated = cell.clone();
-                                updated.value = Value::Text(changed.into());
-                                (*at, updated)
-                            })
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        let explicit_ranges = p.get("range").is_some() || p.get("cell").is_some();
+        let mut seen = (explicit_ranges && ranges.len() > 1).then(std::collections::BTreeSet::new);
+        let mut targets = Vec::new();
+        for whole in &ranges {
+            let skip = filtered_rows(sh, *whole);
+            for (at, cell) in sh.cells.iter_range(*whole) {
+                if skip.contains(&at.row) || seen.as_mut().is_some_and(|visited| !visited.insert(at)) || cell.formula.is_some() || cell.py.is_some() {
+                    continue;
+                }
+                if let Value::Text(text) = &cell.value
+                    && !text.is_empty()
+                {
+                    let changed = change_text_case(text, mode);
+                    if changed != text.as_ref() {
+                        let mut updated = cell.clone();
+                        updated.value = Value::Text(changed.into());
+                        targets.push((at, updated));
+                    }
+                }
+            }
+        }
+        targets
     };
-    targets.sort_by_key(|(at, _)| *at);
-    targets.dedup_by_key(|(at, _)| *at);
     if targets.is_empty() {
         return Ok(json!({"changed": 0}));
     }

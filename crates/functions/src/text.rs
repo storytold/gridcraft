@@ -182,10 +182,15 @@ pub enum TextCase {
     Sentence,
 }
 
+fn sentence_closer(ch: char) -> bool {
+    matches!(ch, '\'' | '"' | ')' | ']' | '}' | '’' | '”' | '»' | '›')
+}
+
 /// Changes text casing with the same single-character rules used by LOWER, UPPER, and PROPER.
 /// Sentence case preserves existing letters and capitalizes the first letter and letters after
-/// conventional sentence terminators. It intentionally does not infer sentence boundaries from
-/// abbreviations or change the casing of acronyms and proper nouns.
+/// sentence terminators. ASCII punctuation starts a new sentence only at whitespace or end of
+/// text, allowing trailing closing quotes and brackets. CJK terminators also start one immediately.
+/// This deterministic rule preserves intra-token periods, acronyms, and other existing casing.
 pub fn change_case(s: &str, case: TextCase) -> String {
     match case {
         TextCase::Lower => s.chars().map(lower_char).collect(),
@@ -207,13 +212,17 @@ pub fn change_case(s: &str, case: TextCase) -> String {
         TextCase::Sentence => {
             let mut out = String::with_capacity(s.len());
             let mut capitalize = true;
-            for ch in s.chars() {
+            let chars: Vec<char> = s.chars().collect();
+            for (i, &ch) in chars.iter().enumerate() {
                 if ch.is_alphabetic() {
                     out.push(if capitalize { proper_upper_char(ch) } else { ch });
                     capitalize = false;
                 } else {
                     out.push(ch);
-                    if matches!(ch, '.' | '?' | '!' | '。' | '？' | '！') {
+                    let cjk_terminator = matches!(ch, '。' | '？' | '！');
+                    let ascii_terminator = matches!(ch, '.' | '?' | '!')
+                        && chars[i + 1..].iter().copied().find(|next| !sentence_closer(*next)).is_none_or(char::is_whitespace);
+                    if cjk_terminator || ascii_terminator {
                         capitalize = true;
                     }
                 }
@@ -244,6 +253,8 @@ mod change_case_tests {
         assert_eq!(change_case("Straße", TextCase::Upper), "STRAßE");
         assert_eq!(change_case("2-way street's", TextCase::Title), "2-Way Street'S");
         assert_eq!(change_case("hELLO NASA. mIXED Case! next? yes.", TextCase::Sentence), "HELLO NASA. MIXED Case! Next? Yes.");
+        assert_eq!(change_case("See example.com or v2.0beta. next NASA.", TextCase::Sentence), "See example.com or v2.0beta. Next NASA.");
+        assert_eq!(change_case("He said, \"hello.\u{201D} next", TextCase::Sentence), "He said, \"hello.\u{201D} Next");
         assert_eq!(change_case("İSTANBUL", TextCase::Lower), "istanbul");
         assert_eq!(change_case("", TextCase::Sentence), "");
     }
