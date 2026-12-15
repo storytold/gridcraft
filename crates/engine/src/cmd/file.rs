@@ -6,7 +6,7 @@ use super::{CommandSpec, Result, Session, always, bad, bool_param, cmd, edit, ha
 use crate::{DocState, EngineError};
 
 mod losses;
-pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
+pub use losses::{SaveLosses, save_losses, xlsx_save_losses, xlsx_workbook_save_losses};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
