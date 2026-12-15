@@ -6,6 +6,7 @@ use super::{CommandSpec, Result, Session, always, bad, bool_param, cmd, edit, ha
 use crate::{DocState, EngineError};
 
 mod losses;
+pub(crate) use losses::reported;
 pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -16,8 +17,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
-        cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
-        cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
+        cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE); `warnings` says what the format could not keep", has_doc, |s, p| losses::reported(s, "file.exportCsv", p, |s, p| export(s, p, "csv"))),
+        cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path} → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.exportHtml", p, |s, p| export(s, p, "html"))),
         cmd!("file.properties", "Properties", ["File"], None, "{title?, subject?, author?, company?, keywords?, description?}", has_doc, properties),
         cmd!(
             query "file.options",
@@ -109,6 +110,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
+    // Saving as an XLSX encrypts the workbook again with the password it was opened with.
+    doc.password = str_param(p, "password").filter(|_| encrypted).map(crate::WorkbookPassword::new);
     let i = s.add_document(doc);
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
@@ -158,6 +161,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
         None => crate::io::save_bytes(wb, &path)?,
     };
+    let bytes = encrypt_with_password(d, kind, bytes)?;
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
     // since a Distinct Count added after an earlier save is still unreported.
@@ -188,6 +192,15 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
 /// had when opened; any other path goes by its extension.
 fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
     crate::io::FileKind::from_path(path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path)))
+}
+
+/// `bytes` encrypted again with the password the workbook was opened with, when they are an
+/// .xlsx; other formats can't keep a password (the save reports that as a loss).
+fn encrypt_with_password(d: &DocState, kind: Option<crate::io::FileKind>, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    match d.password.as_ref().filter(|_| kind == Some(crate::io::FileKind::Xlsx)) {
+        Some(password) => gridcraft_xlsx::encrypt(&bytes, password.expose()).map_err(|e| EngineError::Other(e.to_string())),
+        None => Ok(bytes),
+    }
 }
 
 /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
@@ -222,7 +235,7 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
-    let bytes = crate::io::save_bytes(&d.wb, &name)?;
+    let bytes = encrypt_with_password(d, crate::io::FileKind::from_path(&name), crate::io::save_bytes(&d.wb, &name)?)?;
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }

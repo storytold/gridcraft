@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gridcraft_core::{DateSystem, RangeRef};
 use gridcraft_model::{
-    CalcMode, CellPicture, DefinedName, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility,
-    Workbook, WorkbookView,
+    CalcMode, DefinedName, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility, Workbook,
+    WorkbookView,
 };
 
 use crate::package::{Package, Rel};
@@ -38,7 +38,7 @@ pub struct Ctx<'a> {
     /// Custom number formats from the styles part, by id.
     pub num_fmts: std::collections::HashMap<u32, String>,
     /// Value metadata blocks, indexed by the worksheet's one-based `vm` attribute.
-    pub cell_pictures: Vec<Option<Arc<CellPicture>>>,
+    pub rich_values: Vec<Option<crate::richdata::RichValue>>,
     /// x14 conditional-format ids of the current sheet's data bars, with the index of the rule in `cond_formats`.
     pub cf_ext_ids: Vec<(String, usize)>,
     /// PivotCharts (by chart id) and their series' cached points, checked against the cells once
@@ -430,7 +430,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         persons: Default::default(),
         next_id: 1,
         num_fmts: Default::default(),
-        cell_pictures: vec![],
+        rich_values: vec![],
         cf_ext_ids: vec![],
         pivot_charts: vec![],
         chart_budget: crate::chart::ChartReadBudget::new(),
@@ -448,7 +448,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let (wb_xml, libreoffice_ref_syntax) = workbook_xml(&mut cx.pkg, &wb_part)?;
     let wb_rels = cx.pkg.rels(&wb_part)?;
     let mut kept = crate::passthrough::KeptReader::new(&mut cx);
-    cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {
+    cx.rich_values = match crate::richdata::read(&mut cx, &wb_rels) {
         Ok(pictures) => pictures,
         Err(error) => {
             cx.warn(format!("cell-picture data could not be read ({error}); scalar fallbacks were retained"));

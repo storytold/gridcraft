@@ -167,7 +167,9 @@ impl SheetApp {
         }
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
-        if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
+        if matches!(id, "file.save" | "file.saveAs" | "file.exportCsv" | "file.exportHtml" | "file.exportPdf")
+            && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() })
+        {
             return;
         }
         match self.run(id, params) {
@@ -488,7 +490,7 @@ impl SheetApp {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
                         self.run_or_alert("file.save", json!({"path": path}));
                     }
-                } else if self.services.download.is_some() && !self.hold_save(SaveRequest::Download) {
+                } else if self.services.download.is_some() && !self.hold_save(SaveRequest::Download("xlsx".into())) {
                     self.download_workbook("xlsx");
                 }
             }
