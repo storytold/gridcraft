@@ -19,6 +19,13 @@ impl SheetApp {
     /// about.
     pub fn close_decision(&mut self, ctx: &egui::Context) -> CloseDecision {
         if self.printing.busy() {
+            #[cfg(target_os = "macos")]
+            if self.native_windows && self.allow_close {
+                // Hold cancels the queued quit. Consume its root event without closing
+                // an individual workbook, and let a later last-window close try again.
+                self.allow_close = false;
+                self.empty_close_pending = true;
+            }
             return CloseDecision::Hold;
         }
         if self.allow_close {

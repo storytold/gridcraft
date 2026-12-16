@@ -289,6 +289,22 @@ fn start_print(desk: &mut Desk) -> std::sync::mpsc::Sender<Result<String, String
 
 #[cfg(target_os = "macos")]
 #[test]
+fn file_close_retries_a_quit_held_by_printing() {
+    let (mut desk, sender) = printing_desk();
+    let sent = desk.frame_with(|app, ctx| app.request_quit(ctx));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    let held = desk.close(desk.window_of(0));
+    assert!(sent_to(&held, ViewportId::ROOT, &ViewportCommand::CancelClose));
+    assert_eq!(desk.app.session.documents().len(), 1);
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    desk.app.run("file.close", json!({})).unwrap();
+    assert!(desk.app.session.documents().is_empty());
+    assert!(sent_to(&desk.frames(2), ViewportId::ROOT, &ViewportCommand::Close));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn explicit_quit_supersedes_a_queued_empty_window_close() {
     let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
     desk.close(desk.window_of(0));

@@ -376,7 +376,7 @@ pub struct SheetApp {
     /// Every unsaved workbook has been answered for quitting (or `app.quit` asked): the next
     /// window close goes through.
     pub allow_close: bool,
-    /// A queued root close belongs to the empty session, never a replacement workbook.
+    /// A root close for an empty session or a blocked quit must never close a workbook.
     #[cfg(target_os = "macos")]
     empty_close_pending: bool,
     /// Linux/BSD: the window has no system frame; the title bar draws minimize, maximize and

@@ -145,7 +145,7 @@ impl DocWindows {
         }
         if self.list.is_empty() {
             if self.quit_with_last_window {
-                // A busy print submission would veto the close but leave allow_close set.
+                // A busy print submission would veto the close.
                 // Recheck on the next frame, after polling printing and any newly opened workbooks.
                 #[cfg(target_os = "macos")]
                 if app.printing.busy() {
