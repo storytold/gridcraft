@@ -686,6 +686,169 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
 }
 
 #[test]
+fn localized_format_presets_keep_engine_codes() {
+    let mut h = harness(blank());
+    h.state_mut().run("app.language.set", json!({"language": "ru"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "0.75"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+
+    for (name, code) in [
+        ("Time", gridcraft_engine::cmd::format::format_code_for("Time")),
+        ("Short Date", gridcraft_engine::cmd::format::format_code_for("Short Date")),
+    ] {
+        h.get_by_label(Language::Ru.tr(name)).click();
+        h.run_steps(2);
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], code);
+    }
+}
+
+#[test]
+fn localized_format_code_edit_keeps_its_text_and_caret_between_frames() {
+    let mut h = harness(blank());
+    h.state_mut().run("app.language.set", json!({"language": "ru"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.state_mut().dialog.as_mut().unwrap().values.insert("style".into(), json!({"num_fmt": "[Red]0"}));
+    h.run_steps(3);
+
+    let label = Language::Ru.tr("Type (custom format code):");
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+    field.click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).is_focused());
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).is_focused());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for ch in "[Red]0".chars() {
+        text(&mut h, &ch.to_string());
+    }
+
+    let id = egui::Id::unique("gridcraft.format_cells.number_code");
+    let caret = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap().cursor.char_range().unwrap().primary.index.0;
+    assert_eq!(caret, "[Red]0".chars().count());
+    h.run_steps(2);
+    fn paints(shape: &egui::Shape, text: &str) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| paints(shape, text)),
+            egui::Shape::Text(shape) => shape.galley.text() == text,
+            _ => false,
+        }
+    }
+    assert!(h.output().shapes.iter().any(|shape| paints(&shape.shape, "[Red]0")));
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+    assert!(field.is_focused());
+    assert_eq!(field.value().as_deref(), Some("[Red]0"));
+    let caret = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap().cursor.char_range().unwrap().primary.index.0;
+    assert_eq!(caret, "[Red]0".chars().count());
+
+    text(&mut h, "x");
+    assert!(h.output().shapes.iter().any(|shape| paints(&shape.shape, "[Red]0x")));
+    let style = &h.state().dialog.as_ref().unwrap().values["style"];
+    assert_eq!(style["num_fmt"], "[Red]0x");
+}
+
+#[test]
+fn localized_format_code_discards_drafts_on_language_change() {
+    let mut h = harness(blank());
+    h.state_mut().run("app.language.set", json!({"language": "ru"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    let ru_label = Language::Ru.tr("Type (custom format code):");
+    let ru_field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, ru_label);
+    ru_field.click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    text(&mut h, "[Красный]0.0");
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "[Red]0.0");
+    h.state_mut().run("app.language.set", json!({"language": "en"})).unwrap();
+    h.run_steps(2);
+
+    let label = Language::En.tr("Type (custom format code):");
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+    assert_eq!(field.value().as_deref(), Some("[Red]0.0"));
+    field.click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    text(&mut h, "[Red]0.00");
+
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "[Red]0.00");
+}
+
+#[test]
+fn localized_format_code_undo_restores_canonical_bracket_identity() {
+    let mut h = harness(blank());
+    h.state_mut().run("app.language.set", json!({"language": "ru"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    let style = gridcraft_engine::model::Style { num_fmt: gridcraft_engine::model::NumFmt::new("0[ч]"), ..Default::default() };
+    h.state_mut().dialog.as_mut().unwrap().values.insert("style".into(), serde_json::to_value(style).unwrap());
+    h.run_steps(3);
+
+    let label = Language::Ru.tr("Type (custom format code):");
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+    field.click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).is_focused());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    text(&mut h, "0");
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "0");
+
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).value().as_deref(), Some("0[ч]"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "0[ч]");
+
+    key(&mut h, Key::End, Modifiers::NONE);
+    text(&mut h, ".00");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "0[ч].00");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "0[ч]");
+    key(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).value().as_deref(), Some("0[ч].00"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "0[ч].00");
+}
+
+#[test]
+fn localized_format_code_converts_a_new_elapsed_bracket() {
+    let mut h = harness(blank());
+    h.state_mut().run("app.language.set", json!({"language": "ru"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    let label = Language::Ru.tr("Type (custom format code):");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    text(&mut h, "0[ч]");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "0[h]");
+}
+
+#[test]
+fn replacing_an_opaque_format_with_the_same_text_is_a_new_edit() {
+    let mut h = harness(blank());
+    h.state_mut().run("app.language.set", json!({"language": "ru"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    let style = gridcraft_engine::model::Style { num_fmt: gridcraft_engine::model::NumFmt::new("0[ч]"), ..Default::default() };
+    h.state_mut().dialog.as_mut().unwrap().values.insert("style".into(), serde_json::to_value(style).unwrap());
+    h.run_steps(3);
+
+    let label = Language::Ru.tr("Type (custom format code):");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    text(&mut h, "0[ч]");
+
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], "0[h]");
+}
+
+#[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
     // had just opened).
