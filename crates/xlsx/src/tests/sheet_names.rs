@@ -22,6 +22,24 @@ fn unrepresentable_sheet_names_are_refused() {
     assert!(write_xlsx(&book(&["Data", "Other"])).is_ok());
 }
 
+/// #4454: Excel's 31-unit sheet name limit counts UTF-16 code units, not Unicode scalar values.
+#[test]
+fn sheet_names_over_31_utf16_units_are_refused() {
+    let ok_name = format!("{}a", "😀".repeat(15)); // 31 UTF-16 code units
+    let too_long = "😀".repeat(16); // 32 UTF-16 code units
+    let wb = Workbook::new();
+    assert!(wb.check_sheet_name(&ok_name, None).is_ok());
+    assert!(wb.check_sheet_name(&too_long, None).is_err());
+    assert!(write_xlsx(&book(&[&ok_name])).is_ok());
+    assert!(matches!(write_xlsx(&book(&[&too_long])), Err(IoError::Format(_))));
+
+    let mut names = crate::read::SheetNames::default();
+    let first = names.unique(&too_long, 0);
+    let second = names.unique(&too_long, 1);
+    assert!(first.encode_utf16().count() <= 31, "{first:?}");
+    assert!(second.encode_utf16().count() <= 31, "{second:?}");
+}
+
 /// A saved sheet keeps its `sheetId`; a copied or new sheet gets one no other sheet asks for.
 #[test]
 fn sheet_ids_survive_a_save() {

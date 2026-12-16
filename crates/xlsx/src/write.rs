@@ -221,7 +221,7 @@ fn check_sheet_names(wb: &Workbook) -> Result<(), IoError> {
         let name = &sheet.name;
         let bad = if name.is_empty() {
             Some("is blank")
-        } else if name.chars().count() > 31 {
+        } else if name.encode_utf16().count() > 31 {
             Some("is longer than 31 characters")
         } else if name.chars().any(|c| matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']')) {
             Some("contains one of : \\ / ? * [ ]")
@@ -600,7 +600,7 @@ fn write_sheets(
             Visibility::Hidden => " state=\"hidden\"",
             Visibility::VeryHidden => " state=\"veryHidden\"",
         };
-        let name: String = sheet.name.chars().take(31).collect();
+        let name = gridcraft_model::truncate_utf16(&sheet.name, 31);
         let sheet_id = ids.take(sheet.file_id);
         let _ = write!(sheets_xml, "<sheet name=\"{}\" sheetId=\"{sheet_id}\"{state} r:id=\"{rid}\"/>", esc_attr(&name));
     }

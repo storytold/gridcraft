@@ -90,20 +90,21 @@ impl SheetNames {
 
     /// A valid name for the `i`-th sheet based on `name`, not yet taken; it is recorded as taken.
     pub(crate) fn unique(&mut self, name: &str, i: usize) -> String {
-        let mut base: String = name.chars().filter(|c| !matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']')).take(31).collect();
+        let cleaned: String = name.chars().filter(|c| !matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']')).collect();
+        let mut base = gridcraft_model::truncate_utf16(&cleaned, 31);
         if base.trim().is_empty() {
             base = format!("Sheet{}", i + 1);
         }
         if self.taken.insert(base.to_ascii_lowercase()) {
             return base;
         }
-        let key: String = base.chars().take(25).collect::<String>().to_ascii_lowercase();
+        let key = gridcraft_model::truncate_utf16(&base, 25).to_ascii_lowercase();
         let mut n = self.next_suffix.get(&key).copied().unwrap_or(2);
         loop {
-            // 25 characters of the base, fewer once the suffix grows past ` (999)`, so the name
-            // stays within 31 characters however many duplicates there are.
+            // 25 UTF-16 units of the base, fewer once the suffix grows past ` (999)`, so the name
+            // stays within 31 UTF-16 code units however many duplicates there are.
             let suffix = format!(" ({n})");
-            let short: String = base.chars().take(31usize.saturating_sub(suffix.len()).min(25)).collect();
+            let short = gridcraft_model::truncate_utf16(&base, 31usize.saturating_sub(suffix.len()).min(25));
             let candidate = format!("{short}{suffix}");
             n = n.saturating_add(1);
             if self.taken.insert(candidate.to_ascii_lowercase()) {
