@@ -405,6 +405,17 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     StylesIn { xfs, dxfs, dxf_fill_colors, dxf_has_font_color, palette, named, num_fmts: fmts }
 }
 
+/// The solid fill colour a colour filter's dxf states: its foreground first (the reference's
+/// swatch), then its background for files that state only that. `Auto` when it states neither.
+fn read_dxf_fill_color(x: &El, palette: &[u32]) -> Color {
+    let Some(p) = x.child("fill").and_then(|f| f.child("patternFill")) else { return Color::Auto };
+    if !matches!(p.attr("patternType"), None | Some("solid")) {
+        return Color::Auto;
+    }
+    let fg = opt_color(p.child("fgColor"), palette);
+    if fg != Color::Auto { fg } else { opt_color(p.child("bgColor"), palette) }
+}
+
 /// One differential format (`dxf`): the style it sets over a cell's own.
 fn read_dxf<'a>(x: &'a El, palette: &[u32], fmts: &HashMap<u32, NumFmt>, inline_fmts: &mut HashMap<&'a str, NumFmt>) -> Style {
     let mut s = Style::default();
