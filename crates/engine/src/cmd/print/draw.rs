@@ -84,6 +84,10 @@ impl gridcraft_chart::Measure for PdfMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         gridcraft_pdf::text_width(if bold { Font::HelveticaBold } else { Font::Helvetica }, size, text)
     }
+
+    fn merge_subpixel_marks(&self) -> bool {
+        false
+    }
 }
 
 /// Maps chart-space coordinates to the page.
