@@ -391,25 +391,66 @@ fn functions(a: &FunctionsArgs, io: &mut Io) -> Result<(), CliError> {
     Ok(())
 }
 
-fn connect(port: &str) -> Result<gridcraft_mcp::Remote, CliError> {
-    use gridcraft_mcp::control_addr;
-    let addr = control_addr(port);
-    gridcraft_mcp::Remote::connect(&addr).map_err(|e| CliError::Connect { addr, port: port.to_owned(), message: e.to_string() })
+/// The stderr line for `mcp --connect`: the flag works for one more release.
+const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and will be removed in a later release; plain `gridcraft-cli mcp` finds the open GridCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
+
+/// The session a headless `mcp` serves: `--in` (read through the roots when they are given), `--sample`, or a blank one.
+fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
+    match (&a.input, &a.sample) {
+        (Some(p), _) => open(io, p),
+        (None, Some(name)) => sample(io, name),
+        (None, None) => Ok(blank()),
+    }
 }
 
-/// `mcp` (headless, in-process engine) or `mcp --connect PORT|HOST:PORT` (drive a running app started with
-/// `gridcraft --control PORT`). JSON-RPC on stdin/stdout; logs on stderr.
+/// `mcp`: the open GridCraft window while the person lets agents use it, found through its connection file on every
+/// tool call, otherwise a headless session (`gridcraft_mcp::agents`). `--headless` (or `--in`/`--sample`, which name a
+/// headless workbook) always runs headless. `--connect PORT|HOST:PORT` drives an app started with `gridcraft --control
+/// PORT` (deprecated). JSON-RPC on stdin/stdout; logs on stderr.
 fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
+    use gridcraft_engine::file_access::{AutomationRoots, confine_process};
+    use gridcraft_mcp::agents::{APP_EXE, LiveBackend, LiveConfig, control_window, settings_dir};
     use gridcraft_mcp::{Backend, Headless, Server};
-    let backend: Box<dyn Backend> = match &a.connect {
-        Some(c) => Box::new(connect(c)?),
-        None => {
-            let session = match (&a.input, &a.sample) {
-                (Some(p), _) => open(io, p)?,
-                (None, Some(name)) => sample(io, name)?,
-                (None, None) => blank(),
+    // The roots are checked before anything is opened or connected to.
+    let roots = AutomationRoots::new(a.read_root.as_deref(), a.write_root.as_deref()).map_err(CliError::engine)?;
+    let headless_only = a.headless || a.input.is_some() || a.sample.is_some();
+    let backend: Box<dyn Backend> = match (&a.connect, settings_dir()) {
+        (Some(c), _) => {
+            errln!(io, "{CONNECT_DEPRECATED}");
+            Box::new(control_window(c).map_err(CliError::engine)?)
+        }
+        (None, Some(dir)) if !headless_only => {
+            let mut cfg = LiveConfig::new(dir);
+            cfg.when_closed = a.when_closed;
+            cfg.read_root = a.read_root.clone();
+            cfg.write_root = a.write_root.clone();
+            cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, APP_EXE));
+            Box::new(LiveBackend::new(cfg))
+        }
+        (None, None) if !headless_only && a.when_closed.is_some() => {
+            return Err(CliError::engine(
+                "no settings folder (APPDATA or HOME is not set), so the open GridCraft window can't be found; use --headless for a session without a window",
+            ));
+        }
+        (None, _) => {
+            // As in every Craft app: each automation root grants that direction of file access and an omitted one
+            // denies it, so with neither the session opens and saves nothing. With roots, they apply before --in, and to
+            // worker threads as well as calls arriving over MCP; without them, the --in file is opened before that.
+            let (session, roots) = match roots {
+                Some(roots) => {
+                    if !confine_process(roots.clone()) {
+                        return Err(CliError::engine("automation roots were already configured for this process"));
+                    }
+                    (mcp_session(io, a)?, roots)
+                }
+                None => {
+                    let session = mcp_session(io, a)?;
+                    let none = AutomationRoots::none();
+                    confine_process(none.clone());
+                    (session, none)
+                }
             };
-            Box::new(Headless::with_session(session))
+            Box::new(Headless::with_session(session).with_automation_roots(Some(roots)))
         }
     };
     errln!(io, "gridcraft-cli: MCP server on stdio ({})", backend.describe());
@@ -418,12 +459,12 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     Server::new(backend).serve(stdin.lock(), &mut *io.out).map_err(CliError::engine)
 }
 
-/// `send PORT METHOD [JSON]`: one control-channel request to a running app.
+/// `send PORT METHOD [JSON]`: one control-channel request to a running `gridcraft --control` app.
 fn send(a: &SendArgs, io: &mut Io) -> Result<(), CliError> {
     use gridcraft_mcp::Backend;
+    use gridcraft_mcp::agents::control_window;
     let params = a.params.clone().unwrap_or_else(|| json!({}));
-    let mut r = connect(&a.port)?;
-    let v = r.call(&a.method, params).map_err(CliError::engine)?;
+    let v = control_window(&a.port).map_err(CliError::engine)?.call(&a.method, params).map_err(CliError::engine)?;
     outln!(io, "{}", pretty(&v));
     Ok(())
 }

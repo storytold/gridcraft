@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use craft_control::agents::WhenAppClosed;
 use serde_json::Value;
 
 use crate::script::{ScriptError, Step, parse_command};
@@ -55,7 +56,7 @@ pub(crate) enum Command {
     /// List the formula functions
     #[command(after_help = EXIT_STATUS)]
     Functions(FunctionsArgs),
-    /// Serve MCP on stdio, headless or driving the running app
+    /// Serve MCP on stdio: the open GridCraft window while agents may use it, otherwise a headless session
     #[command(after_help = EXIT_STATUS)]
     Mcp(McpArgs),
     /// Send one control-channel request to the running app
@@ -249,15 +250,35 @@ pub(crate) struct FunctionsArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct McpArgs {
-    /// Drive the running app (started with `gridcraft --control PORT`) instead of a headless workbook
-    #[arg(long, value_name = "PORT", conflicts_with_all = ["input", "sample"])]
+    /// Drive the app started with `gridcraft --control PORT` (deprecated: plain `mcp` finds the open window itself)
+    #[arg(long, value_name = "PORT", conflicts_with_all = ["input", "sample", "headless", "when_closed", "read_root", "write_root"])]
     pub(crate) connect: Option<String>,
-    /// Serve this workbook
+    /// Serve a headless session even while the open GridCraft window is available
+    #[arg(long)]
+    pub(crate) headless: bool,
+    /// What a tool call does while GridCraft is closed: launch (open it and wait), headless or error
+    #[arg(long = "when-closed", value_name = "CHOICE", value_parser = when_closed, conflicts_with_all = ["headless", "input", "sample"])]
+    pub(crate) when_closed: Option<WhenAppClosed>,
+    /// Serve this workbook (a headless session)
     #[arg(long = "in", value_name = "FILE", conflicts_with = "sample")]
     pub(crate) input: Option<PathBuf>,
-    /// Serve a sample workbook
+    /// Serve a sample workbook (a headless session)
     #[arg(long, value_name = "NAME")]
     pub(crate) sample: Option<String>,
+    /// The folder agents may read files from; without it, no file is read
+    #[arg(long = "automation-read-root", value_name = "DIR", value_parser = root_path)]
+    pub(crate) read_root: Option<PathBuf>,
+    /// The folder agents may save files to; without it, nothing is saved
+    #[arg(long = "automation-write-root", value_name = "DIR", value_parser = root_path)]
+    pub(crate) write_root: Option<PathBuf>,
+}
+
+fn when_closed(text: &str) -> Result<WhenAppClosed, UsageError> {
+    WhenAppClosed::parse(text).ok_or_else(|| UsageError::WhenClosed(text.to_owned()))
+}
+
+fn root_path(text: &str) -> Result<PathBuf, UsageError> {
+    if text.is_empty() { Err(UsageError::EmptyRoot) } else { Ok(PathBuf::from(text)) }
 }
 
 #[derive(Args, Debug)]
@@ -297,6 +318,10 @@ pub(crate) enum UsageError {
     Cmd(ScriptError),
     #[error("bad JSON params: {0}")]
     Json(String),
+    #[error("expected launch, headless or error, not `{0}`")]
+    WhenClosed(String),
+    #[error("expected a folder path, not an empty one")]
+    EmptyRoot,
 }
 
 /// The clap definition of the whole command line (completions and man pages are generated from it).
@@ -318,4 +343,60 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
         return Err(Cli::command().error(clap::error::ErrorKind::InvalidValue, "sandbox-check: a program is required after `--`"));
     }
     Ok(cli)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `mcp` options of `flags`, or `None` when the line is refused. Parsing never opens a file or starts a server.
+    fn mcp(flags: &[&str]) -> Option<McpArgs> {
+        let args: Vec<OsString> = std::iter::once("mcp").chain(flags.iter().copied()).map(OsString::from).collect();
+        match parse(&args) {
+            Ok(Cli { command: Command::Mcp(m) }) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// Root options are independent of each other and of the filesystem.
+    #[test]
+    fn mcp_root_arguments_are_independent() {
+        let root = |m: Option<McpArgs>| m.map(|m| (m.read_root, m.write_root));
+        assert_eq!(root(mcp(&[])), Some((None, None)));
+        assert_eq!(root(mcp(&["--automation-read-root", "/selected"])), Some((Some("/selected".into()), None)));
+        assert_eq!(root(mcp(&["--automation-write-root=/selected/out"])), Some((None, Some("/selected/out".into()))));
+        assert_eq!(
+            root(mcp(&["--automation-read-root=/selected", "--automation-write-root", "/selected/out"])),
+            Some((Some("/selected".into()), Some("/selected/out".into())))
+        );
+        assert_eq!(
+            root(mcp(&["--automation-read-root", "/selected", "--automation-write-root", "/selected"])),
+            Some((Some("/selected".into()), Some("/selected".into())))
+        );
+    }
+
+    /// Invalid policy options are usage errors, so nothing is installed or opened.
+    #[test]
+    fn mcp_root_arguments_reject_alias_and_invalid_combinations() {
+        for flags in [
+            vec!["--root", "/selected"],
+            vec!["--automation-read-root", "/selected", "--automation-read-root", "/other"],
+            vec!["--automation-write-root=/selected/out", "--automation-write-root=/other"],
+            vec!["--automation-read-root", ""],
+            vec!["--automation-write-root="],
+            vec!["--automation-read-root"],
+            vec!["--automation-write-root"],
+            vec!["--connect", "7979", "--automation-read-root", "/selected"],
+            vec!["--connect", "7979", "--automation-write-root", "/selected/out"],
+            // The closed-app choice names one of three, and only plain `mcp` reaches a window.
+            vec!["--when-closed", "later"],
+            vec!["--when-closed", "launch", "--headless"],
+            vec!["--when-closed", "headless", "--in", "book.xlsx"],
+            vec!["--connect", "7979", "--headless"],
+            vec!["--connect", "7979", "--when-closed", "error"],
+            vec!["--headless=yes"],
+        ] {
+            assert!(mcp(&flags).is_none(), "{flags:?}");
+        }
+    }
 }

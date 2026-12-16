@@ -105,7 +105,7 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
         for (a, b) in lines {
             for c in a..=b {
                 let e = sh.cols.entry(c).or_default();
-                e.size = Some(w as f32);
+                e.set_size(Some(w as f32));
                 e.hidden = w == 0.0;
                 e.custom = true;
             }
@@ -262,7 +262,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = cx.sheet_mut(si)?;
         for (c, w) in widths {
             let e = sh.cols.entry(c).or_default();
-            e.size = Some(w.ceil());
+            e.set_size(Some(w.ceil()));
             e.hidden = false;
             e.custom = false; // AutoFit makes a width set by hand automatic again (Excel).
         }
@@ -294,7 +294,9 @@ pub(super) fn default_width(s: &mut Session, p: &Json) -> Result<Json> {
     let w = f64_param(p, "width").ok_or_else(|| bad("home.defaultWidth", "missing `width`"))?;
     let si = target_sheet(s, p)?;
     edit(s, |cx| {
-        cx.sheet_mut(si)?.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        let sheet = cx.sheet_mut(si)?;
+        sheet.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        sheet.xlsx_default_col_width = None;
         Ok(Json::Null)
     })
 }
@@ -314,7 +316,7 @@ pub(super) fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Js
                 } else if let Some(e) = map.get_mut(&i) {
                     e.hidden = false;
                     if e.size == Some(0.0) {
-                        e.size = None;
+                        e.set_size(None);
                     }
                 }
             }

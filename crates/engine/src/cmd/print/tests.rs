@@ -16,10 +16,122 @@ fn pdf_of(s: &mut Session, p: Json) -> (Vec<u8>, u64) {
 fn contains(hay: &[u8], needle: &str) -> bool {
     hay.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
+fn three_print_sheets() -> Session {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Third"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    s.execute("pageLayout.printArea", json!({})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"sheet": "Third", "printArea": "D4:E5", "rowBreaks": [12], "colBreaks": ["G"]})).unwrap();
+    s
+}
+
+#[test]
+fn print_area_uses_the_qualified_sheet_and_survives_xlsx_reopen() {
+    let mut s = three_print_sheets();
+    let before_undo = s.doc().unwrap().undo.len();
+    s.execute("pageLayout.printArea", json!({"range": "'Second'!$F$6:$G$7"})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.undo.len(), before_undo + 1);
+
+    let check = |wb: &Workbook| {
+        assert_eq!(wb.active_sheet(), 0, "setting another sheet's print area does not activate it");
+        for (i, (name, area)) in [("Sheet1", "A1:B2"), ("Second", "F6:G7"), ("Third", "D4:E5")].into_iter().enumerate() {
+            let sheet = wb.sheet(i).unwrap();
+            assert_eq!(sheet.name, name);
+            assert_eq!(sheet.print.print_area, RangeRef::parse(area), "{name}");
+        }
+        let third = &wb.sheet(2).unwrap().print;
+        assert_eq!(third.row_breaks, [11]);
+        assert_eq!(third.col_breaks, [6]);
+    };
+    check(&d.wb);
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    check(&reopened);
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("xl/workbook.xml").unwrap(), &mut xml).unwrap();
+    for (index, reference) in ["Sheet1!$A$1:$B$2", "Second!$F$6:$G$7", "Third!$D$4:$E$5"].into_iter().enumerate() {
+        let name = format!(r#"<definedName name="_xlnm.Print_Area" localSheetId="{index}">{reference}</definedName>"#);
+        assert!(xml.contains(&name), "{name}");
+    }
+
+    s.execute("edit.undo", json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.undo.len(), before_undo);
+    assert_eq!(d.wb.active_sheet(), 0);
+    assert_eq!(d.wb.sheet(0).unwrap().print.print_area, RangeRef::parse("A1:B2"));
+    assert_eq!(d.wb.sheet(1).unwrap().print.print_area, None);
+    assert_eq!(d.wb.sheet(2).unwrap().print.print_area, RangeRef::parse("D4:E5"));
+    assert_eq!(d.wb.sheet(2).unwrap().print.row_breaks, [11]);
+    assert_eq!(d.wb.sheet(2).unwrap().print.col_breaks, [6]);
+}
+
+#[test]
+fn print_area_checks_explicit_targets_before_editing() {
+    let mut s = three_print_sheets();
+    let second_area = |s: &Session| s.doc().unwrap().wb.sheet(1).unwrap().print.print_area;
+    s.execute("pageLayout.printArea", json!({"sheet": "Second", "range": "C3:D4"})).unwrap();
+    assert_eq!(second_area(&s), RangeRef::parse("C3:D4"));
+    s.execute("pageLayout.printArea", json!({"sheet": 1, "range": "second!E5:F6"})).unwrap();
+    assert_eq!(second_area(&s), RangeRef::parse("E5:F6"));
+
+    let d = s.doc().unwrap();
+    let (before, undo, redo) = (d.wb.clone(), d.undo.len(), d.redo.len());
+    for args in [
+        json!({"sheet": "Third", "range": "Second!A1"}),
+        json!({"sheet": 0, "range": "Second!A1"}),
+        json!({"range": "Missing!A1"}),
+        json!({"sheet": 9, "range": "A1"}),
+        json!({"sheet": false, "range": "A1"}),
+        json!({"sheet": "Second"}),
+        json!({"sheet": "Third", "range": "Second!A1", "clear": true}),
+    ] {
+        assert!(s.execute("pageLayout.printArea", args.clone()).is_err(), "{args}");
+        let d = s.doc().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&d.wb, &before), "{args}");
+        assert_eq!((d.undo.len(), d.redo.len()), (undo, redo), "{args}");
+    }
+
+    s.execute("pageLayout.printArea", json!({"sheet": "Second", "clear": true})).unwrap();
+    assert_eq!(second_area(&s), None);
+    let d = s.doc().unwrap();
+    assert_eq!(d.wb.active_sheet(), 0);
+    assert_eq!(d.wb.sheet(0).unwrap().print.print_area, RangeRef::parse("A1:B2"));
+    assert_eq!(d.wb.sheet(2).unwrap().print.print_area, RangeRef::parse("D4:E5"));
+}
+
 fn arabic_face_available() -> bool {
     let mut doc = gridcraft_pdf::PdfDoc::new();
     doc.add_page(100.0, 100.0).text(0.0, 50.0, 10.0, Font::Helvetica, [0, 0, 0], "مرحبا");
     !doc.missing_arabic_font()
+}
+
+#[test]
+fn editing_page_boundaries_follow_paper_and_orientation_without_changing_print_range() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().print.paper = "A4".into();
+    let overlay = |wb: &Workbook| {
+        let layout = layout_sheet(wb, 0, &PrintOptions::default(), None).unwrap();
+        let original = (layout.area, layout.row_bands.clone(), layout.col_bands.clone(), layout.pages.clone());
+        let (rows, cols) = page_break_bands(wb.sheet(0).unwrap(), &layout);
+        assert_eq!((layout.area, layout.row_bands.clone(), layout.col_bands.clone(), layout.pages.clone()), original);
+        assert_eq!(layout.row_bands.len(), 1);
+        assert_eq!(layout.col_bands.len(), 1);
+        (rows[0].1, cols[0].1)
+    };
+    let portrait = overlay(&wb);
+    assert!(portrait.0 > 0 && portrait.1 > 0, "an empty one-page sheet still shows its capacity");
+    wb.sheet_mut(0).unwrap().print.orientation = Orientation::Landscape;
+    let landscape = overlay(&wb);
+    assert!(landscape.1 > portrait.1 && landscape.0 < portrait.0);
+    wb.sheet_mut(0).unwrap().print.paper = "A3".into();
+    let larger = overlay(&wb);
+    assert!(larger.0 > landscape.0 && larger.1 > landscape.1);
 }
 
 #[test]
@@ -160,6 +272,61 @@ fn arabic_with_characters_its_font_lacks_still_exports() {
     s.execute("cell.set", json!({"cell": "A2", "input": "مرحبا Привет"})).unwrap();
     let out = s.execute("file.exportPdf", json!({})).unwrap();
     assert_eq!(out["pages"], 1);
+}
+
+#[test]
+fn wrap_text_keeps_dates_on_one_line_in_pdf() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B1", "values": [[46363, 46363]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "code": "mm/dd/yyyy"})).unwrap();
+    s.execute("home.wrapText", json!({"range": "A1:B1", "on": true})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "B:B", "width": 120})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(page.contains("(##"), "the narrow date is printed as hashes: {page}");
+    assert_eq!(page.matches("(12/07/2026) Tj").count(), 1, "only the wide date is printed in full");
+}
+
+#[test]
+fn rotated_wrapped_dates_fit_the_row_height_in_pdf() {
+    for (angle, matrix) in [("up", "\n0 1 -1 0 "), ("down", "\n0 -1 1 0 ")] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[46363]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1", "code": "mm/dd/yyyy"})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+        s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 267})).unwrap();
+        let tall = pdf_pages(&mut s).remove(0);
+        assert!(tall.contains(matrix), "the date is rotated {angle}: {tall}");
+        assert_eq!(tall.matches("(12/07/2026) Tj").count(), 1, "the tall cell fits the whole date: {tall}");
+
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 120})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 30})).unwrap();
+        let short = pdf_pages(&mut s).remove(0);
+        assert!(short.contains(matrix) && short.contains("(##"), "the short cell prints rotated hashes: {short}");
+        assert!(!short.contains("(12/07/2026) Tj"), "column width cannot make the rotated date fit: {short}");
+    }
+}
+
+#[test]
+fn unwrapped_upright_dates_keep_their_pdf_shrink_to_fit() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[46363]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "mm/dd/yyyy"})).unwrap();
+    s.execute("home.fontSize", json!({"range": "A1", "size": 24})).unwrap();
+    s.execute("home.shrinkToFit", json!({"range": "A1", "on": true})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 267})).unwrap();
+    for angle in ["up", "down"] {
+        s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 20})).unwrap();
+        let (narrow, _) = pdf_of(&mut s, json!({}));
+        let size = text_at(&narrow, "12/07/2026").expect("Shrink to Fit prints the full date").1;
+        assert!(size < 24.0, "{angle}: the narrow column shrinks the date even with a tall row");
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 300})).unwrap();
+        let (wide, _) = pdf_of(&mut s, json!({}));
+        assert_eq!(text_at(&wide, "12/07/2026").map(|(_, size)| size), Some(24.0), "{angle}: the wide column fits the date");
+    }
 }
 
 #[test]
@@ -776,11 +943,11 @@ fn rich_sheet_renders() {
     s.execute("file.new", json!({"sample": "sales"})).unwrap();
     s.execute("range.setValues", json!({"range": "H1", "values": [["A long piece of text that overflows into neighbours"]]})).unwrap();
     s.execute("cell.set", json!({"cell": "H3", "input": "Wrapped text across several lines in a narrow cell"})).unwrap();
-    s.execute("home.wrapText", json!({"range": "H3"})).unwrap_or_default();
+    s.execute("home.wrapText", json!({"range": "H3"})).unwrap();
     s.execute("selection.set", json!({"range": "J5:K6"})).unwrap();
     s.execute("home.mergeCenter", json!({})).unwrap();
     s.execute("cell.set", json!({"cell": "J5", "input": "Merged"})).unwrap();
-    s.execute("home.borders", json!({"range": "J5:K6", "preset": "outside", "style": "thick"})).unwrap_or_default();
+    s.execute("home.borders", json!({"range": "J5:K6", "preset": "outside", "style": "thick"})).unwrap();
     let (pdf, pages) = pdf_of(&mut s, json!({"sheets": "all"}));
     assert!(pages >= 1);
     assert!(contains(&pdf, "(Merged) Tj"));
@@ -791,8 +958,8 @@ fn rich_sheet_renders() {
 fn charts_and_images_are_drawn() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apples", 3], ["Pears", 5]]})).unwrap();
-    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap_or_default();
-    s.execute("insert.chart", json!({"range": "A1:B3"})).unwrap_or_default();
+    s.execute("insert.chart", json!({"range": "A1:B3", "type": "pie"})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B3"})).unwrap();
     // A 2×2 PNG with transparency.
     let mut png = Vec::new();
     let img = image::RgbaImage::from_raw(2, 2, vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0]).unwrap();
@@ -936,12 +1103,33 @@ fn page_setup_edits_settings() {
     assert!(s.doc().unwrap().wb.active().unwrap().print.print_area.is_some());
 }
 
+#[test]
+fn page_setup_keeps_explicit_fit_dimensions_when_enabled() {
+    let mut s = s();
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 1, "fitHeight": 0})).unwrap();
+    assert_eq!(settings["fit_to"], json!([1, 0]));
+
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    assert_eq!(reopened.active().unwrap().print.fit_to, Some((1, 0)));
+
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true, "fitWidth": 2})).unwrap();
+    assert_eq!(settings["fit_to"], json!([2, 0]));
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": true})).unwrap();
+    assert_eq!(settings["fit_to"], json!([1, 1]));
+    let settings = s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "fitHeight": 0})).unwrap();
+    assert!(settings["fit_to"].is_null());
+}
+
 /// The Japanese paper sizes are the JIS ones: `B4`/`B5`/`B6` changed meaning from ISO, and the
 /// ISO B series stays reachable by name. The postcards and envelopes are the JIS sizes too.
 #[test]
 fn japanese_paper_sizes_are_jis() {
     for (name, w, h) in [
         ("A4", 595.28, 841.89), // unchanged
+        ("A2", 1190.55, 1683.78),
+        ("a1", 1683.78, 2383.94),
+        ("A0", 2383.94, 3370.39),
         ("B4", 728.50, 1031.81),
         ("B5", 515.91, 728.50),
         ("B6", 362.83, 515.91),
@@ -1085,7 +1273,7 @@ fn hostile_settings_never_panic_and_cap_pages() {
     assert_eq!(r["pages"], 1);
     // Weird row sizes and huge fonts.
     s.execute("pageLayout.pageSetup", json!({"fitToPage": false, "scale": 10, "printArea": "A1:B3", "titleRows": "", "titleCols": ""})).unwrap();
-    s.execute("home.fontSize", json!({"range": "A1", "size": 409})).unwrap_or_default();
+    s.execute("home.fontSize", json!({"range": "A1", "size": 409})).unwrap();
     assert!(s.execute("file.exportPdf", json!({})).is_ok());
 }
 
@@ -1618,4 +1806,24 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     let (pdf, pages) = pdf_of(&mut s, json!({}));
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
+}
+
+#[test]
+fn printed_cells_are_formatted_once_with_the_same_text() {
+    // A non-General cell was formatted for its colour and again for its text.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.5, 45000, "text", 7, -2, 12]]})).unwrap();
+    let codes = ["0.00", "m/d/yyyy", "@", "0.0 \"kg\"", "[Red]0.0;[Blue]-0.0", "0*-"];
+    for (col, code) in ["A1", "B1", "C1", "D1", "E1", "F1"].iter().zip(codes) {
+        s.execute("home.numberFormat", json!({"range": col, "code": code})).unwrap();
+    }
+    super::text::FORMAT_CALLS.with(|n| n.set(0));
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert_eq!(super::text::FORMAT_CALLS.with(std::cell::Cell::get), codes.len());
+    let wb = &s.doc().unwrap().wb;
+    for (col, code) in codes.iter().enumerate() {
+        let v = wb.active().unwrap().value(CellRef::new(0, col as u32));
+        let shown = crate::display::value_text_as(wb, &v, code);
+        assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
+    }
 }

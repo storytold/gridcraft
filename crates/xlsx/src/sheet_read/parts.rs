@@ -1,7 +1,14 @@
+use std::sync::Arc;
+
+use gridcraft_model::preserved::PreservedNoteText;
+use quick_xml::Reader;
+use quick_xml::events::Event;
+
 use super::{
     AutoFilter, CellRef, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table, TableColumn,
     TotalsFn, XmlColumnPr, from_file, xml,
 };
+use crate::write::NS_MAIN;
 
 /// `rels` maps relationship ids to relationships (the first of duplicate ids). `budget` counts the
 /// cells and bytes this sheet's hyperlinks have copied so far, across `<hyperlinks>` blocks.
@@ -38,6 +45,7 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
                 totals_label,
                 formula: c.calculated_formula.as_ref().map(|(f, _)| from_file(f.trim())),
                 unique_name: c.unique_name.clone(),
+                query_field_id: c.query_table_field_id,
                 xml,
             }
         })
@@ -61,6 +69,7 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
         filter,
         table_type: xml_table.then(|| "xml".to_string()),
         connection_id: t.connection_id.filter(|_| xml_table),
+        query_table: None,
     }
 }
 
@@ -74,10 +83,36 @@ pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut 
         {
             text = rest.strip_prefix('\n').unwrap_or(rest).to_string();
         }
-        sheet
-            .comments
-            .insert(cell, Comment { author, text, replies: vec![], threaded: false, resolved: false, visible: false, dates: vec![], note_box: None });
+        let preserved_note_text = preserve_note_text(&c.text, &author, &text);
+        sheet.comments.insert(
+            cell,
+            Comment {
+                author,
+                text,
+                replies: vec![],
+                threaded: false,
+                resolved: false,
+                visible: false,
+                dates: vec![],
+                note_box: None,
+                preserved_note_text,
+            },
+        );
     }
+}
+
+fn preserve_note_text(item: &craft_xlsx::StringItem, author: &str, text: &str) -> Option<Arc<PreservedNoteText>> {
+    if !item.runs.iter().any(|run| run.font.is_some()) {
+        return None;
+    }
+    let mut element = item.to_el("text");
+    // Keep the base text and run formatting. Phonetic properties can refer to source font IDs.
+    element.children.retain(|node| matches!(node, craft_xml::Node::El(el) if matches!(el.name.as_str(), "t" | "r")));
+    // If an input mixes direct text with runs, the codec may emit only the runs.
+    if craft_xlsx::rich_text(&element) != item.text.as_ref() {
+        return None;
+    }
+    Some(Arc::new(PreservedNoteText { author: author.to_owned(), text: text.to_owned(), xml: element.to_xml() }))
 }
 
 pub(super) fn apply_craft_note_shapes(shapes: &[craft_xlsx::NoteShape], sheet: &mut Sheet) {
@@ -176,6 +211,62 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
     Some(AutoFilter { range, criteria })
 }
 
+/// Most bytes kept for one table's query table part.
+const MAX_QUERY_TABLE: u64 = 1024 * 1024;
+
+/// Keeps the query table part a table of type `queryTable` points to. Without the part the table
+/// is written as a plain table, so a file that names none stays valid.
+pub(super) fn read_query_table(cx: &mut Ctx<'_>, part: &str, source: &craft_xlsx::Table, t: &mut Table) {
+    if source.table_type.as_deref() != Some("queryTable") {
+        return;
+    }
+    let target = match cx.pkg.rels(part) {
+        Ok(rels) => rels.into_iter().find(|r| r.kind == "queryTable" && !r.external).map(|r| r.target),
+        Err(_) => None,
+    };
+    let kept = target.and_then(|n| {
+        let bytes = cx.pkg.read_limited(&n, MAX_QUERY_TABLE).ok().flatten()?;
+        // Its own relationships (none in practice) would need to be kept with it.
+        let own_rels = cx.pkg.rels(&n).ok().is_none_or(|r| !r.is_empty());
+        let text = String::from_utf8(bytes).ok()?;
+        (!own_rels && xml::parse(text.as_bytes()).is_ok() && is_query_table_root(&text)).then_some(text)
+    });
+    match kept {
+        Some(text) => {
+            t.query_table = Some(text);
+            t.table_type = Some("queryTable".to_string());
+            t.connection_id = source.connection_id;
+        }
+        None => cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name)),
+    }
+}
+
+/// Whether a part's root is `queryTable` in the SpreadsheetML namespace. `El` drops namespaces, so
+/// this reads the root start tag itself, for a default or a prefixed namespace binding.
+fn is_query_table_root(text: &str) -> bool {
+    let mut reader = Reader::from_reader(text.as_bytes());
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                let raw = e.name();
+                let raw = raw.as_ref();
+                let (prefix, local) = raw.split_once(':').unwrap_or(("", raw));
+                return local == "queryTable"
+                    && e.attributes().flatten().any(|a| {
+                        let key = a.key.as_ref();
+                        let bound = if prefix.is_empty() { key == "xmlns" } else { key.strip_prefix("xmlns:") == Some(prefix) };
+                        bound && a.value.as_ref() == NS_MAIN
+                    });
+            }
+            Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_) | Event::DocType(_)) => {}
+            Ok(Event::Text(t)) if t.as_bytes().iter().all(u8::is_ascii_whitespace) => {}
+            _ => return false,
+        }
+        buf.clear();
+    }
+}
+
 pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
     let mut by_id: HashMap<String, CellRef> = HashMap::new();
     let mut replies: Vec<(String, String, String, String)> = vec![];
@@ -193,7 +284,17 @@ pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
                 let dates = if date.is_empty() { vec![] } else { vec![date] };
                 sheet.comments.insert(
                     cell,
-                    Comment { author, text, replies: vec![], threaded: true, resolved: t.flag("done", false), visible: false, dates, note_box: None },
+                    Comment {
+                        author,
+                        text,
+                        replies: vec![],
+                        threaded: true,
+                        resolved: t.flag("done", false),
+                        visible: false,
+                        dates,
+                        note_box: None,
+                        preserved_note_text: None,
+                    },
                 );
             }
         }

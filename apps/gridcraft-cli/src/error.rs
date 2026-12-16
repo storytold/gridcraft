@@ -16,8 +16,6 @@ pub(crate) enum CliError {
     OutputFormat { out: String },
     #[error("{} is the workbook {}: writing it would replace the input (pass --overwrite to replace it)", out.display(), input.display())]
     WouldReplace { out: PathBuf, input: PathBuf },
-    #[error("cannot connect to the GridCraft app at {addr}: {message} (start it with `gridcraft --control {port}`)")]
-    Connect { addr: String, port: String, message: String },
     #[error("step {step} ({origin}, {id}): {message}")]
     Step { step: usize, origin: String, id: String, message: String },
     #[error("{origin}: {source}")]
