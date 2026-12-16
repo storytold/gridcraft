@@ -297,7 +297,7 @@ fn windows_and_mac_variants() {
     // The shifted character doesn't matter: Ctrl+Shift+1 is the Number format wherever `!` is.
     assert_eq!(
         lookup(Key::Exclamationmark, Some(Key::Num1), CTRL_SHIFT, false),
-        Some(Shortcut::Run("home.numberFormat", json!({"code": "#,##0.00"})))
+        Some(Shortcut::Run("home.numberFormat", json!({"format": "#,##0.00"})))
     );
     // Navigation keys go by what they are, not where: the numpad's arrows and Page Down (Num
     // Lock off) report Num6 / Num3 as their physical keys.
@@ -597,7 +597,7 @@ fn ctrl_6_is_show_objects_and_nothing_else() {
     assert_eq!(lookup(Key::Num6, Some(Key::Num6), CTRL, false), show);
     assert_eq!(lookup(Key::Num6, Some(Key::Num6), mac_control, true), show);
     // Its neighbours keep theirs: Ctrl+Shift+6 (Ctrl+^) is Scientific, Cmd+6 on a Mac is free.
-    assert_eq!(lookup(Key::Num6, Some(Key::Num6), CTRL_SHIFT, false), Some(Shortcut::Run("home.numberFormat", json!({"code": "0.00E+00"}))));
+    assert_eq!(lookup(Key::Num6, Some(Key::Num6), CTRL_SHIFT, false), Some(Shortcut::Run("home.numberFormat", json!({"format": "0.00E+00"}))));
     assert_eq!(lookup(Key::Num6, Some(Key::Num6), Modifiers::MAC_CMD, true), None);
     // No other command claims Ctrl+6.
     let claims: Vec<&str> = Session::new().commands().iter().filter(|c| c.shortcut == Some("Ctrl+6")).map(|c| c.id).collect();

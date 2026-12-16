@@ -196,9 +196,14 @@ impl DocWindows {
                 for path in dropped {
                     app.open_path(&path);
                 }
+                let draining = focused != Some(*w) && !app.deferred_input.is_empty();
                 app.ui(ui);
                 if app.session.active_window() != Some(*w) {
                     requested = app.session.active_window();
+                } else if draining && app.deferred_input.is_empty() && !ui.input(|i| i.focused) && app.message.is_none() {
+                    // A focus change deferred the commit until this window consumed the
+                    // last queued key. A rejected edit stays open in its own window.
+                    let _ = app.settle_drafts();
                 }
             },
         );
@@ -217,10 +222,12 @@ impl DocWindows {
             if requested.is_none()
                 && let Some(previous) = focused.filter(|p| *p != target && app.session.window(*p).is_some())
             {
-                // The user moved to another window: the previous window's draft is entered there,
-                // as Enter would. One its workbook refuses stays open in that window.
+                // Commit only after this window has processed the whole burst. Committing
+                // its first character now would let the remaining text replace that cell.
                 app.enter_window(previous);
-                let _ = app.settle_drafts();
+                if app.deferred_input.is_empty() {
+                    let _ = app.settle_drafts();
+                }
             }
             app.enter_window(target);
         }

@@ -13,6 +13,9 @@ use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, text_bo
 /// One window's parked interface state (see the module docs).
 #[derive(Default)]
 pub struct WindowUi {
+    typing_frame: Option<u64>,
+    numpad_decimal_pending: bool,
+    deferred_input: Vec<egui::Event>,
     editor: Option<editor::EditState>,
     text_box_editor: Option<text_box::EditState>,
     dialog: Option<dialogs::Dialog>,
@@ -69,6 +72,9 @@ impl SheetApp {
     /// [`WindowUi`] can't be left out of the swap.
     fn swap_window_ui(&mut self, w: &mut WindowUi) {
         let WindowUi {
+            typing_frame,
+            numpad_decimal_pending,
+            deferred_input,
             editor,
             text_box_editor,
             dialog,
@@ -86,6 +92,9 @@ impl SheetApp {
             mode,
             keytip_invoke_next,
         } = w;
+        std::mem::swap(&mut self.typing_frame, typing_frame);
+        std::mem::swap(&mut self.numpad_decimal_pending, numpad_decimal_pending);
+        std::mem::swap(&mut self.deferred_input, deferred_input);
         std::mem::swap(&mut self.editor, editor);
         std::mem::swap(&mut self.text_box_editor, text_box_editor);
         std::mem::swap(&mut self.dialog, dialog);

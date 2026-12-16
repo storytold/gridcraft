@@ -17,8 +17,7 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        let switches_window = id.starts_with("window.")
-            || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
+        let switches_window = matches!(id, "window.activate" | "window.close" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
         if id.starts_with("file.") || switches_window {
             self.settle_drafts()?;
@@ -333,6 +332,26 @@ impl SheetApp {
                 Ok(json!({"language": i18n::Language::Ja}))
             }
             "ui.quickAnalysis" => crate::quick_analysis::toggle(self, p.get("open").and_then(Json::as_bool)),
+            "app.region.set" => {
+                // `{"region": "pt-BR"}`; `tag` is accepted as an alias. The region is what typed
+                // numbers and displayed number formats use, and documents opened later inherit it.
+                let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
+                let automatic = tag.eq_ignore_ascii_case("auto");
+                let selected = if automatic { Some(gridcraft_engine::core::region::system()) } else { gridcraft_engine::core::region::find(tag) };
+                match selected {
+                    Some(region) => {
+                        // An open draft is read in the region it was typed in.
+                        self.settle_drafts().map(|()| {
+                            self.session.set_region(region);
+                            json!({"region": region.tag})
+                        })
+                    }
+                    None => {
+                        let known: Vec<&str> = gridcraft_engine::core::region::all().iter().map(|r| r.tag).collect();
+                        Err(format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
+                    }
+                }
+            }
             "ui.backstage" => {
                 // `{"page": "info"}` opens File › Info; `{"page": "close"}` returns to the sheet.
                 match p.get("page").and_then(Json::as_str).map(str::trim) {
