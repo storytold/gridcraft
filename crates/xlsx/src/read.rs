@@ -661,6 +661,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
     {
         wb.props.company = x.child("Company").map(|e| e.text.clone()).unwrap_or_default();
+        cx.report.application = x.child("Application").map(|e| e.text.trim().to_string()).unwrap_or_default();
     }
 
     // A VBA project is carried through unchanged: GridCraft never runs macros, but preserving the

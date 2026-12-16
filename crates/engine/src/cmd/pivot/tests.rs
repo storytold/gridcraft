@@ -2431,7 +2431,8 @@ fn source_follows_a_renamed_sheet() {
 }
 
 /// A report this app saved already has its style in the cells, with whatever the user changed on
-/// top: bold turned off on a header stays off when the file is opened again.
+/// top: bold turned off on a header stays off when the file is opened again. The same file from
+/// another application has no style in its cells, so there the style shows under them.
 #[test]
 fn a_report_saved_with_its_style_keeps_formatting_the_user_turned_off() {
     let mut s = sales();
@@ -2449,4 +2450,6 @@ fn a_report_saved_with_its_style_keeps_formatting_the_user_turned_off() {
         assert!(!bold(&back, "A3"), "{name}: bold stays off");
         assert!(bold(&back, "B3"), "{name}: the rest of the header keeps the style");
     }
+    let (theirs, _) = reopen_patched_part(&s, "docProps/app.xml", |x| x.replace(gridcraft_xlsx::APPLICATION, "Another App"));
+    assert!(bold(&theirs, "A3"), "another application's file: the style's bold shows under the cell");
 }
