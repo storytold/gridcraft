@@ -189,11 +189,26 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         values.retain(|v| !v.trim().is_empty());
         Some(FilterCriterion::Values { values, blanks, identities })
     } else if let Some(c) = p.get("custom") {
-        let a =
-            (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), c.get("value").map(crate::cmd::edit::json_to_input).unwrap_or_default());
-        let b =
-            c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(crate::cmd::edit::json_to_input).unwrap_or_default()));
-        Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) })
+        let wb = &s.doc()?.wb;
+        let mut literals = [None, None];
+        let mut operand = |op: &str, value: Option<&Json>, index: usize| {
+            let mut text = value.map(crate::cmd::edit::json_to_input).unwrap_or_default();
+            // Numeric JSON and XLSX use canonical separators. A typed number may also match a literal text cell.
+            if matches!(value, Some(Json::String(_)))
+                && matches!(op, "=" | "<>" | "<" | "<=" | ">" | ">=")
+                && let Some(n) = gridcraft_core::parse::parse_number_text_in_region(&text, wb.date_system, wb.region)
+            {
+                let canonical = crate::cmd::edit::json_to_input(&json!(n));
+                if matches!(op, "=" | "<>") && text != canonical {
+                    literals[index] = Some(text);
+                }
+                text = canonical;
+            }
+            (op.to_string(), text)
+        };
+        let a = operand(c.get("op").and_then(Json::as_str).unwrap_or("="), c.get("value"), 0);
+        let b = c.get("op2").and_then(Json::as_str).map(|op| operand(op, c.get("value2"), 1));
+        Some(FilterCriterion::custom(a, b, c.get("and").and_then(Json::as_bool).unwrap_or(true), literals))
     } else if let Some(t) = p.get("top") {
         Some(FilterCriterion::Top10 {
             bottom: t.get("bottom").and_then(Json::as_bool).unwrap_or(false),
@@ -225,7 +240,8 @@ fn filter_case_key(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
-/// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)?
+/// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)? The criterion is stored with
+/// the separators XLSX writes, so it is read in en-US.
 fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
     let num = gridcraft_core::parse::parse_number_text(crit);
     let cmp = match (v.as_f64(), num) {
@@ -566,12 +582,19 @@ impl<'a> PreparedFilter<'a> {
                     matches_non_blank()
                 }
             }
-            FilterCriterion::Custom { a, b, and } => {
+            FilterCriterion::Custom { a, b, and } | FilterCriterion::CustomWithText { a, b, and, .. } => {
                 let text = text();
-                let x = custom_ok(&v, &text, &a.0, &a.1);
+                let matches = |index: usize, (op, canonical): &(String, String)| {
+                    let operand = match crit {
+                        FilterCriterion::CustomWithText { literals, .. } if v.as_f64().is_none() => literals[index].as_ref().unwrap_or(canonical),
+                        _ => canonical,
+                    };
+                    custom_ok(&v, &text, op, operand)
+                };
+                let x = matches(0, a);
                 match b {
                     Some(b) => {
-                        let y = custom_ok(&v, &text, &b.0, &b.1);
+                        let y = matches(1, b);
                         if *and { x && y } else { x || y }
                     }
                     None => x,
