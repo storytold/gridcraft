@@ -617,6 +617,8 @@ impl<'h> Evaluator<'h> {
         }
     }
 
+    /// The value of a name: a LET/LAMBDA binding first (any script, any case), then a defined
+    /// name in the sheet's or workbook's scope, `Sheet1!Name` included.
     fn name(&mut self, n: &str) -> Ev {
         self.name_or_error(n, CellError::Name)
     }

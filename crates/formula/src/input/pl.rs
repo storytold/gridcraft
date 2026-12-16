@@ -12,9 +12,23 @@
 //! references). No alias may equal another function's canonical English name, or committing it
 //! would call the wrong function.
 
+use super::Dialect;
 use gridcraft_core::CellError;
 
-pub(super) const FUNCTIONS: &[(&str, &str)] = &[
+pub(super) const DIALECT: Dialect = Dialect {
+    list: ';',
+    decimal: ',',
+    array_column: '\\',
+    array_row: ';',
+    bool_true: "PRAWDA",
+    bool_false: "FAŁSZ",
+    errors: ERRORS,
+    error_aliases: ERROR_ALIASES,
+    table_items: ["#Wszystko", "#Dane", "#Nagłówki", "#Sumy", "#Ten wiersz"],
+    functions: FUNCTIONS,
+};
+
+const FUNCTIONS: &[(&str, &str)] = &[
     ("ABS", "MODUŁ.LICZBY"),
     ("ACCRINT", "NAL.ODS"),
     ("ACCRINTM", "NAL.ODS.WYKUP"),
@@ -451,8 +465,8 @@ pub(super) const FUNCTIONS: &[(&str, &str)] = &[
     ("ZTEST", "TEST.Z"),
 ];
 
-/// Longer spellings first: `#N/D!` (pl-pl ERROR.TYPE page) is accepted next to `#N/D`.
-pub(super) const ERRORS: &[(CellError, &str)] = &[
+/// Every error value as Polish Excel shows it.
+const ERRORS: &[(CellError, &str)] = &[
     (CellError::Null, "#ZERO!"),
     (CellError::Div0, "#DZIEL/0!"),
     (CellError::Value, "#ARG!"),
@@ -465,8 +479,5 @@ pub(super) const ERRORS: &[(CellError, &str)] = &[
     (CellError::Calc, "#OBL!"),
 ];
 
-/// Extra spellings accepted on entry only.
-pub(super) const ERROR_ALIASES: &[(CellError, &str)] = &[(CellError::NA, "#N/D!")];
-
-pub(super) const TABLE_ITEMS: &[(&str, &str)] =
-    &[("#All", "#Wszystko"), ("#Data", "#Dane"), ("#Headers", "#Nagłówki"), ("#Totals", "#Sumy"), ("#This Row", "#Ten wiersz")];
+/// Extra spellings accepted on entry only: `#N/D!` (pl-pl ERROR.TYPE page) next to `#N/D`.
+const ERROR_ALIASES: &[(CellError, &str)] = &[(CellError::NA, "#N/D!")];

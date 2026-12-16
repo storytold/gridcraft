@@ -1,10 +1,19 @@
 //! Localized aliases accepted at user-entry boundaries; file syntax stays English.
+//!
+//! Each formula language is a [`Dialect`]: function names, booleans, error literals and
+//! structured-reference specifiers as that language's Excel spells them, and its separators.
+//! Functions a language doesn't list keep their English name, and English names are accepted in
+//! every language.
 
-use crate::{Expr, ParseError, parser};
 use gridcraft_core::CellError;
 
-/// Formula-entry syntax selected by the interface language. Other interface languages
-/// currently use the canonical English function table until a translation table is supplied.
+use crate::{Expr, ParseError, parser, same_name};
+
+mod es;
+mod pl;
+
+/// Formula-entry syntax selected by the interface language. Interface languages without a
+/// formula table use [`FormulaLocale::En`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FormulaLocale {
     #[default]
@@ -13,150 +22,192 @@ pub enum FormulaLocale {
     Pl,
 }
 
-const SPANISH: &[(&str, &str)] = &[
-    ("SUM", "SUMA"),
-    ("AVERAGE", "PROMEDIO"),
-    ("IF", "SI"),
-    ("COUNT", "CONTAR"),
-    ("SUMIF", "SUMAR.SI"),
-    ("COUNTIF", "CONTAR.SI"),
-    ("VLOOKUP", "BUSCARV"),
-    ("TODAY", "HOY"),
-    // Financial block (#1986): the loan-schedule and investment staples.
-    ("NPV", "VNA"),
-    ("IRR", "TIR"),
-    ("PMT", "PAGO"),
-    ("PV", "VA"),
-    ("FV", "VF"),
-    ("TRUE", "VERDADERO"),
-    ("FALSE", "FALSO"),
-];
+/// One formula language's words and separators.
+pub(crate) struct Dialect {
+    list: char,
+    decimal: char,
+    array_column: char,
+    array_row: char,
+    bool_true: &'static str,
+    bool_false: &'static str,
+    /// Every error literal, as this language spells it.
+    errors: &'static [(CellError, &'static str)],
+    /// Further spellings accepted on entry only (Polish `#N/D!` next to `#N/D`).
+    error_aliases: &'static [(CellError, &'static str)],
+    /// The local spellings of [`TABLE_ITEMS`], in the same order.
+    table_items: [&'static str; 5],
+    /// `(canonical, local)` for the functions spelled differently from English, sorted by the
+    /// canonical name.
+    functions: &'static [(&'static str, &'static str)],
+}
 
-mod pl;
+/// Structured-reference specifiers in canonical syntax.
+const TABLE_ITEMS: [&str; 5] = ["#All", "#Data", "#Headers", "#Totals", "#This Row"];
 
 impl FormulaLocale {
-    /// `(English, localized)` function names; functions not listed keep their English name.
-    pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
+    pub const ALL: [Self; 3] = [Self::En, Self::Es, Self::Pl];
+
+    /// The language's table; `None` for English, which is the canonical syntax itself.
+    fn dialect(self) -> Option<&'static Dialect> {
         match self {
-            Self::En => &[],
-            Self::Es => SPANISH,
-            Self::Pl => pl::FUNCTIONS,
+            Self::En => None,
+            Self::Es => Some(&es::DIALECT),
+            Self::Pl => Some(&pl::DIALECT),
         }
     }
-    /// Localized error values, shown and accepted (Spanish keeps the English spellings).
-    fn error_names(self) -> &'static [(CellError, &'static str)] {
-        if self == Self::Pl { pl::ERRORS } else { &[] }
-    }
-    fn table_items(self) -> &'static [(&'static str, &'static str)] {
-        if self == Self::Pl { pl::TABLE_ITEMS } else { &[] }
-    }
-    pub fn error_name(self, error: CellError) -> &'static str {
-        self.error_names().iter().find(|(e, _)| *e == error).map(|(_, local)| *local).unwrap_or(error.as_str())
-    }
-    /// The error literal `src` starts with in this locale and its length in chars. English
-    /// spellings stay accepted, as English function names do.
-    pub fn error_prefix(self, src: &str) -> Option<(CellError, usize)> {
-        let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
-        let localized = aliases.iter().chain(self.error_names()).map(|(e, t)| (*e, *t));
-        localized.chain(CellError::ALL.iter().map(|e| (*e, e.as_str()))).find_map(|(e, t)| {
-            let len = t.chars().count();
-            let head: String = src.chars().take(len).collect();
-            crate::same_name(&head, t).then_some((e, len))
-        })
-    }
-    /// Converts the inside of a structured reference (`#Dane`, `[#Nagłówki];[Kol]`) to canonical
-    /// syntax (`display` false) or to this locale: the `#` specifiers and the separator between
-    /// bracketed parts. Column names are left alone.
-    pub fn table_reference(self, body: &str, display: bool) -> String {
-        let items = self.table_items();
-        if items.is_empty() {
-            return body.to_string();
-        }
-        let swap = |item: &str| -> Option<&'static str> {
-            let item = item.trim();
-            items
-                .iter()
-                .find(|(en, local)| crate::same_name(item, if display { en } else { local }))
-                .map(|(en, local)| if display { *local } else { *en })
-        };
-        if let Some(whole) = swap(body) {
-            return whole.to_string();
-        }
-        let (from, to) = if display { (',', self.list_separator()) } else { (self.list_separator(), ',') };
-        // A bare column holding the local separator (`[Kwota;netto]`) gets brackets, or entering
-        // it again would split it in two.
-        if display && !body.contains('[') && body.contains(to) {
-            return match body.strip_prefix('@') {
-                Some(column) => format!("@[{column}]"),
-                None => format!("[{body}]"),
-            };
-        }
-        let mut out = String::with_capacity(body.len());
-        let mut part = String::new();
-        let mut depth = 0usize;
-        let mut chars = body.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                // `'` escapes the next character in column names.
-                '\'' => {
-                    let target = if depth > 0 { &mut part } else { &mut out };
-                    target.push(c);
-                    if let Some(n) = chars.next() {
-                        target.push(n);
-                    }
-                }
-                '[' => {
-                    depth += 1;
-                    if depth == 1 {
-                        part.clear();
-                    } else {
-                        part.push(c);
-                    }
-                }
-                ']' if depth > 0 => {
-                    depth -= 1;
-                    if depth == 0 {
-                        out.push('[');
-                        out.push_str(swap(&part).unwrap_or(&part));
-                        out.push(']');
-                    } else {
-                        part.push(c);
-                    }
-                }
-                _ if depth > 0 => part.push(c),
-                c if c == from => out.push(to),
-                c => out.push(c),
-            }
-        }
-        if depth > 0 {
-            // Unbalanced: the parser reports it on the original text.
-            return body.to_string();
-        }
-        out
-    }
-    /// The localized spellings of TRUE and FALSE.
-    fn boolean_names(self) -> (&'static str, &'static str) {
-        match self {
-            Self::En => ("TRUE", "FALSE"),
-            Self::Es => ("VERDADERO", "FALSO"),
-            Self::Pl => ("PRAWDA", "FAŁSZ"),
-        }
-    }
+
+    /// Separates function arguments (`,` in English, `;` in Spanish).
     pub fn list_separator(self) -> char {
-        if self == Self::En { ',' } else { ';' }
+        self.dialect().map_or(',', |d| d.list)
     }
+    /// The decimal mark in typed numbers (`.` in English, `,` in Spanish).
     pub fn decimal_separator(self) -> char {
-        if self == Self::En { '.' } else { ',' }
+        self.dialect().map_or('.', |d| d.decimal)
     }
+    /// Separates the columns of an array constant (`,` in English, `\` in Spanish).
     pub fn array_column_separator(self) -> char {
-        if self == Self::En { ',' } else { '\\' }
+        self.dialect().map_or(',', |d| d.array_column)
     }
+    /// Separates the rows of an array constant (`;` in English and Spanish).
+    pub fn array_row_separator(self) -> char {
+        self.dialect().map_or(';', |d| d.array_row)
+    }
+
+    /// The local name of a canonical function name (itself when the language keeps English).
     pub fn function_name(self, canonical: &str) -> &str {
-        self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
+        self.dialect()
+            .and_then(|d| d.functions.binary_search_by(|(en, _)| cmp_ascii_ignore_case(en, canonical)).ok().and_then(|i| d.functions.get(i)))
+            .map_or(canonical, |(_, local)| *local)
     }
+
+    /// The canonical name of a local function name, case-insensitively (itself when it isn't one).
     pub fn canonical_name(self, localized: &str) -> &str {
-        self.aliases().iter().find(|(_, local)| crate::same_name(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
+        self.dialect().and_then(|d| d.functions.iter().find(|(_, local)| same_name(local, localized))).map_or(localized, |(en, _)| *en)
     }
+
+    /// `(canonical, local)` for every function this language spells differently from English,
+    /// sorted by the canonical name; functions not listed keep their English name.
+    pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
+        self.dialect().map_or(&[], |d| d.functions)
+    }
+
+    /// How this language spells a boolean (`TRUE`, `VERDADERO`).
+    pub fn boolean_name(self, value: bool) -> &'static str {
+        match (self.dialect(), value) {
+            (Some(d), true) => d.bool_true,
+            (Some(d), false) => d.bool_false,
+            (None, true) => "TRUE",
+            (None, false) => "FALSE",
+        }
+    }
+
+    /// The boolean a local word spells, case-insensitively. English `TRUE`/`FALSE` are lexed as
+    /// booleans in every language, so only the local words are matched here.
+    pub(crate) fn boolean(self, word: &str) -> Option<bool> {
+        let d = self.dialect()?;
+        if same_name(word, d.bool_true) {
+            Some(true)
+        } else if same_name(word, d.bool_false) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// How this language spells an error literal (`#VALUE!`, `#¡VALOR!`).
+    pub fn error_name(self, error: CellError) -> &'static str {
+        self.dialect().and_then(|d| d.errors.iter().find(|(e, _)| *e == error)).map_or_else(|| error.as_str(), |(_, local)| *local)
+    }
+
+    /// The longest local error literal `text` starts with, and its length in characters.
+    pub(crate) fn error_prefix(self, text: &str) -> Option<(CellError, usize)> {
+        let d = self.dialect()?;
+        d.errors
+            .iter()
+            .chain(d.error_aliases)
+            .filter(|(_, local)| starts_with_ignore_case(text, local))
+            .map(|(e, local)| (*e, local.chars().count()))
+            .max_by_key(|(_, len)| *len)
+    }
+
+    /// Converts the inside of a local structured reference (`[...]` without its outer brackets)
+    /// to canonical syntax: specifiers in English, `,` between bracketed items.
+    pub(crate) fn struct_to_canonical(self, inner: &str) -> String {
+        match self.dialect() {
+            Some(d) => translate_struct(inner, &d.table_items, &TABLE_ITEMS, d.list, ','),
+            None => inner.to_string(),
+        }
+    }
+
+    /// Converts the inside of a canonical structured reference to this language.
+    pub(crate) fn struct_to_local(self, inner: &str) -> String {
+        match self.dialect() {
+            Some(d) => translate_struct(inner, &TABLE_ITEMS, &d.table_items, ',', d.list),
+            None => inner.to_string(),
+        }
+    }
+}
+
+/// ASCII case-insensitive ordering, the order the language tables are sorted in.
+fn cmp_ascii_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes().map(|c| c.to_ascii_uppercase()).cmp(b.bytes().map(|c| c.to_ascii_uppercase()))
+}
+
+/// Whether `text` starts with `prefix`, compared case-insensitively in any script.
+fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
+    text.chars().take(prefix.chars().count()).flat_map(char::to_uppercase).eq(prefix.chars().flat_map(char::to_uppercase))
+}
+
+/// Rewrites specifiers (`#Headers` <-> `#Kopfzeilen`) and the separator between bracketed
+/// items, leaving column names and `'` escapes alone.
+fn translate_struct(inner: &str, from: &[&'static str; 5], to: &[&'static str; 5], from_sep: char, to_sep: char) -> String {
+    let item = |text: &str| -> Option<&'static str> { from.iter().position(|f| same_name(text.trim(), f)).and_then(|i| to.get(i).copied()) };
+    // Excel allows spaces around bracketed items (`Tabla1[ [#Datos]; [Col1] ]`).
+    if !inner.trim_start().starts_with('[') {
+        return item(inner).map_or_else(|| inner.to_string(), str::to_string);
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut group = String::new();
+    let mut depth = 0usize;
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                let target = if depth > 0 { &mut group } else { &mut out };
+                target.push(c);
+                if let Some(escaped) = chars.next() {
+                    target.push(escaped);
+                }
+            }
+            '[' => {
+                if depth == 0 {
+                    group.clear();
+                } else {
+                    group.push(c);
+                }
+                depth += 1;
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push('[');
+                    out.push_str(item(&group).unwrap_or(&group));
+                    out.push(']');
+                } else {
+                    group.push(c);
+                }
+            }
+            c if depth == 0 && c == from_sep => out.push(to_sep),
+            c if depth > 0 => group.push(c),
+            c => out.push(c),
+        }
+    }
+    if depth > 0 {
+        // Unbalanced input: keep what was read so the parser reports the error.
+        out.push('[');
+        out.push_str(&group);
+    }
+    out
 }
 
 /// Parses UI input using the selected function table and separators. Existing names and
@@ -218,29 +269,17 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
             }
             Tok::Number(_) => out.push_str(&text.replace('.', &locale.decimal_separator().to_string())),
             Tok::Comma => out.push(if array_depth > 0 { locale.array_column_separator() } else { locale.list_separator() }),
+            Tok::Semicolon if array_depth > 0 => out.push(locale.array_row_separator()),
             Tok::Error(e) => out.push_str(locale.error_name(e)),
-            Tok::Struct(body) => {
+            Tok::Struct(inner) => {
                 out.push('[');
-                out.push_str(&locale.table_reference(&body, true));
+                out.push_str(&locale.struct_to_local(&inner));
                 out.push(']');
             }
             _ => out.push_str(text),
         }
     }
     Ok(out)
-}
-
-pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
-    let (truth, falsity) = locale.boolean_names();
-    if locale == FormulaLocale::En {
-        None
-    } else if crate::same_name(name, truth) {
-        Some(true)
-    } else if crate::same_name(name, falsity) {
-        Some(false)
-    } else {
-        None
-    }
 }
 
 /// The LET/LAMBDA names in scope, with how many times each is bound, so a lookup is one probe
@@ -279,6 +318,9 @@ impl Bindings {
     }
 }
 
+/// Rewrites booleans and function names between the language and canonical syntax, recursively.
+/// `display` goes canonical → local, otherwise local → canonical. LET/LAMBDA bindings and names
+/// `known_name` accepts are never rewritten, so a binding may share a local function's spelling.
 fn normalize(
     expr: &mut Expr,
     locale: FormulaLocale,
@@ -290,17 +332,17 @@ fn normalize(
     if depth > parser::MAX_DEPTH {
         return Err(ParseError { msg: "formula is nested too deeply".into(), pos: 0 });
     }
+    // Names ignore case in any script, so a binding `zählenwenn` shadows the call `ZÄHLENWENN(…)`.
     let bound = |name: &str, bindings: &Bindings| bindings.contains(name) || known_name(name);
     match expr {
         Expr::Bool(value) if display => {
-            let (truth, falsity) = locale.boolean_names();
-            let alias = if *value { truth } else { falsity };
+            let alias = locale.boolean_name(*value);
             if !bound(alias, bindings) {
                 *expr = Expr::Name(alias.into());
             }
         }
         Expr::Name(name) if !display && !bound(name, bindings) => {
-            if let Some(value) = boolean_alias(name, locale) {
+            if let Some(value) = locale.boolean(name) {
                 *expr = Expr::Bool(value);
             }
         }
@@ -338,6 +380,20 @@ fn normalize(
                 *name = alias.to_string();
             }
             for arg in args {
+                // A worksheet function passed by name (`BYROW(A1:C3;SOMA)`, saved as `_xleta.SUM`)
+                // is spelled like its call. A local boolean word stays a boolean.
+                if let Expr::Name(function) = arg
+                    && !bound(function, bindings)
+                    && (display || locale.boolean(function).is_none())
+                {
+                    let alias = if display { locale.function_name(function) } else { locale.canonical_name(function) };
+                    // The canonical name must not become a reference to a binding or defined name
+                    // (`LET(SUM;42;ESERROR(SUMA))` keeps `SUMA`).
+                    if alias != function.as_str() && !bound(alias, bindings) && (!display || locale.boolean(alias).is_none()) {
+                        *function = alias.to_string();
+                        continue;
+                    }
+                }
                 normalize(arg, locale, known_name, bindings, depth + 1, display)?;
             }
         }
