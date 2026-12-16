@@ -436,14 +436,17 @@ struct DesktopArgs {
 
 impl std::fmt::Debug for DesktopArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Destructured without `..`, so a field added later does not compile until it is decided
+        // here whether it may appear in diagnostics.
+        let Self { control_port, control_token, read_root, write_root, invalid, sample, files } = self;
         f.debug_struct("DesktopArgs")
-            .field("control_port", &self.control_port)
-            .field("control_token", &self.control_token.as_ref().map(|_| "<redacted>"))
-            .field("read_root", &self.read_root)
-            .field("write_root", &self.write_root)
-            .field("invalid", &self.invalid)
-            .field("sample", &self.sample)
-            .field("files", &self.files)
+            .field("control_port", control_port)
+            .field("control_token", &control_token.as_ref().map(|_| "<redacted>"))
+            .field("read_root", read_root)
+            .field("write_root", write_root)
+            .field("invalid", invalid)
+            .field("sample", sample)
+            .field("files", files)
             .finish()
     }
 }
@@ -824,6 +827,17 @@ mod launch_separator_tests {
     fn the_launchers_separator_is_never_a_file() {
         let parsed = desktop_args(&launcher_argv(&[]), None, None);
         assert_eq!(parsed, DesktopArgs::default(), "the separator must not reach the file list");
+    }
+
+    #[test]
+    fn the_control_token_stays_out_of_debug_output() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let argv = ["--control-token".to_string(), token.to_string()];
+        let shown = format!("{:?}", desktop_args(&argv, None, None));
+        assert!(!shown.contains(token), "the token must not be printed: {shown}");
+        assert!(shown.contains("<redacted>"), "a set token must show as redacted: {shown}");
+        let unset = format!("{:?}", desktop_args(&[], None, None));
+        assert!(!unset.contains("<redacted>"), "an unset token must not show as redacted: {unset}");
     }
 
     #[test]
