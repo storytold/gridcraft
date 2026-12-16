@@ -39,8 +39,11 @@ pub(crate) fn canonical(
         let expr = formula::parse_closing_parens(body, |text| formula::parse_input(text, locale, known));
         return Ok(format!("={}", formula::print(&expr?)));
     }
+    // A number typed with the formula language's decimal separator is handed on with the
+    // workbook region's, which is what `cell.set` reads: Spanish formulas in an en-US workbook
+    // turn `1,5` into `1.5`. Writing `.` whatever the region would make pt-BR read `1,5` as 1 May.
     if is_number {
-        return Ok(normalized);
+        return Ok(body.trim().replace(locale.decimal_separator(), &wb.region.decimal.to_string()));
     }
     Ok(text.to_string())
 }
