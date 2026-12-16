@@ -70,7 +70,8 @@ pub use rebase::{SheetKept, rebase_links};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
-    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, workbook_elements, write_kept_chart, write_package_rels, write_workbook,
+    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, workbook_elements,
+    write_kept_chart, write_package_rels, write_workbook,
 };
 
 /// Most bytes kept for one workbook.
@@ -80,11 +81,11 @@ pub const MAX_KEPT_PART: u64 = gridcraft_model::preserved::MAX_PRESERVED_PART_BY
 /// Most parts kept for one workbook.
 const MAX_KEPT_PARTS: usize = gridcraft_model::preserved::MAX_PRESERVED_PARTS;
 /// Most relationships read from one rels part.
-const MAX_RELS: usize = 10_000;
+const MAX_RELS: usize = gridcraft_model::preserved::MAX_PRESERVED_RELS;
 /// Largest relationships, content-types or VML part read here.
 const MAX_META: u64 = 16 * 1024 * 1024;
 /// Longest chain of relationships followed from an owner.
-const MAX_CHAIN: usize = 16;
+const MAX_CHAIN: usize = gridcraft_model::preserved::MAX_PRESERVED_CHAIN;
 /// Largest kept XML fragment of a sheet.
 const MAX_FRAGMENT: usize = 4 * 1024 * 1024;
 /// Deepest element nesting accepted in a kept fragment.

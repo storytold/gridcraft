@@ -8,17 +8,17 @@ use std::sync::Arc;
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{MAX_PRESERVED_BYTES, MAX_PRESERVED_PART_BYTES, MAX_PRESERVED_PARTS, Preserved, PreservedPart, PreservedRel, PreservedSheet};
-
-const MAX_RELS: usize = 10_000;
-const MAX_CHAIN: usize = 16;
+use super::{
+    MAX_PRESERVED_BYTES, MAX_PRESERVED_CHAIN as MAX_CHAIN, MAX_PRESERVED_PART_BYTES, MAX_PRESERVED_PARTS, MAX_PRESERVED_RELS as MAX_RELS, Preserved,
+    PreservedPart, PreservedRel, PreservedSheet,
+};
 
 const TRANSITIONAL_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 const CHART_SHEET_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml";
 
+// Fields a newer version adds are ignored, as in the rest of the model.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ChartSheets {
     #[serde(deserialize_with = "bounded::<_, _, MAX_PRESERVED_PARTS>")]
     sheets: Vec<PreservedSheet>,
@@ -29,7 +29,6 @@ struct ChartSheets {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Part {
     name: String,
     content_type: String,
@@ -414,8 +413,15 @@ pub(crate) fn serialize<S: Serializer>(preserved: &Option<Arc<Preserved>>, seria
 }
 
 pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Arc<Preserved>>, D::Error> {
-    let Some(charts) = Option::<ChartSheets>::deserialize(deserializer)? else { return Ok(None) };
-    charts.validate().map_err(D::Error::custom)?;
+    // Read as a value first: a field this build can't read or won't accept then costs the file
+    // its chart sheets, not its worksheets.
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(charts) = serde_json::from_value::<ChartSheets>(value).ok().filter(|charts| charts.validate().is_ok()) else {
+        return Ok(Some(Arc::new(Preserved { chart_sheets_unreadable: true, ..Default::default() })));
+    };
     if charts.sheets.is_empty() {
         return Ok(None);
     }
@@ -485,6 +491,23 @@ mod tests {
         Ok(())
     }
 
+    /// Whether the workbook opened with its worksheet and none of its chart sheets.
+    fn rejected(book: serde_json::Value) -> Result<bool, serde_json::Error> {
+        let book: Workbook = serde_json::from_value(book)?;
+        Ok(book.sheets.len() == 1 && book.preserved.is_some_and(|p| p.chart_sheets_unreadable && p.sheets.is_empty() && p.parts.is_empty()))
+    }
+
+    #[test]
+    fn chart_sheet_fields_from_a_newer_version_are_ignored() -> Result<(), Box<dyn std::error::Error>> {
+        let mut book = serde_json::to_value(Workbook::new())?;
+        book["chart_sheets"] = native_graph();
+        book["chart_sheets"]["later"] = json!(true);
+        book["chart_sheets"]["parts"][0]["later"] = json!(true);
+        let book: Workbook = serde_json::from_value(book)?;
+        assert!(book.preserved.is_some_and(|p| !p.chart_sheets_unreadable && p.sheets.len() == 1));
+        Ok(())
+    }
+
     #[test]
     fn native_chart_sheets_reject_package_paths_and_relationships_outside_their_graph() -> Result<(), Box<dyn std::error::Error>> {
         let base = native_graph();
@@ -496,7 +519,7 @@ mod tests {
             let mut poisoned = book.clone();
             poisoned["chart_sheets"]["parts"][0]["name"] = json!(bad);
             poisoned["chart_sheets"]["rels"][0]["target"] = json!(bad);
-            assert!(serde_json::from_value::<Workbook>(poisoned).is_err(), "{bad}");
+            assert!(rejected(poisoned)?, "{bad}");
         }
         for change in 0..7 {
             let mut poisoned = book.clone();
@@ -519,7 +542,7 @@ mod tests {
                 }
                 _ => graph["parts"][0]["data"] = json!("invalid!"),
             }
-            assert!(serde_json::from_value::<Workbook>(poisoned).is_err(), "mutation {change}");
+            assert!(rejected(poisoned)?, "mutation {change}");
         }
         // An external relationship stays opaque; it is not mistaken for a missing package part.
         book["chart_sheets"]["parts"][0]["rels"].as_array_mut().ok_or("rels")?.push(json!({
@@ -533,7 +556,7 @@ mod tests {
             "id": "rId3", "rel_type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalData",
             "target": "https://example.invalid/source", "external": true
         }));
-        assert!(serde_json::from_value::<Workbook>(unsupported).is_err());
+        assert!(rejected(unsupported)?);
         let mut alias = book["chart_sheets"]["sheets"][0].clone();
         alias["name"] = json!("Another chart");
         book["chart_sheets"]["sheets"].as_array_mut().ok_or("sheets")?.push(alias);

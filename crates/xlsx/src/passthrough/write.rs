@@ -342,6 +342,19 @@ fn chart_formulas(el: &xml::El, out: &mut Vec<String>) {
 /// The sheet names a formula such as `'My Sheet'!$A$1:$A$9,Data!$B$1` refers to. References to
 /// other workbooks (`[1]Sheet!A1`) are not sheets of this one and are left out.
 pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
+    let mut names = qualifiers_in(formula);
+    names.retain(|name| !name.starts_with('['));
+    names
+}
+
+/// Whether a formula refers into a linked workbook (`[1]Sheet!A1`, `[1]!Name`); `[0]` is the
+/// workbook itself.
+fn names_linked_workbook(formula: &str) -> bool {
+    qualifiers_in(formula).iter().any(|q| q.starts_with('[') && !q.starts_with("[0]"))
+}
+
+/// What stands before each `!` of a formula, without its quotes.
+fn qualifiers_in(formula: &str) -> Vec<String> {
     let mut names = vec![];
     let chars: Vec<char> = formula.chars().collect();
     let at = |i: usize| chars.get(i).copied();
@@ -371,7 +384,7 @@ pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
             }
         }
         if at(i) == Some('!') {
-            if !name.is_empty() && !name.starts_with('[') {
+            if !name.is_empty() {
                 names.push(name);
             }
             i += 1;
@@ -396,16 +409,52 @@ fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: 
         return false;
     }
     let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { return false };
-    *usable.entry(normalize(&root.target)).or_insert_with(|| {
-        let parts = reachable(p, root);
-        let mut formulas = vec![];
-        for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
-            if let Ok(x) = xml::parse(&q.data) {
-                chart_formulas(&x, &mut formulas);
-            }
+    *usable
+        .entry(normalize(&root.target))
+        .or_insert_with(|| chart_sheet_formulas(p, root).iter().flat_map(|f| sheet_names_in(f)).all(|n| wb.sheets.iter().any(|w| same(&w.name, &n))))
+}
+
+/// The formulas of the chart parts a chart sheet's relationship reaches.
+fn chart_sheet_formulas(p: &Preserved, root: &PreservedRel) -> Vec<String> {
+    let parts = reachable(p, root);
+    let mut formulas = vec![];
+    for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
+        if let Ok(x) = xml::parse(&q.data) {
+            chart_formulas(&x, &mut formulas);
         }
-        formulas.iter().flat_map(|f| sheet_names_in(f)).all(|n| wb.sheets.iter().any(|w| same(&w.name, &n)))
-    })
+    }
+    formulas
+}
+
+/// Whether a chart of the chart sheet plots a linked workbook. `linked` caches the verdict by the
+/// normalized target of the chart sheet's relationship, as in [`chart_sheet_usable`].
+fn chart_sheet_linked(p: &Preserved, s: &PreservedSheet, linked: &mut HashMap<String, bool>) -> bool {
+    let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { return false };
+    *linked.entry(normalize(&root.target)).or_insert_with(|| chart_sheet_formulas(p, root).iter().any(|f| names_linked_workbook(f)))
+}
+
+/// The chart sheets an XLSX save of `wb` keeps and a native JSON save can't: their charts plot a
+/// linked workbook, and the native format doesn't keep the links their `[n]` references go through.
+pub fn native_chart_sheet_omissions(wb: &Workbook) -> Vec<&PreservedSheet> {
+    let Some(p) = wb.preserved.as_deref() else { return vec![] };
+    let (mut usable, mut linked) = (HashMap::new(), HashMap::new());
+    p.sheets.iter().filter(|s| chart_sheet_usable(wb, p, s, &mut usable) && chart_sheet_linked(p, s, &mut linked)).collect()
+}
+
+/// `wb` as a native JSON save writes it: without the chart sheets an XLSX save drops (see
+/// [`chart_sheet_usable`]) and without those in [`native_chart_sheet_omissions`]. `None` when it
+/// keeps them all.
+pub fn native_workbook(wb: &Workbook) -> Option<Workbook> {
+    let p = wb.preserved.as_deref()?;
+    let (mut usable, mut linked) = (HashMap::new(), HashMap::new());
+    let sheets: Vec<PreservedSheet> =
+        p.sheets.iter().filter(|s| chart_sheet_usable(wb, p, s, &mut usable) && !chart_sheet_linked(p, s, &mut linked)).cloned().collect();
+    if sheets.len() == p.sheets.len() {
+        return None;
+    }
+    let mut out = wb.clone();
+    out.preserved = Some(Arc::new(Preserved { sheets, ..p.clone() }));
+    Some(out)
 }
 
 /// The kept original of the embedded chart `ch` of `sheet`, when it can be written in place of

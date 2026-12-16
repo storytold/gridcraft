@@ -22,6 +22,10 @@ pub const MAX_PRESERVED_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_PRESERVED_PART_BYTES: usize = 64 * 1024 * 1024;
 /// Most retained package parts.
 pub const MAX_PRESERVED_PARTS: usize = 4096;
+/// Most relationships of one owner (also the limit for one XLSX relationships part).
+pub const MAX_PRESERVED_RELS: usize = 10_000;
+/// Longest chain of relationships followed from an owner (also the XLSX pass-through limit).
+pub const MAX_PRESERVED_CHAIN: usize = 16;
 
 /// Relationship kinds rewritten by GridCraft or dependent on rewritten content.
 pub const REWRITTEN_RELATIONSHIPS: &[&str] = &[
@@ -163,6 +167,9 @@ pub struct Preserved {
     pub sheets: Vec<PreservedSheet>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
+    /// A native JSON file held chart sheets that could not be read, so none were kept. Set only
+    /// by the JSON reader, for the open to report; never written.
+    pub chart_sheets_unreadable: bool,
 }
 
 impl Preserved {

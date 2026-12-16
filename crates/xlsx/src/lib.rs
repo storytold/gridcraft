@@ -51,7 +51,7 @@ pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_tsv};
 pub use ods::read_ods;
 pub use package::MAX_PART;
-pub use passthrough::rebase_links;
+pub use passthrough::{native_chart_sheet_omissions, native_workbook, rebase_links};
 pub use xls::{read_xls, read_xls_with};
 pub use xlsb::read_xlsb;
 

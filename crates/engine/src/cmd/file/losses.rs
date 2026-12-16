@@ -101,25 +101,28 @@ pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
 
 fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let excluded: Vec<_> = wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
-    let native_alternative = !excluded.is_empty() && wb.preserved.as_ref().is_none_or(|p| p.native_chart_sheet_omissions().is_empty());
+    let native_alternative = !excluded.is_empty() && native_losses(wb).omitted_charts.is_empty();
     SaveLosses { excluded, native_alternative, ..SaveLosses::default() }
+}
+
+/// What a native JSON save loses that an .xlsx save keeps. A chart sheet whose data sheet is gone
+/// is left out of both.
+fn native_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
+    let named = |sheet: &gridcraft_model::PreservedSheet| (u64::from(sheet.sheet_id), sheet.name.clone());
+    let mut losses =
+        SaveLosses { omitted_charts: gridcraft_xlsx::native_chart_sheet_omissions(wb).into_iter().map(named).collect(), ..SaveLosses::default() };
+    let native = gridcraft_xlsx::native_workbook(wb);
+    if let Some(p) = native.as_ref().unwrap_or(wb).preserved.as_ref() {
+        losses.omitted_charts.extend(p.native_chart_sheet_omissions().into_iter().map(named));
+        losses.unsupported_external_charts = p.native_chart_sheet_unsupported_external_relationships().into_iter().map(named).collect();
+    }
+    losses
 }
 
 fn format_losses(wb: &gridcraft_model::Workbook, kind: Option<FileKind>) -> SaveLosses {
     match kind {
         Some(FileKind::Xlsx) => xlsx_losses(wb),
-        Some(FileKind::Json) => SaveLosses {
-            omitted_charts: wb.preserved.as_ref().map_or_else(Vec::new, |p| {
-                p.native_chart_sheet_omissions().into_iter().map(|sheet| (u64::from(sheet.sheet_id), sheet.name.clone())).collect()
-            }),
-            unsupported_external_charts: wb.preserved.as_ref().map_or_else(Vec::new, |p| {
-                p.native_chart_sheet_unsupported_external_relationships()
-                    .into_iter()
-                    .map(|sheet| (u64::from(sheet.sheet_id), sheet.name.clone()))
-                    .collect()
-            }),
-            ..SaveLosses::default()
-        },
+        Some(FileKind::Json) => native_losses(wb),
         _ => SaveLosses::default(),
     }
 }
