@@ -234,6 +234,11 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// Sheets selected together (indexes in workbook order, the active sheet among them), or empty
+    /// when no sheets are grouped. View state like `sheet_selections`: neither saved with the
+    /// workbook nor part of its undo history. An edit made on the active sheet is repeated on the
+    /// others (see `cmd::sheet::group`).
+    pub grouped: Vec<usize>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -406,6 +411,7 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            grouped: vec![],
         }
     }
     pub fn is_dirty(&self) -> bool {
@@ -801,8 +807,17 @@ impl Session {
         let requests_before = self.ui_requests.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
+        // The sheet names while sheets are grouped: afterwards they show whether the command changed
+        // the sheets the group names.
+        let group_names = self.group_sheet_names();
         self.depth = self.depth.saturating_add(1);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Json> {
+            let ran = (spec.run)(self, &params)?;
+            match (&before, &group_names) {
+                (Some(b), Some(names)) => self.settle_group(spec, &params, b, names, requests_before, ran),
+                _ => Ok(ran),
+            }
+        }));
         self.depth = self.depth.saturating_sub(1);
         if marked.is_some() {
             self.marks.pop();
