@@ -126,6 +126,8 @@ pub struct UiState {
     /// Enable AutoComplete for cell values (File ▸ Options ▸ Editing): typed text is completed
     /// from the one matching entry in the same column.
     pub autocomplete: bool,
+    /// Double-click edits the cell instead of selecting its formula precedents.
+    pub edit_directly_in_cells: bool,
     /// Tint the active cell's whole row (File ▸ Options ▸ General), on every sheet and workbook, so
     /// the eye keeps its place across a wide table. A preference: nothing goes into the file.
     pub highlight_active_row: bool,
@@ -180,6 +182,7 @@ impl Default for UiState {
             status_bar: true,
             animations: true,
             autocomplete: true,
+            edit_directly_in_cells: true,
             highlight_active_row: false,
             autosave: false,
             recent: vec![],
@@ -310,6 +313,7 @@ pub struct SheetApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen_draft: Option<String>,
     pub grid: grid::GridState,
+    pub(crate) tab_strip_ratio_request: Option<tabs::TabStripRatioRequest>,
     pub perf: Perf,
     pub fonts_ready: bool,
     fonts_set: bool,

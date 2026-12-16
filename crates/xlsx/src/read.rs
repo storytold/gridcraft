@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use gridcraft_core::{DateSystem, RangeRef};
 use gridcraft_model::{
-    CalcMode, CellPicture, DefinedName, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility, Workbook, WorkbookView,
+    CalcMode, CellPicture, DefinedName, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility,
+    Workbook, WorkbookView,
 };
 
 use crate::package::{Package, Rel};
@@ -159,7 +160,12 @@ impl Ctx<'_> {
     }
     /// Reads and parses an optional part: problems other than size limits become warnings.
     pub fn optional_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
-        match self.pkg.read_xml(part) {
+        let read = self.pkg.read_xml(part);
+        self.optional_part(part, read)
+    }
+
+    fn optional_part<T>(&mut self, part: &str, read: Result<Option<T>, IoError>) -> Result<Option<T>, IoError> {
+        match read {
             Ok(Some(e)) => Ok(Some(e)),
             Ok(None) => {
                 self.warn(format!("missing part {part}"));
@@ -313,8 +319,15 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         checkboxes = crate::feature_bags::checkbox_complements(&x);
     }
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
-        if let Some(x) = cx.optional_xml(&r.target)? {
+        let part = cx.pkg.read_xml_with_source(&r.target);
+        if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
             let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
+                match crate::table_styles::read(&bytes, &palette) {
+                    Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
+                    Err(e) => cx.warn(format!("skipped custom table styles in {}: {e}", r.target)),
+                }
+            }
             cx.num_fmts = num_fmts;
             // Cell format 0 is the Normal cell format: everything on it (font, number format,
             // fill, borders, alignment, protection) is what a cell without its own format shows
@@ -334,7 +347,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
 }
 
 /// Read the workbook XML selected by the package's root relationships.
-fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Option<String>), IoError> {
+fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Option<IndirectReferenceSyntax>), IoError> {
     let (part, bytes) = match pkg.read(part)? {
         Some(bytes) => (part, bytes),
         None => {
@@ -376,12 +389,7 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
             _ => CalcMode::Automatic,
         };
         wb.calc.iterative = c.flag("iterate", false);
-        if let Some(n) = c.attr_u32("iterateCount") {
-            wb.calc.set_max_iterations(n);
-        }
-        if let Some(d) = c.attr_f64("iterateDelta") {
-            wb.calc.set_max_change(d);
-        }
+        crate::import_iteration_limits(&mut wb.calc, c.attr_u32("iterateCount"), c.attr_f64("iterateDelta"), &mut cx.report);
         wb.calc.precision_as_displayed = !c.flag("fullPrecision", true);
         wb.calc.r1c1 = c.attr("refMode") == Some("R1C1");
     }
@@ -404,6 +412,16 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
 fn selected_workbook_view(workbook: &El) -> Option<&El> {
     let views = workbook.child("bookViews")?;
     views.kids("workbookView").find(|view| view.attr("visibility").unwrap_or("visible") == "visible").or_else(|| views.child("workbookView"))
+}
+
+/// The grid opens on a worksheet. Keep a valid source chart tab for passive save when there
+/// is a visible worksheet. The all-worksheets-hidden choice is left to the writer.
+fn remember_imported_chart_tab(wb: &Workbook, active_rel: Option<&str>) {
+    let Some(id) = active_rel else { return };
+    let Some(kept) = wb.preserved.as_deref() else { return };
+    if wb.sheets.iter().any(|sheet| sheet.visibility == Visibility::Visible) {
+        wb.active_sheet.set_imported_chart(kept.sheets.iter().position(|sheet| sheet.rel_id == id && sheet.visibility == Visibility::Visible));
+    }
 }
 
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
@@ -468,6 +486,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
+    wb.calc.indirect_reference_syntax = libreoffice_ref_syntax;
     let view_el = selected_workbook_view(&wb_xml);
     let active_tab = view_el.and_then(|v| v.attr_u32("activeTab")).unwrap_or(0) as usize;
     if let Some(v) = view_el {
@@ -653,7 +672,11 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.as_deref());
+    let (preserved, custom_properties) = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
+    wb.preserved = preserved;
+    crate::document_properties::promote(&mut wb, custom_properties);
+    let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
+    remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }

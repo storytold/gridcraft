@@ -26,6 +26,10 @@ impl gridcraft_chart::Measure for EguiMeasure<'_> {
         let font = if bold { theme::ui_bold(size * self.z) } else { theme::ui_font(size * self.z) };
         self.painter.layout_no_wrap(text.to_string(), font, Color32::BLACK).size().x / self.z.max(0.01)
     }
+
+    fn pixels_per_unit(&self) -> f32 {
+        self.z * self.painter.ctx().pixels_per_point()
+    }
 }
 
 /// Paints `chart` (not necessarily on the sheet: the Recommended Charts preview) scaled to fit

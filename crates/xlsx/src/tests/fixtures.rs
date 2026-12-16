@@ -11,6 +11,42 @@ fn at(a: &str) -> CellRef {
 }
 
 #[test]
+fn worksheet_view_zooms_survive_xlsx_round_trip() {
+    // Handwritten SheetView fixtures following ISO/IEC 29500-1, sheetView.
+    let recorded = r#"zoomScaleNormal="130" zoomScaleSheetLayoutView="67" zoomScalePageLayoutView="85""#;
+    for (view, attrs, zoom, expected) in [
+        ("pageLayout", format!(r#"zoomScale="85" {recorded}"#), 85, [Some(130), Some(85), Some(67)]),
+        ("pageBreakPreview", format!(r#"zoomScale="67" {recorded}"#), 67, [Some(130), Some(85), Some(67)]),
+        ("pageLayout", r#"zoomScale="100" zoomScaleNormal="130""#.into(), 100, [Some(130), Some(100), None]),
+        ("normal", r#"zoomScale="130" zoomScaleNormal="130""#.into(), 130, [Some(130), None, None]),
+        ("pageLayout", r#"zoomScale="85""#.into(), 85, [None, None, None]),
+        ("normal", String::new(), 100, [None, None, None]),
+        ("pageLayout", r#"zoomScalePageLayoutView="85" zoomScaleNormal="0""#.into(), 85, [None, Some(85), None]),
+    ] {
+        let body = format!(
+            r#"<sheetViews><sheetView view="{view}" {attrs} showGridLines="0" topLeftCell="B2" workbookViewId="0"/></sheetViews><sheetData/>"#
+        );
+        let (opened, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+        let saved = crate::write_xlsx(&opened).unwrap();
+        let mut package = crate::package::Package::open(&saved).unwrap();
+        let xml = String::from_utf8(package.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
+        for (attr, percent) in ["zoomScaleNormal", "zoomScalePageLayoutView", "zoomScaleSheetLayoutView"].into_iter().zip(expected) {
+            if let Some(percent) = percent {
+                assert!(xml.contains(&format!(r#" {attr}="{percent}""#)), "{view} {attrs}: {xml}");
+            } else {
+                assert!(!xml.contains(&format!(" {attr}=")), "{view} {attrs}: {xml}");
+            }
+        }
+        let (reopened, _) = read_xlsx(&saved).unwrap();
+        let s = reopened.sheet(0).unwrap();
+        assert_eq!((s.view.as_str(), s.zoom), (view, zoom));
+        assert_eq!(s.view_zooms, opened.sheet(0).unwrap().view_zooms);
+        assert_eq!(s.view_top_left, at("B2"));
+        assert!(!s.show_gridlines);
+    }
+}
+
+#[test]
 fn shared_formulas_and_value_types() {
     let body = r#"<sheetData>
         <row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2+$A$1</f><v>3</v></c></row>

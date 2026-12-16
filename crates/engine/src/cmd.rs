@@ -890,8 +890,9 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         if !sweep.charge(row_merges.len()) {
             return;
         }
+        let at = CellRef::new(row, c);
         // Merged cells never auto-fit their rows, like Excel (column autofit skips them too).
-        if row_merges.iter().any(|m| m.contains(CellRef::new(row, c))) {
+        if row_merges.iter().any(|m| m.contains(at)) {
             continue;
         }
         let st = wb.styles.get(cell.style);
@@ -901,10 +902,9 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         let line = (size * 1.8).round().max(gridcraft_model::DEFAULT_ROW_HEIGHT * size / gridcraft_model::DEFAULT_FONT_SIZE);
         let mut lines = 1.0f32;
         if !cell.value.is_empty() || cell.formula.is_some() {
-            // Only a wrapping cell is laid out over several lines: each explicit line break
-            // starts one, and each line folds at the column width.
-            if st.align.wrap {
-                let text = crate::display::cell_text(wb, sh, CellRef::new(row, c));
+            // Each explicit line break starts a new line, and the column width can fold it further.
+            if st.align.wrap && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
+                let text = crate::display::cell_text(wb, sh, at);
                 let w = sh.col_width(c).max(1.0) - 6.0;
                 lines = text.lines().map(|l| wrapped_line_count(l, w.max(1.0), size, st.font.bold)).sum::<f32>().max(1.0);
             }

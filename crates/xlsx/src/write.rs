@@ -332,6 +332,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         names: Default::default(),
         python_scripts: vec![],
     };
+    crate::document_properties::prepare_write(wb, &mut out)?;
     out.kept.reserve_vml_blocks(wb);
     out.default_type("rels", "application/vnd.openxmlformats-package.relationships+xml");
     out.default_type("xml", "application/xml");
@@ -450,7 +451,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     root.add("officeDocument", "xl/workbook.xml");
     root.add("core-properties", "docProps/core.xml");
     root.add("extended-properties", "docProps/app.xml");
-    crate::passthrough::write_package_rels(&mut root, &mut out);
+    crate::passthrough::write_package_rels(wb, &mut root, &mut out);
     out.part("_rels/.rels", None, root.xml().into_bytes());
 
     // Content types first, then the parts in creation order.
@@ -521,14 +522,17 @@ fn write_workbook_xml(
         let pw = wb.structure_password.as_ref().map(|h| crate::sheet_write::password_attrs(h, "workbook")).unwrap_or_default();
         let _ = write!(w, "<workbookProtection{pw} lockStructure=\"1\"/>");
     }
-    let _ = write!(w, "<bookViews><workbookView activeTab=\"{}\"", kept.file_index(active));
+    let _ = write!(w, "<bookViews><workbookView activeTab=\"{}\"", kept.active_chart_tab.unwrap_or_else(|| kept.file_index(active)));
     w.push_str(&workbook_view_attrs(wb));
     let _ = write!(w, "/></bookViews><sheets>{sheets_xml}</sheets>");
     w.push_str(&kept.elements);
     if !names.is_empty() {
         let _ = write!(w, "<definedNames>{names}</definedNames>");
     }
-    let exts = crate::passthrough::workbook_elements(wb, "ext");
+    let mut exts = crate::passthrough::workbook_elements(wb, "ext");
+    if let Some(syntax) = wb.calc.indirect_reference_syntax {
+        exts.push_str(&crate::extlist::reference_syntax_extension(syntax));
+    }
     w.push_str("<calcPr calcId=\"191029\"");
     match wb.calc.mode {
         CalcMode::Automatic => {}
@@ -552,7 +556,7 @@ fn write_workbook_xml(
     }
     if wb.calc.r1c1 {
         w.push_str(" refMode=\"R1C1\"");
-    } else if exts.contains(&format!(r#"<ext uri="{}""#, crate::extlist::LIBREOFFICE_CALC_URI)) {
+    } else if calc.indirect_reference_syntax.is_some() {
         // Write the ordinary reference style explicitly beside the separate string setting.
         w.push_str(" refMode=\"A1\"");
     }
@@ -582,7 +586,7 @@ fn write_sheets(
     let mut ids = crate::passthrough::SheetIds::new(wb, &kept);
     for (i, sheet) in wb.sheets.iter().enumerate() {
         sheets_xml.push_str(&kept.sheet_entries(i, false, &mut ids));
-        let (xml, mut rels) = crate::sheet_write::write_sheet(wb, i, i == active, out);
+        let (xml, mut rels) = crate::sheet_write::write_sheet(wb, i, i == active && kept.active_chart_tab.is_none(), out);
         pivots.add_sheet(wb, i, out, &mut rels);
         let name = format!("xl/worksheets/sheet{}.xml", i + 1);
         out.part(&name, Some(CT_WORKSHEET), xml.into_bytes());

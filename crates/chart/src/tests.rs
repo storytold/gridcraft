@@ -8,6 +8,7 @@ use crate::*;
 
 mod budget;
 mod data_table;
+mod long_series;
 
 const ALL_KINDS: [ChartKind; 29] = [
     ChartKind::ColumnClustered,

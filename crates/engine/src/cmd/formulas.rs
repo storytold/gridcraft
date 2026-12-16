@@ -80,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             trace_error
         ),
-        cmd!(noundo "formulas.selectPrecedents", "Select Precedents", ["Formulas", "Formula Auditing"], Some("Ctrl+["), "{cell?, all?: true = every level (Ctrl+Shift+[)} → selects the precedent cells", has_doc, select_precedents),
+        cmd!(noundo "formulas.selectPrecedents", "Select Precedents", ["Formulas", "Formula Auditing"], Some("Ctrl+["), "{cell?, all?: true = every level (Ctrl+Shift+[), allowEmpty?: true = return null when none} → selects the precedent cells", has_doc, select_precedents),
         cmd!(noundo "formulas.selectDependents", "Select Dependents", ["Formulas", "Formula Auditing"], Some("Ctrl+]"), "{cell?, all?: true = every level (Ctrl+Shift+])}", has_doc, select_dependents),
         cmd!(noundo "formulas.removeArrows", "Remove Arrows", ["Formulas", "Formula Auditing"], None, "{}", has_doc, |_, _| ok()),
         cmd!("formulas.showFormulas", "Show Formulas", ["Formulas", "Formula Auditing"], Some("Ctrl+`"), "{on?}", has_doc, show_formulas),
@@ -975,6 +975,9 @@ fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Jso
     found.remove(&(sheet, at.a1()));
     let name = if precedents { "precedent" } else { "dependent" };
     let Some(si) = found.iter().find(|(si, _)| *si == sheet).or_else(|| found.first()).map(|(si, _)| *si) else {
+        if precedents && bool_param(p, "allowEmpty").unwrap_or(false) {
+            return Ok(Json::Null);
+        }
         return Err(bad("cell", format!("No {name} cells.")));
     };
     let list: Vec<String> = found.iter().filter(|(s, _)| *s == si).map(|(_, a)| a.clone()).collect();
@@ -1123,9 +1126,9 @@ fn calc_now(s: &mut Session, _: &Json) -> Result<Json> {
 
 fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
     let mode = match str_param(p, "mode") {
-        Some("manual") => Some(CalcMode::Manual),
-        Some("automaticExceptTables") => Some(CalcMode::AutomaticExceptTables),
-        Some("automatic") => Some(CalcMode::Automatic),
+        Some("manual" | "Manual") => Some(CalcMode::Manual),
+        Some("automaticExceptTables" | "AutomaticExceptTables") => Some(CalcMode::AutomaticExceptTables),
+        Some("automatic" | "Automatic") => Some(CalcMode::Automatic),
         _ => None,
     };
     edit(s, |cx| {
@@ -1172,6 +1175,37 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculation_options_can_reapply_each_returned_mode() {
+        let mut session = Session::new();
+        session.new_workbook();
+        for (documented, mode, emitted, initial) in [
+            ("manual", CalcMode::Manual, "Manual", "automaticExceptTables"),
+            ("automatic", CalcMode::Automatic, "Automatic", "manual"),
+            ("automaticExceptTables", CalcMode::AutomaticExceptTables, "AutomaticExceptTables", "automatic"),
+        ] {
+            let source = session.execute("formulas.calculationOptions", json!({"mode": documented})).unwrap();
+            assert_eq!(source["mode"], emitted);
+            let mut destination = Session::new();
+            destination.new_workbook();
+            let before = destination
+                .execute(
+                    "formulas.calculationOptions",
+                    json!({
+                        "mode": initial, "iterative": true, "maxIterations": 31, "maxChange": 0.25, "precisionAsDisplayed": true
+                    }),
+                )
+                .unwrap();
+            assert_ne!(destination.doc().unwrap().wb.calc.mode, mode);
+            let after = destination.execute("formulas.calculationOptions", json!({"mode": source["mode"]})).unwrap();
+            assert_eq!(destination.doc().unwrap().wb.calc.mode, mode, "{emitted}");
+            assert_eq!(after["mode"], emitted);
+            for key in ["iterative", "maxIterations", "maxChange", "precisionAsDisplayed"] {
+                assert_eq!(after[key], before[key], "{emitted}: {key}");
+            }
+        }
+    }
 
     #[test]
     fn calculation_options_preserve_numeric_table_headers() {

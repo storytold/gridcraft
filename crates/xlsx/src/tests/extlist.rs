@@ -55,6 +55,69 @@ fn ext_lst(xml: &str) -> &str {
 }
 
 #[test]
+fn sparkline_group_members_and_display_settings_survive_xlsx_save() {
+    // Handwritten x14 extension using MS-XLSX CT_SparklineGroup.
+    let grouped = r#"minAxisType="group" maxAxisType="group" displayEmptyCellsAs="gap" markers="1""#;
+    let zero = r#"type="column" displayEmptyCellsAs="zero" displayHidden="0""#;
+    let hidden = r#"minAxisType="custom" manualMin="-2.5" maxAxisType="custom" manualMax="12" displayHidden="1""#;
+    let default = r#"displayEmptyCellsAs="gap""#;
+    let custom_min = r#"minAxisType="custom" maxAxisType="individual""#;
+    let custom_max = r#"minAxisType="individual" maxAxisType="custom""#;
+    let groups = [
+        (grouped, &[2, 3][..]),
+        (grouped, &[4][..]),
+        (zero, &[5][..]),
+        (hidden, &[6][..]),
+        (default, &[7][..]),
+        (custom_min, &[8][..]),
+        (custom_max, &[9][..]),
+    ];
+    let mut nodes = String::new();
+    use std::fmt::Write as _;
+    for (attrs, rows) in groups {
+        write!(nodes, r#"<x14:sparklineGroup {attrs}><x14:colorSeries rgb="FF376092"/><x14:sparklines>"#).unwrap();
+        for row in rows {
+            write!(nodes, "<x14:sparkline><xm:f>Data!A{row}:D{row}</xm:f><xm:sqref>E{row}</xm:sqref></x14:sparkline>").unwrap();
+        }
+        nodes.push_str("</x14:sparklines></x14:sparklineGroup>");
+    }
+    let body = format!(
+        r#"<cols><col min="2" max="2" hidden="1"/></cols><sheetData><row r="2"><c r="A2"><f>1+2</f><v>3</v></c></row></sheetData>
+           <extLst><ext uri="{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}" xmlns:x14="{NS_X14}"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">{nodes}</x14:sparklineGroups></ext></extLst>"#
+    );
+    let (wb, _) = read_xlsx(&super::minimal(&body, &[], "", "")).unwrap();
+    let saved = write_xlsx(&wb).unwrap();
+    let xml = part(&saved, "xl/worksheets/sheet1.xml");
+    let root = crate::xml::parse(xml.as_bytes()).unwrap();
+    let saved_groups: Vec<_> = root.path(&["extLst", "ext", "sparklineGroups"]).unwrap().kids("sparklineGroup").collect();
+    assert_eq!(saved_groups.len(), groups.len(), "{xml}");
+    let sorted_attrs = |node: &crate::xml::El| {
+        let mut attrs = node.attrs.clone();
+        attrs.sort_unstable();
+        attrs
+    };
+    for (i, (expected, rows)) in groups.into_iter().enumerate() {
+        let group = saved_groups[i];
+        let parsed = crate::xml::parse(format!("<sparklineGroup {expected}/>").as_bytes()).unwrap();
+        assert_eq!(sorted_attrs(group), sorted_attrs(&parsed));
+        assert_eq!(group.child("colorSeries").unwrap().attr("rgb"), Some("FF376092"));
+        let points: Vec<_> = group.child("sparklines").unwrap().kids("sparkline").collect();
+        assert_eq!(points.len(), rows.len());
+        for (point, row) in points.into_iter().zip(rows) {
+            assert_eq!(point.child("sqref").unwrap().text, format!("E{row}"));
+            assert_eq!(point.child("f").unwrap().text, format!("Data!A{row}:D{row}"));
+        }
+    }
+    let (back, _) = read_xlsx(&saved).unwrap();
+    let sheet = back.sheet(0).unwrap();
+    assert_eq!(sheet.sparklines, wb.sheet(0).unwrap().sparklines);
+    assert!(sheet.is_col_hidden(1));
+    let cell = gridcraft_core::CellRef::new(1, 0);
+    assert_eq!(sheet.cell(cell).unwrap().formula.as_ref().unwrap().text, "1+2");
+    assert_eq!(sheet.value(cell), gridcraft_core::Value::number(3.0));
+}
+
+#[test]
 fn self_contained_extensions_survive_saves_in_source_order() {
     let (wb, report) = read_xlsx(&package()).unwrap();
     let w = report.warnings.iter().find(|w| w.starts_with("the workbook:")).unwrap_or_else(|| panic!("{:?}", report.warnings));
@@ -134,6 +197,7 @@ fn a_modelled_extension_with_an_unmodelled_child_is_reported_dropped() {
 #[test]
 fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
     use gridcraft_core::CellRef;
+    use gridcraft_model::IndirectReferenceSyntax::{CalcA1, CalcA1ExcelA1, ExcelA1, ExcelR1C1, Unspecified};
 
     const URI: &str = "{7626C862-2A13-11E5-B345-FEFF819CDC9F}";
     const LOEXT: &str = "http://schemas.libreoffice.org/";
@@ -142,11 +206,15 @@ fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
         <c r="B1"><f>INDIRECT("R1C1")</f></c><c r="C1"><f>INDIRECT("R1C1",FALSE())</f></c>
         <c r="D1"><f>INDIRECT("A1",TRUE())</f></c><c r="E1"><f>INDIRECT("A1")</f></c></row></sheetData>"#;
 
-    for (namespace, syntax, mode, kept) in [
-        (LOEXT, Some("ExcelR1C1"), "A1", true),
-        (LOEXT, Some("ExcelA1"), "R1C1", true),
-        (LOEXT, None, "A1", false),
-        ("urn:unrelated", Some("ExcelR1C1"), "A1", false),
+    for (namespace, syntax, mode, setting) in [
+        (LOEXT, Some("ExcelR1C1"), "A1", Some(ExcelR1C1)),
+        (LOEXT, Some("ExcelA1"), "R1C1", Some(ExcelA1)),
+        (LOEXT, Some("CalcA1"), "R1C1", Some(CalcA1)),
+        (LOEXT, Some("CalcA1ExcelA1"), "A1", Some(CalcA1ExcelA1)),
+        (LOEXT, Some("Unspecified"), "A1", Some(Unspecified)),
+        (LOEXT, Some("Unknown"), "A1", None),
+        (LOEXT, None, "A1", None),
+        ("urn:unrelated", Some("ExcelR1C1"), "A1", None),
     ] {
         // The producer namespace may be declared on an ancestor and use any prefix.
         let ext = syntax.map_or_else(String::new, |syntax| {
@@ -155,13 +223,14 @@ fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
         let extras = format!(r#"<calcPr refMode="{mode}"/>{ext}"#);
         let (wb, report) = read_xlsx(&super::minimal(SHEET, &[], "", &extras)).unwrap();
         assert_eq!(wb.calc.r1c1, mode == "R1C1");
-        assert_eq!(report.warnings.iter().any(|warning| warning.contains(URI)), syntax.is_some() && !kept);
-        let expected_warning = kept && syntax == Some("ExcelR1C1");
-        assert_eq!(report.warnings.iter().any(|warning| warning.contains("GridCraft uses A1 for INDIRECT")), expected_warning);
+        assert_eq!(wb.calc.indirect_reference_syntax, setting);
+        assert_eq!(report.warnings.iter().any(|warning| warning.contains(URI)), syntax.is_some() && setting.is_none());
+        assert!(!report.warnings.iter().any(|warning| warning.contains("GridCraft uses A1 for INDIRECT")));
 
         let saved = write_xlsx(&wb).unwrap();
         let (reopened, _) = read_xlsx(&saved).unwrap();
         assert_eq!(reopened.calc.r1c1, wb.calc.r1c1);
+        assert_eq!(reopened.calc.indirect_reference_syntax, setting);
         for (cell, text) in
             [("B1", r#"INDIRECT("R1C1")"#), ("C1", r#"INDIRECT("R1C1",FALSE())"#), ("D1", r#"INDIRECT("A1",TRUE())"#), ("E1", r#"INDIRECT("A1")"#)]
         {
@@ -170,7 +239,7 @@ fn libreoffice_reference_string_syntax_round_trips_separately_from_ref_mode() {
         }
         for file in [saved, write_xlsx(&reopened).unwrap()] {
             let xml = part(&file, "xl/workbook.xml");
-            if kept {
+            if setting.is_some() {
                 let syntax = syntax.unwrap();
                 let expected =
                     format!(r#"<extLst><ext uri="{URI}" xmlns:loext="{LOEXT}"><loext:extCalcPr stringRefSyntax="{syntax}"/></ext></extLst>"#);
