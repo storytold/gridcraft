@@ -456,7 +456,11 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     errln!(io, "gridcraft-cli: MCP server on stdio ({})", backend.describe());
     // Replies go to the writer supplied to `run` (the CLI binary passes process stdout).
     let stdin = std::io::stdin();
-    Server::new(backend).serve(stdin.lock(), &mut *io.out).map_err(CliError::engine)
+    // A client that closed our stdout is the end of the session, not a failure: `Stdout` ends it quietly in `run`.
+    Server::new(backend).serve(stdin.lock(), &mut *io.out).map_err(|e| match e.kind() {
+        std::io::ErrorKind::BrokenPipe => CliError::Stdout(e),
+        _ => CliError::engine(e),
+    })
 }
 
 /// `send PORT METHOD [JSON]`: one control-channel request to a running `gridcraft --control` app.

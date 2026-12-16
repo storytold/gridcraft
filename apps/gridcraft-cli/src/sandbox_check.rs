@@ -27,6 +27,15 @@ pub(crate) fn run(a: &SandboxCheckArgs, io: &mut Io) -> Result<i32, CliError> {
         policy = policy.exec(path);
     }
     let program: Option<(PathBuf, Vec<OsString>)> = a.program.split_first().map(|(p, rest)| (PathBuf::from(p), rest.to_vec()));
+    let exe = std::env::current_exe().map_err(|e| CliError::Sandbox(e.to_string()))?;
+    // The self-test re-runs this executable with REPORT_FLAG. That only works when this process is the gridcraft-cli
+    // binary (its `main` calls `handle_args` first). A host that only called `run` — a test binary, for example — would
+    // not run the probes. This is checked before anything is printed, so a refused self-test writes nothing to stdout.
+    if program.is_none() && !is_gridcraft_cli_binary(&exe) {
+        return Err(CliError::Sandbox(
+            "the self-test must be run through the gridcraft-cli binary (pass a program after `--` to confine one from any host)".into(),
+        ));
+    }
     // With a program, its standard output is passed through untouched, so this command's own
     // lines go to standard error; the self-test's report is the output, on standard output.
     let report = program.is_none();
@@ -46,20 +55,11 @@ pub(crate) fn run(a: &SandboxCheckArgs, io: &mut Io) -> Result<i32, CliError> {
         }
     }
     let canary = Canary::create().map_err(|e| CliError::Sandbox(e.to_string()))?;
-    let exe = std::env::current_exe().map_err(|e| CliError::Sandbox(e.to_string()))?;
     let (program, program_args) = match program {
         Some((p, a)) => (p, a),
         // A confined copy of this program, reporting each attempt; it reads its own executable as
         // the allowed file.
         None => {
-            // The self-test re-runs this executable with REPORT_FLAG. That only works when this
-            // process is the gridcraft-cli binary (its `main` calls `handle_args` first). A host
-            // that only called `run` — a test binary, for example — would not run the probes.
-            if !is_gridcraft_cli_binary(&exe) {
-                return Err(CliError::Sandbox(
-                    "the self-test must be run through the gridcraft-cli binary (pass a program after `--` to confine one from any host)".into(),
-                ));
-            }
             let home = std::env::var_os("HOME").unwrap_or_default();
             (exe.clone(), vec![REPORT_FLAG.into(), canary.file().into(), exe.clone().into(), home])
         }
