@@ -45,7 +45,7 @@ mod xml;
 mod tests;
 
 use gridcraft_core::DateSystem;
-use gridcraft_model::Workbook;
+use gridcraft_model::{CalcSettings, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
@@ -86,6 +86,22 @@ impl ReadReport {
         let m = msg.into();
         if self.warnings.len() < 1000 && !self.warnings.contains(&m) {
             self.warnings.push(m);
+        }
+    }
+}
+
+/// Apply the workbook model's iteration limits and report changes to parsed numeric inputs.
+fn import_iteration_limits(calc: &mut CalcSettings, iterations: Option<u32>, change: Option<f64>, report: &mut ReadReport) {
+    if let Some(iterations) = iterations {
+        calc.set_max_iterations(iterations);
+        if calc.max_iterations != iterations {
+            report.warn(format!("Maximum Iterations changed from {iterations} to {} on import.", calc.max_iterations));
+        }
+    }
+    if let Some(change) = change.filter(|value| value.is_finite()) {
+        calc.set_max_change(change);
+        if calc.max_change != change {
+            report.warn(format!("Maximum Change changed from {change} to {} on import.", calc.max_change));
         }
     }
 }

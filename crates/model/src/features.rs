@@ -13,7 +13,7 @@ pub use pivot::{
     PIVOT_INDEXER, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotIndexer, PivotItemRef, PivotLayout,
     PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,
 };
-pub use print::{EditRange, HfPage, LineInfo, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
+pub use print::{EditRange, HfPage, LineInfo, NotePrintMode, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
 
 // ---------------------------------------------------------------- tables
 
@@ -430,6 +430,9 @@ pub struct Comment {
     /// here, or a file without the shape) writes the default box next to the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_box: Option<NoteBox>,
+    /// Formatted XLSX text attached to the imported note while it moves with its cell.
+    #[serde(skip)]
+    pub preserved_note_text: Option<std::sync::Arc<crate::preserved::PreservedNoteText>>,
 }
 
 /// A note box's place and size, from the note's VML shape: Excel's `<x:Anchor>` with its corners

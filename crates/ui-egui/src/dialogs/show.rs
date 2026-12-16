@@ -158,6 +158,10 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut d) = app.dialog.take() else { return };
     let home = app.ui_window();
+    if d.name == "createFromSelection" {
+        show_create_from_selection(app, ctx, d);
+        return;
+    }
     // The macro step editor is a large resizable window of its own.
     if d.name == "macroEditor" {
         let mut open = true;
@@ -470,7 +474,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             super::function_arguments::closed(app, &d);
         }
     }
-    if confirm && d.name == "insertPicture" && d.picture_target != app.view_key() {
+    if confirm && d.name == "insertPicture" && d.view_target != app.view_key() {
         app.message = Some((d.title.clone(), "Return to the original worksheet to insert this picture, or cancel and choose another cell.".into()));
         confirm = false;
     }
@@ -494,7 +498,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     }
     if confirm && let Some(cmd) = d.command {
         let params = build_params(&d);
-        match app.run(cmd, params) {
+        match d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params)) {
             Ok(r) => {
                 open = false;
                 if d.name == "solver" {
@@ -583,6 +587,15 @@ pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) 
 
 /// Like [`ok_cancel`], but OK (and Enter) do nothing while `enabled` is false.
 pub(super) fn ok_cancel_enabled(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled: bool) {
+    ok_cancel_row(ui, confirm, open, enabled, false);
+}
+
+/// Lets the focused Cancel button see Enter before the dialog's default confirmation.
+pub(super) fn ok_cancel_with_button_priority(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) {
+    ok_cancel_row(ui, confirm, open, true, true);
+}
+
+fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled: bool, button_priority: bool) {
     ui.add_space(8.0);
     // A row as tall as the buttons: a right-to-left layout straight in the window takes all the
     // height it is offered, which stretched every form dialog to the screen's height.
@@ -593,11 +606,14 @@ pub(super) fn ok_cancel_enabled(ui: &mut egui::Ui, confirm: &mut bool, open: &mu
             let ok =
                 ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
             // Consume Enter so a newly opened error message cannot dismiss itself (#2189).
-            let enter = enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-            if enabled && (ok.clicked() || enter) {
+            let consume_enter = |ui: &mut egui::Ui| enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+            let early_enter = !button_priority && consume_enter(ui);
+            let cancel = ui.button(format!(" {} ", lang.tr("Cancel"))).clicked();
+            let enter = early_enter || (button_priority && consume_enter(ui));
+            if enabled && (ok.clicked() || enter) && !(button_priority && cancel) {
                 *confirm = true;
             }
-            if ui.button(format!(" {} ", lang.tr("Cancel"))).clicked() {
+            if cancel {
                 *open = false;
             }
         });
@@ -607,6 +623,29 @@ pub(super) fn ok_cancel_enabled(ui: &mut egui::Ui, confirm: &mut bool, open: &mu
 fn form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     form_fields(app, ui, d);
     ok_cancel(ui, confirm, open);
+}
+
+fn show_create_from_selection(app: &mut SheetApp, ctx: &egui::Context, mut d: Dialog) {
+    let home = app.ui_window();
+    let mut open = true;
+    let mut confirm = false;
+    egui::Modal::new(egui::Id::unique("gridcraft.create_from_selection")).show(ctx, |ui| {
+        ui.set_width(250.0);
+        ui.heading(app.ui.language.tr(&d.title));
+        form_fields(app, ui, &mut d);
+        ok_cancel_enabled(ui, &mut confirm, &mut open, d.has_name_selection_edge());
+    });
+    if !open || crate::framework::escape_pressed(ctx) {
+        return;
+    }
+    if confirm {
+        let result = d.validate_name_selection(app).and_then(|()| app.run("formulas.createFromSelection", build_params(&d)));
+        match result {
+            Ok(_) => return,
+            Err(error) => command_error(app, &mut d, error),
+        }
+    }
+    app.return_dialog(home, d);
 }
 
 /// Gives keyboard focus to the first text or number field the first time a form is drawn. A
@@ -705,7 +744,10 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         // Typed values count straight away: otherwise Enter or OK in the same frame
                         // confirms the old value, because a number field only commits when it loses focus.
                         let r = ui.add(egui::DragValue::new(&mut n).speed(0.5).update_while_editing(true)).labelled_by(label.id);
-                        take_first_focus(d, &r);
+                        // Later Page Setup margins must not replace the first margin's initial focus request.
+                        if d.name != "pageSetup" || key == "left" {
+                            take_first_focus(d, &r);
+                        }
                         if r.changed() {
                             d.values.insert(key.into(), json!(n));
                         }

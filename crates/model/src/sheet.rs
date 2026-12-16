@@ -23,6 +23,16 @@ pub enum Visibility {
     VeryHidden,
 }
 
+/// The position and active corner of an unfrozen split read from XLSX.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitPane {
+    /// Horizontal and vertical positions in twentieths of a point.
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub top_left: Option<CellRef>,
+    pub active_pane: Option<String>,
+}
+
 /// How a sheet is displayed (View › Workbook Views; `<sheetView view="…">` in XLSX).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +60,41 @@ impl SheetViewMode {
             "pageBreakPreview" => Some(SheetViewMode::PageBreakPreview),
             _ => None,
         }
+    }
+}
+
+/// Zooms remembered for the individual worksheet views by XLSX.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetViewZooms {
+    pub normal: Option<u16>,
+    pub page_layout: Option<u16>,
+    pub page_break_preview: Option<u16>,
+}
+
+impl SheetViewZooms {
+    pub fn get(self, mode: SheetViewMode) -> Option<u16> {
+        match mode {
+            SheetViewMode::Normal => self.normal,
+            SheetViewMode::PageLayout => self.page_layout,
+            SheetViewMode::PageBreakPreview => self.page_break_preview,
+        }
+    }
+
+    pub fn remember(&mut self, mode: SheetViewMode, zoom: u16) {
+        match mode {
+            SheetViewMode::Normal => self.normal = Some(zoom),
+            SheetViewMode::PageLayout => self.page_layout = Some(zoom),
+            SheetViewMode::PageBreakPreview => self.page_break_preview = Some(zoom),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Workbooks without separate saved zooms continue to share their current zoom across views.
+    pub fn is_independent(self) -> bool {
+        [self.normal, self.page_layout, self.page_break_preview].into_iter().flatten().nth(1).is_some()
     }
 }
 
@@ -120,6 +165,9 @@ pub struct Sheet {
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
+    /// XLSX split panes are kept for save. The grid only displays frozen panes.
+    #[serde(skip)]
+    pub split_pane: Option<SplitPane>,
     pub tab_color: Option<Color>,
     pub visibility: Visibility,
     pub show_gridlines: bool,
@@ -176,6 +224,8 @@ pub struct Sheet {
     /// Normal, Page Layout or Page Break Preview.
     #[serde(default)]
     pub view: SheetViewMode,
+    #[serde(default, skip_serializing_if = "SheetViewZooms::is_empty")]
+    pub view_zooms: SheetViewZooms,
     /// Unmodelled file content of this sheet kept for saving (form controls, OLE objects, query
     /// tables). Goes away with the sheet; not in JSON.
     #[serde(skip)]
@@ -214,6 +264,7 @@ impl Sheet {
             default_row_height: DEFAULT_ROW_HEIGHT,
             merges: vec![],
             freeze: None,
+            split_pane: None,
             tab_color: None,
             visibility: Visibility::Visible,
             show_gridlines: true,
@@ -245,12 +296,19 @@ impl Sheet {
             view_active: CellRef::default(),
             view_top_left: CellRef::default(),
             view: SheetViewMode::Normal,
+            view_zooms: SheetViewZooms::default(),
             preserved: None,
         }
     }
 
     pub fn cell(&self, c: CellRef) -> Option<&Cell> {
         self.cells.get(c)
+    }
+
+    /// Replaces the pane layout when freezing or unfreezing panes, or restoring a custom view's freeze setting.
+    pub fn set_frozen_panes(&mut self, freeze: Option<(u32, u32)>) {
+        self.freeze = freeze;
+        self.split_pane = None;
     }
     /// The source of a non-anchor dynamic-array spill cell, from the current calc state.
     /// Anchors, ordinary cells and cells outside successfully generated spills return `None`.
