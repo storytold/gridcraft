@@ -36,6 +36,7 @@ mod interact;
 mod keyboard;
 mod menus;
 mod quadrant;
+pub(crate) use quadrant::paint_checkbox;
 mod selection;
 mod show;
 mod tables;
@@ -50,7 +51,7 @@ pub use editor::validation_arrow;
 use editor::{editor_slack, editor_width, list_picker_height};
 pub use geo::Geo;
 pub use interact::{follow_link, freeze_handles, point_move};
-pub(crate) use quadrant::{QuadrantPaint, paint_quadrant};
+pub(crate) use quadrant::{LabelHit, QuadrantPaint, paint_quadrant};
 pub use selection::selection_fill;
 pub(crate) use selection::{SelectionPaintInput, paint_selection};
 pub(crate) use show::horizontal_scrollbar;
@@ -58,6 +59,11 @@ pub use show::show;
 #[cfg(test)]
 use tables::filter_table_range;
 pub use tables::{TableHeading, filter_button_rect, heading_table, table_headings};
+
+/// Whether the worksheet's resolved number format draws a checkbox for a Boolean or empty value.
+pub(crate) fn has_checkbox_format(wb: &Workbook, sheet_index: usize, sheet: &Sheet, cell: CellRef, cf: &mut CfCache) -> bool {
+    cell_paint::look(wb, sheet_index, sheet, cell, cf).0.style.num_fmt.as_str() == "checkbox"
+}
 
 pub const COL_HEADER_H: f32 = 21.0;
 pub(crate) const COMPACT_DISPLAY_SCALE: f32 = 0.8;
@@ -404,6 +410,8 @@ pub struct GridState {
     pub hscroll: Option<Rect>,
     /// The handle between the sheet tabs and the horizontal scrollbar (hit-testing for tests).
     pub tab_split: Option<Rect>,
+    /// The live layout inputs shared by pointer dragging and Control.
+    pub(crate) tab_strip_layout: Option<crate::tabs::TabStripLayout>,
     /// The share of the tab bar each workbook's tabs (and New sheet) take after the handle was
     /// dragged, by document uid. A workbook without one gives its tabs up to 60%.
     pub tab_shares: std::collections::HashMap<u64, f32>,

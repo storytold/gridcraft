@@ -94,11 +94,11 @@ refreshed when cells change (#1677). That is the main reason charts are **~30% r
 edits a chart from an Excel workbook still gets a simpler chart back (#1675).
 
 Series data, categories and names may refer to defined names, as dynamic (OFFSET) ranges do:
-Excel writes a workbook-scoped name as `[0]!Name` in `<c:f>`. GridCraft reads it as the bare
-name and writes it back with `[0]!`; a sheet-scoped name is written `Sheet!Name`. Excel needs the
-qualifier: with a bare name in `<c:f>` it draws the whole chart blank, without a repair prompt
-(observed in Excel for Windows, Microsoft 365). External books (`[1]Sheet1!…`) are kept as they
-are (#1686). Such series get no `numCache`/`strCache` on save (#1690).
+Excel writes a workbook-scoped name as `[0]!Name` in `<c:f>`. GridCraft keeps that qualifier
+when loading and saving so sheet-scoped names cannot shadow it. Sheet-scoped names are written
+as `Sheet!Name`. With a bare name in `<c:f>`, Excel draws the whole chart blank without a
+repair prompt (observed in Excel for Windows, Microsoft 365). External books (`[1]Sheet1!…`)
+are kept as they are (#1686). Such series get no `numCache`/`strCache` on save (#1690).
 
 Each series is drawn and saved as the kind `Chart::series_kind` gives it: in a combo chart its
 own kind (by default the first a column and the rest lines), elsewhere the chart's kind, with a
