@@ -254,7 +254,7 @@ impl DocWindows {
     /// so closing it closes only its workbook window, as for any other window.
     fn close_requested(&mut self, app: &mut SheetApp, id: WindowId) -> Option<u64> {
         #[cfg(target_os = "macos")]
-        if self.viewports.root() == Some(id) && std::mem::take(&mut app.empty_close_pending) {
+        if self.viewports.root() == Some(id) && app.ignore_root_close {
             return None;
         }
         if app.allow_close {

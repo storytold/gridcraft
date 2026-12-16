@@ -18,13 +18,17 @@ impl SheetApp {
     /// ([`crate::doc_windows`]) unless the app is quitting. Otherwise unsaved changes hold it while they are asked
     /// about.
     pub fn close_decision(&mut self, ctx: &egui::Context) -> CloseDecision {
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.empty_close_pending) {
+            self.ignore_root_close = true;
+        }
         if self.printing.busy() {
             #[cfg(target_os = "macos")]
             if self.native_windows && self.allow_close {
                 // Hold cancels the queued quit. Consume its root event without closing
                 // an individual workbook, and let a later last-window close try again.
                 self.allow_close = false;
-                self.empty_close_pending = true;
+                self.ignore_root_close = true;
             }
             return CloseDecision::Hold;
         }

@@ -289,6 +289,27 @@ fn start_print(desk: &mut Desk) -> std::sync::mpsc::Sender<Result<String, String
 
 #[cfg(target_os = "macos")]
 #[test]
+fn held_quit_without_a_ui_pass_does_not_swallow_the_next_close() {
+    let (mut desk, sender) = printing_desk();
+    desk.frame_with(|app, ctx| app.request_quit(ctx));
+    // A minimized root runs logic and drops the close event without drawing the windows.
+    let mut input = RawInput::default();
+    input.viewports.entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close);
+    let out = desk.ctx.clone().run_ui(input, |ui| {
+        desk.app.logic(ui.ctx());
+        desk.windows.logic(&mut desk.app, ui.ctx());
+        desk.app.close_path(ui.ctx());
+    });
+    assert!(out.viewport_output[&ViewportId::ROOT].commands.contains(&ViewportCommand::CancelClose));
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    let sent = desk.close(desk.window_of(0));
+    assert!(desk.app.session.documents().is_empty());
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn file_close_retries_a_quit_held_by_printing() {
     let (mut desk, sender) = printing_desk();
     let sent = desk.frame_with(|app, ctx| app.request_quit(ctx));
