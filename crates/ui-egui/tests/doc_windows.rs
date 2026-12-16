@@ -237,7 +237,7 @@ fn each_window_keeps_its_own_selection_and_draft() {
 
 #[test]
 fn closing_one_of_two_windows_on_a_workbook_does_not_ask() {
-    let mut desk = Desk::new(true);
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
     desk.app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
     desk.app.run("view.newWindow", json!({})).unwrap();
     desk.frames(3);
@@ -255,8 +255,16 @@ fn closing_one_of_two_windows_on_a_workbook_does_not_ask() {
 }
 
 #[test]
+fn closing_the_last_clean_window_quits_the_desktop_app() {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    let sent = desk.close(desk.window_of(0));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Visible(false)), "{sent:?}");
+}
+
+#[test]
 fn closing_the_last_window_of_an_unsaved_workbook_asks_and_the_app_quits_after() {
-    let mut desk = Desk::new(true);
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
     desk.app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
     desk.frames(2);
     let w = desk.window_of(0);
