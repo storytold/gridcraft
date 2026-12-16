@@ -39,8 +39,12 @@ the app's token. **There is no way to turn this off.**
 - No method is answered before authentication; a refused connection gets
   `{"ok":false,"error":"authentication required"}` and is closed.
 - `gridcraft-cli send` and `gridcraft-cli mcp` always use the challenge, with
-  `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file. A connection lost during a request is never
-  sent again: the request may already have run.
+  `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file. If TCP connection or socket setup fails,
+  or the command's initial write accepts no bytes, the client retries that command once on a fresh
+  authenticated connection. Authentication-handshake failures stop before the command is sent and
+  are not retried. Once any command-request bytes are accepted, a later write failure or an
+  incomplete, invalid or mismatched reply leaves the outcome uncertain: the client does not resend
+  the request, and you should check the workbook before retrying it manually.
 
 ## Requests
 
