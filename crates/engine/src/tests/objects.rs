@@ -421,6 +421,100 @@ fn an_oversized_imported_object_keeps_its_size_when_moved_and_shrinks_only_by_a_
     assert_eq!(size(&s), (11_990.0, 10_000.0), "hostile sizes are capped: at the current width, and at 10,000 for a height the file kept within it");
 }
 
+/// GC-EMF-005 §9: an over-cells insert sniffs the payload — an EMF gets the EMF
+/// MIME (not the old JPEG default) and its frame size (both capped at 640 wide
+/// like rasters); a standard WMF's logical units are pixels at the 96/inch
+/// default mapping; a metafile the parser cannot read is refused before
+/// anything is inserted. GC-EMF-011B CR-031: EMF/placeable frames are points
+/// converted to sheet pixels (×96/72) before the cap.
+#[test]
+fn insert_picture_sniffs_metafile_format_and_size() {
+    const EMF: &[u8] = include_bytes!("../../../vector/tests/fixtures/vector_simple.emf");
+    const WMF: &[u8] = include_bytes!("../../../vector/tests/fixtures/gdi_rect.wmf");
+    let mut s = s();
+    let parsed = gridcraft_vector::parse(EMF, &gridcraft_vector::RenderLimits::DEFAULT).expect("fixture parses");
+    let (fw, fh) = parsed.frame_size().expect("EMF frame");
+    let (pw, ph) = (fw * 96.0 / 72.0, fh * 96.0 / 72.0);
+    let scale = (640.0f32 / pw).min(1.0);
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(EMF), "at": "B2"})).unwrap();
+    let img = &sheet(&s, 0).images[0];
+    assert_eq!(img.mime, "image/x-emf", "format comes from the bytes, not a caller MIME");
+    assert!((img.anchor.width - pw * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.width, pw, scale);
+    assert!((img.anchor.height - ph * scale).abs() <= 0.5, "{} vs {}*{}", img.anchor.height, ph, scale);
+    assert_eq!(img.anchor.mode, AnchorMode::MoveOnly, "Excel inserts pictures move-only");
+
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(WMF), "at": "B2"})).unwrap();
+    let img = &sheet(&s, 0).images[1];
+    assert_eq!(img.mime, "image/x-wmf");
+    // Standard WMF frame is logical units (1000x800 here), already pixels at
+    // the default mapping: capped to 640 wide at the same aspect.
+    let expect_w = 1000.0f32 * (640.0f32 / 1000.0).min(1.0);
+    assert!((img.anchor.width - expect_w).abs() <= 1.0, "{} vs {expect_w}", img.anchor.width);
+
+    // Truncated EMF header (signature present, record size past the payload): refused, nothing inserted.
+    let mut broken = EMF[..60].to_vec();
+    broken[4..8].copy_from_slice(&88u32.to_le_bytes());
+    let before = sheet(&s, 0).images.len();
+    let err = s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&broken), "at": "B2"}));
+    assert!(err.is_err(), "malformed metafile is refused: {err:?}");
+    assert_eq!(sheet(&s, 0).images.len(), before);
+
+    // A container that parses but holds no drawing (damaged EMF+ comment):
+    // refused too, never inserted as a permanent placeholder (GC-EMF-008).
+    const DAMAGED: &[u8] = include_bytes!("../../../vector/tests/fixtures/emfplus_damaged_comment.emf");
+    let err = s.execute("insert.picture", json!({"base64": crate::io::base64_encode(DAMAGED), "at": "B2"}));
+    assert!(err.is_err(), "drawing-less metafile is refused: {err:?}");
+    assert_eq!(sheet(&s, 0).images.len(), before);
+}
+
+/// GC-EMF-012 G: a metafile over the 32 MiB screen cap still inserts with
+/// its bytes preserved (print/export profile accepts it), but the result
+/// and a UI message say explicitly that the screen will placeholder it.
+#[test]
+fn insert_picture_over_screen_limit_warns_but_preserves_bytes() {
+    const EMF: &[u8] = include_bytes!("../../../vector/tests/fixtures/vector_simple.emf");
+    // Pad with one large non-plus GDICOMMENT before EOF (parser skips it):
+    // total size lands just over the 32 MiB screen limit.
+    let eof_at = EMF.len() - 20;
+    let pad_len = 33 * 1024 * 1024 - EMF.len();
+    let mut comment = Vec::with_capacity(pad_len + 16);
+    comment.extend_from_slice(&70u32.to_le_bytes());
+    comment.extend_from_slice(&((pad_len + 16) as u32).to_le_bytes());
+    comment.extend_from_slice(&((pad_len + 8) as u32).to_le_bytes());
+    comment.extend_from_slice(&[0u8; 4]);
+    comment.resize(pad_len + 16, 0);
+    let mut big = Vec::new();
+    big.extend_from_slice(&EMF[..eof_at]);
+    big.extend_from_slice(&comment);
+    big.extend_from_slice(&EMF[eof_at..]);
+    let total = big.len() as u32;
+    big[48..52].copy_from_slice(&total.to_le_bytes());
+
+    let mut big_session = s();
+    let result = big_session
+        .execute("insert.picture", json!({"base64": crate::io::base64_encode(&big), "at": "B2"}))
+        .expect("over-screen-limit metafile still inserts");
+    let warnings = result.get("warnings").and_then(|w| w.as_array()).expect("warning surfaced in result");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().expect("text").contains("32 MiB screen rendering limit"), "{warnings:?}");
+    let img = &sheet(&big_session, 0).images[0];
+    assert_eq!(img.data.len(), big.len(), "bytes preserved for print/export");
+    let messages: Vec<String> = big_session
+        .take_ui_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            crate::UiRequest::Message(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert!(messages.iter().any(|m| m.contains("32 MiB screen rendering limit")), "UI message queued: {messages:?}");
+
+    // A normal metafile stays warning-free.
+    let mut small = s();
+    let ok = small.execute("insert.picture", json!({"base64": crate::io::base64_encode(EMF), "at": "B2"})).unwrap();
+    assert!(ok.get("warnings").is_none(), "small metafile has no warnings: {ok}");
+}
+
 /// `chart.set` follows the same rule: the Format Chart pane's Size fields send the unchanged
 /// dimension back with the edited one, so a chart a file made 12,000 wide keeps that width when
 /// its height is edited, shrinks by what is asked and never grows further.

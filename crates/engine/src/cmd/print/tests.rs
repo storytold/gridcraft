@@ -970,7 +970,7 @@ fn charts_and_images_are_drawn() {
     wb.sheet_mut(0).unwrap().images.push(Image {
         id,
         anchor: Anchor { cell: CellRef::new(5, 5), dx: 0.0, dy: 0.0, width: 40.0, height: 40.0, mode: gridcraft_model::AnchorMode::MoveAndSize },
-        data: png.into(),
+        data: std::sync::Arc::new(png),
         mime: "image/png".into(),
         alt: String::new(),
     });
@@ -1066,13 +1066,345 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 
     // 64×64 RGB is 12,288 bytes: a 64 KiB budget holds a handful of page copies, not one per page.
     let budget = 64 * 1024;
-    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget).unwrap();
+    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget, None, 150).unwrap();
     assert_eq!(capped_pages, pages, "pages past the budget still print, without the pictures");
     let capped_draws = draws(&capped);
-    assert!((1..full_draws / 2).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
+    // GC-EMF-008-R1/GC-EMF-009 §8.2: the planner reserves the cell pictures'
+    // worst-case spend (4 bytes/px) off the top and pre-scales the floating
+    // copies against the remainder, so more (smaller) draws survive than
+    // sequential exhaustion kept — here the opaque cell pictures' actual
+    // 3-bytes/px spend leaves headroom for every scaled copy. What must
+    // always hold is the kept-bytes bound below.
+    assert!((1..=full_draws).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
     let kept = image_bytes(&capped);
     assert!((1..=budget).contains(&kept), "{kept} bytes of images kept with a {budget}-byte budget");
     assert!(contains(&capped, "%%EOF"));
+}
+
+/// GC-EMF-006: metafiles print from their original bytes at the print DPI, never
+/// from the screen texture. The embedded XObject's pixel width proves the target
+/// size came from placed points × dpi.
+#[test]
+fn metafile_picture_is_rasterized_into_the_pdf_at_print_dpi() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Title"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    let id = wb.next_object_id();
+    wb.sheet_mut(0).unwrap().images.push(Image {
+        id,
+        anchor: Anchor { cell: CellRef::new(1, 1), dx: 0.0, dy: 0.0, width: 200.0, height: 100.0, mode: gridcraft_model::AnchorMode::MoveOnly },
+        data: std::sync::Arc::new(EMF.to_vec()),
+        mime: "image/x-emf".into(),
+        alt: String::new(),
+    });
+    let d = s.doc().unwrap();
+    let lays = layouts(&d.wb, &PrintOptions::default());
+    let width_of = |pdf: &[u8]| -> u32 {
+        let text = String::from_utf8_lossy(pdf);
+        let at = text.find("/Subtype /Image").expect("an image XObject");
+        let after = &text[at..];
+        let w = after.find("/Width ").expect("width") + "/Width ".len();
+        after[w..].split_whitespace().next().unwrap().parse().unwrap()
+    };
+    // Anchor width is in sheet pixels (96 dpi): 200 px = 150 pt on paper.
+    // At 150 dpi the raster target is 150/72*150 = 313 px; at 72 dpi, 150 px.
+    let at150 = render_pdf_ex(&d.wb, &lays, "t", "", None, 150).unwrap();
+    assert_eq!(width_of(&at150.bytes), 313, "200 sheet px at 150dpi");
+    assert!(at150.warnings.is_empty(), "{:?}", at150.warnings);
+    let at72 = render_pdf_ex(&d.wb, &lays, "t", "", None, 72).unwrap();
+    assert_eq!(width_of(&at72.bytes), 150, "200 sheet px at 72dpi");
+    // The dpi parameter is validated at the command layer.
+    assert!(s.execute("file.exportPdf", json!({"dpi": 10})).is_err());
+    assert!(s.execute("file.exportPdf", json!({"dpi": 300})).is_ok());
+}
+
+/// GC-EMF-006 §6/§14: a text metafile without a host font resolver prints as a
+/// placeholder with a warning (never silently dropped); with one it rasterizes
+/// through the shared layout machinery. A malformed metafile does the same.
+#[test]
+fn text_metafile_prints_with_resolver_and_placeholders_without() {
+    const TEXT_EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/text_latin.emf");
+    struct UbuntuFace(gridcraft_vector::ResolvedFace);
+    impl gridcraft_vector::FontResolver for UbuntuFace {
+        fn resolve(&self, _r: &gridcraft_vector::FontRequest) -> Option<gridcraft_vector::ResolvedFace> {
+            Some(self.0.clone())
+        }
+    }
+    let ubuntu = gridcraft_vector::ResolvedFace::from_bytes(
+        gridcraft_vector::FaceId(1),
+        std::sync::Arc::from(epaint_default_fonts::UBUNTU_LIGHT),
+        0,
+        Default::default(),
+        300.0,
+        false,
+    )
+    .unwrap();
+    let wb_with = |data: &[u8]| {
+        let mut wb = Workbook::new();
+        let id = wb.next_object_id();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), Value::text("T"));
+        sh.images.push(Image {
+            id,
+            anchor: Anchor { cell: CellRef::new(1, 1), dx: 0.0, dy: 0.0, width: 200.0, height: 100.0, mode: gridcraft_model::AnchorMode::MoveOnly },
+            data: std::sync::Arc::new(data.to_vec()),
+            mime: "image/x-emf".into(),
+            alt: String::new(),
+        });
+        wb
+    };
+    let layouts_of = |wb: &Workbook| layouts(wb, &PrintOptions::default());
+
+    let wb = wb_with(TEXT_EMF);
+    let no_resolver = render_pdf_ex(&wb, &layouts_of(&wb), "t", "", None, 150).unwrap();
+    assert_eq!(no_resolver.warnings.len(), 1, "{:?}", no_resolver.warnings);
+    assert!(no_resolver.warnings[0].contains("placeholder"), "{}", no_resolver.warnings[0]);
+    assert!(!contains(&no_resolver.bytes, "/Subtype /Image"), "no raster embedded for the placeholder");
+
+    let with_resolver = render_pdf_ex(&wb, &layouts_of(&wb), "t", "", Some(&UbuntuFace(ubuntu)), 150).unwrap();
+    assert!(with_resolver.warnings.is_empty(), "{:?}", with_resolver.warnings);
+    assert!(contains(&with_resolver.bytes, "/Subtype /Image"), "text metafile rasterized into the PDF");
+
+    let broken = wb_with(&TEXT_EMF[..60]);
+    let malformed = render_pdf_ex(&broken, &layouts_of(&broken), "t", "", None, 150).unwrap();
+    assert_eq!(malformed.warnings.len(), 1, "{:?}", malformed.warnings);
+    assert!(malformed.warnings[0].contains("placeholder"), "{}", malformed.warnings[0]);
+}
+
+/// GC-EMF-009 §8.1: a floating cache entry is served only on exact source
+/// equality — a forced key collision (same hash slot, different bytes) must
+/// decode fresh and never substitute the resident picture, while identical
+/// media (same allocation or equal bytes) keeps reusing the resident decode.
+#[test]
+fn floating_pic_cache_never_serves_a_hash_collision() {
+    use super::objects::{PicCache, PicKey};
+    let key = PicKey::Floating(42, 3, 2, 2);
+    let a: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(vec![1, 2, 3]);
+    let b: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(vec![9, 9, 9]);
+    let mut cache = PicCache::default();
+    let first = cache.get_floating(key, &a, 0, || (Some((vec![10u8; 16], 2, 2)), false)).expect("decodes A");
+    assert_eq!(first.0, vec![10u8; 16]);
+    let collision = cache.get_floating(key, &b, 0, || (Some((vec![20u8; 16], 2, 2)), false)).expect("decodes B fresh");
+    assert_eq!(collision.0, vec![20u8; 16], "a colliding key must not serve A's pixels for B");
+    let again = cache.get_floating(key, &a, 0, || (Some((vec![30u8; 16], 2, 2)), false)).expect("A still resident");
+    assert_eq!(again.0, vec![10u8; 16], "identical media reuses the resident decode");
+    let equal_bytes: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(vec![1, 2, 3]);
+    let by_bytes = cache.get_floating(key, &equal_bytes, 0, || (Some((vec![40u8; 16], 2, 2)), false)).expect("equal bytes reuse");
+    assert_eq!(by_bytes.0, vec![10u8; 16], "a distinct allocation with equal bytes also reuses");
+}
+
+/// GC-EMF-009 §8.2: the cell-picture reserve is not discounted
+/// proportionally with the floating targets — floating pictures are planned
+/// against the budget left after the full reserve. When the reserve alone
+/// exceeds the budget, the floating target is a placeholder (0,0); with
+/// enough room for reserve + floating at full size, nothing scales.
+#[test]
+fn print_budget_plans_floating_against_remainder_after_cell_reserve() {
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 120, 200, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut wb = book_with_pictures(vec![(1, 1, 200.0, 100.0, std::sync::Arc::new(png.clone()), "image/png")]);
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..100 {
+            sh.set_value(CellRef::new(r, 0), Value::Number(1.0));
+        }
+        sh.print.title_rows = Some((0, 0));
+        sh.set_picture(CellRef::new(0, 2), std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new() }));
+    }
+    let lays = layouts(&wb, &PrintOptions::default());
+    let pages = lays.iter().map(|l| l.pages.len()).sum::<usize>();
+    assert!(pages >= 2, "premise: the title cell picture reserves on several pages");
+    // Reserve is 25x25x4 per page; even two pages (5000) exceed 4000.
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 4_000, &mut warnings);
+    assert_eq!(planned[&(0, 0, 313, 157)].size, (0, 0), "no room left after the cell reserve: {:?}", planned);
+    // Room for reserve + the full floating raster (64x64x4): unscaled.
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 300_000, &mut warnings);
+    assert_eq!(planned[&(0, 0, 313, 157)].size, (64, 64), "reserve plus full floating fits unscaled: {:?}", planned);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// GC-EMF-008 §7 / GC-EMF-008-R1 §F011 test helper: a workbook whose first
+/// sheet carries `pics` (row, col, w, h in sheet px, data, mime) and a title
+/// cell, so something always prints.
+type PicSpec = (u32, u32, f32, f32, std::sync::Arc<Vec<u8>>, &'static str);
+
+fn book_with_pictures(pics: Vec<PicSpec>) -> Workbook {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::text("T"));
+    for (row, col, w, h, data, mime) in pics {
+        let id = wb.next_object_id();
+        wb.sheet_mut(0).unwrap().images.push(Image {
+            id,
+            anchor: Anchor { cell: CellRef::new(row, col), dx: 0.0, dy: 0.0, width: w, height: h, mode: gridcraft_model::AnchorMode::MoveOnly },
+            data,
+            mime: mime.into(),
+            alt: String::new(),
+        });
+    }
+    wb
+}
+
+fn pdf_draws(pdf: &[u8]) -> usize {
+    String::from_utf8_lossy(pdf).matches(" Do Q").count()
+}
+
+/// GC-EMF-008 §7: the PDF image budget is planned up front — when the unique
+/// raster targets exceed it, every picture shrinks proportionally instead of
+/// the last ones becoming placeholders; when even the minimum useful
+/// resolution does not fit, they become placeholders with a warning.
+/// (008-R1: identical pictures at one target are one decoded image, so the
+/// three pictures here differ in target height to be three distinct costs:
+/// 625x313 + 625x375 + 625x438 px ≈ 2.82 MB at 300 dpi.)
+#[test]
+fn print_budget_is_planned_across_pictures_not_exhausted_sequentially() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let wb = book_with_pictures(
+        [(1, 1, 200.0, 100.0), (8, 1, 200.0, 120.0), (15, 1, 200.0, 140.0)]
+            .into_iter()
+            .map(|(r, c, w, h)| (r, c, w, h, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"))
+            .collect(),
+    );
+    let lays = layouts(&wb, &PrintOptions::default());
+
+    // A 1 MB budget cannot carry all three at full size, but proportionally
+    // scaled every one still prints.
+    let scaled = render_pdf_with_image_budget(&wb, &lays, "t", "", 1_000_000, None, 300).unwrap();
+    assert!(pdf_draws(&scaled.bytes) >= 3, "all three pictures placed: draws={}", pdf_draws(&scaled.bytes));
+    assert!(scaled.warnings.iter().any(|w| w.contains("reduced resolution")), "budget scaling is diagnosed: {:?}", scaled.warnings);
+    assert!(scaled.warnings.iter().all(|w| !w.contains("placeholder")), "no placeholders under scaling: {:?}", scaled.warnings);
+
+    // A 20 KB budget cannot carry even a 64px raster of each: placeholders,
+    // diagnosed, and the document still renders.
+    let starved = render_pdf_with_image_budget(&wb, &lays, "t", "", 20_000, None, 300).unwrap();
+    assert_eq!(pdf_draws(&starved.bytes), 0, "no picture raster fits");
+    assert!(starved.warnings.iter().any(|w| w.contains("placeholder")), "{:?}", starved.warnings);
+    assert!(contains(&starved.bytes, "%%EOF"));
+}
+
+/// GC-EMF-008-R1 §F011: pictures outside the print area are not part of the
+/// budget — five large pictures below the area must not shrink the one
+/// inside it.
+#[test]
+fn print_budget_ignores_pictures_outside_the_print_area() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let mut pics: Vec<PicSpec> = vec![(1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf")];
+    for i in 0..5 {
+        pics.push((50 + i * 10, 1, 400.0, 200.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"));
+    }
+    let mut wb = book_with_pictures(pics);
+    wb.sheet_mut(0).unwrap().print.print_area = Some(RangeRef::parse("A1:B10").unwrap());
+    let lays = layouts(&wb, &PrintOptions::default());
+    // The inside picture alone costs ~197 KB at 150 dpi; 300 KB fits it whole
+    // but not any of the five outside pictures.
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 300_000, None, 150).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "the inside picture prints");
+    assert!(pdf.warnings.iter().all(|w| !w.contains("reduced resolution")), "outside pictures must not shrink it: {:?}", pdf.warnings);
+}
+
+/// GC-EMF-008-R1 §F011: shared media at the same target is one decoded image
+/// (content-keyed), while shared media at different targets costs each.
+#[test]
+fn print_budget_shares_identical_targets_but_not_different_ones() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    // Same bytes, separate allocations, same size: one cost (~197 KB).
+    let wb = book_with_pictures(vec![
+        (1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"),
+        (8, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"),
+    ]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 250_000, None, 150).unwrap();
+    assert_eq!(pdf_draws(&pdf.bytes), 2, "both placements draw");
+    assert!(pdf.warnings.iter().all(|w| !w.contains("reduced resolution")), "identical targets share one decode: {:?}", pdf.warnings);
+
+    // Same bytes, different heights: two distinct costs (~197 KB + ~274 KB).
+    let shared: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(EMF.to_vec());
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 100.0, shared.clone(), "image/x-emf"), (8, 1, 200.0, 140.0, shared, "image/x-emf")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 300_000, None, 150).unwrap();
+    assert_eq!(pdf_draws(&pdf.bytes), 2, "both placements draw at reduced size");
+    assert!(pdf.warnings.iter().any(|w| w.contains("reduced resolution")), "different targets cost separately: {:?}", pdf.warnings);
+}
+
+/// GC-EMF-008-R1 §F011: small and thin rasters are never degraded to
+/// placeholders by the metafile 64 px floor; under a budget that
+/// placeholders the metafile, a tiny PNG and a thin JPEG still print.
+#[test]
+fn print_budget_small_and_thin_rasters_still_print() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 30, 30, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut jpeg = Vec::new();
+    let img = image::RgbImage::from_pixel(64, 8, image::Rgb([30, 30, 200]));
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    let wb = book_with_pictures(vec![
+        (1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"),
+        (8, 1, 16.0, 16.0, std::sync::Arc::new(png), "image/png"),
+        (10, 1, 128.0, 16.0, std::sync::Arc::new(jpeg), "image/jpeg"),
+    ]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    // ~199 KB of targets; 30 KB scales everything by ~0.39: the metafile
+    // (187 px tall → ~60) falls below its floor, the rasters shrink to a few
+    // pixels and print.
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 30_000, None, 150).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 2, "PNG and JPEG print tiny: draws={}", pdf_draws(&pdf.bytes));
+    assert!(pdf.warnings.iter().any(|w| w.contains("placeholder")), "the metafile is the placeholder: {:?}", pdf.warnings);
+}
+
+/// GC-EMF-008-R1 §F011: a picture printed on several pages spends on each
+/// page (the backend keeps a copy per page), so the planner scales it once
+/// for all its pages instead of losing it on the later ones.
+#[test]
+fn print_budget_counts_a_picture_on_every_page_it_spans() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    // Anchored on row 45 (the first row past a 45-row page), 100 px tall: it
+    // overlaps two pages. One target costs ~197 KB; two pages cost ~393 KB,
+    // over a 300 KB budget, so both pages must draw it reduced.
+    let wb = book_with_pictures(vec![(44, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    assert!(lays.iter().map(|l| l.pages.len()).sum::<usize>() >= 2, "the book spans two pages");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 300_000, None, 150).unwrap();
+    assert_eq!(pdf_draws(&pdf.bytes), 2, "the picture draws on both pages: warnings={:?}", pdf.warnings);
+    assert!(pdf.warnings.iter().any(|w| w.contains("reduced resolution")), "per-page cost scales it: {:?}", pdf.warnings);
+}
+
+/// GC-EMF-008-R1 §F011: cell pictures spend from the same document budget
+/// (first, on every page they touch), so the planner reserves for them
+/// before sizing floating pictures against what is left.
+#[test]
+fn print_budget_reserves_for_cell_pictures() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 120, 200, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut wb = book_with_pictures(vec![(1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf")]);
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..100 {
+            sh.set_value(CellRef::new(r, 0), Value::Number(1.0));
+        }
+        sh.print.title_rows = Some((0, 0));
+        sh.set_picture(CellRef::new(0, 2), std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new() }));
+    }
+    let lays = layouts(&wb, &PrintOptions::default());
+    assert!(lays.iter().map(|l| l.pages.len()).sum::<usize>() >= 2, "title row repeats over pages");
+    // Floating alone (~197 KB) fits 200 KB; with the title cell picture's
+    // per-page reserve (a 25x25 thumbnail x pages) it does not, so it scales.
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 200_000, None, 150).unwrap();
+    assert!(pdf.warnings.iter().any(|w| w.contains("reduced resolution")), "cell reserve shrinks the floating picture: {:?}", pdf.warnings);
+    assert!(pdf_draws(&pdf.bytes) >= 1, "the floating picture still prints");
+    // CR-044: prove it is the floating metafile that draws, not only the
+    // title-row cell thumbnail — the floating XObject is far wider than
+    // any cell thumbnail in this book.
+    let text = String::from_utf8_lossy(&pdf.bytes);
+    let widths: Vec<u32> =
+        text.match_indices("/Width ").filter_map(|(at, _)| text[at + 7..].split_whitespace().next().and_then(|n| n.parse::<u32>().ok())).collect();
+    assert!(widths.iter().any(|&w| w > 100), "a wide floating-metafile XObject draws (cell thumbnails are narrower): widths={widths:?}");
 }
 
 #[test]
@@ -1826,4 +2158,646 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         let shown = crate::display::value_text_as(wb, &v, code);
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
+}
+
+// ---------------------------------------------------------------- GC-EMF-011B package F
+
+fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let img = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 120, 200, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out
+}
+
+/// An RGBA PNG with real alpha, so the PDF backend's worst-case (RGB plus alpha) bytes apply.
+fn alpha_png_bytes(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let img = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 120, 200, 128]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out
+}
+
+/// A small valid PNG whose IHDR declares huge dimensions: enough for header-driven guards and
+/// planner checks without allocating the pixels.
+fn png_with_declared_size(w: u32, h: u32) -> Vec<u8> {
+    let mut bytes = png_bytes(1, 1);
+    bytes[16..20].copy_from_slice(&w.to_be_bytes());
+    bytes[20..24].copy_from_slice(&h.to_be_bytes());
+    bytes
+}
+
+/// CR-035 / CR4-20: the planner budgets the aspect-fit thumbnail the decoder will
+/// produce with nearest-pixel rounding (313x31 for a 1000x100 source in a 313x313
+/// request), not the independent-clamp box (313x100) or a ceil estimate (313x32).
+#[test]
+fn planner_budgets_aspect_fit_thumbnail() {
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 200.0, std::sync::Arc::new(png_bytes(1000, 100)), "image/png")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, u64::MAX, &mut warnings);
+    assert_eq!(planned[&(0, 0, 313, 313)].size, (313, 31), "aspect-fit, nearest-pixel rounded: {planned:?}");
+}
+
+/// CR-036: at 1200 dpi a 5000x2500 request is proportionally capped to
+/// 4096x2048 (aspect preserved) and the decoder warns once with the
+/// original request visible.
+#[test]
+fn metafile_cap_preserves_aspect_and_warns() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let wb = book_with_pictures(vec![(1, 1, 400.0, 200.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 1200, u64::MAX, &mut warnings);
+    assert_eq!(planned[&(0, 0, 5000, 2500)].size, (4096, 2048), "proportional cap keeps 2:1: {planned:?}");
+
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 100_000_000, None, 1200).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "the metafile still prints");
+    assert!(
+        pdf.warnings.iter().any(|w| w.contains("print raster capped at 4096x2048 (requested 5000x2500)")),
+        "the cap is reported against the true request: {:?}",
+        pdf.warnings
+    );
+}
+
+/// CR-037: a merged cell picture whose start cell is outside the printed
+/// band still reserves (the drawer draws it), leaving no room for the
+/// floating raster at a budget the reserve alone exceeds.
+#[test]
+fn merged_cell_picture_reserves_from_outside_band_start() {
+    let mut wb = book_with_pictures(vec![(1, 1, 200.0, 100.0, std::sync::Arc::new(png_bytes(64, 64)), "image/png")]);
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..20 {
+            sh.set_value(CellRef::new(r, 0), Value::Number(1.0));
+        }
+        sh.merges.push(RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 0)));
+        sh.set_picture(
+            CellRef::new(0, 0),
+            std::sync::Arc::new(CellPicture { data: png_bytes(64, 64), mime: "image/png".into(), alt: String::new() }),
+        );
+        sh.print.print_area = Some(RangeRef::parse("A2:B21").unwrap());
+    }
+    let lays = layouts(&wb, &PrintOptions::default());
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 4_000, &mut warnings);
+    assert_eq!(planned[&(0, 0, 313, 157)].size, (0, 0), "merged reserve (start outside band) consumes the budget: {planned:?}");
+}
+
+/// CR-038: a 1x8 PNG under a budget that placeholders the metafile still
+/// prints (its floor fits the freed budget), instead of flooring to 0.
+#[test]
+fn thin_raster_restored_from_freed_budget() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let mut jpeg = Vec::new();
+    let img = image::RgbImage::from_pixel(64, 8, image::Rgb([30, 30, 200]));
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    let wb = book_with_pictures(vec![
+        (1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"),
+        (8, 1, 16.0, 16.0, std::sync::Arc::new(png_bytes(1, 8)), "image/png"),
+        (10, 1, 128.0, 16.0, std::sync::Arc::new(jpeg), "image/jpeg"),
+    ]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 30_000, None, 150).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 2, "1x8 PNG restored and JPEG prints: draws={} warnings={:?}", pdf_draws(&pdf.bytes), pdf.warnings);
+}
+
+/// CR-039: two layouts of one sheet at different scales plan distinct
+/// targets keyed by each layout's own requested size.
+#[test]
+fn each_layout_plans_at_its_own_scale() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf")]);
+    let base = layouts(&wb, &PrintOptions::default());
+    let mut small = base.clone();
+    small[0].scale *= 0.5;
+    let lays = vec![small[0].clone(), base[0].clone()];
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, u64::MAX, &mut warnings);
+    assert!(planned.contains_key(&(0, 0, 313, 157)), "full-scale target planned: {planned:?}");
+    assert!(planned.contains_key(&(0, 0, 157, 79)), "half-scale target planned separately: {planned:?}");
+    assert_ne!(planned[&(0, 0, 313, 157)].size, planned[&(0, 0, 157, 79)].size, "targets differ by layout scale");
+}
+
+/// CR-040: a declared .emf truncated before its signature (40 bytes) is
+/// not silently dropped: placeholder plus a warning naming the cause.
+#[test]
+fn signatureless_declared_metafile_warns_and_placeholders() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 100.0, std::sync::Arc::new(EMF[..40].to_vec()), "image/x-emf")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 100_000_000, None, 150).unwrap();
+    assert_eq!(pdf_draws(&pdf.bytes), 0, "no readable image draws");
+    assert!(
+        pdf.warnings.iter().any(|w| w.contains("declared metafile content is not a readable EMF/WMF")),
+        "the loss is diagnosed: {:?}",
+        pdf.warnings
+    );
+}
+
+/// CR-041: a budget placeholder placement spanning two pages warns once
+/// per render (the planner summary is a separate message).
+#[test]
+fn budget_placeholder_warns_once_across_pages() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let wb = book_with_pictures(vec![(44, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    assert!(lays.iter().map(|l| l.pages.len()).sum::<usize>() >= 2, "premise: spans pages");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 1_000, None, 150).unwrap();
+    let hits = pdf.warnings.iter().filter(|w| w.contains("below minimum useful print resolution")).count();
+    assert_eq!(hits, 1, "one placement warning for a two-page placeholder: {:?}", pdf.warnings);
+}
+
+/// CR-043: interactive export queues one combined message carrying every
+/// render warning (the UI keeps a single message slot).
+#[test]
+fn export_queues_one_combined_warning_message() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let mut s = s();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let id = wb.next_object_id();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), Value::text("T"));
+        sh.images.push(Image {
+            id,
+            anchor: Anchor { cell: CellRef::new(1, 1), dx: 0.0, dy: 0.0, width: 200.0, height: 100.0, mode: gridcraft_model::AnchorMode::MoveOnly },
+            data: std::sync::Arc::new(EMF[..40].to_vec()),
+            mime: "image/x-emf".into(),
+            alt: String::new(),
+        });
+    }
+    s.execute("file.exportPdf", json!({})).expect("exports");
+    let messages: Vec<String> = s
+        .take_ui_requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            crate::UiRequest::Message(m) => Some(m),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages.len(), 1, "exactly one combined UI message: {messages:?}");
+    assert!(messages[0].contains("declared metafile"), "combined message carries the picture warning: {}", messages[0]);
+}
+
+// ---------------------------------------------------------------- GC-EMF-012 package A
+
+/// CR2-001 (Major): raster targets are proportionally capped to the PDF
+/// backend's 40M-pixel limit before budgeting/decoding, aspect preserved,
+/// checked arithmetic at the boundaries.
+#[test]
+fn backend_pixel_cap_boundaries() {
+    let cap = super::objects::cap_backend_pixels;
+    assert_eq!(cap(7000, 7000), (6324, 6324), "49M px capped proportionally");
+    assert_eq!(cap(6324, 6324), (6324, 6324), "just below the cap is unchanged");
+    let (w, h) = cap(6325, 6325);
+    assert!(u64::from(w) * u64::from(h) <= 40_000_000 && w < 6325, "just above the cap shrinks inside it: {w}x{h}");
+    let (w, h) = cap(20000, 3000);
+    assert!(u64::from(w) * u64::from(h) <= 40_000_000 && w > h, "wide aspect preserved under the cap: {w}x{h}");
+    assert!(u64::from(w) * u64::from(h) > 35_000_000, "cap uses most of the allowance: {w}x{h}");
+    let (w, h) = cap(3000, 20000);
+    assert!(u64::from(w) * u64::from(h) <= 40_000_000 && h > w, "tall aspect preserved under the cap: {w}x{h}");
+    assert_eq!(cap(1, 1), (1, 1));
+    assert_eq!(cap(0, 5), (1, 5), "zero side clamped to one without overflow");
+    // GC-EMF-012A §4: extreme aspects — the max(1) clamp after flooring
+    // must not leave the product over the cap.
+    assert_eq!(cap(1, 50_000_000), (1, 40_000_000), "1px-wide: long side capped, not 44.7M");
+    assert_eq!(cap(50_000_000, 1), (40_000_000, 1), "1px-tall: long side capped");
+    assert_eq!(cap(1, u32::MAX), (1, 40_000_000), "maximally tall: capped at the limit");
+    assert_eq!(cap(u32::MAX, 1), (40_000_000, 1), "maximally wide: capped at the limit");
+    assert_eq!(cap(0, 50_000_000), (1, 40_000_000), "zero side clamped first, cap still enforced");
+    assert_eq!(cap(0, 0), (1, 1));
+    // Invariant sweep: both sides ≥ 1, product ≤ cap, and ordinary
+    // within-limit requests (both sides ≥ 1) pass through unchanged.
+    let sides = [1u32, 2, 3, 7, 63, 320, 1000, 6324, 6325, 7000, 100_000, 10_000_000, 40_000_000, 50_000_000, u32::MAX];
+    for &w in &sides {
+        for &h in &sides {
+            let (cw, ch) = cap(w, h);
+            assert!(cw >= 1 && ch >= 1, "sides at least 1 for {w}x{h}: {cw}x{ch}");
+            assert!(u64::from(cw) * u64::from(ch) <= 40_000_000, "product within cap for {w}x{h}: {cw}x{ch}");
+            if u64::from(w) * u64::from(h) <= 40_000_000 {
+                assert_eq!((cw, ch), (w, h), "within-limit request unchanged: {w}x{h}");
+            }
+        }
+    }
+}
+
+/// CR2-001: a 7000x7000 PNG at 1200 dpi actually reaches the PDF (its
+/// XObject is drawn) instead of being silently dropped by the backend
+/// 40M-pixel limit, and the reduction is warned about.
+#[test]
+fn oversized_raster_is_capped_and_present_in_pdf() {
+    let wb = book_with_pictures(vec![(1, 1, 560.0, 560.0, std::sync::Arc::new(png_bytes(7000, 7000)), "image/png")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 2_000_000_000, None, 1200).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "capped picture is drawn, not silently dropped: warnings={:?}", pdf.warnings);
+    assert!(
+        pdf.warnings.iter().any(|w| w.contains("print raster capped at 6324x6324 (requested 7000x7000)")),
+        "the cap is diagnosed against the true request: {:?}",
+        pdf.warnings
+    );
+}
+
+/// CR2-002: restoration aggregates every occurrence sharing a planned
+/// target key. Two layout occurrences of a 1x8 raster (one page each)
+/// with a 32-byte allowance must restore the 1x1 floor (8 bytes total
+/// accounting), never the 1x8 full target charged only once (64 bytes).
+#[test]
+fn restoration_charges_all_occurrences_of_a_shared_key() {
+    const EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/vector_simple.emf");
+    let wb = book_with_pictures(vec![
+        (1, 1, 200.0, 100.0, std::sync::Arc::new(EMF.to_vec()), "image/x-emf"),
+        (8, 1, 16.0, 16.0, std::sync::Arc::new(png_bytes(1, 8)), "image/png"),
+    ]);
+    let one = layouts(&wb, &PrintOptions::default());
+    let lays = vec![one[0].clone(), one[0].clone()];
+    let mut warnings = Vec::new();
+    // 32-byte floating budget: everything scales to placeholders first,
+    // then restoration runs against the full 32 bytes across both copies.
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 32, &mut warnings);
+    let size = planned[&(0, 1, 25, 25)].size;
+    assert_eq!(size, (1, 1), "two occurrences x (1,8) = 64B must not fit a 32B allowance; 1x1 floor does: {planned:?}");
+}
+
+// ---------------------------------------------------------------- CR4 round
+
+/// CR4-20: planner aspect fit uses the decoder's nearest-pixel rounding (1000x4 -> 313x1;
+/// 1000x100 -> 313x31), computes the final size once, and resizes directly so the decoder does
+/// not apply a second aspect fit to the rounded target.
+#[test]
+fn raster_target_uses_nearest_rounding_and_a_single_resize() {
+    let fit = super::objects::aspect_fit;
+    assert_eq!(fit(1000, 4, 313, 313), (313, 1));
+    assert_eq!(fit(1000, 100, 313, 313), (313, 31));
+    assert_eq!(fit(4, 1000, 313, 313), (1, 313));
+    assert_eq!(fit(100, 100, 313, 313), (100, 100), "never upscaled");
+
+    // A 1252-byte budget covers exactly 313x1 (1252 bytes) but not a ceil-planned 313x2.
+    let thin = std::sync::Arc::new(png_bytes(1000, 4));
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 200.0, std::sync::Arc::clone(&thin), "image/png")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 1252, &mut warnings);
+    assert_eq!(planned[&(0, 0, 313, 313)].size, (313, 1), "planned at the decoded size: {planned:?}");
+    assert!(warnings.iter().all(|w| !w.contains("reduced resolution")), "fits without reduction: {warnings:?}");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 1252, None, 150).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "thin raster prints: warnings={:?}", pdf.warnings);
+    assert!(contains(&pdf.bytes, "/Width 313 /Height 1"), "decoded directly to the rounded target");
+
+    let wb100 = book_with_pictures(vec![(1, 1, 200.0, 200.0, std::sync::Arc::new(png_bytes(1000, 100)), "image/png")]);
+    let lays = layouts(&wb100, &PrintOptions::default());
+    let pdf = render_pdf_with_image_budget(&wb100, &lays, "t", "", 10_000_000, None, 150).unwrap();
+    assert!(contains(&pdf.bytes, "/Width 313 /Height 31"), "1000x100 decodes to 313x31, not 313x32/310x31");
+}
+
+/// CR4-17: content hashes are computed lazily only when a picture reaches a printed page, once
+/// per payload allocation, and reused across layouts and placements sharing that allocation.
+#[test]
+fn planner_defers_and_reuses_content_hashes_per_allocation() {
+    use super::objects::{content_hash_calls, plan_print_targets, reset_content_hash_calls};
+    let pic = std::sync::Arc::new(png_bytes(64, 64));
+    let range = RangeRef::parse("A1:C10").unwrap();
+    let opts = super::layout::PrintOptions { ranges: vec![range; 100], ..Default::default() };
+
+    // 100 one-page layouts all exclude the picture below the printed area.
+    let wb = book_with_pictures(vec![(20, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png")]);
+    let lays = layouts(&wb, &opts);
+    assert_eq!(lays.len(), 100, "premise: 100 print areas");
+    reset_content_hash_calls();
+    let _ = plan_print_targets(&wb, &lays, 150, u64::MAX, &mut Vec::new());
+    assert_eq!(content_hash_calls(), 0, "excluded picture payload is never hashed");
+
+    // The same allocation is printed in all 100 layouts: one hash total.
+    let wb = book_with_pictures(vec![(1, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png")]);
+    let lays = layouts(&wb, &opts);
+    reset_content_hash_calls();
+    let planned = plan_print_targets(&wb, &lays, 150, u64::MAX, &mut Vec::new());
+    assert_eq!(content_hash_calls(), 1, "one hash across layouts sharing the allocation: {planned:?}");
+
+    // Two placements sharing one payload allocation also hash once.
+    let wb = book_with_pictures(vec![
+        (1, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png"),
+        (3, 1, 64.0, 64.0, std::sync::Arc::clone(&pic), "image/png"),
+    ]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    reset_content_hash_calls();
+    let _ = plan_print_targets(&wb, &lays, 150, u64::MAX, &mut Vec::new());
+    assert_eq!(content_hash_calls(), 1, "two placements sharing the allocation reuse the hash");
+}
+
+/// CR4-18: cell thumbnails use the same exact `image` size for the planner reserve, the
+/// decoder's room check and `thumbnail_exact` (including upscaling a 1x1 source to 25x25).
+#[test]
+fn cell_thumbnail_size_matches_reserve_room_check_and_decode() {
+    use super::objects::{decode_cell_picture, thumbnail_dimensions};
+    assert_eq!(thumbnail_dimensions(1, 1, 94, 25), (25, 25), "thumbnail upscales 1x1 to 25x25");
+    assert_eq!(thumbnail_dimensions(1, 1, 25, 25), (25, 25));
+    assert_eq!(thumbnail_dimensions(64, 64, 94, 25), (25, 25));
+    let alpha = alpha_png_bytes(1, 1);
+    let decoded = decode_cell_picture(&alpha, 94, 25, 2500).expect("2500-byte reservation fits");
+    assert_eq!((decoded.1, decoded.2), (25, 25), "decoded exact target matches the reserve");
+    assert_eq!(decoded.0.len(), 25 * 25 * 4);
+    assert!(decode_cell_picture(&alpha, 94, 25, 2499).is_none(), "room check uses the same 25x25 bytes");
+}
+
+/// CR4-18 scenario: a repeated 1x1 alpha cell picture and a 64x64 alpha floating picture
+/// spanning two pages under a 32,776-byte budget; the planner reserves 25x25x4 per cell page,
+/// shrinks the floating target before either page draws it, and both pages keep both pictures.
+#[test]
+fn cell_thumbnail_upscale_budget_keeps_floating_picture_on_both_pages() {
+    let cell = alpha_png_bytes(1, 1);
+    let floating = alpha_png_bytes(64, 64);
+    let mut wb = book_with_pictures(vec![(44, 1, 40.5, 40.5, std::sync::Arc::new(floating), "image/png")]);
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..80 {
+            sh.set_value(CellRef::new(r, 0), Value::Number(1.0));
+        }
+        sh.set_value(CellRef::new(0, 2), Value::Number(1.0));
+        sh.print.title_rows = Some((0, 0));
+        sh.set_picture(CellRef::new(0, 2), std::sync::Arc::new(CellPicture { data: cell, mime: "image/png".into(), alt: String::new() }));
+    }
+    let lays = layouts(&wb, &PrintOptions::default());
+    assert!(lays.iter().map(|l| l.pages.len()).sum::<usize>() >= 2, "premise: two pages");
+    let mut warnings = Vec::new();
+    let budget = 32_776u64;
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, budget, &mut warnings);
+    let target = planned[&(0, 0, 64, 64)].size;
+    assert!(target.0 < 64 && target.0 == target.1, "planner shrinks the floating target for the 25x25 cell reserve: {target:?}");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", budget, None, 150).unwrap();
+    assert_eq!(pdf_draws(&pdf.bytes), 4, "cell and floating picture draw on both pages: warnings={:?}", pdf.warnings);
+    assert!(pdf.warnings.iter().all(|w| !w.contains("below minimum")), "no placeholder: {:?}", pdf.warnings);
+}
+
+/// CR4-19: the planner and decoder share the 60M-source-pixel guard; a raster the decoder always
+/// refuses is not charged against the floating budget and remains on the warned placeholder path.
+#[test]
+fn permanently_refused_source_raster_is_not_charged_against_the_budget() {
+    let rejected = std::sync::Arc::new(png_with_declared_size(8000, 8000));
+    let valid = std::sync::Arc::new(png_bytes(64, 64));
+    let wb = book_with_pictures(vec![(1, 1, 200.0, 200.0, rejected, "image/png"), (10, 1, 200.0, 200.0, valid, "image/png")]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &lays, 150, 20_000, &mut warnings);
+    assert_eq!(planned[&(0, 1, 313, 313)].size, (64, 64), "rejected 8000x8000 raster is not charged: {planned:?}");
+    assert!(warnings.iter().all(|w| !w.contains("reduced resolution")), "valid raster unscaled: {warnings:?}");
+    let pdf = render_pdf_with_image_budget(&wb, &lays, "t", "", 20_000, None, 150).unwrap();
+    assert!(pdf_draws(&pdf.bytes) >= 1, "valid picture prints: warnings={:?}", pdf.warnings);
+    assert!(
+        pdf.warnings.iter().any(|w| w.contains("could not be decoded within resource limits")),
+        "rejected raster stays on the warned placeholder path: {:?}",
+        pdf.warnings
+    );
+}
+
+/// CR4-21: a raster backend-cap note belongs to its printed layout occurrence. A full-scale
+/// layout excluding the picture must not borrow a half-scale printed occurrence's visibility.
+#[test]
+fn raster_cap_note_is_scoped_to_its_printed_occurrence() {
+    let big = std::sync::Arc::new(png_with_declared_size(7000, 7000));
+    let wb = book_with_pictures(vec![(1, 1, 600.0, 600.0, big, "image/png")]);
+    let base = layouts(&wb, &PrintOptions::default());
+    let full = base[0].clone();
+    let mut excluded = full.clone();
+    excluded.row_bands = vec![(0, 0)]; // picture is anchored on row 1
+    excluded.col_bands = full.col_bands.clone();
+    let mut small = full.clone();
+    small.scale *= 0.5;
+
+    let mut capped_only = Vec::new();
+    let _ = super::objects::plan_print_targets(&wb, std::slice::from_ref(&full), 1200, u64::MAX, &mut capped_only);
+    assert!(capped_only.iter().any(|w| w.contains("print raster capped at 6324x6324")), "premise: full-scale cap warns: {capped_only:?}");
+
+    let mut warnings = Vec::new();
+    let planned = super::objects::plan_print_targets(&wb, &[excluded.clone(), small], 1200, u64::MAX, &mut warnings);
+    assert!(
+        warnings.iter().all(|w| !w.contains("print raster capped")),
+        "excluded full-scale occurrence's note must not fire for the uncapped printed occurrence: {warnings:?}"
+    );
+    assert_eq!(planned[&(0, 0, 3750, 3750)].size, (3750, 3750), "half-scale occurrence is uncapped and printed: {planned:?}");
+
+    let mut excluded_only = Vec::new();
+    let _ = super::objects::plan_print_targets(&wb, &[excluded], 1200, u64::MAX, &mut excluded_only);
+    assert!(excluded_only.iter().all(|w| !w.contains("print raster capped")), "excluded-only planning has no cap warning: {excluded_only:?}");
+}
+
+/// CR4-22: the print picture cache reuses a decoded raster across font generations only for
+/// textless pictures; a text-bearing metafile re-decodes when the resolver generation changes.
+#[test]
+fn print_picture_cache_invalidates_text_metafiles_on_generation_change() {
+    use super::objects::{PicCache, PicKey};
+    let source = std::sync::Arc::new(vec![1u8, 2, 3]);
+    let mut cache = PicCache::default();
+    let text_key = PicKey::Floating(7, 3, 64, 64);
+    let text_decodes = std::cell::Cell::new(0);
+    let first = cache
+        .get_floating(text_key, &source, 1, || {
+            text_decodes.set(text_decodes.get() + 1);
+            (Some((vec![1u8; 16], 2, 2)), true)
+        })
+        .expect("first text decode");
+    assert_eq!(first.0, vec![1u8; 16]);
+    let same = cache
+        .get_floating(text_key, &source, 1, || {
+            text_decodes.set(text_decodes.get() + 1);
+            (Some((vec![2u8; 16], 2, 2)), true)
+        })
+        .expect("same generation hit");
+    assert_eq!(same.0, vec![1u8; 16], "same font generation reuses the text raster");
+    assert_eq!(text_decodes.get(), 1);
+    let changed = cache
+        .get_floating(text_key, &source, 2, || {
+            text_decodes.set(text_decodes.get() + 1);
+            (Some((vec![3u8; 16], 2, 2)), true)
+        })
+        .expect("new generation decode");
+    assert_eq!(changed.0, vec![3u8; 16], "text-bearing metafile re-decodes for a new generation");
+    assert_eq!(text_decodes.get(), 2);
+
+    let textless_key = PicKey::Floating(8, 3, 64, 64);
+    let textless_decodes = std::cell::Cell::new(0);
+    let first = cache
+        .get_floating(textless_key, &source, 1, || {
+            textless_decodes.set(textless_decodes.get() + 1);
+            (Some((vec![4u8; 16], 2, 2)), false)
+        })
+        .expect("textless decode");
+    assert_eq!(first.0, vec![4u8; 16]);
+    let again = cache
+        .get_floating(textless_key, &source, 2, || {
+            textless_decodes.set(textless_decodes.get() + 1);
+            (Some((vec![5u8; 16], 2, 2)), false)
+        })
+        .expect("textless hit");
+    assert_eq!(again.0, vec![4u8; 16], "textless entry remains reusable across generations");
+    assert_eq!(textless_decodes.get(), 1);
+}
+
+/// CR4-22 R1: one export takes an immutable resolver snapshot at its start. A multi-page export
+/// that begins with the bundled resolver keeps using bundled faces on every page even after the
+/// native catalogue becomes ready mid-export; the next export snapshots the now-ready resolver
+/// and uses native faces throughout.
+#[test]
+fn one_export_uses_one_font_resolver_snapshot_and_the_next_sees_new_readiness() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct State {
+        native_ready: AtomicBool,
+        flip_after_first: AtomicBool,
+        log: Mutex<Vec<&'static str>>,
+        snapshots: AtomicUsize,
+    }
+    struct SwitchingResolver {
+        state: std::sync::Arc<State>,
+        bundled: gridcraft_vector::ResolvedFace,
+        native: gridcraft_vector::ResolvedFace,
+    }
+    struct FrozenExport {
+        state: std::sync::Arc<State>,
+        native: bool,
+        bundled: gridcraft_vector::ResolvedFace,
+        native_face: gridcraft_vector::ResolvedFace,
+    }
+    impl gridcraft_vector::FontResolver for FrozenExport {
+        fn resolve(&self, _request: &gridcraft_vector::FontRequest) -> Option<gridcraft_vector::ResolvedFace> {
+            let chosen = if self.native { "native" } else { "bundled" };
+            self.state.log.lock().expect("log").push(chosen);
+            if self.state.flip_after_first.swap(false, Ordering::SeqCst) {
+                self.state.native_ready.store(true, Ordering::SeqCst);
+            }
+            Some(if self.native { self.native_face.clone() } else { self.bundled.clone() })
+        }
+        fn generation(&self) -> u64 {
+            u64::from(self.native)
+        }
+    }
+    impl gridcraft_vector::FontResolver for SwitchingResolver {
+        fn resolve(&self, _request: &gridcraft_vector::FontRequest) -> Option<gridcraft_vector::ResolvedFace> {
+            let native = self.state.native_ready.load(Ordering::SeqCst);
+            self.state.log.lock().expect("log").push(if native { "native" } else { "bundled" });
+            if self.state.flip_after_first.swap(false, Ordering::SeqCst) {
+                self.state.native_ready.store(true, Ordering::SeqCst);
+            }
+            Some(if native { self.native.clone() } else { self.bundled.clone() })
+        }
+        fn generation(&self) -> u64 {
+            u64::from(self.state.native_ready.load(Ordering::SeqCst))
+        }
+        fn export_snapshot(&self) -> Option<std::sync::Arc<dyn gridcraft_vector::FontResolver>> {
+            self.state.snapshots.fetch_add(1, Ordering::SeqCst);
+            Some(std::sync::Arc::new(FrozenExport {
+                state: std::sync::Arc::clone(&self.state),
+                native: self.state.native_ready.load(Ordering::SeqCst),
+                bundled: self.bundled.clone(),
+                native_face: self.native.clone(),
+            }))
+        }
+    }
+
+    const TEXT_EMF: &[u8] = include_bytes!("../../../../vector/tests/fixtures/text_latin.emf");
+    let wb = book_with_pictures(vec![
+        (2, 1, 200.0, 120.0, std::sync::Arc::new(TEXT_EMF.to_vec()), "image/x-emf"),
+        (47, 1, 280.0, 160.0, std::sync::Arc::new(TEXT_EMF.to_vec()), "image/x-emf"),
+    ]);
+    let lays = layouts(&wb, &PrintOptions::default());
+    assert!(lays.iter().map(|l| l.pages.len()).sum::<usize>() >= 2, "premise: multi-page export");
+    let bundled = gridcraft_vector::ResolvedFace::from_bytes(
+        gridcraft_vector::FaceId(1),
+        std::sync::Arc::from(epaint_default_fonts::UBUNTU_LIGHT),
+        0,
+        Default::default(),
+        300.0,
+        false,
+    )
+    .expect("Ubuntu parses");
+    let native = gridcraft_vector::ResolvedFace::from_bytes(
+        gridcraft_vector::FaceId(2),
+        std::sync::Arc::from(epaint_default_fonts::HACK_REGULAR),
+        0,
+        Default::default(),
+        400.0,
+        false,
+    )
+    .expect("Hack parses");
+    let state = std::sync::Arc::new(State {
+        native_ready: AtomicBool::new(false),
+        flip_after_first: AtomicBool::new(true),
+        log: Mutex::new(Vec::new()),
+        snapshots: AtomicUsize::new(0),
+    });
+    let resolver = SwitchingResolver { state: std::sync::Arc::clone(&state), bundled, native };
+
+    let first = render_pdf_ex(&wb, &lays, "t", "", Some(&resolver), 150).expect("first export");
+    assert!(pdf_draws(&first.bytes) >= 2, "both pages drew their text metafile");
+    let first_log = state.log.lock().expect("log").clone();
+    assert!(!first_log.is_empty());
+    assert!(first_log.iter().all(|mode| *mode == "bundled"), "one export stayed on bundled faces: {first_log:?}");
+    assert!(state.native_ready.load(Ordering::SeqCst), "premise: native catalogue became ready during the export");
+    assert_eq!(state.snapshots.load(Ordering::SeqCst), 1, "one snapshot per export");
+
+    state.log.lock().expect("log").clear();
+    let second = render_pdf_ex(&wb, &lays, "t", "", Some(&resolver), 150).expect("second export");
+    assert!(pdf_draws(&second.bytes) >= 2, "second export drew both pages");
+    let second_log = state.log.lock().expect("log").clone();
+    assert!(!second_log.is_empty());
+    assert!(second_log.iter().all(|mode| *mode == "native"), "next export used the ready native faces: {second_log:?}");
+    assert_eq!(state.snapshots.load(Ordering::SeqCst), 2, "a fresh snapshot for the next export");
+    assert_ne!(first.bytes, second.bytes, "the new export uses different faces");
+}
+
+/// CR4-06/07: printPreview carries the engine's effective margins and block origin (points), so
+/// preview placement matches the PDF: 4-inch margins are not clamped, headings reserve space
+/// (zero when headings are off), centering offsets the block, and opposing over-wide margins
+/// keep the engine's printable-space adjustment.
+#[test]
+fn preview_effective_margins_and_origin_match_the_pdf_layout() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let close = |v: &Json, want: f64| v.as_f64().is_some_and(|n| (n - want).abs() < 0.01);
+    s.execute("pageLayout.pageSetup", json!({"paper": "Letter", "orientation": "portrait", "headings": false, "centerH": false, "centerV": false, "left": 4.0, "right": 0.7, "top": 0.75, "bottom": 0.7})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().expect("effective margins array");
+    let o = page["origin"].as_array().expect("block origin array");
+    assert!(close(&m[0], 288.0), "4-inch left margin is not clamped to 3 inches: {page}");
+    assert!(close(&m[1], 50.4), "right margin effective points: {page}");
+    assert!(close(&m[2], 54.0) && close(&m[3], 50.4), "top/bottom effective points: {page}");
+    assert!(close(&o[0], 288.0) && close(&o[1], 54.0), "headings off: origin is the margin corner with zero heading offset: {page}");
+
+    s.execute("pageLayout.pageSetup", json!({"headings": true})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    let lay = &layouts(&s.doc().unwrap().wb, &super::PrintOptions::default())[0];
+    let expected_x = lay.margins[0] + lay.heading_w * lay.k();
+    let expected_y = lay.margins[2] + lay.heading_h * lay.k();
+    assert!(o[0].as_f64().unwrap() > m[0].as_f64().unwrap() + 10.0, "column headings reserve horizontal space: {page}");
+    assert!(o[1].as_f64().unwrap() > m[2].as_f64().unwrap() + 10.0, "row headings reserve vertical space: {page}");
+    assert!(close(&o[0], f64::from(expected_x)) && close(&o[1], f64::from(expected_y)), "origin includes heading strips: {page}");
+
+    s.execute("pageLayout.pageSetup", json!({"headings": false})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    assert!(close(&o[0], m[0].as_f64().unwrap()) && close(&o[1], m[2].as_f64().unwrap()), "headings off: heading offsets are zero: {page}");
+
+    s.execute("pageLayout.pageSetup", json!({"centerH": true, "centerV": true})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    assert!(
+        o[0].as_f64().unwrap() > m[0].as_f64().unwrap() && o[1].as_f64().unwrap() > m[2].as_f64().unwrap(),
+        "centering moves the engine block origin: {page}"
+    );
+
+    s.execute("pageLayout.pageSetup", json!({"centerH": false, "centerV": false, "left": 20.0, "right": 20.0})).unwrap();
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    let page = &pv["pageList"][0];
+    let m = page["margins"].as_array().unwrap();
+    let o = page["origin"].as_array().unwrap();
+    assert!(close(&m[0], 270.0) && close(&m[1], 270.0), "opposing margins preserve the engine's one-inch printable adjustment: {page}");
+    assert!(close(&o[0], m[0].as_f64().unwrap()) && close(&o[1], m[2].as_f64().unwrap()), "origin uses adjusted margins: {page}");
 }

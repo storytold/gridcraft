@@ -51,6 +51,7 @@ pub mod keymap;
 pub mod keytips;
 pub mod macro_editor;
 pub mod macro_ui;
+pub mod metafile_fonts;
 pub mod objects;
 pub mod outline;
 pub mod panes;
@@ -256,6 +257,13 @@ pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::mo
 
 pub struct SheetApp {
     pub session: Session,
+    /// Owned repaint registration for this app's egui context (CR-033 R1,
+    /// GC-EMF-012 D): taken when the print resolver is first installed;
+    /// dropping this handle releases exactly this app's ownership.
+    /// Deliberately no `Drop` impl on `SheetApp` (GC-EMF-012A §2.1): the
+    /// field's own RAII drop is the whole lifecycle, so destroying one
+    /// app never force-releases a context another app still owns.
+    pub(crate) font_ctx_slot: Option<crate::metafile_fonts::Registration>,
     pub ui: UiState,
     /// The window chrome to draw (see [`Chrome`]).
     pub chrome: Chrome,

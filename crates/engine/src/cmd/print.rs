@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export as PDF",
             ["File", "Export"],
             None,
-            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup.",
+            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool, dpi?: 36..1200 (default 150; rasterization resolution for floating pictures incl. EMF/WMF)} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup.",
             has_doc,
             export_pdf
         ),
@@ -87,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print Preview",
             ["File"],
             None,
-            "{page? (1-based), sheets?: active|all, range?, fitToPage?} → {pages, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order",
+            "{page? (1-based), sheets?: active|all, range?, fitToPage?} → {pages, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height, margins (effective points), origin (block origin points)}]} in print order",
             has_doc,
             print_preview
         ),
@@ -113,18 +113,44 @@ pub struct RenderedPdf {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub missing_arabic_font: bool,
+    /// One-time warnings raised while rendering (degraded or placeholder-printed
+    /// metafiles, resolution caps), in first-occurrence order.
+    pub warnings: Vec<String>,
 }
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
 
-/// Renders laid-out sheets to a PDF.
+/// Renders laid-out sheets to a PDF at the default print resolution (150 dpi)
+/// without a metafile font resolver.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_ex(wb, layouts, file, path, None, layout::DEFAULT_PRINT_DPI)
 }
 
-/// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
+/// Renders laid-out sheets to a PDF, rasterizing EMF/WMF pictures from their
+/// original bytes at `dpi` (placed physical size × dpi, capped by the vector
+/// rasterizer's absolute limits) through `resolver` for text-bearing metafiles.
+pub fn render_pdf_ex(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    resolver: Option<&dyn gridcraft_vector::FontResolver>,
+    dpi: u32,
+) -> Result<RenderedPdf> {
+    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, resolver, dpi)
+}
+
+/// [`render_pdf_ex`] keeping at most `image_bytes` of picture data in the document (tests lower it
 /// to exercise the cap without building gigabytes of pictures).
-fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+fn render_pdf_with_image_budget(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    resolver: Option<&dyn gridcraft_vector::FontResolver>,
+    dpi: u32,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
@@ -138,20 +164,27 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
+    // One export uses one immutable view of the host font resolver (CR4-22 R1): a background
+    // catalogue scan completing mid-document must not change which faces later pages select.
+    // The snapshot lives until after the document is finished and is released by RAII.
+    let resolver_snapshot = resolver.and_then(|resolver| resolver.export_snapshot());
+    let resolver = resolver_snapshot.as_deref().or(resolver);
+    let mut warnings: Vec<String> = Vec::new();
+    // CR-041: placeholder placements warn once per render, not per page.
+    let mut placeholder_warned: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    // Pre-plan floating-picture raster targets against the document image budget
+    // so no picture is starved by earlier ones (GC-EMF-008 §7).
+    let planned = objects::plan_print_targets(wb, layouts, dpi, image_bytes, &mut warnings);
     for lay in layouts {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
-        let (aw, ah) = lay.avail();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
             let (Some(rband), Some(cband)) = (lay.row_bands.get(*ri).copied(), lay.col_bands.get(*ci).copied()) else { continue };
             let rsegs = segments(lay.title_rows, rband);
             let csegs = segments(lay.title_cols, cband);
-            let content_w = (lay.heading_w + csegs.iter().map(|s| seg_size(sh, *s, false)).sum::<f32>()) * k;
-            let content_h = (lay.heading_h + rsegs.iter().map(|s| seg_size(sh, *s, true)).sum::<f32>()) * k;
-            let ox = lay.margins[0] + if lay.settings.center_h { ((aw - content_w) / 2.0).max(0.0) } else { 0.0 };
-            let oy = lay.margins[2] + if lay.settings.center_v { ((ah - content_h) / 2.0).max(0.0) } else { 0.0 };
+            let ((ox, oy), _) = page_origins(lay, sh, &rsegs, &csegs);
             let page_index = doc.page_count();
             let pg = doc.add_page(lay.page_w, lay.page_h);
             let mut y = oy + lay.heading_h * k;
@@ -183,7 +216,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 y += seg_size(sh, *rs, true) * k;
             }
             if let Some(b) = &body {
-                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics);
+                let mut meta =
+                    objects::PrintMeta { resolver, dpi, targets: &planned, warnings: &mut warnings, placeholder_warned: &mut placeholder_warned };
+                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, &mut meta);
             }
             if lay.settings.headings {
                 let fill = [0xF2, 0xF2, 0xF2];
@@ -214,37 +249,69 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     let pages = doc.page_count();
     let missing_arabic_font = doc.missing_arabic_font();
     let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
-    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
+    Ok(RenderedPdf { bytes, pages, missing_arabic_font, warnings })
 }
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
+/// The page-space origins (points) for one page: `(heading, block)`. The heading origin is
+/// the top-left of the printable block before the row/column heading strips; the block origin
+/// is the top-left of the page's printed range band (after headings and repeated titles) and
+/// includes centering, so PDF output and the print preview place cells and pictures alike.
+fn page_origins(lay: &SheetLayout, sh: &Sheet, rsegs: &[(u32, u32)], csegs: &[(u32, u32)]) -> ((f32, f32), (f32, f32)) {
+    let k = lay.k();
+    let (aw, ah) = lay.avail();
+    let content_w = (lay.heading_w + csegs.iter().map(|s| seg_size(sh, *s, false)).sum::<f32>()) * k;
+    let content_h = (lay.heading_h + rsegs.iter().map(|s| seg_size(sh, *s, true)).sum::<f32>()) * k;
+    let ox = lay.margins[0] + if lay.settings.center_h { ((aw - content_w) / 2.0).max(0.0) } else { 0.0 };
+    let oy = lay.margins[2] + if lay.settings.center_v { ((ah - content_h) / 2.0).max(0.0) } else { 0.0 };
+    let title_w: f32 = csegs.iter().take(csegs.len().saturating_sub(1)).map(|s| seg_size(sh, *s, false)).sum::<f32>() * k;
+    let title_h: f32 = rsegs.iter().take(rsegs.len().saturating_sub(1)).map(|s| seg_size(sh, *s, true)).sum::<f32>() * k;
+    let block = (ox + lay.heading_w * k + title_w, oy + lay.heading_h * k + title_h);
+    ((ox, oy), block)
+}
+
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Vec<String>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
+    let pdf = render_pdf_ex(&d.wb, &lays, &d.display_title(), &path, s.font_resolver.as_deref(), opts.dpi)?;
+    // CR-043: one combined message — the UI drains requests into a single
+    // message slot, so per-warning messages would overwrite each other and
+    // only the last would ever be seen interactively.
+    let mut messages: Vec<String> = Vec::new();
     if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+        messages.push(MISSING_ARABIC_FONT.into());
     }
-    Ok((pdf.bytes, pdf.pages))
+    messages.extend(pdf.warnings.iter().cloned());
+    if !messages.is_empty() {
+        s.ui_requests.push(crate::UiRequest::Message(messages.join("\n")));
+    }
+    Ok((pdf.bytes, pdf.pages, pdf.warnings))
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
-    match str_param(p, "path").filter(|x| !x.is_empty()) {
+    let (bytes, pages, warnings) = build_pdf(s, p, "file.exportPdf")?;
+    let mut out = match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
             crate::io::write_file(path, &bytes)?;
-            Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
+            json!({"pages": pages, "bytes": bytes.len(), "path": path})
         }
-        None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
+        None => json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
+    };
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
     }
+    Ok(out)
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.print")?;
+    let (bytes, pages, warnings) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
         crate::io::write_file(path, &bytes)?;
         out["path"] = json!(path);
@@ -264,6 +331,14 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             n += 1;
             let (Some(rb), Some(cb)) = (lay.row_bands.get(*ri), lay.col_bands.get(*ci)) else { continue };
             let r = RangeRef::new(CellRef::new(rb.0, cb.0), CellRef::new(rb.1, cb.1));
+            let (origin_x, origin_y) =
+                d.wb.sheet(lay.sheet)
+                    .map(|sh| {
+                        let rsegs = segments(lay.title_rows, *rb);
+                        let csegs = segments(lay.title_cols, *cb);
+                        page_origins(lay, sh, &rsegs, &csegs).1
+                    })
+                    .unwrap_or((lay.margins[0], lay.margins[2]));
             list.push(json!({
                 "page": n,
                 "sheet": name,
@@ -276,6 +351,8 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
                 "pageOrder": lay.settings.page_order.id(),
                 "width": lay.page_w,
                 "height": lay.page_h,
+                "margins": lay.margins,
+                "origin": [origin_x, origin_y],
             }));
         }
     }

@@ -15,11 +15,15 @@ pub struct Services {
     pub print_native: Option<printing::Submit>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<PickSave>,
-    /// Native picture picker (PNG/JPEG), separate from workbook opening.
-    pub pick_picture: Option<Box<dyn Fn() -> Option<String>>>,
-    /// Browser picture picker. Each dialog owns its inbox, so canceled picks cannot
-    /// insert into a subsequent dialog or open the image as a workbook.
-    pub pick_picture_async: Option<Box<dyn Fn(Inbox)>>,
+    /// Native picture picker, separate from workbook opening. The argument
+    /// is the placement (`true` = in-cell, PNG/JPEG only; `false` = over
+    /// cells, EMF/WMF allowed) so the dialog filter matches what the
+    /// engine will accept (CR-027).
+    pub pick_picture: Option<Box<dyn Fn(bool) -> Option<String>>>,
+    /// Browser picture picker, with the same placement argument. Each
+    /// dialog owns its inbox, so canceled picks cannot insert into a
+    /// subsequent dialog or open the image as a workbook.
+    pub pick_picture_async: Option<Box<dyn Fn(bool, Inbox)>>,
     pub open_url: Option<OpenUrl>,
     /// Publish HTML and its plain-text alternative together. `Ok` means the host owns the
     /// write (including any asynchronous fallback); an immediate error uses egui's text path.

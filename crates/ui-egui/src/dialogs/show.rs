@@ -281,10 +281,25 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     let arrived = d.picture_inbox.as_ref().and_then(|inbox| {
                         inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop()
                     });
+                    let cell_placement = d.values.get("placement").and_then(Json::as_str) == Some("cell");
                     if let Some((name, bytes)) = arrived {
                         d.picture_inbox = None;
-                        if bytes.len() > 16 * 1024 * 1024 {
-                            app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MB.".into()));
+                        // The engine's own limits: 16 MiB in-cell (PNG/JPEG only),
+                        // 64 MiB over cells (any sniffable format incl. EMF/WMF).
+                        let (limit, what) = if cell_placement {
+                            (16 * 1024 * 1024, "Choose a PNG or JPEG no larger than 16 MB.")
+                        } else {
+                            (64 * 1024 * 1024, "Choose a picture no larger than 64 MB.")
+                        };
+                        // CR-027: the picker filter is placement-scoped, but
+                        // validate the arrived bytes too so an in-cell EMF
+                        // is refused here with guidance, not at confirm.
+                        let cell_format_ok = !cell_placement
+                            || matches!(image::guess_format(&bytes), Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg));
+                        if bytes.len() > limit {
+                            app.message = Some((d.title.clone(), what.into()));
+                        } else if !cell_format_ok {
+                            app.message = Some((d.title.clone(), "Choose a PNG or JPEG picture for in-cell placement.".into()));
                         } else {
                             d.values.remove("path");
                             d.values.insert("alt".into(), json!(name));
@@ -295,7 +310,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         let name = d.values.get("alt").and_then(Json::as_str).unwrap_or("No picture selected");
                         ui.label(name);
                     } else {
-                        ui.label("Picture file path (PNG or JPEG):");
+                        ui.label(if cell_placement {
+                            "Picture file path (PNG or JPEG):"
+                        } else {
+                            "Picture file path (PNG, JPEG, EMF or WMF):"
+                        });
                         let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
                         if ui.text_edit_singleline(&mut path).changed() {
                             d.values.remove("base64");
@@ -305,10 +324,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.button("Browse…").clicked() {
                         if let Some(start) = &app.services.pick_picture_async {
                             let inbox = crate::Inbox::default();
-                            start(inbox.clone());
+                            start(cell_placement, inbox.clone());
                             d.picture_inbox = Some(inbox);
                         } else if let Some(pick) = &app.services.pick_picture
-                            && let Some(path) = pick()
+                            && let Some(path) = pick(cell_placement)
                         {
                             d.values.remove("base64");
                             let alt = std::path::Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("");

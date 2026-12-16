@@ -49,6 +49,19 @@ impl SheetApp {
         self.session.text_width = Some(std::sync::Arc::new(move |text, font, exact| theme::cell_text_width(&ctx, text, font, exact)));
     }
 
+    /// Installs the lazy print-time metafile font resolver once, on the first
+    /// frame (GC-EMF-006 §6): the proxy itself starts no font discovery — the
+    /// per-context catalog/bundled resolver is created only when a print
+    /// actually resolves a text metafile, exactly like screen painting.
+    pub(super) fn ensure_print_resolver(&mut self, ctx: &egui::Context) {
+        if self.font_ctx_slot.is_none() {
+            self.font_ctx_slot = crate::metafile_fonts::register_context(ctx);
+        }
+        if self.session.font_resolver.is_none() {
+            self.session.font_resolver = Some(std::sync::Arc::new(crate::metafile_fonts::LazyPrintResolver::new(ctx.clone())));
+        }
+    }
+
     /// Applies the font gates: a language Han-order change, startup/prepared fonts and workbook
     /// font binding. Every branch keeps its one-frame paint gate.
     pub(super) fn apply_font_state(&mut self, ctx: &egui::Context) {
@@ -111,5 +124,92 @@ impl SheetApp {
         self.fonts_bound = used;
         self.fonts_rebind = true;
         ctx.request_repaint();
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod font_registration_lifecycle_tests {
+    use std::sync::Arc;
+
+    use super::SheetApp;
+
+    fn repaint_delay(ctx: &egui::Context) -> std::time::Duration {
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(std::time::Duration::MAX);
+        out.textures_delta.clear();
+        delay
+    }
+
+    fn app_with_registration(ctx: &egui::Context) -> SheetApp {
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), crate::Services::default());
+        app.ensure_print_resolver(ctx);
+        assert!(app.font_ctx_slot.is_some(), "production path registered the context");
+        app
+    }
+
+    fn wait_released(weak: &std::sync::Weak<crate::metafile_fonts::RegistrationInner>) {
+        crate::metafile_fonts::wait_until_released(weak);
+    }
+
+    fn settle(ctx: &egui::Context) {
+        for _ in 0..16 {
+            if repaint_delay(ctx) != std::time::Duration::ZERO {
+                return;
+            }
+        }
+    }
+
+    /// GC-EMF-012A §2.1: two real `SheetApp`s sharing one context own
+    /// their registrations independently. Destroying the first app must
+    /// not silence the second (this is the production lifecycle the old
+    /// abstract-handle test could not see: `SheetApp::drop` used to
+    /// force-release the shared slot for every owner).
+    #[test]
+    fn two_sheet_apps_one_context_drop_independently() {
+        let ctx = egui::Context::default();
+        let first = app_with_registration(&ctx);
+        let second = app_with_registration(&ctx);
+        let weak = Arc::downgrade(&first.font_ctx_slot.as_ref().expect("first app registration").inner);
+        assert!(
+            Arc::ptr_eq(&first.font_ctx_slot.as_ref().expect("first").inner, &second.font_ctx_slot.as_ref().expect("second").inner),
+            "one inner registration per context"
+        );
+        let _ = repaint_delay(&ctx); // settle
+        crate::metafile_fonts::notify_contexts();
+        assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "both apps: context notified");
+        drop(first);
+        assert!(weak.upgrade().is_some(), "second app keeps the registration allocation alive");
+        let _ = repaint_delay(&ctx); // settle
+        crate::metafile_fonts::notify_contexts();
+        assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "surviving app still notified after the first app died");
+        drop(second);
+        wait_released(&weak);
+        settle(&ctx);
+        crate::metafile_fonts::notify_contexts();
+        assert_ne!(repaint_delay(&ctx), std::time::Duration::ZERO, "a new notification no longer finds the context");
+    }
+
+    /// GC-EMF-012A §2.1: a standalone watched resolver and a `SheetApp`
+    /// on the same context own independently — dropping either one
+    /// releases only its own ownership.
+    #[test]
+    fn sheet_app_and_standalone_resolver_drop_independently() {
+        let ctx = egui::Context::default();
+        let app = app_with_registration(&ctx);
+        let weak = Arc::downgrade(&app.font_ctx_slot.as_ref().expect("app registration").inner);
+        let resolver = crate::metafile_fonts::CatalogResolver::with_repaint_watch(ctx.clone());
+        let _ = repaint_delay(&ctx); // settle
+        crate::metafile_fonts::notify_contexts();
+        assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "app + standalone: context notified");
+        drop(resolver);
+        assert!(weak.upgrade().is_some(), "app keeps the registration after the standalone resolver died");
+        let _ = repaint_delay(&ctx); // settle
+        crate::metafile_fonts::notify_contexts();
+        assert_eq!(repaint_delay(&ctx), std::time::Duration::ZERO, "app still notified after standalone death");
+        drop(app);
+        wait_released(&weak);
+        settle(&ctx);
+        crate::metafile_fonts::notify_contexts();
+        assert_ne!(repaint_delay(&ctx), std::time::Duration::ZERO, "a new notification no longer finds the context");
     }
 }

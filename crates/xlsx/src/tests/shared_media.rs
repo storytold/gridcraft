@@ -75,6 +75,48 @@ fn a_picture_on_several_sheets_is_one_media_part() {
     assert_eq!(names(&again).iter().filter(|n| n.starts_with("xl/media/")).count(), 2);
 }
 
+/// GC-EMF-003D: on reading, drawing objects that reference one media part (on one sheet or
+/// several) share a single payload allocation, so the picture cache can share their texture
+/// instead of decoding the same bytes once per object.
+#[test]
+fn pictures_sharing_a_media_part_share_one_allocation_when_read_back() {
+    let a = png(1);
+    let wb = Workbook { sheets: vec![sheet_with("One", &[(1, &a), (2, &a)]), sheet_with("Two", &[(1, &a)])], ..Default::default() };
+    let back = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    let first = &back.sheets[0].images[0].data;
+    assert!(Arc::ptr_eq(first, &back.sheets[0].images[1].data), "twice on one sheet");
+    assert!(Arc::ptr_eq(first, &back.sheets[1].images[0].data), "and on another sheet");
+}
+
+/// GC-EMF-003D-R1 §6: objects sharing one media allocation stay independent — replacing or
+/// deleting one object does not touch the others, on either sheet, through a round trip.
+#[test]
+fn editing_one_object_sharing_a_media_part_leaves_the_others_alone() {
+    let (a, b) = (png(1), png(2));
+    let wb = Workbook { sheets: vec![sheet_with("One", &[(1, &a), (2, &a)]), sheet_with("Two", &[(1, &b)])], ..Default::default() };
+    let mut back = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    let shared = back.sheets[0].images[0].data.clone();
+    assert!(Arc::ptr_eq(&shared, &back.sheets[0].images[1].data));
+
+    // Replace the first object on sheet One with another picture.
+    Arc::get_mut(&mut back.sheets[0]).expect("the read-back sheet is uniquely owned").images[0].data = Arc::new(b.clone());
+    assert_eq!(back.sheets[0].images[1].data.as_slice(), a.as_slice(), "the sibling object keeps the shared bytes");
+    assert!(Arc::ptr_eq(&shared, &back.sheets[0].images[1].data), "and the shared allocation");
+    let back = read_xlsx(&write_xlsx(&back).unwrap()).unwrap().0;
+    let bytes = |wb: &Workbook, sheet: usize| wb.sheets[sheet].images.iter().map(|im| im.data.to_vec()).collect::<Vec<_>>();
+    assert_eq!(bytes(&back, 0), vec![b.clone(), a.clone()]);
+    assert_eq!(bytes(&back, 1), vec![b.clone()]);
+
+    // Delete the remaining `a` object: `b` survives on both sheets and is the only media part.
+    let mut back = back;
+    Arc::get_mut(&mut back.sheets[0]).expect("the read-back sheet is uniquely owned").images.remove(1);
+    let bytes_xlsx = write_xlsx(&back).unwrap();
+    assert_eq!(names(&bytes_xlsx).iter().filter(|n| n.starts_with("xl/media/")).count(), 1);
+    let back = read_xlsx(&bytes_xlsx).unwrap().0;
+    assert_eq!(bytes(&back, 0), vec![b.clone()]);
+    assert_eq!(bytes(&back, 1), vec![b]);
+}
+
 #[test]
 fn different_pictures_with_the_same_length_stay_separate() {
     let (a, b) = (png(1), png(2));

@@ -1297,7 +1297,7 @@ mod tests {
         assert_eq!(app.message, None);
         // The value is shown as before (the JSON number the command returns).
         let want = it.tr("Goal Seeking found a solution: {value}").replace("{value}", "5.0");
-        assert_eq!(app.toast.map(|t| t.0), Some(want.clone()));
+        assert_eq!(app.toast.clone().map(|t| t.0), Some(want.clone()));
         assert!(!want.starts_with("Goal Seeking"));
     }
 

@@ -64,10 +64,54 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     if data.len() > 64 * 1024 * 1024 {
         return Err(bad("insert.picture", "image larger than 64 MB"));
     }
-    let mime = str_param(p, "mime")
+    // Format from the payload itself (GC-EMF-005 §3/§9): an EMF inserted without an
+    // explicit MIME used to be labelled JPEG and saved back as a `.jpeg` part. A
+    // caller-supplied MIME only stands when the bytes sniff as nothing known.
+    let metafile = gridcraft_vector::detect_format(&data).ok();
+    let sniffed_mime: Option<&'static str> = if let Some(f) = metafile {
+        Some(if f.is_emf() { "image/x-emf" } else { "image/x-wmf" })
+    } else {
+        image::guess_format(&data).ok().map(|f| match f {
+            image::ImageFormat::Png => "image/png",
+            image::ImageFormat::Jpeg => "image/jpeg",
+            image::ImageFormat::Gif => "image/gif",
+            image::ImageFormat::Bmp => "image/bmp",
+            image::ImageFormat::WebP => "image/webp",
+            image::ImageFormat::Tiff => "image/tiff",
+            _ => "application/octet-stream",
+        })
+    };
+    let mime = sniffed_mime
         .map(str::to_string)
+        .or_else(|| str_param(p, "mime").map(str::to_string))
         .unwrap_or_else(|| if data.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png".into() } else { "image/jpeg".into() });
-    let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
+    // Initial size: raster pixels as before; a metafile's own frame converted
+    // to Anchor sheet pixels (96 dpi). `frame_size` is physical points for
+    // EMF and placeable WMF (×96/72 PR CR-031); a standard WMF carries no
+    // physical size — its logical units are already pixels at the GDI
+    // default mapping (96 px/inch, GC-EMF-005 §5 policy), so they pass
+    // through unchanged. The (320, 240) fallback is already in pixels.
+    // A metafile the parser cannot read at all is refused here instead of being
+    // inserted as a permanent placeholder.
+    let (w, h): (f32, f32) = if let Some(format) = metafile {
+        let parsed = gridcraft_vector::parse(&data, &gridcraft_vector::RenderLimits::DEFAULT)
+            .map_err(|e| bad("insert.picture", format!("invalid metafile: {e}")))?;
+        if parsed.item_count() == 0 {
+            // Parses as a container but holds no drawing (e.g. a damaged EMF+
+            // comment): refuse here instead of inserting a permanent placeholder.
+            return Err(bad("insert.picture", "invalid metafile: no readable drawing records"));
+        }
+        match parsed.frame_size() {
+            Some((fw, fh)) => {
+                let factor = if format == gridcraft_vector::MetafileFormat::WmfStandard { 1.0 } else { 96.0 / 72.0 };
+                (fw * factor, fh * factor)
+            }
+            None => (320.0, 240.0),
+        }
+    } else {
+        let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
+        (w as f32, h as f32)
+    };
     let d = s.doc()?;
     // Sheet protection locks drawing objects, as for a text box's text.
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
@@ -75,15 +119,26 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let id = d.wb.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
-    let scale = (640.0 / w.max(1) as f32).min(1.0);
+    let scale = (640.0 / w.max(1.0)).min(1.0);
+    // GC-EMF-012 G: the engine accepts metafiles up to 64 MiB (print/export
+    // profile), but the screen renderer caps encoded metafiles at 32 MiB
+    // (ui-egui `floating_pictures::metafile_limits` — keep in sync). A larger
+    // picture is preserved byte-for-byte and shows as a placeholder on screen;
+    // print/export still has the original bytes, subject to renderer support.
+    let screen_warning = (metafile.is_some() && data.len() > SCREEN_METAFILE_LIMIT).then(|| {
+        format!(
+            "metafile is {} bytes, over the 32 MiB screen rendering limit: it shows as a placeholder on screen; the original bytes remain available for print/export, subject to renderer support",
+            data.len()
+        )
+    });
     let img = Image {
         id,
         anchor: Anchor {
             cell: at,
             dx: 0.0,
             dy: 0.0,
-            width: f64_param(p, "width").map(|v| v as f32).unwrap_or(w as f32 * scale),
-            height: f64_param(p, "height").map(|v| v as f32).unwrap_or(h as f32 * scale),
+            width: f64_param(p, "width").map(|v| v as f32).unwrap_or(w * scale),
+            height: f64_param(p, "height").map(|v| v as f32).unwrap_or(h * scale),
             // Excel inserts pictures as "Move but don't size with cells" (`editAs="oneCell"`).
             mode: anchor_mode_param(p).unwrap_or(gridcraft_model::AnchorMode::MoveOnly),
         },
@@ -92,11 +147,21 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         alt: str_param(p, "alt").unwrap_or("").into(),
     };
     let sheet = d.wb.active_sheet();
-    edit(s, |cx| {
+    let mut result = edit(s, |cx| {
         cx.sheet_mut(sheet)?.images.push(img);
         Ok(json!({"image": id}))
-    })
+    })?;
+    if let Some(warning) = &screen_warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
+        result["warnings"] = json!([warning]);
+    }
+    Ok(result)
 }
+
+/// Screen-profile encoded metafile cap mirrored from the UI renderer's
+/// `metafile_limits` (32 MiB): above it a metafile still inserts and prints,
+/// but the screen shows a placeholder (GC-EMF-012 G).
+const SCREEN_METAFILE_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Validate before mutating the workbook; header dimensions alone do not prove the pixels decode.
 fn validate_cell_picture(data: &[u8]) -> Result<&'static str> {

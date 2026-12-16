@@ -211,10 +211,16 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 ctx.request_repaint();
             });
         })),
-        pick_picture_async: Some(Box::new(move |inbox| {
+        pick_picture_async: Some(Box::new(move |cell_placement: bool, inbox| {
             let ctx = picture_ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let Some(file) = rfd::AsyncFileDialog::new().add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().await else {
+                // CR-027: in-cell accepts PNG/JPEG only; over-cells keeps EMF/WMF.
+                let dialog = if cell_placement {
+                    rfd::AsyncFileDialog::new().add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
+                } else {
+                    rfd::AsyncFileDialog::new().add_filter("Pictures (PNG, JPEG, EMF, WMF)", &["png", "jpg", "jpeg", "emf", "wmf"])
+                };
+                let Some(file) = dialog.pick_file().await else {
                     return;
                 };
                 let bytes = file.read().await;
