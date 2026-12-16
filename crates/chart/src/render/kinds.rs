@@ -47,6 +47,8 @@ impl Run {
 /// only after the last run, so no merged run, of any column, covers a label.
 struct PixelRuns<const N: usize> {
     merge: bool,
+    /// Physical pixels per chart unit: the pixel columns are `1 / scale` units wide.
+    scale: f32,
     column: f32,
     runs: [Vec<Run>; N],
     labels: Vec<(f32, f32, String, VAlign)>,
@@ -60,16 +62,18 @@ thread_local! {
 
 impl<const N: usize> PixelRuns<N> {
     fn new(ctx: &Ctx, spacing: f32) -> Self {
-        let merge = spacing < 1.0 && ctx.m.merge_subpixel_marks();
+        let scale = Some(ctx.m.pixels_per_unit()).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+        let merge = spacing * scale < 1.0 && ctx.m.merge_subpixel_marks();
         #[cfg(test)]
         let merge = merge && !UNMERGED.with(std::cell::Cell::get);
-        PixelRuns { merge, column: f32::NAN, runs: std::array::from_fn(|_| Vec::new()), labels: Vec::new() }
+        PixelRuns { merge, scale, column: f32::NAN, runs: std::array::from_fn(|_| Vec::new()), labels: Vec::new() }
     }
     /// Moves on to the category at `pos` along the axis; a new pixel column draws its runs.
     fn at(&mut self, ctx: &mut Ctx, pos: f32, draw: &impl Fn(&mut Ctx, usize, &Run)) {
-        if self.merge && pos.floor() != self.column {
+        let column = (pos * self.scale).floor();
+        if self.merge && column != self.column {
             self.flush_runs(ctx, draw);
-            self.column = pos.floor();
+            self.column = column;
         }
     }
     /// Adds a shape of `style` starting at `a` along the axis and spanning `lo..hi` across it;

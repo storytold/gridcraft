@@ -112,6 +112,12 @@ pub trait Measure {
     fn merge_subpixel_marks(&self) -> bool {
         true
     }
+
+    /// Physical pixels per chart unit, as the output is painted (zoom times screen scale). Marks
+    /// are merged only when they are closer than one of these pixels.
+    fn pixels_per_unit(&self) -> f32 {
+        1.0
+    }
 }
 
 /// Fixed-width approximation: `0.55 × size` per character (bold 10% wider).

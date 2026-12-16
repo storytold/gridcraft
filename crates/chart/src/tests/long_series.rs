@@ -213,6 +213,37 @@ fn merged_shapes_keep_the_picture_with_fewer_shapes() {
 }
 
 #[test]
+fn marks_are_merged_only_closer_than_a_physical_pixel() {
+    // A renderer that paints each chart unit as this many pixels (sheet zoom times screen scale).
+    struct Scaled(f32);
+    impl Measure for Scaled {
+        fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
+            ApproxMeasure.text_width(text, size, bold)
+        }
+        fn pixels_per_unit(&self) -> f32 {
+            self.0
+        }
+    }
+    let shapes = |n: usize, scale: f32| {
+        // Rising throughout: neighbouring bars share a colour and touch, so a column merges them.
+        let d = data(vec![series("W", &vec![1.0; n], BLUE, ChartKind::Waterfall)]);
+        render(&plain(ChartKind::Waterfall), &d, W as f32, H as f32, &Scaled(scale)).len()
+    };
+    let unmerged = |n: usize| {
+        UNMERGED.with(|u| u.set(true));
+        let count = shapes(n, 1.0);
+        UNMERGED.with(|u| u.set(false));
+        count
+    };
+    // 1,000 bars are closer than a chart unit, but more than a pixel apart at 4x.
+    assert!(shapes(1_000, 1.0) < unmerged(1_000));
+    assert_eq!(shapes(1_000, 4.0), unmerged(1_000));
+    // 5,000 bars are closer than a pixel even at 4x, in pixel columns a quarter as wide.
+    let (coarse, fine) = (shapes(5_000, 1.0), shapes(5_000, 4.0));
+    assert!(coarse < fine && fine < unmerged(5_000), "{coarse} shapes at 1x, {fine} at 4x");
+}
+
+#[test]
 fn merged_bars_leave_data_labels_visible() {
     // 150 labelled bars on a chart narrower than that: several bars share a pixel column, and a
     // shorter bar's label lies inside the run merged up to a taller one.
