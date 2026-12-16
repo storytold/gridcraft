@@ -2914,10 +2914,10 @@ fn a_blocked_array_reading_a_name_settles_as_with_direct_references() {
 fn the_build_budget_counts_each_name_resolved_for_a_sheet() {
     // Each name a build resolves for a sheet keeps an entry in its cache, which counts against
     // MAX_BUILD_NAME_AREAS as the areas its bytes would fill, whatever areas the name keeps.
-    // Names of ten letters defined as 1 fill it at `budget` names: readers of that many are
-    // static. `extra_reader` reads the last name defined: one already resolved (static) at the
-    // budget, one more (dynamic) one past it, with the same values either way. `first_reader`
-    // reads a name resolved before the budget ran out and stays static.
+    // Names of ten characters (`named_` and four letters) defined as 1 fill it at `budget` names:
+    // readers of that many are static. `extra_reader` reads the last name defined: one already
+    // resolved (static) at the budget, one more (dynamic) one past it, with the same values either
+    // way. `first_reader` reads a name resolved before the budget ran out and stays static.
     let spelled = |k: usize| format!("named_{}", (0..4).map(|i| (b'a' + (k / 26usize.pow(i) % 26) as u8) as char).collect::<String>());
     let budget = MAX_BUILD_NAME_AREAS / crate::eval::NameCache::entry_charge(spelled(0).len());
     for (count, past) in [(budget, false), (budget + 1, true)] {

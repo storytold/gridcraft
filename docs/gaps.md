@@ -49,9 +49,10 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   each; the other figures are medians of three runs); a lookup-heavy one of 41,232 formulas is opened, edited and saved about 7×
   faster, in ~21 s instead of ~145 s, and opened alone about 2× faster, in ~17 s instead of ~36 s. When another formula reads a formula's spill cells through a defined name, the
   name now behaves as a direct reference does: a loop of that shape runs to the round limit,
-  where it previously stopped after two evaluations. Such a loop is wrong both ways (#4470), and
-  the follow-up reports it as a circular reference. A known regression: when an array is laid out
-  in a later round of a calculation because its condition reads a cell through a name, a dynamic
+  where it previously stopped after two evaluations. Such a loop is wrong both ways (#4470):
+  Excel reports it as a circular reference, and whether and how GridCraft should is still open.
+  A known regression: when an array is laid out in a later round of a calculation because it
+  reads, through a name, a cell an earlier round of the same calculation wrote, a dynamic
   formula (INDIRECT, OFFSET) that read the array's cells earlier keeps a stale value until a full
   recalculation, where it previously got the settled one; a direct reference is left stale in the
   same shape, before this change and after it (#4469). Another: a formula holding a LET over a
