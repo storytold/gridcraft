@@ -83,9 +83,10 @@ pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
-/// reference or array count, text and booleans there are skipped, a typed scalar is coerced.
-pub fn numbers(args: &[Arg]) -> Result<Vec<f64>, gridcraft_core::CellError> {
-    util::numbers(args)
+/// reference or array count, text and booleans there are skipped, a typed scalar is coerced
+/// (numeric text read in `c`'s region).
+pub fn numbers(args: &[Arg], c: &dyn Ctx) -> Result<Vec<f64>, gridcraft_core::CellError> {
+    util::numbers(args, c)
 }
 
 /// An evaluated argument. Ranges arrive as `Value::Array` (blank cells = `Value::Empty`) with
@@ -113,6 +114,11 @@ impl Arg {
 /// Services a function may need from the host.
 pub trait Ctx {
     fn date_system(&self) -> DateSystem;
+    /// The region whose separators numeric text is read with: a criterion like `"1.200,00"` is a
+    /// number in `pt-BR`. Hosts that have no workbook region keep the en-US reading.
+    fn region(&self) -> &'static gridcraft_core::Region {
+        &gridcraft_core::region::EN_US
+    }
     /// Current local date-time serial.
     fn now_serial(&self) -> f64;
     /// Uniform in [0, 1).
