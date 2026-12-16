@@ -16,5 +16,6 @@ default = ["engine"]
 engine = ["dep:gridcraft-engine"]
 
 [dependencies]
+craft-i18n = { workspace = true }
 serde_json = { workspace = true }
 gridcraft-engine = { workspace = true, optional = true }
