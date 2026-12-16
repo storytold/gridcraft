@@ -347,9 +347,7 @@ impl SheetApp {
             }
             "ui.clearRecentFiles" => {
                 self.ui.recent.clear();
-                if let Some(view) = self.backstage.as_mut() {
-                    view.clear_recent_metadata();
-                }
+                self.clear_recent_backstage_metadata();
                 Ok(Json::Null)
             }
             "ui.dialog" => {

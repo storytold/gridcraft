@@ -154,6 +154,8 @@ fn clear_recent_files_from_backstage_keeps_open_workbooks() {
     h.state_mut().open_path(alpha.to_str().unwrap());
     h.state_mut().open_path(beta.to_str().unwrap());
     assert_eq!(h.state().ui.recent, [beta.to_str().unwrap(), alpha.to_str().unwrap()]);
+    // Refresh the accessibility tree after direct state opens before navigating the actual File tab.
+    h.run_steps(3);
     let documents = |app: &SheetApp| app.session.documents().iter().map(|doc| (doc.uid, doc.path.clone(), doc.is_dirty())).collect::<Vec<_>>();
     let before = documents(h.state());
     let active = h.state().session.active_window();
@@ -186,6 +188,8 @@ fn clear_recent_files_from_backstage_keeps_open_workbooks() {
     assert!(restarted.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
     assert!(!restarted.state().ui.autocomplete);
     restarted.state_mut().open_path(alpha.to_str().unwrap());
+    // Opening a workbook closes Backstage, so render the ribbon before the next File-tab click.
+    restarted.run_steps(3);
     choose(&mut restarted, "Open");
     assert_eq!(restarted.state().ui.recent, [alpha.to_str().unwrap()]);
     assert!(!restarted.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
