@@ -201,7 +201,7 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         cmd!("review.replyComment", "Reply", [], None, "{cell?, text, author?}", has_doc, reply_comment),
         cmd!("review.resolveComment", "Resolve Thread", [], None, "{cell?, resolved?: true}", has_doc, resolve_comment),
-        cmd!("review.deleteComment", "Delete Comment", ["Review", "Comments"], None, "{cell?}", has_doc, delete_comment),
+        cmd!("review.deleteComment", "Delete Comment", ["Review", "Comments"], None, "{cell?, range?, primaryOnly?: false}", has_doc, delete_comment),
         cmd!("review.showNote", "Show/Hide Note", ["Review", "Notes"], None, "{cell?}", has_doc, show_note),
         cmd!(
             "insert.symbol",
