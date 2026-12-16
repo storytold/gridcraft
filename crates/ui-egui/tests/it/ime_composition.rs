@@ -245,3 +245,39 @@ fn enter_held_over_to_the_next_frame_goes_the_way_it_was_pressed() {
     assert_eq!(input(&h, "B2"), "x", "Enter ended the edit");
     assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("B3").unwrap(), "and went down, as it was pressed");
 }
+
+/// The key typed in the frame after an edit began, or after the grid took the keyboard back,
+/// goes where it leads and the keys after it follow: Tab, Shift+Tab and the arrows typed then
+/// moved egui's focus to another widget instead, and what came next was lost.
+#[test]
+fn keys_typed_one_frame_each_after_an_edit_began_go_their_way() {
+    let mut h = fixture();
+    let k = |key: egui::Key, modifiers: egui::Modifiers| {
+        let e = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+        vec![e(true), e(false)]
+    };
+    let text = |t: &str| vec![Event::Text(t.into())];
+    let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    let frames = [
+        text("t"),
+        k(egui::Key::Tab, none),
+        text("u"),
+        k(egui::Key::Tab, shift),
+        k(egui::Key::ArrowDown, none),
+        text("v"),
+        k(egui::Key::ArrowRight, none),
+        text("w"),
+    ];
+    for frame in frames {
+        h.input_mut().events.extend(frame);
+        h.step();
+    }
+    h.run_steps(4);
+    let typed: Vec<String> = ["A1", "B1", "A2"].map(|c| input(&h, c)).into();
+    assert_eq!(typed, ["t", "u", "v"], "each key went to the cell it was typed for");
+    assert_eq!(
+        h.state().editor.as_ref().map(|ed| (ed.cell.to_string(), ed.text.clone())),
+        Some(("B2".into(), "w".into())),
+        "and the last one started B2"
+    );
+}

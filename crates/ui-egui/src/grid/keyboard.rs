@@ -12,7 +12,7 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
     let stale = [egui::Id::unique("gridcraft.cell_editor"), egui::Id::unique("gridcraft.formula_bar"), crate::text_box::editor_id()];
     let editing = app.editor.is_some() || app.text_box_editor.is_some();
     if !editing && ctx.memory(|m| m.focused()).is_some_and(|f| stale.contains(&f)) {
-        resp.request_focus();
+        SheetApp::take_keyboard(ctx, resp.id);
     }
     let other_focus = ctx.memory(|m| m.focused()).is_some_and(|f| f != resp.id && (editing || !stale.contains(&f)));
     // An open filter menu owns the keyboard even when a click inside it left focus on nothing (#1516).
@@ -34,12 +34,10 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
         return;
     }
     if ctx.memory(|m| m.focused()).is_none() {
-        resp.request_focus();
+        SheetApp::take_keyboard(ctx, resp.id);
     }
     // The grid owns arrows, Tab and Escape (egui would otherwise move focus between widgets).
-    ctx.memory_mut(|m| {
-        m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
-    });
+    ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, SheetApp::OWN_KEYS));
     request_grid_ime(app, ctx, resp, geo, sh);
     // A shortcut key that also types a character (Shift+Space sends Text(" ")) must not start an edit.
     // Read before the frame's keys are cut short below: a browser may give the text before its key.

@@ -477,7 +477,7 @@ fn show_edit<'t>(
         .layouter(layouter)
         .lock_focus(true)
         .return_key(None)
-        .event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+        .event_filter(SheetApp::OWN_KEYS)
         .show(ui)
 }
 
@@ -573,7 +573,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     let resp = output.response.response.clone().accessible_name(accessible_name);
     if synced {
         if ed.request_focus {
-            resp.request_focus();
+            SheetApp::take_keyboard(ui.ctx(), resp.id);
         }
         ed.request_focus = false;
         // Closing a dialog that changed nothing (Cancel) gives the selection back as it was, and
@@ -888,7 +888,7 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         // Focus left on nothing (a click on the sheet's chrome, a closed message box whose modal
         // layer held it one more pass) comes back to the code.
         if std::mem::take(&mut ed.request_focus) || ui.memory(|m| m.focused()).is_none() {
-            ui.memory_mut(|m| m.request_focus(id));
+            SheetApp::take_keyboard(ui.ctx(), id);
         }
         if std::mem::take(&mut ed.sync_caret) {
             caret = Some(ed.caret);

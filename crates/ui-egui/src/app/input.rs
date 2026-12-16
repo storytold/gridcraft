@@ -56,6 +56,18 @@ fn is_keyboard(ev: &egui::Event) -> bool {
 }
 
 impl SheetApp {
+    /// The keys the grid and the cell's editors act on themselves, which egui would otherwise
+    /// take to move focus between widgets: Tab, the arrows and Esc.
+    pub(crate) const OWN_KEYS: egui::EventFilter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+
+    /// Gives `id` the keyboard with [`Self::OWN_KEYS`] from the next pass on. Focus asked for
+    /// plainly takes a widget's filter only after a pass, so a Tab, an arrow or Esc typed in the
+    /// pass after the grid or an editor took the keyboard moved focus to another widget, and the
+    /// keys after it went there.
+    pub(crate) fn take_keyboard(ctx: &egui::Context, id: egui::Id) {
+        ctx.memory_mut(|m| m.request_focus_with_filter(id, Self::OWN_KEYS));
+    }
+
     /// Ends this pass's keyboard input at the first event `at` picks; the keyboard events after
     /// it come first in the next pass. Keys typed faster than frames come arrive in one pass,
     /// and the text that starts a cell edit, or the key that ends one, changes where the keys
