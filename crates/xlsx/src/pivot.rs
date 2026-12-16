@@ -52,14 +52,17 @@ pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.
 pub const CT_PIVOT_CACHE_DEF: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 pub const CT_PIVOT_CACHE_REC: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
 
-/// Largest source block scanned for a cache (cells); bigger sources are not written.
+/// Largest source block scanned for a cache (cells); bigger sources fail XLSX serialization.
 const MAX_SOURCE_CELLS: u64 = 10_000_000;
 /// Largest records snapshot written (cells); bigger caches are written without records.
 const MAX_RECORD_CELLS: u64 = 2_000_000;
 /// Most shared items kept per field (Excel's limit is 1,048,576 unique items).
 const MAX_ITEMS: usize = 1_048_576;
-/// Most cache fields read.
-const MAX_FIELDS: usize = 16_384;
+/// Bound on source columns and each axis, page or value list.
+const MAX_FIELDS: usize = gridcraft_core::MAX_COLS as usize;
+/// A full-width source can still have derived fields. Allow for the engine's
+/// 256 calculated fields and up to one additional grouping per axis field.
+const MAX_CACHE_FIELDS: usize = MAX_FIELDS + 256 + 32;
 /// The `x14:dataField` extension (Excel 2010 show-values-as additions such as rank).
 const EXT_X14_DATA_FIELD: &str = "{E15A36E0-9728-4e99-A89B-3F7291B0FE68}";
 /// The `x14:pivotField` extension (Repeat Item Labels: `fillDownLabels`).

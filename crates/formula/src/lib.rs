@@ -8,6 +8,7 @@ pub mod ast;
 mod input;
 pub mod lexer;
 pub mod parser;
+pub mod pivot_calc;
 pub mod printer;
 mod workbook_refs;
 

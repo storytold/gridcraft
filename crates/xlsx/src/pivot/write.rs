@@ -1,4 +1,6 @@
 use super::*;
+use crate::IoError;
+use std::collections::HashSet;
 
 #[derive(Default)]
 struct Stats {
@@ -136,11 +138,11 @@ impl PivotWriter {
     }
 
     /// Writes the caches of a sheet's PivotTables and adds the sheet's relationships to its
-    /// PivotTable parts. Pivots whose source can't be resolved are not written.
-    pub fn add_sheet(&mut self, wb: &Workbook, si: usize, out: &mut Out, rels: &mut Rels) {
-        let Some(sheet) = wb.sheet(si) else { return };
+    /// PivotTable parts. Unresolved sources are skipped; exceeding source-work limits fails the save.
+    pub fn add_sheet(&mut self, wb: &Workbook, si: usize, out: &mut Out, rels: &mut Rels) -> Result<(), IoError> {
+        let Some(sheet) = wb.sheet(si) else { return Ok(()) };
         for (idx, pt) in sheet.pivots.iter().enumerate() {
-            let Some(cache) = build_cache(wb, pt, si) else { continue };
+            let Some(cache) = build_cache(wb, pt, si)? else { continue };
             let n = self.caches.len() as u32 + 1;
             let cache_id = self.next_cache_id();
             let cache_part = format!("xl/pivotCache/pivotCacheDefinition{n}.xml");
@@ -168,6 +170,7 @@ impl PivotWriter {
             out.part(&format!("xl/pivotTables/_rels/pivotTable{t}.xml.rels"), None, tr.xml().into_bytes());
             self.pending.push(Pending { part: format!("xl/pivotTables/pivotTable{t}.xml"), sheet: si, idx, cache_id, cache });
         }
+        Ok(())
     }
 
     /// Adds the workbook relationships to the caches; returns the `<pivotCaches>` element (empty
@@ -212,8 +215,23 @@ impl PivotWriter {
     }
 }
 
-/// Resolves a pivot source to (sheet, range including the header row, worksheetSource XML).
-fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Option<(usize, RangeRef, String)> {
+/// A source's declared origin is independent of the smaller rectangle containing its used cells.
+struct CacheSource {
+    sheet: usize,
+    declared: RangeRef,
+    scan: RangeRef,
+    xml: String,
+}
+
+impl CacheSource {
+    /// Whole rows and columns retain their declared origin even when the used range starts later.
+    fn whole_axis(&self) -> bool {
+        self.declared.is_full_cols() || self.declared.is_full_rows()
+    }
+}
+
+/// Resolves the declared source and the bounded rectangle used to find its nonempty records.
+fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Option<CacheSource> {
     let t = text.trim().trim_start_matches('=').trim();
     if t.is_empty() || depth > 4 {
         return None;
@@ -233,7 +251,7 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -
             && tb.name.starts_with(|c: char| c.is_alphabetic() || c == '_')
             && CellRef::parse(&tb.name).is_none();
         let xml = if valid { format!("<worksheetSource name=\"{}\"/>", esc_attr(&tb.name)) } else { range_source_xml(&sh.name, r) };
-        return Some((si, r, xml));
+        return Some(CacheSource { sheet: si, declared: r, scan: r, xml });
     }
     let (sheet, body) = gridcraft_core::split_sheet(t);
     if let Some(r) = RangeRef::parse(body) {
@@ -242,26 +260,30 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -
             None => default_sheet,
         };
         let sh = wb.sheet(si)?;
-        let r = if r.is_full_cols() || r.is_full_rows() { r.intersection(&sh.used_range()?)? } else { r };
-        return Some((si, r, range_source_xml(&sh.name, r)));
+        // Bound cache generation, but keep whole-column/row semantics on disk so
+        // later refreshes can include data added beyond today's used range.
+        let scan = if r.is_full_cols() || r.is_full_rows() { r.intersection(&sh.used_range()?)? } else { r };
+        return Some(CacheSource { sheet: si, declared: r, scan, xml: range_source_xml(&sh.name, r) });
     }
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
     {
-        let (si, r, _) = resolve_source(wb, &n.formula.clone(), default_sheet, depth + 1)?;
-        let xml = if n.scope.is_none() {
-            format!("<worksheetSource name=\"{}\"/>", esc_attr(&n.name))
-        } else {
-            wb.sheet(si).map(|s| range_source_xml(&s.name, r))?
-        };
-        return Some((si, r, xml));
+        let mut source = resolve_source(wb, &n.formula.clone(), default_sheet, depth + 1)?;
+        if n.scope.is_none() {
+            source.xml = format!("<worksheetSource name=\"{}\"/>", esc_attr(&n.name));
+        }
+        return Some(source);
     }
     None
 }
 
+/// Writes a worksheet source with explicit sheet-limit endpoints for whole rows or columns.
 fn range_source_xml(sheet: &str, r: RangeRef) -> String {
     let name: String = sheet.chars().take(31).collect();
-    format!("<worksheetSource ref=\"{}\" sheet=\"{}\"/>", r.a1(), esc_attr(&name))
+    // Worksheet sources use cell endpoints, including the sheet limit for a
+    // whole axis; the reader restores compact A:F / 1:9 references.
+    let reference = if r.is_full_cols() || r.is_full_rows() { format!("{}:{}", r.start.a1(), r.end.a1()) } else { r.a1() };
+    format!("<worksheetSource ref=\"{reference}\" sheet=\"{}\"/>", esc_attr(&name))
 }
 
 /// The database field named `name`: an exact match first; a name that differs only in its outer
@@ -274,6 +296,11 @@ fn find_db_field(fields: &[CField], name: &str) -> Option<usize> {
     })
 }
 
+/// Use the same database and calculated field lookup when validating and emitting a value.
+fn find_value_field(fields: &[CField], name: &str) -> Option<usize> {
+    find_db_field(fields, name).or_else(|| fields.iter().position(|f| f.formula.is_some() && same(&f.name, name)))
+}
+
 fn header_text(v: &Value) -> String {
     match v {
         Value::Empty => String::new(),
@@ -282,24 +309,30 @@ fn header_text(v: &Value) -> String {
     }
 }
 
-fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
+/// Keeps field names and offsets relative to the declared source, including unused leading fields.
+fn cache_fields(sh: &gridcraft_model::Sheet, source: &CacheSource, last_col: u32, calculated: &[PivotCalcField]) -> (Vec<CField>, HashSet<String>) {
+    let origin = source.declared.start;
+    let whole_axis = source.whole_axis();
+    // If the declared header is above the used range, it is entirely blank. Reserve
+    // the names the engine sees on the first used row, but keep that row as data.
+    let shifted = source.scan.start.row > origin.row;
     let mut fields: Vec<CField> = Vec::new();
     // Lower-case names taken, and the next suffix for each header (linear for repeated headers).
-    let mut taken = std::collections::HashSet::new();
+    let mut taken = HashSet::new();
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
-    for (k, c) in (r.start.col..=r.end.col).enumerate() {
-        let mut h = header_text(&sh.value(CellRef::new(r.start.row, c)).scalar());
-        if h.is_empty() {
+    for (k, c) in (origin.col..=last_col).enumerate() {
+        let mut h = header_text(&sh.value(CellRef::new(source.scan.start.row, c)).scalar());
+        if h.is_empty() && !whole_axis {
             h = format!("Column{}", k + 1);
         }
         let mut n = h.clone();
-        let mut i = next_suffix.get(&h.to_lowercase()).copied().unwrap_or(2);
-        while taken.contains(&n.to_lowercase()) {
-            n = format!("{h}{i}");
-            i += 1;
+        if !h.is_empty() {
+            let i = next_suffix.entry(h.to_lowercase()).or_insert(2);
+            while !taken.insert(n.to_lowercase()) {
+                n = format!("{h}{i}");
+                *i += 1;
+            }
         }
-        next_suffix.insert(h.to_lowercase(), i);
-        taken.insert(n.to_lowercase());
         fields.push(CField {
             name: n,
             col: Some(k as u32),
@@ -311,10 +344,41 @@ fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
             formula: None,
         });
     }
-    fields
+    // Retain the names the engine can bind before replacing them with padding.
+    // Otherwise an input named TRUE could silently turn into a Boolean constant.
+    let mut late_headers = HashSet::new();
+    if shifted && whole_axis && !calculated.is_empty() {
+        late_headers.extend(fields.iter().filter(|f| !f.name.is_empty()).map(|f| f.name.trim().to_ascii_lowercase()));
+    }
+    // Give real headers (including unique trimmed matches) and calculations first choice.
+    // Otherwise an empty A can steal a real "Column1" in C when a whole row is padded.
+    if shifted || fields.iter().any(|f| f.name.is_empty()) {
+        taken.extend(fields.iter().map(|f| f.name.trim().to_lowercase()));
+        taken.extend(calculated.iter().map(|cf| cf.name.trim().to_lowercase()));
+        for (k, field) in fields.iter_mut().enumerate().filter(|(_, f)| shifted || f.name.is_empty()) {
+            let base = format!("Column{}", k + 1);
+            field.name = base.clone();
+            let mut suffix = 2;
+            while !taken.insert(field.name.to_lowercase()) {
+                field.name = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+        }
+    }
+    (fields, late_headers)
 }
 
-fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) {
+/// Refuse a save before adding a field the reader would drop on reopen.
+fn check_derived_field_slot(fields: &[CField]) -> Result<(), IoError> {
+    if fields.len() >= MAX_CACHE_FIELDS {
+        return Err(IoError::TooLarge(format!(
+            "PivotTable cache exceeds the {MAX_CACHE_FIELDS}-field limit including calculated and grouped fields"
+        )));
+    }
+    Ok(())
+}
+
+fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) -> Result<(), IoError> {
     let find = find_db_field;
     let groupable = |f: &CField| {
         let s = &f.stats;
@@ -361,6 +425,7 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
                 }
                 continue;
             }
+            check_derived_field_slot(fields)?;
             let new = fields.len();
             let caption = group_caption(*by);
             let mut n = caption.to_string();
@@ -385,30 +450,72 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
             prev = new;
         }
     }
+    Ok(())
 }
 
-fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cache> {
-    let (si, r, source_xml) = resolve_source(wb, &pt.source, pivot_sheet, 0)?;
-    if r.count() > MAX_SOURCE_CELLS {
-        return None;
+/// When the first used row is below the declared header, its labels become data.
+/// Check every emitted calculation against the final cache so forward references work
+/// and a chain of calculations cannot hide a missing source field.
+fn check_calculated_inputs(fields: &[CField], late_headers: &HashSet<String>, pivot: &str, header_row: u32) -> Result<(), IoError> {
+    let names: HashSet<_> = fields.iter().filter(|f| f.col.is_some() || f.formula.is_some()).map(|f| f.name.trim().to_lowercase()).collect();
+    let is_late = |name: &str| late_headers.contains(&name.trim().to_ascii_lowercase());
+    let lookup = |name: &str| (is_late(name) || names.contains(&name.trim().to_lowercase())).then(|| name.to_owned());
+    for field in fields {
+        let Some(formula) = &field.formula else { continue };
+        let invalid = |error: String| {
+            IoError::Format(format!(
+                "PivotTable \"{pivot}\" cannot save calculated field \"{}\". {error} Check header row {header_row} of the source range.",
+                field.name
+            ))
+        };
+        let compiled = gridcraft_formula::pivot_calc::compile(formula, &lookup).map_err(invalid)?;
+        if let Some(name) = compiled.refs.iter().find(|name| is_late(name)) {
+            return Err(invalid(format!("Missing source field '{name}'.")));
+        }
     }
-    let sh = wb.sheet(si)?;
-    let mut fields = cache_fields(sh, r);
-    let find = find_db_field;
+    Ok(())
+}
+
+/// Build fields from the declared origin and records from the used scan, within cache limits.
+/// An unresolved source yields no cache; a source-work overflow instead fails the whole save.
+fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Option<Cache>, IoError> {
+    let Some(source) = resolve_source(wb, &pt.source, pivot_sheet, 0) else { return Ok(None) };
+    let origin = source.declared.start;
+    // Whole rows have no fixed last field: retain today's rightmost used column, but never
+    // move the first field or header row. Whole columns retain their complete declared width.
+    let last_col = if source.declared.is_full_rows() && !source.declared.is_full_cols() { source.scan.end.col } else { source.declared.end.col };
+    let width = u64::from(last_col.saturating_sub(origin.col)).saturating_add(1);
+    let first_row = source.scan.start.row.max(origin.row.saturating_add(1));
+    let data_rows = u64::from(source.scan.end.row).saturating_add(1).saturating_sub(u64::from(first_row));
+    // Include padded fields in the existing source-work limit before allocating or reading.
+    // Empty rows before the used range require no visits; the declared header still does.
+    let source_cells = width.saturating_mul(data_rows.saturating_add(1));
+    if source_cells > MAX_SOURCE_CELLS {
+        return Err(IoError::TooLarge(format!(
+            "PivotTable \"{}\" cache needs {source_cells} source cells, exceeding the {MAX_SOURCE_CELLS}-cell limit",
+            pt.name
+        )));
+    }
+    let Some(sh) = wb.sheet(source.sheet) else { return Ok(None) };
+    let whole_axis = source.whole_axis();
+    let (mut fields, late_headers) = cache_fields(sh, &source, last_col, &pt.calculated_fields);
+    // The engine can read a whole-axis source starting at a later used row. The cache
+    // must keep its declared header row, so never silently omit an unmatched selection.
+    let missing_field = |name: &str| {
+        IoError::Format(format!("PivotTable \"{}\" cannot save field \"{name}\". Check header row {} of the source range.", pt.name, origin.row + 1))
+    };
 
     // Records (rows that aren't entirely blank), read once.
     let mut rows: Vec<u32> = Vec::new();
-    if r.end.row > r.start.row {
-        for row in r.start.row + 1..=r.end.row {
-            let blank = (r.start.col..=r.end.col).all(|c| sh.value(CellRef::new(row, c)).scalar().is_empty());
-            if !blank {
-                rows.push(row);
-            }
+    for row in first_row..=source.scan.end.row {
+        let blank = (source.scan.start.col..=source.scan.end.col).all(|c| sh.value(CellRef::new(row, c)).scalar().is_empty());
+        if !blank {
+            rows.push(row);
         }
     }
     for &row in &rows {
         for f in fields.iter_mut() {
-            let c = r.start.col + f.col.unwrap_or(0);
+            let c = origin.col + f.col.unwrap_or(0);
             f.stats.add(&sh.value(CellRef::new(row, c)).scalar());
         }
     }
@@ -417,10 +524,13 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
     // takes the finest grouping and coarser ones become extra (non-database) fields chained
     // through `par`, as Excel lays them out.
     let axis: Vec<&PivotField> = pt.rows.iter().chain(pt.columns.iter()).collect();
-    group_cache_fields(&mut fields, &axis, wb.date_system);
+    group_cache_fields(&mut fields, &axis, wb.date_system)?;
     let mut axis_map: Vec<Option<usize>> = Vec::with_capacity(axis.len());
     for pf in &axis {
-        let Some(b) = find(&fields, &pf.source_col) else {
+        let Some(b) = find_db_field(&fields, &pf.source_col) else {
+            if whole_axis {
+                return Err(missing_field(&pf.source_col));
+            }
             axis_map.push(None);
             continue;
         };
@@ -440,11 +550,13 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
     // Page fields (filters not on an axis) need items too.
     for f in &pt.filters {
         let on_axis = axis.iter().any(|a| same(&a.source_col, &f.source_col));
-        if !on_axis
-            && let Some(i) = find(&fields, &f.source_col)
-            && let Some(cf) = fields.get_mut(i)
-        {
+        if on_axis {
+            continue;
+        }
+        if let Some(cf) = find_db_field(&fields, &f.source_col).and_then(|i| fields.get_mut(i)) {
             cf.itemized = true;
+        } else if whole_axis {
+            return Err(missing_field(&f.source_col));
         }
     }
     for f in fields.iter_mut() {
@@ -457,7 +569,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
     // Shared items, in order of first appearance.
     for &row in &rows {
         for f in fields.iter_mut().filter(|f| f.itemized) {
-            let c = r.start.col + f.col.unwrap_or(0);
+            let c = origin.col + f.col.unwrap_or(0);
             let v = sh.value(CellRef::new(row, c)).scalar();
             let k = key(&v);
             if !f.index.contains_key(&k) && f.items.len() < MAX_ITEMS {
@@ -473,7 +585,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
         for &row in &rows {
             s.push_str("<r>");
             for f in fields.iter().filter(|f| f.col.is_some()) {
-                let c = r.start.col + f.col.unwrap_or(0);
+                let c = origin.col + f.col.unwrap_or(0);
                 let v = sh.value(CellRef::new(row, c)).scalar();
                 if f.itemized {
                     match f.index.get(&key(&v)) {
@@ -499,6 +611,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
         if cf.name.trim().is_empty() || f.is_empty() || fields.iter().any(|x| same(&x.name, &cf.name)) {
             continue;
         }
+        check_derived_field_slot(&fields)?;
         fields.push(CField {
             name: cf.name.clone(),
             col: None,
@@ -510,7 +623,13 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
             formula: Some(f.to_string()),
         });
     }
-    Some(Cache { fields, axis_map, source_xml, records })
+    if whole_axis && let Some(v) = pt.values.iter().find(|v| find_value_field(&fields, &v.source_col).is_none()) {
+        return Err(missing_field(&v.source_col));
+    }
+    if whole_axis && source.scan.start.row > origin.row && !pt.calculated_fields.is_empty() {
+        check_calculated_inputs(&fields, &late_headers, &pt.name, origin.row + 1)?;
+    }
+    Ok(Some(Cache { fields, axis_map, source_xml: source.xml, records }))
 }
 
 fn group_items(sys: DateSystem, by: PivotDateGroup, start: f64, end: f64) -> Vec<String> {
@@ -694,9 +813,7 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
             }
         }
     }
-    let find_calc = |name: &str| c.fields.iter().position(|f| f.formula.is_some() && same(&f.name, name));
-    let values: Vec<(usize, &PivotValue)> =
-        pt.values.iter().filter_map(|v| find_db(&v.source_col).or_else(|| find_calc(&v.source_col)).map(|i| (i, v))).collect();
+    let values: Vec<(usize, &PivotValue)> = pt.values.iter().filter_map(|v| find_value_field(&c.fields, &v.source_col).map(|i| (i, v))).collect();
     let layout = PivotTableLayout { row_fields, column_fields, hidden_fields: hidden, page_fields: pages, values };
 
     let compact = pt.layout == PivotLayout::Compact;

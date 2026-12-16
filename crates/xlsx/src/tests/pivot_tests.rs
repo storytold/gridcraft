@@ -12,17 +12,425 @@ use super::minimal;
 use crate::xml;
 use crate::{read_xlsx, write_xlsx};
 
+/// Parses a known-valid A1 cell address used to construct or inspect a generated fixture.
 fn at(a: &str) -> CellRef {
     CellRef::parse(a).unwrap()
 }
+/// Parses a known-valid A1 range for fixture tables and PivotTable layout bounds.
 fn rr(a: &str) -> RangeRef {
     RangeRef::parse(a).unwrap()
 }
 
+/// Two saves preserve whole-axis extents while the cache contains only the eight source records.
+#[test]
+fn whole_axis_pivot_sources_survive_xlsx_with_bounded_cache_records() {
+    for (source, reference, expected) in [
+        ("Data!$A:$F", "A1:F1048576", "Data!$A:$F"),
+        ("Data!$A$1:$F$1048576", "A1:F1048576", "Data!$A:$F"),
+        ("Data!$1:$9", "A1:XFD9", "Data!$1:$9"),
+        ("LocalColumns", "A1:F1048576", "Data!$A:$F"),
+        ("LocalRows", "A1:XFD9", "Data!$1:$9"),
+    ] {
+        let mut wb = workbook();
+        for (name, formula) in [("LocalColumns", "Data!$A:$F"), ("LocalRows", "Data!$1:$9")] {
+            wb.names.push(DefinedName { name: name.into(), scope: Some(1), formula: formula.into(), comment: String::new(), hidden: false });
+        }
+        let report = wb.sheet_mut(1).unwrap();
+        report.pivots.truncate(1);
+        report.pivots[0].source = source.into();
+        for _ in 0..2 {
+            let bytes = write_xlsx(&wb).unwrap();
+            let parts = unzip(&bytes);
+            let cache = std::str::from_utf8(&parts["xl/pivotCache/pivotCacheDefinition1.xml"]).unwrap();
+            assert!(cache.contains(&format!("<worksheetSource ref=\"{reference}\" sheet=\"Data\"/>")), "{source}: {cache}");
+            assert!(cache.contains("recordCount=\"8\""), "{source}: cache scans only existing data");
+            let records = xml::parse(&parts["xl/pivotCache/pivotCacheRecords1.xml"]).unwrap();
+            assert_eq!(records.children.len(), 8, "{source}");
+            wb = read_xlsx(&bytes).unwrap().0;
+            assert_eq!(wb.sheet(1).unwrap().pivots[0].source, expected, "{source}");
+        }
+    }
+}
+
+/// Build a fictional sparse source whose leading empty cells still belong to the declared range.
+fn sparse_pivot_source(source: &str, cells: &[(&str, Value)], row_field: &str, value_field: &str) -> Workbook {
+    let mut wb = Workbook::new();
+    let data = wb.sheet_mut(0).unwrap();
+    data.name = "Data".into();
+    for (address, value) in cells {
+        data.cells.set(at(address), Cell::value(value.clone()));
+    }
+    let mut report = Sheet::new("Report");
+    report.pivots.push(PivotTable {
+        id: 1,
+        name: "Sparse".into(),
+        source: source.into(),
+        anchor: at("A3"),
+        rows: vec![field(row_field)],
+        values: vec![PivotValue { source_col: value_field.into(), name: "Total".into(), ..PivotValue::default() }],
+        ..PivotTable::default()
+    });
+    wb.sheets.push(Arc::new(report));
+    for (name, formula) in [("LocalRows", "Data!$1:$9"), ("LocalColumns", "Data!$A:$F")] {
+        wb.names.push(DefinedName { name: name.into(), scope: Some(1), formula: formula.into(), comment: String::new(), hidden: false });
+    }
+    for (name, formula) in [("GlobalRows", "Data!$1:$9"), ("GlobalColumns", "Data!$A:$F")] {
+        wb.names.push(DefinedName { name: name.into(), scope: None, formula: formula.into(), comment: String::new(), hidden: false });
+    }
+    wb
+}
+
+/// Check field identities and decoded records across two saves, including named-source resolution.
+fn assert_sparse_cache(mut wb: Workbook, names: &[&str], records: &[Vec<&str>], row_index: usize, value_index: usize) {
+    for _ in 0..2 {
+        let bytes = write_xlsx(&wb).unwrap();
+        let parts = unzip(&bytes);
+        let cache = xml::parse(&parts["xl/pivotCache/pivotCacheDefinition1.xml"]).unwrap();
+        let fields: Vec<_> = cache.child("cacheFields").unwrap().kids("cacheField").collect();
+        assert_eq!(fields.iter().map(|f| f.attr("name").unwrap()).collect::<Vec<_>>(), names);
+        assert_eq!(cache.attr_u32("recordCount"), Some(records.len() as u32));
+        let rows = xml::parse(&parts["xl/pivotCache/pivotCacheRecords1.xml"]).unwrap();
+        let values: Vec<Vec<_>> = rows
+            .kids("r")
+            .map(|row| {
+                assert_eq!(row.children.len(), names.len(), "each record has the declared field offsets");
+                row.children
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        if v.name == "x" {
+                            let item = &fields[i].child("sharedItems").unwrap().children[v.attr_u32("v").unwrap() as usize];
+                            item.attr("v").unwrap_or("").to_string()
+                        } else {
+                            v.attr("v").unwrap_or("").to_string()
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(values, records);
+        let table = xml::parse(&parts["xl/pivotTables/pivotTable1.xml"]).unwrap();
+        assert_eq!(table.child("rowFields").unwrap().child("field").unwrap().attr_u32("x"), Some(row_index as u32));
+        assert_eq!(table.child("dataFields").unwrap().child("dataField").unwrap().attr_u32("fld"), Some(value_index as u32));
+        wb = read_xlsx(&bytes).unwrap().0;
+        assert_eq!(wb.sheet(1).unwrap().pivots[0].rows[0].source_col, names[row_index]);
+        assert_eq!(wb.sheet(1).unwrap().pivots[0].values[0].source_col, names[value_index]);
+    }
+}
+
+/// Whole-row sources retain blank leading fields and the requested header row, even through names.
+#[test]
+fn whole_rows_pivot_cache_keeps_declared_column_origin() {
+    let cells = [("C1", Value::text("Month")), ("D1", Value::text("Amount")), ("C2", Value::text("Jan")), ("D2", Value::Number(17.0))];
+    for source in ["Data!$1:$9", "LocalRows", "GlobalRows"] {
+        let wb = sparse_pivot_source(source, &cells, "Month", "Amount");
+        assert_sparse_cache(wb, &["Column1", "Column2", "Month", "Amount"], &[vec!["", "", "Jan", "17"]], 2, 3);
+    }
+    // A source beginning on row 5 must not take a different header from the sheet's row 1.
+    let cells = [
+        ("C1", Value::text("Outside")),
+        ("D1", Value::text("Not a field")),
+        ("C5", Value::text("Month")),
+        ("D5", Value::text("Amount")),
+        ("C7", Value::text("Jan")),
+        ("D7", Value::Number(17.0)),
+    ];
+    let wb = sparse_pivot_source("Data!$5:$9", &cells, "Month", "Amount");
+    assert_sparse_cache(wb, &["Column1", "Column2", "Month", "Amount"], &[vec!["", "", "Jan", "17"]], 2, 3);
+}
+
+/// A real header keeps its identity when it matches a blank column's default name.
+#[test]
+fn whole_rows_pivot_padding_preserves_real_field_identity() {
+    for row_header in ["Column1", "column1", " Column1 "] {
+        let cells = [("C1", Value::text(row_header)), ("D1", Value::text("Amount")), ("C2", Value::text("Jan")), ("D2", Value::Number(17.0))];
+        let wb = sparse_pivot_source("Data!1:9", &cells, row_header.trim(), "Amount");
+        assert_sparse_cache(wb, &["Column1_2", "Column2", row_header, "Amount"], &[vec!["", "", "Jan", "17"]], 2, 3);
+    }
+}
+
+/// A calculated value must not be replaced by a blank database field with the same default name.
+#[test]
+fn whole_rows_pivot_padding_preserves_calculated_value() {
+    let cells = [("C1", Value::text("Month")), ("D1", Value::text("Amount")), ("C2", Value::text("Jan")), ("D2", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("LocalRows", &cells, "Month", "Column1");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.calculated_fields.push(PivotCalcField { name: "Column1".into(), formula: "=Amount*2".into() });
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+    assert_eq!(pivot.values[0].source_col, "Column1");
+}
+
+/// A forward reference must not hide a lost source field behind another calculation.
+#[test]
+fn whole_columns_check_calculated_cache_dependencies() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Net Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    for source in ["Data!C:D", "LocalColumns", "Data!C5:D6"] {
+        let mut wb = sparse_pivot_source(source, &cells, "Month", "Double");
+        let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+        pivot.rows.clear();
+        pivot.calculated_fields = vec![
+            PivotCalcField { name: "Double".into(), formula: "=Base*2".into() },
+            PivotCalcField { name: "Base".into(), formula: "=ROUND('Net Amount', 2)".into() },
+        ];
+        if source != "Data!C5:D6" {
+            let result = write_xlsx(&wb);
+            assert!(matches!(result, Err(crate::IoError::Format(_))), "lost calculation input in {source}");
+            let message = result.unwrap_err().to_string();
+            for part in ["Sparse", "Base", "Net Amount", "header row 1"] {
+                assert!(message.contains(part), "{message}");
+            }
+            wb.sheet_mut(0).unwrap().cells.set(at("D1"), Cell::value(Value::text("Net Amount")));
+        }
+        let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+        let pivot = &reopened.sheet(1).unwrap().pivots[0];
+        assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+        assert_eq!(pivot.values[0].source_col, "Double");
+    }
+}
+
+/// Field lookup precedes parsing constants, cell references and internal variable names.
+#[test]
+fn whole_columns_reject_reinterpreted_calculation_inputs() {
+    for name in ["TRUE", "__pcf0", "Q1", "Column1"] {
+        let cells = [("C5", Value::text(name)), ("C6", Value::Number(17.0))];
+        let mut wb = sparse_pivot_source("Data!C:C", &cells, name, "Double");
+        let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+        pivot.rows.clear();
+        pivot.calculated_fields.push(PivotCalcField { name: "Double".into(), formula: format!("={name}*2") });
+        let result = write_xlsx(&wb);
+        assert!(matches!(result, Err(crate::IoError::Format(_))), "lost {name}");
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains(name) && message.contains("Double") && message.contains("header row 1"), "{message}");
+    }
+}
+
+/// A made-up name must not alias the first calculation when the writer checks the cache.
+#[test]
+fn whole_columns_reject_unknown_calculated_field_slots() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("Data!C:D", &cells, "Month", "Total");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows.clear();
+    pivot.calculated_fields =
+        vec![PivotCalcField { name: "Base".into(), formula: "=17".into() }, PivotCalcField { name: "Total".into(), formula: "=Base+__pcf0".into() }];
+    let result = write_xlsx(&wb);
+    assert!(matches!(result, Err(crate::IoError::Format(_))), "unknown field was saved as a reference to Base");
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("Total") && message.contains("__pcf0"), "{message}");
+}
+
+/// A genuine field with the same spelling as an internal slot must survive export.
+#[test]
+fn whole_columns_preserve_real_slot_named_calculation() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("Data!C:D", &cells, "Month", "Total");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows.clear();
+    pivot.calculated_fields = vec![
+        PivotCalcField { name: "Base".into(), formula: "=17".into() },
+        PivotCalcField { name: "__pcf0".into(), formula: "=3".into() },
+        PivotCalcField { name: "Total".into(), formula: "=Base+__pcf0".into() },
+    ];
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+    assert_eq!(pivot.values[0].source_col, "Total");
+}
+
+/// A label inside a text literal is not a dependency, even with a shifted header.
+#[test]
+fn whole_columns_allow_calculations_without_source_inputs() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    let mut wb = sparse_pivot_source("Data!C:D", &cells, "Month", "Double");
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows.clear();
+    pivot.calculated_fields = vec![
+        PivotCalcField { name: "Double".into(), formula: "=base*2".into() },
+        PivotCalcField { name: "Base".into(), formula: r#"=IF(TRUE,LEN("Amount"),0)"#.into() },
+    ];
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, wb.sheet(1).unwrap().pivots[0].calculated_fields);
+    assert_eq!(pivot.values[0].source_col, "Double");
+}
+
+/// Any one missing selection is enough to make a whole-axis cache unsafe to write.
+#[test]
+fn whole_axis_pivot_rejects_unmatched_selections() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    for (source, area) in [("Data!C:D", "row"), ("LocalColumns", "column"), ("GlobalColumns", "filter"), ("Data!C:D", "value")] {
+        let mut wb = sparse_pivot_source(source, &cells, "Month", "Amount");
+        let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+        if area != "row" {
+            pivot.rows.clear();
+        }
+        if area != "value" {
+            pivot.values.clear();
+        }
+        if area == "column" {
+            pivot.columns.push(field("Month"));
+        }
+        if area == "filter" {
+            pivot.filters.push(PivotFilter { source_col: "Month".into(), selected: Some(vec!["Jan".into()]) });
+        }
+        let result = write_xlsx(&wb);
+        assert!(matches!(result, Err(crate::IoError::Format(_))), "lost {area} selection in {source}");
+        let message = result.unwrap_err().to_string();
+        let missing = if area == "value" { "Amount" } else { "Month" };
+        assert!(message.contains(missing) && message.contains("header row 1"), "{message}");
+    }
+}
+
+/// A later header matching a placeholder is still data in the declared cache.
+/// Accepting it as a field could bind the pivot to an empty or even a different column.
+#[test]
+fn whole_columns_reject_late_headers_matching_default_names() {
+    let cells = [("C5", Value::text("Column1")), ("D5", Value::text("Column2")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    for source in ["Data!A:D", "Data!C:D"] {
+        let wb = sparse_pivot_source(source, &cells, "Column1", "Column2");
+        assert!(matches!(write_xlsx(&wb), Err(crate::IoError::Format(_))), "late headers in {source}");
+    }
+}
+
+/// Whole-column sources retain their own header and both leading/trailing column offsets.
+#[test]
+fn whole_columns_pivot_cache_keeps_declared_header_row_and_field_origins() {
+    // No headers in the declared row 1: the writer's existing ColumnN defaults must stay
+    // anchored there. C5/D5 are data, not a replacement header chosen from the used range.
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    for source in ["Data!$A:$F", "LocalColumns", "GlobalColumns"] {
+        let wb = sparse_pivot_source(source, &cells, "Column3", "Column4");
+        assert_sparse_cache(
+            wb,
+            &["Column1", "Column2", "Column3", "Column4", "Column5", "Column6"],
+            &[vec!["", "", "Month", "Amount", "", ""], vec!["", "", "Jan", "17", "", ""]],
+            2,
+            3,
+        );
+    }
+    // Offsets belong to the declared column C, not to A or the first used column E.
+    let cells = [("E5", Value::text("Month")), ("F5", Value::text("Amount")), ("E6", Value::text("Jan")), ("F6", Value::Number(17.0))];
+    let wb = sparse_pivot_source("Data!$C:$F", &cells, "Column3", "Column4");
+    assert_sparse_cache(wb, &["Column1", "Column2", "Column3", "Column4"], &[vec!["", "", "Month", "Amount"], vec!["", "", "Jan", "17"]], 2, 3);
+}
+
+/// A generated full-width source with only the first two columns populated.
+fn full_width_source() -> Workbook {
+    let cells = [
+        ("A1", Value::text("Date")),
+        ("B1", Value::text("Amount")),
+        ("A2", Value::Number(date(2024, 2, 10))),
+        ("B2", Value::Number(12.0)),
+        ("A3", Value::Number(date(2025, 3, 15))),
+        ("B3", Value::Number(17.0)),
+    ];
+    let mut wb = sparse_pivot_source("Data!$A:$XFD", &cells, "Date", "Amount");
+    let date_style = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("m/d/yyyy"));
+    let data = wb.sheet_mut(0).unwrap();
+    for cell in ["A2", "A3"] {
+        data.cells.get_mut(at(cell)).unwrap().style = date_style;
+    }
+    wb
+}
+
+/// A selected calculation follows the last database column in the cache.
+#[test]
+fn full_width_pivot_preserves_calculated_values() {
+    let mut wb = full_width_source();
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.calculated_fields.push(PivotCalcField { name: "Fee".into(), formula: "=Amount*0.1".into() });
+    pivot.values.push(PivotValue { source_col: "Fee".into(), name: "Total Fee".into(), ..PivotValue::default() });
+
+    let (reopened, report) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    let original = &wb.sheet(1).unwrap().pivots[0];
+    let (sheet, range) = gridcraft_core::split_sheet(&pivot.source);
+    assert_eq!(sheet.as_deref(), Some("Data"));
+    assert_eq!(RangeRef::parse(range), Some(rr("A1:XFD1048576")));
+    assert_eq!(pivot.calculated_fields, original.calculated_fields);
+    assert_eq!(pivot.values, original.values);
+    assert!(!report.warnings.iter().any(|w| w.contains("fields past") || w.contains("field lists past")), "{:?}", report.warnings);
+}
+
+/// Years need a derived cache field and the matching pivot field for the caption.
+#[test]
+fn full_width_pivot_preserves_date_groups() {
+    let mut wb = full_width_source();
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.rows[0].date_group = PivotDateGroup::Years;
+    pivot.rows[0].caption = Some("Calendar Year".into());
+    pivot.rows.push(PivotField { date_group: PivotDateGroup::Months, ..field("Date") });
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let pivot = &reopened.sheet(1).unwrap().pivots[0];
+    let row_groups: Vec<_> = pivot.rows.iter().map(|f| (f.source_col.as_str(), f.date_group)).collect();
+    assert_eq!(row_groups, [("Date", PivotDateGroup::Years), ("Date", PivotDateGroup::Months)]);
+    assert_eq!(pivot.rows[0].caption.as_deref(), Some("Calendar Year"));
+}
+
+/// An imported model may have more calculations than the engine would let a user create.
+#[test]
+fn full_width_pivot_refuses_to_save_past_the_readable_cache_limit() {
+    let mut wb = full_width_source();
+    let pivot = &mut wb.sheet_mut(1).unwrap().pivots[0];
+    pivot.calculated_fields = (0..=256 + 32).map(|i| PivotCalcField { name: format!("Fee{i}"), formula: "=Amount*0.1".into() }).collect();
+    let err = write_xlsx(&wb).unwrap_err();
+    assert!(matches!(err, crate::IoError::TooLarge(_)));
+    assert!(err.to_string().contains("PivotTable cache") && err.to_string().contains("field limit"));
+}
+
+/// A fixed rectangle uses its own header and does not acquire whole-axis padding.
+#[test]
+fn bounded_pivot_cache_keeps_its_own_header_and_column_origin() {
+    let cells = [("C5", Value::text("Month")), ("D5", Value::text("Amount")), ("C6", Value::text("Jan")), ("D6", Value::Number(17.0))];
+    let wb = sparse_pivot_source("Data!$C$5:$D$6", &cells, "Month", "Amount");
+    assert_sparse_cache(wb, &["Month", "Amount"], &[vec!["Jan", "17"]], 0, 1);
+}
+
+/// A source-work overflow fails the save rather than silently dropping the PivotTable.
+#[test]
+fn whole_axis_pivot_cache_padding_over_source_limit_rejects_save() {
+    // Two sparse cells have a narrow used range, but padding fields back to A makes
+    // 2,000 x 16,384 potential source reads. Refuse before building fields or reading records.
+    let cells = [("XFD1", Value::text("Last")), ("XFD2000", Value::Number(17.0))];
+    let wb = sparse_pivot_source("Data!$A:$XFD", &cells, "Column1", "Last");
+    let result = write_xlsx(&wb);
+    assert!(result.is_err(), "a resolved over-budget PivotTable must not be silently omitted");
+    let error = result.unwrap_err();
+    assert!(matches!(error, crate::IoError::TooLarge(_)));
+    assert!(error.to_string().contains("PivotTable"));
+    assert!(error.to_string().contains("10000000"));
+}
+
+/// Under the source-work limit, a large snapshot is omitted while its PivotTable is preserved.
+#[test]
+fn whole_axis_pivot_cache_padding_over_record_limit_keeps_definition() {
+    // Under the source limit, 1,000 nonempty records with 2,001 padded fields still exceed
+    // the existing two-million-cell snapshot limit: retain the definition without records.
+    let mut wb = sparse_pivot_source("Data!$1:$1001", &[], "Column1", "Last");
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.cells.set(CellRef::new(0, 2000), Cell::value(Value::text("Last")));
+    for row in 1..=1000 {
+        sh.cells.set(CellRef::new(row, 2000), Cell::value(Value::Number(17.0)));
+    }
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = unzip(&bytes);
+    let cache = xml::parse(&parts["xl/pivotCache/pivotCacheDefinition1.xml"]).unwrap();
+    assert_eq!(cache.attr("saveData"), Some("0"));
+    assert_eq!(cache.child("cacheFields").unwrap().children.len(), 2001);
+    assert!(!parts.contains_key("xl/pivotCache/pivotCacheRecords1.xml"));
+    assert!(parts.contains_key("xl/pivotTables/pivotTable1.xml"));
+    let reopened = read_xlsx(&bytes).unwrap().0;
+    assert_eq!(reopened.sheet(1).unwrap().pivots[0].source, "Data!$1:$1001");
+}
+
+/// Converts a known-valid fixture date into the workbook's 1900-system serial value.
 fn date(y: i64, m: i64, d: i64) -> f64 {
     serial_from_ymd(gridcraft_core::DateSystem::D1900, y, m, d).unwrap()
 }
 
+/// Builds an axis field linked to the given source header, retaining default grouping and sorting.
 fn field(name: &str) -> PivotField {
     PivotField { source_col: name.into(), ..PivotField::default() }
 }
@@ -234,6 +642,7 @@ fn workbook() -> Workbook {
     wb
 }
 
+/// Extracts generated XLSX package parts so tests can inspect the written cache and table XML.
 fn unzip(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut m = HashMap::new();
@@ -616,7 +1025,7 @@ fn capped_pivot_field_lists_warn() {
     assert!(!report.warnings.iter().any(|w| w.contains("field lists past")), "{:?}", report.warnings);
 }
 
-/// #2159: a cache cut at 16,384 fields is reported too, as the table field lists are.
+/// #2159: a cache cut at 16,384 database fields is reported too, as the table field lists are.
 #[test]
 fn capped_cache_fields_warn() {
     let fields = r#"<cacheField name="F"><sharedItems/></cacheField>"#.repeat(16_385);
@@ -628,6 +1037,31 @@ fn capped_cache_fields_warn() {
     assert!(report.warnings.iter().any(|w| w.contains("cache fields past 16384")), "{:?}", report.warnings);
     let (_, report) = read_xlsx(&with_pivot(table, Some(GOOD_CACHE))).unwrap();
     assert!(!report.warnings.iter().any(|w| w.contains("cache fields past")), "{:?}", report.warnings);
+}
+
+/// A synthetic external cache cannot bypass the total field cap by marking fields as derived.
+#[test]
+fn derived_cache_fields_are_bounded_without_shifting_value_indexes() {
+    let columns = gridcraft_core::MAX_COLS as usize;
+    let last = columns + 256 + 32 - 1;
+    let fields = r#"<cacheField name="Column"/>"#.repeat(columns);
+    let extra = r#"<cacheField name="Group" databaseField="0"/>"#.repeat(last - columns);
+    let cache = format!(
+        r#"<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource ref="A1:XFD3"/></cacheSource>
+        <cacheFields>{fields}{extra}<cacheField name="Keep" databaseField="0" formula="1"/>
+        <cacheField name="Drop" databaseField="0" formula="2"/></cacheFields></pivotCacheDefinition>"#
+    );
+    let table = format!(
+        r#"<pivotTableDefinition name="P" cacheId="1"><location ref="D5:F9"/>
+        <dataFields><dataField fld="{last}"/><dataField fld="{}"/></dataFields></pivotTableDefinition>"#,
+        last + 1
+    );
+    let (wb, report) = read_xlsx(&with_pivot(&table, Some(&cache))).unwrap();
+    let pivot = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pivot.calculated_fields, [PivotCalcField { name: "Keep".into(), formula: "=1".into() }]);
+    assert_eq!(pivot.values.len(), 1);
+    assert_eq!(pivot.values[0].source_col, "Keep");
+    assert!(report.warnings.iter().any(|w| w.contains("cache fields past")), "{:?}", report.warnings);
 }
 
 /// #2159: axis filters and calculated fields are deduplicated through a set of lower-cased names;
