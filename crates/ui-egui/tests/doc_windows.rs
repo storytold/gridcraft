@@ -293,6 +293,23 @@ fn last_window_keeps_the_print_receipt_available_until_close_is_retried() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn native_close_in_the_print_completion_frame_keeps_the_result_available() {
+    let (mut desk, sender) = printing_desk();
+    let window = desk.window_of(0);
+    sender.send(Err("offline".into())).unwrap();
+    // The worker has replied, but control sees the old state until logic polls the worker.
+    assert_eq!(desk.app.run("ui.printSettings", json!({})).unwrap()["busy"], true);
+    let sent = desk.close(window);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(desk.windows.root_window(), Some(window));
+    let status = desk.app.run("ui.printSettings", json!({})).unwrap();
+    assert_eq!(status["busy"], false);
+    assert_eq!(status["detail"], "offline");
+    assert!(desk.app.message.as_ref().unwrap().1.contains("offline"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn printing_allows_an_extra_view_to_close_but_keeps_the_last_one() {
     let (mut desk, sender) = printing_desk();
     desk.app.run("view.newWindow", json!({})).unwrap();
