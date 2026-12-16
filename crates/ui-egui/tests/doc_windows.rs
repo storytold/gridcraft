@@ -262,6 +262,47 @@ fn closing_the_last_clean_window_quits_the_desktop_app() {
     assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Visible(false)), "{sent:?}");
 }
 
+#[cfg(target_os = "macos")]
+fn printing_desk() -> (Desk, std::sync::mpsc::Sender<Result<String, String>>) {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let pending = RefCell::new(Some(receiver));
+    desk.app.services.print_native = Some(Box::new(move |_, _| pending.borrow_mut().take().unwrap()));
+    desk.app.printing.printers.push(gridcraft_ui_egui::printing::Printer::new("Test"));
+    desk.app.run("ui.printSettings", json!({"printer": "Test"})).unwrap();
+    desk.app.run("ui.printSubmit", json!({"sheets": "active"})).unwrap();
+    assert!(desk.app.printing.busy());
+    (desk, sender)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn closing_the_last_window_quits_when_print_submission_finishes() {
+    let (mut desk, sender) = printing_desk();
+    let sent = desk.close(desk.window_of(0));
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    sender.send(Ok("queued".into())).unwrap();
+    let sent = desk.frames(3);
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_workbook_opened_during_print_submission_still_asks_before_closing() {
+    let (mut desk, sender) = printing_desk();
+    desk.close(desk.window_of(0));
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    sender.send(Ok("queued".into())).unwrap();
+    let sent = desk.frames(3);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    let sent = desk.close(desk.window_of(0));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::CancelClose));
+    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    desk.answer(SaveAnswer::Cancel);
+    assert!(desk.app.session.documents()[0].is_dirty());
+}
+
 #[test]
 fn closing_the_last_window_of_an_unsaved_workbook_asks_and_the_app_quits_after() {
     let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());

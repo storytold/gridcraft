@@ -139,6 +139,12 @@ impl DocWindows {
         }
         if self.list.is_empty() {
             if self.quit_with_last_window {
+                // A busy print submission would veto the close but leave allow_close set.
+                // Recheck on the next frame, after polling printing and any newly opened workbooks.
+                #[cfg(target_os = "macos")]
+                if app.printing.busy() {
+                    return;
+                }
                 if !app.allow_close {
                     app.allow_close = true;
                     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
