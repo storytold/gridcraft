@@ -80,11 +80,13 @@ fn go_to_special_all_four_types_include_blank_formula_results_like_omission() {
 
     s.execute("selection.set", scope).unwrap();
     let selection = s.doc().unwrap().selection.clone();
-    for (value_types, message) in [(json!([]), "No cells were found."), (Json::Null, "valueTypes must be an array")] {
-        let error = s.execute("edit.goToSpecial", json!({"kind": "formulas", "valueTypes": value_types})).unwrap_err();
-        assert!(error.to_string().contains(message), "{error}");
-        assert_eq!(s.doc().unwrap().selection, selection);
-    }
+    let error = s.execute("edit.goToSpecial", json!({"kind": "formulas", "valueTypes": []})).unwrap_err();
+    assert!(error.to_string().contains("No cells were found."), "{error}");
+    assert_eq!(s.doc().unwrap().selection, selection);
+
+    assert_eq!(s.execute("edit.goToSpecial", json!({"kind": "formulas", "valueTypes": null})).unwrap(), omitted);
+    s.execute("selection.set", json!({"range": "K1:K9"})).unwrap();
+    assert!(s.execute("edit.goToSpecial", json!({"kind": "blanks", "valueTypes": null})).is_ok());
 }
 
 #[test]

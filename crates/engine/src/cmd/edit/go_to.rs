@@ -221,7 +221,7 @@ const SPECIAL_ERRORS: u8 = 8;
 const SPECIAL_ALL: u8 = SPECIAL_NUMBERS | SPECIAL_TEXT | SPECIAL_LOGICALS | SPECIAL_ERRORS;
 
 fn special_value_types(kind: &str, value_types: Option<&Json>) -> Result<Option<u8>> {
-    let Some(value_types) = value_types else { return Ok(None) };
+    let Some(value_types) = value_types.filter(|v| !v.is_null()) else { return Ok(None) };
     if !matches!(kind, "constants" | "formulas") {
         return Err(bad("edit.goToSpecial", "valueTypes applies only to constants or formulas"));
     }
