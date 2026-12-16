@@ -95,10 +95,11 @@ impl<'a> Package<'a> {
     }
 
     pub fn read_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
-        match self.read(part)? {
-            Some(b) => xml::parse(&b).map(Some).map_err(|e| prefix(part, e)),
-            None => Ok(None),
-        }
+        Ok(self.read_xml_with_source(part)?.map(|(xml, _)| xml))
+    }
+
+    pub fn read_xml_with_source(&mut self, part: &str) -> Result<Option<(El, Vec<u8>)>, IoError> {
+        self.read(part)?.map(|bytes| xml::parse(&bytes).map(|xml| (xml, bytes)).map_err(|e| prefix(part, e))).transpose()
     }
 
     /// Relationships of a part (`xl/workbook.xml` → `xl/_rels/workbook.xml.rels`). Missing or
@@ -121,7 +122,7 @@ pub fn oversized_part(bytes: &[u8]) -> Option<(String, u64)> {
     craft_opc::declared_oversized(bytes, &LIMITS)
 }
 
-fn prefix(part: &str, e: IoError) -> IoError {
+pub(crate) fn prefix(part: &str, e: IoError) -> IoError {
     match e {
         IoError::Xml(m) => IoError::Xml(format!("{part}: {m}")),
         o => o,

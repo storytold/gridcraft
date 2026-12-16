@@ -229,7 +229,16 @@ pub fn fill_except(
         let src_cells: Vec<(CellRef, Option<Cell>)> = (0..src_len)
             .map(|i| {
                 let c = if vertical { CellRef::new(src.start.row + i, lane) } else { CellRef::new(lane, src.start.col + i) };
-                (c, sh.cell(c).cloned())
+                // A spilled value has no stored value (and maybe no stored cell, or only a style):
+                // seed from its displayed value, keeping the style, as a typed one would.
+                let mut seed = sh.cell(c).cloned();
+                if seed.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none() && matches!(x.value, Value::Empty)) {
+                    match sh.value(c) {
+                        Value::Empty => {}
+                        value => seed = Some(Cell { value, style: sh.style_id(c), ..seed.unwrap_or_default() }),
+                    }
+                }
+                (c, seed)
             })
             .collect();
         let mut targets: Vec<CellRef> = if vertical {
@@ -753,6 +762,22 @@ pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<
     let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
     let lanes: Vec<u32> = if rows { (r.start.row..=r.end.row).collect() } else { (r.start.col..=r.end.col).collect() };
     let len = if rows { r.width() } else { r.height() };
+    if kind == "autofill" {
+        // Excel's xlAutoFill: the filled cells at the start of each lane are the seed, and the rest
+        // of the lane is filled as a drag of the fill handle would (2, 4 continues 6, 8, 10).
+        let mut jobs = Vec::new();
+        for lane in lanes {
+            let at = |i: u32| if rows { CellRef::new(lane, r.start.col + i) } else { CellRef::new(r.start.row + i, lane) };
+            let seed = (0..len).take_while(|&i| !matches!(sh.value(at(i)), Value::Empty)).count() as u32;
+            if seed > 0 && seed < len {
+                jobs.push((RangeRef::new(at(0), at(seed - 1)), RangeRef::new(at(0), at(len - 1))));
+            }
+        }
+        for (src, target) in jobs {
+            fill(cx, sheet, src, target, FillMode::Series)?;
+        }
+        return Ok(());
+    }
     let mut writes = Vec::new();
     for lane in lanes {
         let first_cell = if rows { CellRef::new(lane, r.start.col) } else { CellRef::new(r.start.row, lane) };

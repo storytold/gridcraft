@@ -54,6 +54,16 @@ pub struct PreservedXml {
     pub xml: String,
 }
 
+/// Formatted text for an unchanged legacy XLSX note without replies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreservedNoteText {
+    pub author: String,
+    /// The plain text GridCraft displayed on import.
+    pub text: String,
+    /// The XLSX string codec's `<text>` element with phonetic children removed.
+    pub xml: String,
+}
+
 /// A chart sheet (a sheet that holds one chart and no cells) kept as it was in the source file. Its
 /// part, drawing, chart, style and colour parts are in [`Preserved::parts`]; the workbook
 /// relationship to it is in [`Preserved::rels`].
@@ -83,6 +93,36 @@ pub struct PreservedChart {
     pub part: String,
     /// The chart part and every part its relationships reach (style, colours, user shapes…).
     pub parts: Vec<PreservedPart>,
+}
+
+/// The XLSX custom table styles and the original formatting they refer to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreservedTableStyles {
+    pub default_table: Option<String>,
+    pub default_pivot: Option<String>,
+    pub styles: Vec<PreservedTableStyle>,
+    /// XML for each referenced differential format, with its resolved number format if stated.
+    /// A locale-dependent built-in number format without a code has none: its XML is written as is.
+    pub dxfs: Vec<(String, Option<crate::NumFmt>)>,
+    /// Prefixed namespace declarations inherited from the source style sheet and DXF list.
+    pub dxf_namespaces: Vec<(String, String)>,
+    pub indexed_colors: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreservedTableStyle {
+    pub name: String,
+    pub table: Option<bool>,
+    pub pivot: Option<bool>,
+    pub elements: Vec<PreservedTableStyleElement>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreservedTableStyleElement {
+    pub kind: String,
+    pub size: Option<u32>,
+    /// Index into the kept differential formats, when the element has formatting.
+    pub dxf: Option<usize>,
 }
 
 /// Unmodelled content kept for one owner (the workbook, which also holds package-root content,
