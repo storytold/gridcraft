@@ -1355,7 +1355,7 @@ C;Y1;X1;K42428.5\r\nC;X2;K17.5\r\nC;X3;EYEAR(RC[-2])\r\nC;X4;EMONTH(RC[-3])\r\nC
     let sh = wb.sheet(0).unwrap();
     let at = |a: &str| CellRef::parse(a).unwrap();
     assert_eq!(sh.value(at("A1")), gridcraft_core::Value::Number(42428.5), "the serial is kept");
-    let fmt = wb.styles.get(sh.style_id(at("A1"))).num_fmt.0.to_string();
+    let fmt = wb.styles.get(sh.style_id(at("A1"))).num_fmt.as_str().to_string();
     assert_eq!(crate::display::format(&sh.value(at("A1")), &fmt, &wb).text, "2020-02-29 12:00");
     assert_eq!(sh.value(at("C1")), gridcraft_core::Value::Number(2020.0));
     assert_eq!(sh.value(at("D1")), gridcraft_core::Value::Number(2.0));
