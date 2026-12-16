@@ -666,6 +666,8 @@ fn chartex_parts_as_excel_expects_them() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        gridline_width: None,
+        gridline_color: None,
         id: 1,
         kind: ChartKind::Waterfall,
         anchor: Default::default(),
@@ -730,6 +732,8 @@ fn doughnut_writes_every_series_as_a_ring_with_hole_and_angle() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        gridline_width: None,
+        gridline_color: None,
         id: 1,
         kind: ChartKind::Doughnut,
         anchor: Default::default(),
@@ -768,6 +772,8 @@ fn pareto_chartex_parts() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        gridline_color: None,
+        gridline_width: None,
         id: 1,
         kind: ChartKind::Pareto,
         anchor: Default::default(),
@@ -814,6 +820,8 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        gridline_color: None,
+        gridline_width: None,
         id: 1,
         kind: ChartKind::Pareto,
         anchor: Default::default(),
