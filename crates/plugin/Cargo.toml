@@ -1,0 +1,30 @@
+[package]
+name = "gridcraft-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GridCraft's add-in host: add-ins' functions in formulas and their commands, on the Craft apps' shared add-in contract (craft-plugin)"
+
+[lints]
+workspace = true
+
+[dependencies]
+gridcraft-core = { workspace = true }
+gridcraft-calc = { workspace = true }
+craft-plugin = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+# A reference add-in written in Rust; the tests drive it as a real child process.
+[[bin]]
+name = "gridcraft-example-plugin"
+path = "src/bin/example_plugin.rs"
+test = false
+doc = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dev-dependencies]
+gridcraft-model = { workspace = true }

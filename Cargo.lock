@@ -1417,6 +1417,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-plugin"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=ecbed851cf89c00e22ddd07924506e357233a79d#ecbed851cf89c00e22ddd07924506e357233a79d"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-print"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
@@ -3149,6 +3159,18 @@ dependencies = [
  "sha2 0.11.1",
  "skrifa 0.44.0",
  "unicode-bidi",
+]
+
+[[package]]
+name = "gridcraft-plugin"
+version = "0.20.0"
+dependencies = [
+ "craft-plugin",
+ "gridcraft-calc",
+ "gridcraft-core",
+ "gridcraft-model",
+ "log",
+ "serde_json",
 ]
 
 [[package]]

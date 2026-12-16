@@ -27,6 +27,11 @@ gridcraft-ui-egui = { path = "crates/ui-egui" }
 gridcraft-mcp = { path = "crates/mcp" }
 gridcraft-pdf = { path = "crates/pdf" }
 gridcraft-math = { path = "crates/math" }
+gridcraft-plugin = { path = "crates/plugin" }
+# NOT TO MERGE: craft-plugin is not on storytold/craft-libs `main` yet. This is the head of
+# storytold/craft-libs#3896, pinned so this draft can show the crate under a real app. The adapter
+# that merges pins the craft-libs revision every other crate here uses.
+craft-plugin = { git = "https://github.com/storytold/craft-libs", rev = "ecbed851cf89c00e22ddd07924506e357233a79d", version = "0.1.0" }
 # Every craft-libs crate (craft-update, craft-window and the file-format crates here, craft-ui in
 # ui-egui, craft-print in the app, craft-web-api and craft-web-host in the web app) comes from one
 # craft-libs revision.
