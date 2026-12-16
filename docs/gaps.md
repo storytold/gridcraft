@@ -267,3 +267,32 @@ Topic change: MCP file confinement retained with upstream Arabic PDF progress.
 |---|---|---|
 | 2026-10-29 | minor | Align root flags with DeckCraft, cover nested write roots and macOS case aliases; desktop scope and readiness estimates unchanged |
 | 2026-10-27 | minor | Headless MCP filesystem roots, initial `--in` confinement and regression tests; desktop control scope and readiness estimates unchanged |
+
+
+## Contribution #2824 — scoped notes
+
+> **Last updated:** 2026-11-15 · These notes describe this contribution. The mainline assessment and progress tables above are retained verbatim from `1d0b311b4a94`. The contribution does not revise the mainline readiness estimates.
+
+The behavior described in these scoped notes applies to this branch and supersedes corresponding older baseline statements above. Dated rows below record the contribution history, rather than adding a new claim of general parity.
+
+Topic change: saved XLS array results and cache-preserving calculation retained with deterministic spill precedence.
+
+### Imported formula caches (#2770)
+
+A cache-preserving open path builds on #2308's `Calc::recalc_missing`: `file.open` keeps
+saved formula results and calculates missing ones, warns that caches may be stale, and
+honours `fullCalcOnLoad` unless an explicit `recalculate: true` or `recalculate: false` overrides it. Unresolved calls are
+not made implicitly volatile solely because the function is absent. Static argument
+dependencies still invalidate normally; conservative name/dynamic invalidation remains.
+Nine synthetic engine lifecycle tests cover missing chains, unrelated/related edits,
+XLSX save/reopen, explicit recalculation and live dynamic/defined-function references.
+Structural edits and explicit full recalculation can still replace unsupported results;
+this is not complete #2770 coverage or a real-world workbook qualification.
+
+### Contribution revision history
+
+| Date | Change | Summary |
+|---|---|---|
+| 2026-11-10 | minor | Honour fullCalcOnLoad unless an explicit recalculation parameter overrides it; report the chosen policy in the info bar without a modal; keep the writer's missing-result flag and explicitly unflag cache-preserving fixtures. |
+| 2026-10-28 | trivial | Keep the stale formula-cache warning visible ahead of overflowing import warnings; a synthetic XLSX regression verifies the visible notice, retained warnings and overflow count |
+| 2026-10-28 | minor | Cache-preserving imported formula open and explicit recalculation, building on #2308; synthetic lifecycle coverage, remaining structural-recalc limitation (#2770). |
