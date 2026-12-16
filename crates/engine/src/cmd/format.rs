@@ -558,10 +558,16 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_json(base, &patch);
     let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
+    // The warning is for an edit that turns an effect on, not one that leaves it as it was.
+    let turned_on = std::cell::Cell::new(false);
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
             && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
         {
+            let (old, now) = (&st.font, &new.font);
+            if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
+                turned_on.set(true);
+            }
             *st = new;
         }
     })?;
@@ -569,8 +575,7 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     if patch.get("num_fmt").is_some() {
         widen_for_numbers(s, p)?;
     }
-    let undrawn = |key: &&str| patch.get("font").and_then(|f| f.get(*key)).and_then(Json::as_bool) == Some(true);
-    if ["outline", "shadow", "condense", "extend"].iter().any(undrawn) {
+    if turned_on.get() {
         return Ok(json!({"warnings": [UNDRAWN_FONT_EFFECTS]}));
     }
     ok()
@@ -1137,6 +1142,7 @@ mod tests {
         let mut set = |font: Json| s.execute("home.formatCells", json!({"range": "A1", "style": {"font": font}})).unwrap();
         for effect in ["outline", "shadow", "condense", "extend"] {
             assert!(set(json!({effect: true}))["warnings"][0].is_string(), "{effect} on");
+            assert!(set(json!({effect: true})).get("warnings").is_none(), "{effect} already on");
             assert!(set(json!({effect: false})).get("warnings").is_none(), "{effect} off");
         }
         assert!(set(json!({"bold": true})).get("warnings").is_none());
