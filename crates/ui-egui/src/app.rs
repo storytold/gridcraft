@@ -121,6 +121,9 @@ impl SheetApp {
 
     /// Sets up fonts and visuals for a specific persisted interface language.
     pub fn setup_context_for_language(ctx: &egui::Context, dark: bool, language: i18n::Language) {
+        #[cfg(target_arch = "wasm32")]
+        crate::framework::install_web_fonts(ctx, language);
+        #[cfg(not(target_arch = "wasm32"))]
         craft_ui::fonts::load(ctx, theme::font_definitions_for_language(language));
         theme::apply(ctx, dark);
     }
