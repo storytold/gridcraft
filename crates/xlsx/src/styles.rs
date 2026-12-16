@@ -31,7 +31,7 @@ pub struct StylesIn {
     /// Custom number formats (`numFmts`) by id.
     pub num_fmts: HashMap<u32, String>,
     /// Custom table and PivotTable styles (`tableStyles`), their parts' formats taken from `dxfs`.
-    pub table_styles: Vec<gridcraft_model::CustomTableStyle>,
+    pub table_styles: gridcraft_model::CustomTableStyles,
 }
 
 pub fn read_color(e: &El, palette: &[u32]) -> Color {
@@ -398,18 +398,26 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
 }
 
 /// Custom table styles (`tableStyle` under `tableStyles`): each element with the differential
-/// format it names; an element without one, or with an id past the list, styles nothing.
-fn read_table_styles(t: &El, dxfs: &[Style]) -> Vec<gridcraft_model::CustomTableStyle> {
-    t.kids("tableStyle")
-        .filter_map(|ts| {
-            let name = ts.attr("name")?.to_string();
-            let elements = ts
-                .kids("tableStyleElement")
-                .filter_map(|e| Some((e.attr("type")?.to_string(), dxfs.get(e.attr_u32("dxfId")? as usize)?.clone())))
-                .collect();
-            Some(gridcraft_model::CustomTableStyle { name, pivot: ts.flag("pivot", true), elements })
-        })
-        .collect()
+/// format it names; an element without one, or with an id past the list, styles nothing. A format
+/// is kept once however many elements name it, so the styles take no more room than the file.
+fn read_table_styles(t: &El, dxfs: &[Style]) -> gridcraft_model::CustomTableStyles {
+    let mut out = gridcraft_model::CustomTableStyles::default();
+    let mut kept: HashMap<u32, u32> = HashMap::new();
+    for ts in t.kids("tableStyle") {
+        let Some(name) = ts.attr("name") else { continue };
+        let mut elements = Vec::new();
+        for e in ts.kids("tableStyleElement") {
+            let (Some(kind), Some(id)) = (e.attr("type"), e.attr_u32("dxfId")) else { continue };
+            let Some(dxf) = dxfs.get(id as usize) else { continue };
+            let format = *kept.entry(id).or_insert_with(|| {
+                out.formats.push(dxf.clone());
+                (out.formats.len() - 1) as u32
+            });
+            elements.push((kind.to_string(), format));
+        }
+        out.styles.push(gridcraft_model::CustomTableStyle { name: name.to_string(), pivot: ts.flag("pivot", true), elements });
+    }
+    out
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.
@@ -916,13 +924,18 @@ mod tests {
     fn custom_table_styles_take_their_parts_from_the_differential_formats() {
         let xml = r#"<styleSheet><dxfs><dxf><font><b/></font></dxf><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf></dxfs>
             <tableStyles count="2"><tableStyle name="Ours" table="0"><tableStyleElement type="headerRow" dxfId="1"/>
-            <tableStyleElement type="totalRow" dxfId="9"/></tableStyle><tableStyle name="Tables" pivot="0"/></tableStyles></styleSheet>"#;
+            <tableStyleElement type="totalRow" dxfId="9"/><tableStyleElement type="wholeTable" dxfId="1"/></tableStyle>
+            <tableStyle name="Tables" pivot="0"><tableStyleElement type="headerRow" dxfId="1"/></tableStyle></tableStyles></styleSheet>"#;
         let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
-        let [ours, tables] = styles.table_styles.as_slice() else { panic!("{:?}", styles.table_styles) };
+        let all = &styles.table_styles;
+        let [ours, tables] = all.styles.as_slice() else { panic!("{all:?}") };
         assert!(ours.pivot && !tables.pivot);
-        assert_eq!(ours.element("headerRow"), styles.dxfs.get(1));
+        assert_eq!(all.element(ours, "headerRow"), styles.dxfs.get(1));
+        assert_eq!(all.element(tables, "headerRow"), styles.dxfs.get(1));
         // An element naming no differential format styles nothing.
-        assert_eq!(ours.element("totalRow"), None);
+        assert_eq!(all.element(ours, "totalRow"), None);
+        // A format three elements name is kept once.
+        assert!(all.formats.len() < 3, "{:?}", all.formats.len());
     }
 
     #[test]
