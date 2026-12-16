@@ -139,7 +139,7 @@ fn zero_line_reference_suppresses_only_the_inherited_outline() {
     let (reopened, _) = read_xlsx(&saved).unwrap();
     let expected = [
         (Color::Auto, true, None),
-        (Color::Auto, false, Some(2.0)),
+        (Color::Auto, true, None),
         (Color::Rgb(0xB04020), false, Some(1.5)),
         (Color::Auto, true, None),
         (Color::Auto, false, None),

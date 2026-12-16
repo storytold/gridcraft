@@ -333,7 +333,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
         // DrawingML zero width is a device hairline (MS-OI29500, Part 1, 20.1.2.2.24).
-        let line_width = if sp.format.line_width_pt == Some(0.0) {
+        let line_width = if sp.format.stroke_width_pt() == Some(0.0) {
             Some(p.pixels_per_point().recip())
         } else {
             sp.format.stroke_width_pt().map(|width| width as f32 * (4.0 / 3.0) * geo.z)

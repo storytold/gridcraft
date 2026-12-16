@@ -26,18 +26,18 @@ fn valid_width(width: Option<f64>) -> Option<f64> {
 }
 
 fn stored_width(width: Option<f64>) -> Option<f64> {
-    // An explicit color already causes the writer to emit the default 9525 EMU.
-    valid_width(width).filter(|w| *w != 0.75)
+    // The authored width is kept, including 0.75 pt, so it paints as authored.
+    valid_width(width)
 }
 
 pub(super) fn read(line: Option<&El>, reference: Option<&El>, theme: Option<&OutlineTheme>) -> Outline {
-    // Zero selects no themed outline. A direct line declaration still supplies its own paint.
-    if line.is_none() && reference.is_some_and(|r| r.attr_u32("idx") == Some(0)) {
+    let has_fill = line.is_some_and(|l| l.children.iter().any(|c| matches!(c.name.as_str(), "noFill" | "solidFill" | "gradFill" | "pattFill")));
+    // Zero selects no themed outline. A direct line declaration that declares no paint inherits that.
+    if !has_fill && reference.is_some_and(|r| r.attr_u32("idx") == Some(0)) {
         return Outline { color: Color::Auto, no_line: true, width_pt: None };
     }
     let color = line.and_then(|l| l.child("solidFill")).and_then(dml_color);
     let no_line = line.is_some_and(|l| l.child("noFill").is_some());
-    let has_fill = line.is_some_and(|l| l.children.iter().any(|c| matches!(c.name.as_str(), "noFill" | "solidFill" | "gradFill" | "pattFill")));
     let width = line.and_then(|l| l.attr_i64("w")).map(craft_drawingml::emu_to_pt);
     let width_pt = if !has_fill {
         // Even the default width declares an outline when its color is implicit.
@@ -45,7 +45,7 @@ pub(super) fn read(line: Option<&El>, reference: Option<&El>, theme: Option<&Out
     } else if color.is_some() || no_line {
         stored_width(width)
     } else {
-        // Unsupported explicit paint must not become an automatic outline.
+        // Unsupported explicit paint keeps no width, so the saved file does not get a solid outline.
         None
     };
     let explicit = Outline { color: color.unwrap_or_default(), no_line, width_pt };

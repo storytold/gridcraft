@@ -387,7 +387,7 @@ fn sample() -> Workbook {
         fill: Color::Rgb(0x4472C4),
         line: Color::Rgb(0x000000),
         text: "Hi\nthere".into(),
-        format: Default::default(),
+        format: ShapeFormat { line_width_pt: Some(0.75), ..Default::default() },
         rotation: 30.0,
     });
     s.shapes.push(Shape {
@@ -398,7 +398,7 @@ fn sample() -> Workbook {
         fill: Color::Auto,
         line: Color::Rgb(0xFF0000),
         text: String::new(),
-        format: Default::default(),
+        format: ShapeFormat { line_width_pt: Some(0.75), ..Default::default() },
         rotation: 0.0,
     });
     s.shapes.push(Shape {
