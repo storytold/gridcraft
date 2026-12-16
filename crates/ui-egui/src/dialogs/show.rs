@@ -155,7 +155,9 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
 }
 
 /// Takes and draws the active dialog, dispatches its body by name, consumes picture-inbox results, runs OK/confirm commands, handles Esc/close and restores the back-dialog stack.
-pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+/// `had_message` is whether an alert owned the keyboard when this pass began, captured before the
+/// alert may already have taken its dismissal keys ([`SheetApp::run`] passes it).
+pub fn show(app: &mut SheetApp, ctx: &egui::Context, had_message: bool) {
     let Some(mut d) = app.dialog.take() else { return };
     let home = app.ui_window();
     if d.name == "createFromSelection" {
@@ -381,15 +383,34 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "saveChanges" => {
                     ui.label(format!("Do you want to save the changes you made to {}?", d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook")));
                     let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
+                    // Cmd+D (Ctrl+D on Windows and Linux) answers Don't Save. The prompt owns the
+                    // keyboard, so the chord is taken here: the grid's Fill Down must not see it
+                    // while the question is open. Only the bare shortcut discards the changes;
+                    // with Shift or Alt it is a different chord. An alert that owned the keyboard
+                    // at the start of this pass keeps it for the whole batch — even an Escape that
+                    // dismissed it earlier in the same pass leaves the prompt unanswered until the
+                    // next press (as it does for Enter). A new message raised while drawing also
+                    // keeps the keyboard first.
+                    let dont_save_chord = take_dont_save_key(ui.ctx());
+                    let dont_save = dont_save_chord && !had_message && app.message.is_none();
+                    let mut answer_now = None;
                     ui.horizontal(|ui| {
                         for (label, answer) in
                             [("Don't Save", crate::SaveAnswer::DontSave), ("Cancel", crate::SaveAnswer::Cancel), ("Save", crate::SaveAnswer::Save)]
                         {
-                            if ui.button(label).clicked() && app.answer_save_changes(answer, quitting, ui.ctx()) {
-                                open = false;
+                            if ui.button(label).clicked() {
+                                answer_now = Some(answer);
                             }
                         }
                     });
+                    if answer_now.is_none() && dont_save {
+                        answer_now = Some(crate::SaveAnswer::DontSave);
+                    }
+                    if let Some(answer) = answer_now
+                        && app.answer_save_changes(answer, quitting, ui.ctx())
+                    {
+                        open = false;
+                    }
                 }
                 "saveLoss" => {
                     let lang = app.ui.language;
@@ -544,6 +565,28 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     } else if let Some(back) = d.back.take() {
         app.dialog = Some(*back);
     }
+}
+
+/// Takes the Save Changes prompt's Don't Save shortcut from this pass's input: Cmd+D on a Mac,
+/// Ctrl+D on Windows and Linux, with no Shift or Alt. A held key's repeats are ignored, so one
+/// press answers one prompt (a quit asks about each unsaved workbook in turn). Returns whether it
+/// was pressed, so a later reader never sees the chord (the grid would otherwise read it as Fill
+/// Down).
+fn take_dont_save_key(ctx: &egui::Context) -> bool {
+    let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+    ctx.input_mut(|i| {
+        let mut pressed = false;
+        i.events.retain(|event| {
+            let hit = matches!(
+                event,
+                egui::Event::Key { key: Key::D, pressed: true, repeat: false, modifiers: m, .. }
+                    if m.command && !m.alt && !m.shift && !(mac && m.ctrl)
+            );
+            pressed |= hit;
+            !hit
+        });
+        pressed
+    })
 }
 
 /// OK in Open Hyperlink; returns whether the prompt closes. A pass that carries control-channel
