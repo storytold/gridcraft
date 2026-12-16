@@ -118,6 +118,19 @@ Actions made of many commands (macros, a debugger that runs one step per call) u
   a recording leaves it out, so playing the recording back never stops the run. The
   history limit is applied when the outermost command finishes; until then the steps made inside
   it are bounded on their own.
+- **Grouped sheets** (`cmd/sheet/group.rs`). `sheet.group` selects visible sheets to
+  edit together, always including the active sheet; `sheet.ungroup` clears the group.
+  Membership is document-session state, not workbook data, and is not journaled.
+  `Session::execute` repeats supported cell-edit commands on the other grouped sheets
+  as part of the same undo step, preserving toggle state, the active sheet and the
+  selection. The repeat list is explicit: commands that target a particular sheet,
+  open a dialog, or are not supported for repetition are not applied to the other
+  sheets; an unsupported command reports `groupNotRepeated`. The group ends if its
+  sheet membership becomes invalid (for example, after a rename, reorder or visibility
+  change), or the active sheet leaves it. If an edit fails on any grouped sheet
+  (for example, because that sheet is protected), the grouped edit is rolled back
+  rather than leaving only some sheets changed.
+
 - **Recently used functions** (`recent.rs`). `Prefs::recent_functions` holds the ten functions
   most recently entered in a formula, newest first. `Session::execute` updates it for every
   `cell.*` and `range.*` command it journals, from any source (interface, control channel, MCP,

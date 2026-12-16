@@ -12,8 +12,10 @@ use super::{
     str_param, target_range, target_sheet, u32_param,
 };
 
+mod group;
 mod tabs;
 
+use group::{group_sheets, ungroup_sheets};
 use tabs::{activate, delete_sheet, hide_sheet, insert_sheet, move_sheet, rename_sheet, step_sheet, tab_color, unhide_sheet};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -62,6 +64,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("sheet.hide", "Hide Sheet", ["Home", "Cells", "Format", "Hide & Unhide"], None, "{sheet?}", has_doc, hide_sheet),
         cmd!("sheet.unhide", "Unhide Sheet…", ["Home", "Cells", "Format", "Hide & Unhide"], None, "{sheet}", has_doc, unhide_sheet),
         cmd!(noundo "sheet.activate", "Activate Sheet", [], None, "{sheet: index | name}", has_doc, activate),
+        cmd!(
+            noundo "sheet.group",
+            "Select Sheets Together",
+            [],
+            None,
+            "{sheets: [index, ...]}: an edit on the active sheet is repeated on every grouped sheet; the active sheet joins the group",
+            has_doc,
+            group_sheets
+        ),
+        cmd!(noundo "sheet.ungroup", "Select Only This Sheet", [], None, "{}", has_doc, ungroup_sheets),
         cmd!(noundo "sheet.next", "Next Sheet", [], Some("Ctrl+PageDown"), "{}", has_doc, |s, _| step_sheet(s, 1)),
         cmd!(noundo "sheet.previous", "Previous Sheet", [], Some("Ctrl+PageUp"), "{}", has_doc, |s, _| step_sheet(s, -1)),
     ]
