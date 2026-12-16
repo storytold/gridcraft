@@ -12,6 +12,15 @@ use super::{
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            noundo "app.region.set",
+            "Set Region",
+            [],
+            None,
+            "{region: locale tag or 'auto' for the system region; alias: tag} → {region} for this session",
+            always,
+            set_region
+        ),
+        cmd!(
             "view.freezePanes",
             "Freeze Panes",
             ["View", "Window", "Freeze Panes"],
@@ -171,6 +180,20 @@ pub fn specs() -> Vec<CommandSpec> {
             theme
         ),
     ]
+}
+
+fn set_region(s: &mut Session, p: &Json) -> Result<Json> {
+    let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
+    let region = if tag.eq_ignore_ascii_case("auto") {
+        gridcraft_core::region::system()
+    } else {
+        gridcraft_core::region::find(tag).ok_or_else(|| {
+            let known: Vec<_> = gridcraft_core::region::all().iter().map(|r| r.tag).collect();
+            bad("app.region.set", format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
+        })?
+    };
+    s.set_region(region);
+    Ok(json!({"region": region.tag}))
 }
 
 fn freeze_panes(s: &mut Session, p: &Json) -> Result<Json> {
