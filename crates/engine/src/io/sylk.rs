@@ -155,11 +155,23 @@ fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
             let token = &bytes[start..end];
             let leading = token.len() - token.trim_ascii_start().len();
             if let Some(offset) = comma_decimal_offset(token) {
-                out[start + leading + offset] = b'.';
-                i = end;
-                field_start = false;
-                value_start = false;
-                continue;
+                // The reader rejects a non-finite number and falls back to the supplied text, so
+                // rewriting `1,0e999` to `1.0e999` would change the text without making it numeric.
+                // Only rewrite a comma whose token parses as a finite number with a dot.
+                let trimmed = token.trim_ascii();
+                let mut normalized = trimmed.to_vec();
+                normalized[offset] = b'.';
+                let finite = std::str::from_utf8(&normalized)
+                    .ok()
+                    .and_then(|text| text.parse::<f64>().ok())
+                    .is_some_and(|n| n.is_finite());
+                if finite {
+                    out[start + leading + offset] = b'.';
+                    i = end;
+                    field_start = false;
+                    value_start = false;
+                    continue;
+                }
             }
         }
         if field_start {
