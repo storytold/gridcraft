@@ -569,8 +569,14 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     if patch.get("num_fmt").is_some() {
         widen_for_numbers(s, p)?;
     }
+    let undrawn = |key: &&str| patch.get("font").and_then(|f| f.get(*key)).and_then(Json::as_bool) == Some(true);
+    if ["outline", "shadow", "condense", "extend"].iter().any(undrawn) {
+        return Ok(json!({"warnings": [UNDRAWN_FONT_EFFECTS]}));
+    }
     ok()
 }
+
+const UNDRAWN_FONT_EFFECTS: &str = "Outline, shadow, condense and extend font effects are kept and saved, but GridCraft doesn't draw them yet.";
 
 /// The style patch with camelCase keys (`numFmt`, `diagDown`, as documented) renamed to the
 /// style's own snake_case (`num_fmt`, `diag_down`). Keys starting with a capital (`Rgb`) stay.
@@ -1122,6 +1128,18 @@ mod tests {
         s.execute("home.formatCells", json!({"range": "A1:B1", "style": style})).unwrap();
         let font = s.execute("cell.get", json!({"cell": "B1"})).unwrap()["style"]["font"].clone();
         assert_eq!((font["bold"].clone(), font["outline"].clone()), (json!(false), json!(false)));
+    }
+
+    #[test]
+    fn format_cells_warns_that_font_effects_are_not_drawn() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let mut set = |font: Json| s.execute("home.formatCells", json!({"range": "A1", "style": {"font": font}})).unwrap();
+        for effect in ["outline", "shadow", "condense", "extend"] {
+            assert!(set(json!({effect: true}))["warnings"][0].is_string(), "{effect} on");
+            assert!(set(json!({effect: false})).get("warnings").is_none(), "{effect} off");
+        }
+        assert!(set(json!({"bold": true})).get("warnings").is_none());
     }
 
     #[test]

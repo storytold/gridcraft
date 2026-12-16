@@ -198,11 +198,14 @@ pub struct Font {
     #[serde(default = "default_minor")]
     pub minor: bool,
     /// Outlined (hollow) letters: an XLSX `<outline/>`. Kept and saved; GridCraft does not
-    /// draw it yet (the letters render solid). Always serialized, like the other flags, so a
-    /// whole style sent back through `home.formatCells` (the Format Cells dialog) clears it.
+    /// draw it yet (the letters render solid). Always serialized, so a whole style sent back
+    /// through `home.formatCells` (the Format Cells dialog) clears it.
     #[serde(default)]
     pub outline: bool,
-    /// XLSX font effects kept through open and save; rendering is not implemented yet.
+    /// XLSX font effects (this one, `condense` and `extend`) kept through open and save;
+    /// rendering is not implemented yet. Unlike `outline`, plain serde leaves them out when off,
+    /// and `home.formatCells` leaves an omitted key unchanged: a caller that sends a whole style
+    /// to clear them must serialize it with the engine's `format_cells_style_json`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shadow: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
