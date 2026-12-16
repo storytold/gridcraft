@@ -496,6 +496,14 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     // Keys the editor handles itself (before the TextEdit sees them), only where it has focus.
     let focused = ui.ctx().memory(|m| m.focused());
     let has_focus = focused == Some(id) || (mine && (ed.request_focus || focused.is_none()));
+    // A key that ends the edit is its last key this pass: the keys after it go where it leads.
+    if has_focus && mine {
+        use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Enter, Escape, Tab};
+        let ends = |e: &egui::Event| {
+            matches!(e, egui::Event::Key { key: Enter | Tab | Escape | ArrowUp | ArrowDown | ArrowLeft | ArrowRight, pressed: true, .. })
+        };
+        SheetApp::hold_keys_after(ui.ctx(), ends);
+    }
     let EditorKeyOutcome { action, arrow, cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
     // The text widget.
     let refs = formula_refs(&ed.text);

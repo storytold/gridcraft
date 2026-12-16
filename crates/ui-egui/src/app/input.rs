@@ -31,3 +31,53 @@ impl SheetApp {
         }
     }
 }
+
+/// Keyboard events a pass left for the next one, in the order they came.
+#[derive(Clone, Default)]
+struct HeldKeys(Vec<egui::Event>);
+
+/// Where a window's held keys wait: they are its own.
+fn held_keys_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("gridcraft.held_keys").with(ctx.viewport_id())
+}
+
+/// What is typed, pressed, pasted or composed.
+fn is_keyboard(ev: &egui::Event) -> bool {
+    matches!(ev, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))
+}
+
+impl SheetApp {
+    /// Ends this pass's keyboard input at the first event `at` picks; the keyboard events after
+    /// it come first in the next pass. Keys typed faster than frames come arrive in one pass,
+    /// and the text that starts a cell edit, or the key that ends one, changes where the keys
+    /// after it go: in the same pass they would go where it went.
+    pub(crate) fn hold_keys_after(ctx: &egui::Context, at: impl Fn(&egui::Event) -> bool) {
+        let held: Vec<egui::Event> = ctx.input_mut(|i| {
+            let Some(n) = i.events.iter().position(at) else { return Vec::new() };
+            let (held, rest): (Vec<_>, Vec<_>) = i.events.split_off(n + 1).into_iter().partition(is_keyboard);
+            i.events.extend(rest);
+            held
+        });
+        if !held.is_empty() {
+            // Ahead of what an earlier split of this pass held: they came after these.
+            let id = held_keys_id(ctx);
+            ctx.data_mut(|d| drop(d.get_temp_mut_or_default::<HeldKeys>(id).0.splice(0..0, held)));
+            ctx.request_repaint();
+        }
+    }
+
+    /// Takes this pass's keyboard input out once it has been acted on, so a widget that takes
+    /// the keyboard later in the pass doesn't act on it again.
+    pub(crate) fn drop_keys(ctx: &egui::Context) {
+        ctx.input_mut(|i| i.events.retain(|e| !is_keyboard(e)));
+    }
+
+    /// Puts the keys the last pass held back ahead of this pass's input.
+    pub(crate) fn replay_held_keys(ctx: &egui::Context) {
+        let id = held_keys_id(ctx);
+        let held = ctx.data_mut(|d| d.remove_temp::<HeldKeys>(id));
+        if let Some(HeldKeys(held)) = held {
+            ctx.input_mut(|i| drop(i.events.splice(0..0, held)));
+        }
+    }
+}

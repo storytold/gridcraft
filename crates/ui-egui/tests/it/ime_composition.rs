@@ -141,3 +141,66 @@ fn ascii_text_still_seeds_editor_no_regression() {
     h.run_steps(2);
     assert_eq!(editor_text(&h).as_deref(), Some("abc"), "ASCII typing must still seed the editor");
 }
+
+/// What `a1` holds, as typed.
+fn input(h: &Harness, a1: &str) -> String {
+    h.state().session.active().unwrap().wb.active().unwrap().input_text(CellRef::parse(a1).unwrap())
+}
+
+/// A key's press and release.
+fn key(key: egui::Key) -> [Event; 2] {
+    let k = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    [k(true), k(false)]
+}
+
+/// Keys typed faster than the frames come all arrive in one: each goes where it would have gone
+/// a frame at a time. The first one opens the editor and the next ones type into it; Enter ends
+/// the cell and what was typed after it starts the next one.
+#[test]
+fn keys_typed_within_one_frame_land_in_order() {
+    let mut h = fixture();
+    h.input_mut().events.extend(["1", "5", "0"].map(|t| Event::Text(t.into())));
+    h.run_steps(4);
+    assert_eq!(editor_text(&h).as_deref(), Some("150"), "every key typed into the new edit");
+    let mut typed: Vec<Event> = key(egui::Key::Enter).into();
+    typed.extend([Event::Text("a".into()), Event::Text("b".into())]);
+    typed.extend(key(egui::Key::Enter));
+    typed.push(Event::Text("c".into()));
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!((input(&h, "A1"), input(&h, "A2")), ("150".into(), "ab".into()), "the keys after Enter went to the next cell");
+    assert_eq!(editor_text(&h).as_deref(), Some("c"), "and the keys after the second Enter to the third");
+    assert_eq!(h.state().editor.as_ref().map(|ed| ed.cell.to_string()).as_deref(), Some("A3"));
+}
+
+/// A composition that goes on after Enter in the same frame belongs to the next cell: it neither
+/// joins the cell Enter ended nor loses its first syllable.
+#[test]
+fn a_composition_typed_on_after_enter_starts_the_next_cell() {
+    let mut h = fixture();
+    let preedit = |t: &str| Event::Ime(ImeEvent::Preedit { text: t.into(), active_range_chars: None });
+    let mut typed = vec![Event::Ime(ImeEvent::Commit("가".into())), preedit("나"), Event::Ime(ImeEvent::Commit("나".into()))];
+    typed.extend(key(egui::Key::Enter));
+    typed.extend([preedit("ㄷ"), preedit("다"), Event::Ime(ImeEvent::Commit("다".into())), preedit("라")]);
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!(input(&h, "A1"), "가나", "Enter ended the first cell with what was typed before it");
+    assert_eq!(editor_text(&h).as_deref(), Some("다라"), "the next cell has the syllables typed after it");
+}
+
+/// A browser gives a key's text before the key when its own text field doesn't have the focus:
+/// Shift+Space then still selects the row and types no space, the text and its key read together.
+#[test]
+fn shift_space_whose_text_comes_first_types_nothing() {
+    let mut h = fixture();
+    let k = |pressed| Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    h.input_mut().events.extend([Event::Text(" ".into()), k(true), k(false)]);
+    h.run_steps(4);
+    assert!(h.state().editor.is_none(), "Shift+Space opened no edit");
+}
