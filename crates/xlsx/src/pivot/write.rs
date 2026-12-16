@@ -669,6 +669,34 @@ struct PivotTableLayout<'a> {
     values: Vec<(usize, &'a PivotValue)>,
 }
 
+/// GridCraft's filter-order extension, or `None` when the native lists already say it: they read
+/// back as the page filters, then the row and column fields' own filters, without any whose items
+/// are all selected.
+fn filter_order_ext(pt: &PivotTable, c: &Cache) -> Option<String> {
+    let axis_pos = |filter: &PivotFilter| pt.rows.iter().chain(&pt.columns).position(|axis| same(&axis.source_col, &filter.source_col));
+    let all_selected = |filter: &PivotFilter| {
+        let labels = axis_pos(filter)
+            .and_then(|p| c.axis_map.get(p).copied().flatten())
+            .and_then(|i| c.fields.get(i))
+            .map(CField::item_labels)
+            .unwrap_or_default();
+        !labels.is_empty()
+            && filter
+                .selected
+                .as_ref()
+                .is_some_and(|selected| selected.len() == labels.len() && labels.iter().all(|label| selected.iter().any(|item| same(item, label))))
+    };
+    if (pt.filters.len() < 2 || pt.filters.is_sorted_by_key(axis_pos)) && !pt.filters.iter().any(all_selected) {
+        return None;
+    }
+    let mut s = format!("<ext uri=\"{EXT_FILTER_ORDER}\" xmlns:gc=\"{NS_FILTER_ORDER}\"><gc:filterOrder>");
+    for filter in &pt.filters {
+        let _ = write!(s, "<gc:field name=\"{}\"{}/>", esc_attr(&filter.source_col), if all_selected(filter) { " allSelected=\"1\"" } else { "" });
+    }
+    s.push_str("</gc:filterOrder></ext>");
+    Some(s)
+}
+
 fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> String {
     let find_db = |name: &str| find_db_field(&c.fields, name);
     let row_fields: Vec<usize> = c.axis_map.iter().take(pt.rows.len()).filter_map(|x| *x).collect();
@@ -803,7 +831,9 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     }
     s.push_str(" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/>");
     let overridden = pt.rows.iter().chain(&pt.columns).any(|f| f.subtotal.is_some_and(|own| own != pt.subtotals));
-    if !pt.show_values_row || overridden {
+    let filter_order = filter_order_ext(pt, c);
+    if !pt.show_values_row || overridden || filter_order.is_some() {
+        // A PivotTable definition has one extLst, which every extension shares.
         s.push_str("<extLst>");
         if !pt.show_values_row {
             let _ = write!(s, "<ext uri=\"{EXT_X14_TABLE}\" xmlns:x14=\"{NS_X14}\"><x14:pivotTableDefinition hideValuesRow=\"1\"/></ext>");
@@ -815,6 +845,7 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
                 u8::from(pt.subtotals)
             );
         }
+        s.push_str(&filter_order.unwrap_or_default());
         s.push_str("</extLst>");
     }
     s.push_str("</pivotTableDefinition>");

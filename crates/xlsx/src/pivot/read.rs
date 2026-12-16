@@ -1,7 +1,7 @@
 use super::{
-    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_FILTER_ORDER, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap,
+    IoError, MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort,
+    PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, same, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -355,6 +355,55 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
     }
 }
 
+/// `filters` in the display order of the optional GridCraft extension: the native page and axis
+/// lists lose their interleaving. The order applies only if it accounts for every native filter
+/// exactly once; otherwise the native order stays.
+fn ordered_filters(x: &El, cache: &CacheIn, pt: &PivotTable, axis_ix: &[usize], filters: Vec<PivotFilter>) -> Vec<PivotFilter> {
+    let mut exts = x.child("extLst").into_iter().flat_map(|list| list.kids("ext"));
+    let Some(order) = exts.find(|ext| ext.attr("uri") == Some(EXT_FILTER_ORDER)).and_then(|ext| ext.child("filterOrder")) else {
+        return filters;
+    };
+    // Bound the extension's entries by the native fields.
+    let limit = filters.len().saturating_add(pt.rows.len()).saturating_add(pt.columns.len()).min(MAX_FIELDS);
+    let entries: Vec<&El> = order.kids("field").take(limit.saturating_add(1)).collect();
+    let Some(fields) = entries.iter().map(|entry| named_field(cache, entry.attr("name")?)).collect::<Option<Vec<&FieldIn>>>() else {
+        return filters;
+    };
+    // An all-selected axis filter has no hidden native items, so recover it only when the
+    // extension names an actual axis field.
+    let mut remaining = filters.clone();
+    for (entry, field) in entries.iter().zip(&fields) {
+        let labels = pt
+            .rows
+            .iter()
+            .chain(&pt.columns)
+            .position(|axis| same(&axis.source_col, &field.name))
+            .and_then(|p| axis_ix.get(p))
+            .and_then(|i| cache.fields.get(*i))
+            .map(FieldIn::labels)
+            .unwrap_or_default();
+        let known = remaining.iter().any(|filter| same(&filter.source_col, &field.name));
+        if entry.flag("allSelected", false) && !known && !labels.is_empty() {
+            remaining.push(PivotFilter { source_col: field.name.clone(), selected: Some(labels.to_vec()) });
+        }
+    }
+    let mut ordered = Vec::with_capacity(remaining.len());
+    for field in fields {
+        let Some(pos) = remaining.iter().position(|filter| same(&filter.source_col, &field.name)) else { return filters };
+        ordered.push(remaining.remove(pos));
+    }
+    if remaining.is_empty() { ordered } else { filters }
+}
+
+/// The cache field called `name`, which may lack its header's outer spaces (#1447).
+fn named_field<'a>(cache: &'a CacheIn, name: &str) -> Option<&'a FieldIn> {
+    cache.fields.iter().find(|field| same(&field.name, name)).or_else(|| {
+        let mut trimmed = cache.fields.iter().filter(|field| same(field.name.trim(), name.trim()));
+        let field = trimmed.next()?;
+        trimmed.next().is_none().then_some(field)
+    })
+}
+
 fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<PivotTable> {
     let mut pt = PivotTable { id, ..PivotTable::default() };
     if let Some(n) = x.attr("name").filter(|n| !n.trim().is_empty()) {
@@ -526,7 +575,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         if pt.values_on_rows { rows_values.or_else(|| x.attr_u32("dataPosition").map(|p| p as usize)).filter(|p| *p < pt.rows.len()) } else { None };
     filters.extend(page_filters);
     filters.extend(axis_filters);
-    pt.filters = filters;
+    pt.filters = ordered_filters(x, cache, &pt, &axis_ix, filters);
 
     // Values.
     // dataFields position -> value index.

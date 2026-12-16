@@ -88,6 +88,9 @@ const CUSTOM_SUBTOTALS: [&str; 11] = [
     "varPSubtotal",
 ];
 const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+/// SpreadsheetML has separate page and axis field lists, but no combined filter display order.
+const EXT_FILTER_ORDER: &str = "{9189856B-82B7-4F3C-895E-34A918DB704C}";
+const NS_FILTER_ORDER: &str = "https://getartcraft.com/ns/gridcraft/pivot-filter-order/1";
 /// GridCraft's `dataField` extension: `<gc:summary func="distinctCount"/>` marks a value field
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
 const EXT_GC_DATA_FIELD: &str = "{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}";
