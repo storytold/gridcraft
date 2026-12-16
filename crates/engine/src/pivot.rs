@@ -291,6 +291,10 @@ const MAX_LINES_ON_OPEN: u64 = 4 * MAX_OUTPUT_CELLS;
 /// of the cells and paints it when it shows the sheet, so the cells of a report it saved carry
 /// only their own formatting. The style goes under that formatting. A report whose size is not
 /// what its PivotTable computes, or that could be too large to lay out, is left as the file has it.
+///
+/// So is a report that already has the style in its cells, as this app saves one: there the cells
+/// are what the user last saw, and bold turned off on a header must not come back. A report counts
+/// as having it when some cell the style changes already shows all the style gives it.
 pub fn style_loaded_reports(wb: &mut Workbook) {
     for si in 0..wb.sheets.len() {
         for idx in 0..wb.sheet(si).map_or(0, |s| s.pivots.len()) {
@@ -313,6 +317,8 @@ pub fn style_loaded_reports(wb: &mut Workbook) {
             let plain = wb.styles.get(StyleId::default()).font.color;
             let mut cache: HashMap<(StyleId, Style), StyleId> = HashMap::new();
             let mut styled: Vec<(CellRef, StyleId)> = Vec::new();
+            let mut in_cells = false;
+            let unstyled = Style::default();
             for (ri, row) in out.grid.iter().enumerate() {
                 let rk = out.row_kinds.get(ri).copied().unwrap_or(RowKind::Blank);
                 if matches!(rk, RowKind::Blank | RowKind::Placeholder) {
@@ -329,14 +335,19 @@ pub fn style_loaded_reports(wb: &mut Workbook) {
                         Some(id) => *id,
                         None => {
                             let id = wb.styles.intern(output::under_cell(wb.styles.get(own), st.clone(), plain));
-                            cache.insert((own, st), id);
+                            cache.insert((own, st.clone()), id);
                             id
                         }
                     };
                     if id != own {
                         styled.push((c, id));
+                    } else if !in_cells {
+                        in_cells = output::under_cell(&unstyled, st, plain) != unstyled;
                     }
                 }
+            }
+            if in_cells {
+                continue;
             }
             if let Some(sh) = wb.sheet_mut(si) {
                 for (c, id) in styled {

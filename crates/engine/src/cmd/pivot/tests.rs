@@ -2429,3 +2429,24 @@ fn source_follows_a_renamed_sheet() {
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }
+
+/// A report this app saved already has its style in the cells, with whatever the user changed on
+/// top: bold turned off on a header stays off when the file is opened again.
+#[test]
+fn a_report_saved_with_its_style_keeps_formatting_the_user_turned_off() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"]})).unwrap();
+    let bold = |wb: &gridcraft_model::Workbook, a: &str| {
+        let sh = wb.sheet(wb.active_sheet()).unwrap();
+        wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).font.bold
+    };
+    assert!(bold(&s.doc().unwrap().wb, "A3") && bold(&s.doc().unwrap().wb, "B3"), "the style makes the header bold");
+    s.execute("home.bold", json!({"range": "A3", "on": false})).unwrap();
+    assert!(!bold(&s.doc().unwrap().wb, "A3"));
+    for name in ["t.xlsx", "t.json"] {
+        let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, name).unwrap();
+        let (back, _) = crate::io::open_bytes(name, &bytes).unwrap();
+        assert!(!bold(&back, "A3"), "{name}: bold stays off");
+        assert!(bold(&back, "B3"), "{name}: the rest of the header keeps the style");
+    }
+}
