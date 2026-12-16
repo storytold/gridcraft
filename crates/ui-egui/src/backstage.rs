@@ -151,6 +151,8 @@ pub struct Backstage {
     preview: Option<(PreviewKey, Json)>,
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
+    /// Save can open this same page as a fallback without requesting a new host file.
+    save_as_explicit: bool,
     /// Home and Open: when the recent workbooks were last changed.
     recent: RecentFiles,
 }
@@ -161,6 +163,10 @@ pub const SAVE_TYPES: [(&str, &str); 4] =
     [("xlsx", "Excel Workbook (*.xlsx)"), ("csv", "CSV UTF-8 (Comma delimited) (*.csv)"), ("html", "Web Page (*.html)"), ("pdf", "PDF (*.pdf)")];
 
 impl Backstage {
+    pub(crate) fn clear_recent_metadata(&mut self) {
+        self.recent = RecentFiles::default();
+    }
+
     pub fn new(page: Page) -> Backstage {
         Backstage {
             page,
@@ -171,8 +177,14 @@ impl Backstage {
             preview_page: 0,
             preview: None,
             save_format: "xlsx",
+            save_as_explicit: true,
             recent: RecentFiles::default(),
         }
+    }
+
+    pub(crate) fn select_page(&mut self, page: Page, save_as_explicit: bool) {
+        self.page = page;
+        self.save_as_explicit = save_as_explicit;
     }
 }
 
@@ -181,6 +193,7 @@ impl Backstage {
 struct Outcome {
     close: bool,
     page: Option<Page>,
+    ordinary_save: bool,
 }
 
 /// Draws the Backstage view in place of the ribbon, formula bar, grid and sheet tabs.
@@ -191,6 +204,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let typing = bs.text_edit_focused;
     let t = Tokens::get(&ctx);
     let lang = app.ui.language;
+    let mut clear_recent = false;
     let mut out = Outcome::default();
     #[cfg(not(target_arch = "wasm32"))]
     let mut exit = false;
@@ -249,9 +263,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 ui.label(RichText::new(lang.tr(bs.page.label())).font(theme::ui_font(28.0)).color(t.text));
                 ui.add_space(18.0);
                 match bs.page {
-                    Page::Home => home(app, ui, &mut bs, &mut out),
+                    Page::Home => home(app, ui, &mut bs, &mut out, &mut clear_recent),
                     Page::New => new_page(app, ui, &mut out),
-                    Page::Open => open_page(app, ui, &mut bs, &mut out),
+                    Page::Open => open_page(app, ui, &mut bs, &mut out, &mut clear_recent),
                     Page::Info => info(app, ui, &mut bs),
                     Page::SaveAs => save_as(app, ui, &mut bs, &mut out),
                     Page::Print => print(app, ui, &mut bs, &mut out),
@@ -273,13 +287,17 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         out.close = true;
     }
     if let Some(page) = out.page {
-        bs.page = page;
+        bs.select_page(page, !out.ordinary_save);
     }
     // A command run from a page may itself have opened (or replaced) the view; keep that.
     if out.close {
         app.backstage = None;
     } else if app.backstage.is_none() {
         app.backstage = Some(bs);
+    }
+    if clear_recent {
+        app.run_or_alert("ui.clearRecentFiles", json!({}));
+        ctx.request_repaint();
     }
 }
 
@@ -293,6 +311,7 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
         app.run_or_alert("file.save", json!({}));
         out.close = true;
     } else {
+        out.ordinary_save = true;
         out.page = Some(Page::SaveAs);
     }
 }
@@ -330,9 +349,9 @@ fn section(ui: &mut Ui, lang: Language, title: &str) {
     ui.add_space(8.0);
 }
 
-fn dim(ui: &mut Ui, text: &str) {
+fn dim(ui: &mut Ui, text: &str) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    ui.label(RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim));
+    ui.label(RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim))
 }
 
 /// A new-workbook tile: a small sheet drawn in code over its name.
@@ -408,7 +427,8 @@ fn recent_list(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Ou
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
     if app.ui.recent.is_empty() {
-        dim(ui, lang.tr("No recent workbooks yet."));
+        let empty = dim(ui, lang.tr("No recent workbooks yet."));
+        ui.ctx().accesskit_node_builder(empty.id, |node| node.set_live(egui::accesskit::Live::Polite));
         return;
     }
     let width = ui.available_width().min(CONTENT_W);
@@ -583,12 +603,13 @@ fn square_button(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
 
 // ---------------------------------------------------------------- pages
 
-fn home(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
+fn home(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome, clear_recent: &mut bool) {
     let lang = app.ui.language;
     section(ui, lang, "New");
     new_tiles(app, ui, out);
     ui.add_space(22.0);
     section(ui, lang, "Recent");
+    clear_recent_button(app, ui, clear_recent);
     recent_list(app, ui, bs, out, 8);
     if app.ui.recent.len() > 8 {
         ui.add_space(6.0);
@@ -602,7 +623,7 @@ fn new_page(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
     new_tiles(app, ui, out);
 }
 
-fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
+fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome, clear_recent: &mut bool) {
     let lang = app.ui.language;
     if square_button(ui, Icon::OpenFolder, lang.tr("Browse…")).clicked() {
         let before = app.session.active().map(|d| d.uid);
@@ -614,7 +635,18 @@ fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outc
     }
     ui.add_space(22.0);
     section(ui, lang, "Recent");
+    clear_recent_button(app, ui, clear_recent);
     recent_list(app, ui, bs, out, usize::MAX);
+}
+
+fn clear_recent_button(app: &mut SheetApp, ui: &mut Ui, clear_recent: &mut bool) {
+    if !cfg!(target_arch = "wasm32") {
+        let lang = app.ui.language;
+        let clear = egui::Button::new(lang.tr("Clear recent files")).min_size(vec2(0.0, 24.0));
+        if ui.add_enabled(!app.ui.recent.is_empty(), clear).clicked() {
+            *clear_recent = true;
+        }
+    }
 }
 
 /// Review › Protect Workbook and File › Info › Protect Workbook: the protect dialog (with an
@@ -655,7 +687,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
             match &path {
                 Some(p) => dim(ui, p),
                 None => dim(ui, lang.tr("Not saved yet")),
-            }
+            };
         });
     });
     ui.add_space(18.0);
@@ -732,7 +764,7 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
     if square_button(ui, Icon::OpenFolder, &label).clicked() && app.commit_edit(0, 0, false, false) {
         if fmt == "xlsx" {
             let before = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
-            app.open_dialog("saveAs", json!({}));
+            app.open_dialog("saveAs", json!({"saveAs": bs.save_as_explicit}));
             let after = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
             // A question about what the save would lose shows over the sheet.
             let asking = app.dialog.as_ref().is_some_and(|d| d.name() == "saveLoss");
