@@ -2,7 +2,7 @@
 
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value, format_value_full};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
 
 /// Parsed number formats are cached by code, per thread (numfmt's cache).
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -23,16 +23,33 @@ pub fn number_format(code: &str) -> NumberFormat {
     parsed(code)
 }
 
-/// Formats a value with a format code.
+/// Formats a value with a format code, writing separators as the workbook's region does.
 pub fn format(v: &Value, code: &str, wb: &Workbook) -> Formatted {
-    format_value(v, &parsed(code), wb.date_system)
+    format_value_in(v, &parsed(code), wb.date_system, wb.region)
+}
+
+/// Formats a value with a format code written the way `wb`'s region writes it (`#.##0,00` in
+/// `pt-BR`), as the Format Cells field holds it while it is being edited.
+pub fn format_regional(v: &Value, code: &str, wb: &Workbook) -> Formatted {
+    format_value_in(v, &NumberFormat::parse_in(code, wb.region), wb.date_system, wb.region)
+}
+
+/// The format code as `region` writes it (`#.##0,00` in `pt-BR`), for editing.
+pub fn regional_code(code: &str, region: &gridcraft_core::Region) -> String {
+    gridcraft_numfmt::regional_code(code, region)
+}
+
+/// The canonical en-US spelling of a format code typed with `region`'s separators, which is what
+/// a workbook stores and what [`NumberFormat::parse`] reads.
+pub fn canonical_code(code: &str, region: &gridcraft_core::Region) -> String {
+    gridcraft_numfmt::canonical_code(code, region)
 }
 
 /// Whether typing `t` back into a General cell would not give the text `t` again (it would parse
 /// as a number, boolean, error, date or formula, or lose a leading apostrophe). Such text is shown
 /// for editing with a leading `'`, as Excel does for text carrying a quote prefix, so that
 /// committing the editor unchanged keeps the cell as text.
-fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bool {
+fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem, region: &gridcraft_core::Region) -> bool {
     if t.is_empty() {
         return false;
     }
@@ -48,7 +65,19 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bo
     {
         return true;
     }
-    !matches!(gridcraft_core::parse::parse_input(t, sys).value, Value::Text(ref x) if x.as_ref() == t)
+    !matches!(gridcraft_core::parse::parse_input_in(t, sys, region).value, Value::Text(ref x) if x.as_ref() == t)
+}
+
+/// Input for commands that read a cell and submit it again through the regional parser.
+pub(crate) fn regional_input(sheet: &Sheet, c: CellRef, region: &gridcraft_core::Region) -> String {
+    let raw = sheet.input_text(c);
+    if region.decimal != '.'
+        && sheet.cell(c).is_some_and(|cell| cell.formula.is_none() && cell.py.is_none() && matches!(cell.value, Value::Number(_)))
+    {
+        raw.replace('.', &region.decimal.to_string())
+    } else {
+        raw
+    }
 }
 
 /// What the cell editor and the formula bar start from. Same as `Cell::input_text`, except that a
@@ -57,26 +86,32 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bo
 /// `dddd, mmmm d`), an ISO `yyyy-mm-dd` (with `hh:mm:ss` for a time of day; just `hh:mm:ss`
 /// for a time alone) is used instead, and if even that would not read back, the serial.
 pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    let raw = sheet.input_text(c);
+    let raw = regional_input(sheet, c, wb.region);
     let Some(cell) = sheet.cell(c) else { return raw };
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
         && wb.styles.get(cell.style).num_fmt.as_str() != "@"
-        && text_needs_quote_prefix(t, wb.date_system)
+        && text_needs_quote_prefix(t, wb.date_system, wb.region)
     {
         return format!("'{raw}");
     }
     let Value::Number(n) = &cell.value else { return raw };
     let code = wb.styles.get(cell.style).num_fmt.as_str();
-    if cell.formula.is_some() || !parsed(code).is_date() {
+    // A formula or Python code is shown as written: only a constant number gets the region's decimal.
+    if cell.formula.is_some() || cell.py.is_some() {
         return raw;
     }
-    let reads_back = |s: &str| matches!(gridcraft_core::parse::parse_input(s, wb.date_system).value, Value::Number(m) if (m - n).abs() < 1e-9);
+    let regional = raw;
+    if !parsed(code).is_date() {
+        return regional;
+    }
+    let reads_back =
+        |s: &str| matches!(gridcraft_core::parse::parse_input_in(s, wb.date_system, wb.region).value, Value::Number(m) if (m - n).abs() < 1e-9);
     let shown = format(&cell.value, code, wb).text;
     if reads_back(&shown) {
         return shown;
     }
-    let Some(dt) = gridcraft_core::date::datetime_from_serial(wb.date_system, *n) else { return raw };
+    let Some(dt) = gridcraft_core::date::datetime_from_serial(wb.date_system, *n) else { return regional };
     let time = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
     let date = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
     let iso = if *n < 1.0 {
@@ -86,7 +121,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     } else {
         format!("{date} {time}")
     };
-    if reads_back(&iso) { iso } else { raw }
+    if reads_back(&iso) { iso } else { regional }
 }
 
 /// Whether `c` has a formula or Python code that must not be shown: its cell is formatted
@@ -162,7 +197,7 @@ pub(crate) fn value_text_full_as(wb: &Workbook, v: &Value, code: &str) -> String
 }
 
 /// The formatted text with a single space where a `*x` repeat fill would expand.
-fn with_fill_space(f: Formatted) -> String {
+pub(crate) fn with_fill_space(f: Formatted) -> String {
     match f.fill {
         Some((_, pos)) => {
             let mut t = f.text;
