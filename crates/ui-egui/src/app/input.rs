@@ -41,9 +41,18 @@ fn held_keys_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique("gridcraft.held_keys").with(ctx.viewport_id())
 }
 
-/// What is typed, pressed, pasted or composed.
+/// What is typed, pressed, pasted (text or a picture) or composed.
 fn is_keyboard(ev: &egui::Event) -> bool {
-    matches!(ev, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))
+    matches!(
+        ev,
+        egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::PasteImage(_)
+            | egui::Event::Copy
+            | egui::Event::Cut
+            | egui::Event::Ime(_)
+    )
 }
 
 impl SheetApp {

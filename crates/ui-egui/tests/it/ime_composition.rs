@@ -204,3 +204,44 @@ fn shift_space_whose_text_comes_first_types_nothing() {
     h.run_steps(4);
     assert!(h.state().editor.is_none(), "Shift+Space opened no edit");
 }
+
+/// A picture pasted after the key that ends an edit waits with the keys after that key: Esc, ↓ and
+/// a pasted picture in one frame put the picture one row down, as one frame each would.
+#[test]
+fn a_picture_pasted_after_the_key_that_ends_an_edit_waits_its_turn() {
+    let mut h = fixture();
+    h.input_mut().events.push(Event::Text("x".into()));
+    h.run_steps(2);
+    assert_eq!(editor_text(&h).as_deref(), Some("x"));
+    let mut typed: Vec<Event> = key(egui::Key::Escape).into();
+    typed.extend(key(egui::Key::ArrowDown));
+    typed.push(Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([4, 3], vec![egui::Color32::RED; 12]))));
+    h.input_mut().events.extend(typed);
+    h.run_steps(6);
+    let sh = h.state().session.active().unwrap().wb.active().unwrap();
+    let at: Vec<String> = sh.images.iter().map(|i| i.anchor.cell.a1()).collect();
+    assert_eq!(at, ["A2"], "the picture went where ↓ led");
+}
+
+/// Enter held over to the next frame goes the way it was pressed: an unshifted Enter typed after ←
+/// in one frame, in an edit opened with F2, moves down even with Shift down by the next frame.
+#[test]
+fn enter_held_over_to_the_next_frame_goes_the_way_it_was_pressed() {
+    let mut s = crate::support::blank_session();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let mut h = fixture_with(s);
+    h.input_mut().events.extend(key(egui::Key::F2));
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("x".into()));
+    h.run_steps(2);
+    let mut typed: Vec<Event> = key(egui::Key::ArrowLeft).into();
+    typed.extend(key(egui::Key::Enter));
+    h.input_mut().events.extend(typed);
+    h.step();
+    h.input_mut().events.push(Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.run_steps(4);
+    h.input_mut().events.push(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+    assert_eq!(input(&h, "B2"), "x", "Enter ended the edit");
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("B3").unwrap(), "and went down, as it was pressed");
+}

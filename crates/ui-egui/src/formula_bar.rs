@@ -698,16 +698,24 @@ fn editor_shortcuts(
 /// Enter, Tab, Esc and their variants: the move to make, whether the edit is cancelled, and
 /// whether `=PY` then Tab starts Python mode.
 fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> (Option<EditorAction>, bool, bool) {
-    let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift) = ui.input_mut(|i| {
-        let m = i.modifiers;
+    let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, enter_shift, tab_shift) = ui.input_mut(|i| {
         let alt_enter = i.consume_key(egui::Modifiers::ALT, Key::Enter) || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, Key::Enter);
         let ctrl_shift_enter = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter);
         let cmd_enter = i.consume_key(egui::Modifiers::COMMAND, Key::Enter);
+        // Which way Enter and Tab go is their own Shift, not this pass's: a key held over from an
+        // earlier pass (`SheetApp::hold_keys_after`) comes with the modifiers it was pressed with.
+        let shift_of = |k: Key| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k => Some(modifiers.shift),
+                _ => None,
+            })
+        };
+        let (enter_shift, tab_shift) = (shift_of(Key::Enter).unwrap_or(false), shift_of(Key::Tab).unwrap_or(false));
         let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::SHIFT, Key::Enter);
         let tab = i.consume_key(egui::Modifiers::NONE, Key::Tab) || i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
         let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
         dismiss_completion(i, &mut ed.completion);
-        (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, m.shift)
+        (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, enter_shift, tab_shift)
     });
     if alt_enter {
         let b = ed.text.char_indices().nth(ed.caret).map(|(i, _)| i).unwrap_or(ed.text.len());
@@ -717,16 +725,16 @@ fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> 
         ed.sync_caret = true;
     }
     // `=PY` then Tab starts Python mode, as in Excel.
-    let py_trigger = tab && !shift && ed.is_py_trigger();
+    let py_trigger = tab && !tab_shift && ed.is_py_trigger();
     let mut action = if py_trigger {
         None
     } else if !ed.autocomplete.is_empty() && tab {
         ed.accept_autocomplete();
         None
     } else if enter {
-        Some((if shift { -1 } else { 1 }, 0, false, false))
+        Some((if enter_shift { -1 } else { 1 }, 0, false, false))
     } else if tab {
-        Some((0, if shift { -1 } else { 1 }, false, false))
+        Some((0, if tab_shift { -1 } else { 1 }, false, false))
     } else {
         None
     };
