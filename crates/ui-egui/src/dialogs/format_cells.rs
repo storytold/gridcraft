@@ -7,7 +7,8 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     // labels are translated. The Fill tab is keyed by context: the Alignment tab's "Fill" is a
     // different word in some languages.
     let lang = app.ui.language;
-    ui.horizontal(|ui| {
+    // The tab row wraps on a narrow window instead of pushing the dialog past its edge.
+    ui.horizontal_wrapped(|ui| {
         for (tab, key) in [
             ("Number", "Number"),
             ("Alignment", "Alignment"),
