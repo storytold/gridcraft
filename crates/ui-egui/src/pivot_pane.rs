@@ -121,6 +121,11 @@ fn drag_context(app: &SheetApp, pivot: &str) -> Option<(u64, u64, usize, String)
     Some((d.uid, d.revision, d.wb.active_sheet.get(), pivot.to_string()))
 }
 
+/// Losing the window ends the gesture, even if focus returned before the next UI pass.
+fn drag_interrupted(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.focused || i.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))))
+}
+
 fn field_source(
     response: &egui::Response,
     context: &(u64, u64, usize, String),
@@ -130,6 +135,9 @@ fn field_source(
     calculated: bool,
     virtual_values: bool,
 ) {
+    if drag_interrupted(&response.ctx) {
+        return;
+    }
     response.dnd_set_drag_payload(FieldDrag {
         context: context.clone(),
         field: field.to_string(),
@@ -181,7 +189,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     };
     let Some(context) = drag_context(app, &name) else { return };
     if let Some(drag) = egui::DragAndDrop::payload::<FieldDrag>(ui.ctx())
-        && drag.context != context
+        && (drag.context != context || drag_interrupted(ui.ctx()))
     {
         egui::DragAndDrop::clear_payload(ui.ctx());
     }

@@ -124,6 +124,42 @@ fn escape_and_pane_whitespace_cancel_without_mutation() {
 }
 
 #[test]
+fn losing_window_focus_cancels_a_field_drag_without_changing_the_pivot_or_undo() {
+    for release_while_unfocused in [false, true] {
+        let mut h = harness();
+        seed_history(&mut h);
+        h.state_mut().session.journal.clear();
+        let original = serde_json::to_value(&h.state().session.active().unwrap().wb.active().unwrap().pivots[0]).unwrap();
+        let start = button(&h, "Region");
+        let outside = pos2(400.0, 300.0);
+        pointer(&mut h, start, true);
+        h.input_mut().events.push(Event::PointerMoved(start + vec2(12.0, 0.0)));
+        super::support::frames(&mut h, 1);
+        assert!(egui::DragAndDrop::has_any_payload(&h.ctx), "the gesture must start a drag");
+
+        h.input_mut().focused = false;
+        h.input_mut().events.push(Event::WindowFocused(false));
+        super::support::frames(&mut h, 1);
+        // Some native backends deliver the release while unfocused; others miss it.
+        if release_while_unfocused {
+            pointer(&mut h, outside, false);
+        }
+        h.input_mut().focused = true;
+        h.input_mut().events.push(Event::WindowFocused(true));
+        super::support::frames(&mut h, 1);
+        pointer(&mut h, outside, true);
+        pointer(&mut h, outside, false);
+        super::support::frames(&mut h, 2);
+
+        let d = h.state().session.active().unwrap();
+        assert_eq!(serde_json::to_value(&d.wb.active().unwrap().pivots[0]).unwrap(), original);
+        assert_eq!((d.undo.len(), d.redo.len()), (1, 1));
+        assert!(!h.state().session.journal.iter().any(|(id, _)| id.starts_with("pivot.")));
+        assert!(h.state().message.is_none());
+    }
+}
+
+#[test]
 fn clicking_still_opens_the_field_menu() {
     let mut h = harness();
     h.get_by_label("Region ▾").click();
