@@ -477,6 +477,53 @@ mod tests {
         assert!(n < 12, "the other chart still comes from the cache, got {n}");
     }
 
+    fn define(h: &mut Harness, name: &str, formula: &str) {
+        let d = h.state_mut().session.active_mut().unwrap();
+        Arc::make_mut(&mut d.wb).names.push(gridcraft_engine::model::DefinedName {
+            name: name.into(),
+            scope: None,
+            formula: formula.into(),
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+
+    #[test]
+    fn a_name_over_a_computed_indirect_keeps_its_chart_cached() {
+        let mut h = harness(two_charts());
+        exec(&mut h, "cell.set", json!({"cell": "Z1", "input": "Sheet1!$B$2:$B$12"}));
+        define(&mut h, "Picked", "INDIRECT(Sheet1!$Z$1)");
+        {
+            let d = h.state_mut().session.active_mut().unwrap();
+            let sh = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+            sh.charts[0].series[0].values = "=Picked".into();
+            sh.charts[1].series[0].values = "=Picked".into();
+        }
+        h.run_steps(4);
+        let n = rendered_after(&mut h, |h| h.run_steps(20));
+        assert_eq!(n, 0, "no name is volatile: both charts stay cached");
+        // A volatile name anywhere in the workbook could be the one the target picks.
+        define(&mut h, "Clock", "NOW()");
+        h.run_steps(4);
+        let n = rendered_after(&mut h, |h| h.run_steps(6));
+        assert!(n >= 12, "both charts are rendered on each frame, got {n}");
+    }
+
+    #[test]
+    fn a_series_name_with_an_apostrophe_keeps_its_chart_cached() {
+        let mut h = harness(two_charts());
+        {
+            let d = h.state_mut().session.active_mut().unwrap();
+            let sh = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+            for ch in &mut sh.charts {
+                ch.series[0].name = Some("Bob's sales".into());
+            }
+        }
+        h.run_steps(4);
+        let n = rendered_after(&mut h, |h| h.run_steps(20));
+        assert_eq!(n, 0, "a literal name with an apostrophe is not volatile");
+    }
+
     #[test]
     fn closed_documents_are_forgotten_without_painting_a_chart() {
         let mut h = harness(two_charts());

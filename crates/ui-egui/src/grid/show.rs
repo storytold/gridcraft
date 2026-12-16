@@ -484,6 +484,7 @@ fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache, label_hit: &mut LabelHit
             label_hit,
             tokens: t,
             active_row,
+            sparks: crate::sparkcache::Sparks::of(app, wb),
         });
         paint_selection(SelectionPaintInput { painter: &p, geo, sheet: sh, selection: sel, outline, tokens: t, app, rows: *rows, cols: *cols });
     }
