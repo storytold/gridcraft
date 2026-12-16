@@ -1,32 +1,17 @@
 //! How cells look as text: number formats applied, for the grid, clipboard, CSV and agents.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{Sheet, Workbook};
 use gridcraft_numfmt::{Formatted, NumberFormat, format_value, format_value_full};
 
-/// Parsed number formats are cached by code.
+/// Parsed number formats are cached by code, per thread (numfmt's cache).
 pub(crate) fn parsed(code: &str) -> NumberFormat {
-    static CACHE: std::sync::LazyLock<Mutex<HashMap<String, NumberFormat>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
     // A code of more bytes than 4 × the character limit can't be within it: it shows as General
     // without being hashed or scanned again for every cell that shares it.
     if code.len() > 4 * gridcraft_numfmt::MAX_FORMAT_CODE_CHARS {
         return NumberFormat::parse("General");
     }
-    let lock = || CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(f) = lock().get(code) {
-        return f.clone();
-    }
-    // Parse outside the lock, so a slow code never blocks the other threads' lookups.
-    let f = NumberFormat::parse(code);
-    let mut m = lock();
-    if m.len() > 4096 {
-        m.clear();
-    }
-    m.insert(code.to_string(), f.clone());
-    f
+    NumberFormat::parse_cached(code)
 }
 
 /// The parsed format of `code`; one longer than the character limit is a General format that keeps

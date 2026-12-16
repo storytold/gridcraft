@@ -270,6 +270,7 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
 fn properties(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let pr = &mut cx.wb.props;
+        let mut fields = serde_json::Map::new();
         for (k, slot) in [
             ("title", &mut pr.title),
             ("subject", &mut pr.subject),
@@ -281,8 +282,9 @@ fn properties(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(v) = str_param(p, k) {
                 *slot = v.to_string();
             }
+            fields.insert(k.to_owned(), Json::String(slot.clone()));
         }
-        Ok(serde_json::to_value(&cx.wb.props).unwrap_or_default())
+        Ok(Json::Object(fields))
     })
 }
 

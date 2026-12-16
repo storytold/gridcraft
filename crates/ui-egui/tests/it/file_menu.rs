@@ -167,6 +167,107 @@ fn print_preview_draws_checkbox_cells_but_keeps_plain_booleans() {
 }
 
 #[test]
+fn print_preview_uses_error_modes_and_preserves_visible_formulas() {
+    use egui::Shape;
+    use gridcraft_engine::model::ErrorPrintMode;
+    use serde_json::json;
+
+    let mut h = harness(Services::default());
+    for (cell, input) in [("A1", "=1/0"), ("A2", "#REF!"), ("A3", "'#DIV/0!")] {
+        h.state_mut().run("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    h.state_mut().run("formulas.showFormulas", json!({"on": true})).unwrap();
+    h.state_mut().run("ui.backstage", json!({"page": "print"})).unwrap();
+
+    for (mode, printed_error) in [
+        (ErrorPrintMode::Displayed, Some("#REF!")),
+        (ErrorPrintMode::Blank, None),
+        (ErrorPrintMode::Dash, Some("--")),
+        (ErrorPrintMode::Na, Some("#N/A")),
+    ] {
+        let doc = h.state_mut().session.active_mut().unwrap();
+        Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().print.error_print_mode = Some(mode);
+        h.run_steps(3);
+        assert_eq!(page(&h), Some("print"));
+        let count = |text| h.output().shapes.iter().filter(|shape| matches!(&shape.shape, Shape::Text(t) if t.galley.text() == text)).count();
+        assert_eq!(count("=1/0"), 1, "{mode:?}");
+        assert_eq!(count("#DIV/0!"), 1, "{mode:?}");
+        for error in ["#REF!", "--", "#N/A"] {
+            assert_eq!(count(error), usize::from(printed_error == Some(error)), "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn clear_recent_files_from_backstage_keeps_open_workbooks() {
+    use egui::accesskit::Role;
+    use gridcraft_engine::model::Workbook;
+
+    const CLEAR: &str = "Clear recent files";
+    const FIRST: &str = "Recent Alpha.xlsx";
+    const SECOND: &str = "Recent Beta.xlsx";
+    let dir = std::env::temp_dir().join(format!("gridcraft-clear-recent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let alpha = dir.join(FIRST);
+    let beta = dir.join(SECOND);
+    let bytes = gridcraft_xlsx::write_xlsx(&Workbook::new()).unwrap();
+    for path in [&alpha, &beta] {
+        std::fs::write(path, &bytes).unwrap();
+    }
+    let mut h = harness(Services::default());
+    h.state_mut().ui.autocomplete = false;
+    h.state_mut().open_path(alpha.to_str().unwrap());
+    h.state_mut().open_path(beta.to_str().unwrap());
+    assert_eq!(h.state().ui.recent, [beta.to_str().unwrap(), alpha.to_str().unwrap()]);
+    // Refresh the accessibility tree after direct state opens before navigating the actual File tab.
+    h.run_steps(3);
+    let documents = |app: &SheetApp| app.session.documents().iter().map(|doc| (doc.uid, doc.path.clone(), doc.is_dirty())).collect::<Vec<_>>();
+    let before = documents(h.state());
+    let active = h.state().session.active_window();
+    assert!(before.iter().any(|(_, path, dirty)| path.as_deref() == alpha.to_str() && !dirty));
+    assert!(before.iter().any(|(_, path, dirty)| path.as_deref() == beta.to_str() && !dirty));
+
+    choose(&mut h, "Home");
+    assert!(!h.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    choose(&mut h, "Open");
+    h.get_by_role_and_label(Role::Button, FIRST);
+    h.get_by_role_and_label(Role::Button, SECOND);
+    h.get_by_role_and_label(Role::Button, CLEAR).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, CLEAR).is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(page(&h), Some("open"));
+    assert!(h.state().ui.recent.is_empty());
+    assert!(h.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    h.get_by_label("No recent workbooks yet.");
+    assert!(h.query_by_label(FIRST).is_none());
+    assert!(h.query_by_label(SECOND).is_none());
+    assert_eq!(documents(h.state()), before);
+    assert_eq!(h.state().session.active_window(), active);
+
+    let saved_prefs = serde_json::to_vec(&h.state().ui).unwrap();
+    let mut restarted = harness(Services::default());
+    restarted.state_mut().ui = serde_json::from_slice::<gridcraft_ui_egui::UiState>(&saved_prefs).unwrap().at_startup();
+    choose(&mut restarted, "Open");
+    assert!(restarted.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    assert!(!restarted.state().ui.autocomplete);
+    restarted.state_mut().open_path(alpha.to_str().unwrap());
+    // Opening a workbook closes Backstage, so render the ribbon before the next File-tab click.
+    restarted.run_steps(3);
+    choose(&mut restarted, "Open");
+    assert_eq!(restarted.state().ui.recent, [alpha.to_str().unwrap()]);
+    assert!(!restarted.get_by_role_and_label(Role::Button, CLEAR).accesskit_node().is_disabled());
+    restarted.get_by_role_and_label(Role::Button, FIRST);
+    assert!(restarted.query_by_label(SECOND).is_none());
+    for path in [&alpha, &beta] {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn new_and_open_from_the_file_tab_keep_the_ribbon_as_it_was() {
     let opened = Arc::new(Mutex::new(0));
     let capture = opened.clone();

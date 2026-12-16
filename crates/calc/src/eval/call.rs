@@ -302,7 +302,8 @@ impl<'h> Evaluator<'h> {
     pub(super) fn builtin(&mut self, name: &str, args: &[Expr]) -> Ev {
         let Some(spec) = gridcraft_functions::lookup(name) else {
             // A defined name holding a LAMBDA, or a LET-bound lambda.
-            return match self.name(name) {
+            let missing = if self.track_unavailable { CellError::UnavailableFunction } else { CellError::Name };
+            return match self.name_or_error(name, missing) {
                 Ev::L(l) => self.apply_lambda(&l, args),
                 Ev::V(Value::Error(x)) => err(x),
                 _ => err(CellError::Name),

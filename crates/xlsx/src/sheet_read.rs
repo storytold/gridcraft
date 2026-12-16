@@ -12,8 +12,8 @@ use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRe
 use gridcraft_formula::Expr;
 use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, EditRange, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo,
-    NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table,
-    TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
+    NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis, SparklineEmpty,
+    SparklineGroup, SparklineKind, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
 };
 
 use crate::IoError;
@@ -620,6 +620,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         }
         sheet.print.page_order = ps.page_order.as_deref().and_then(PageOrder::parse).unwrap_or_default();
         sheet.print.first_page_number = if ps.use_first_page_number.unwrap_or(false) { ps.first_page_number } else { None };
+        sheet.print.black_and_white = ps.black_and_white;
         let dimensions = ps
             .paper_width
             .as_deref()
@@ -631,6 +632,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             Some((w, h)) => gridcraft_model::paper::for_size(w, h),
             None => ps.paper_size.and_then(paper_name),
         };
+        sheet.print.error_print_mode = ps.errors.as_deref().and_then(gridcraft_model::ErrorPrintMode::parse);
         if let Some(p) = paper {
             sheet.print.paper = p.to_string();
         }
@@ -693,7 +695,7 @@ fn push_hyperlink(cx: &mut Ctx<'_>, name: &str, h: RawHyperlink<'_>, rels: &Hash
     }
     let tooltip = h.tooltip.map(|t| truncate_chars(t, MAX_TOOLTIP_CHARS));
     let link_bytes = (target.len() + tooltip.as_ref().map_or(0, String::len)) as u64;
-    let link = Hyperlink { target, tooltip, external };
+    let link = Hyperlink { target, tooltip, external, auto_pasted: false };
     for c in h.range.iter() {
         if budget.cells >= MAX_HYPERLINK_CELLS {
             cx.warn(format!("sheet \"{name}\": hyperlinks past the first {MAX_HYPERLINK_CELLS} cells were dropped"));
@@ -1187,6 +1189,53 @@ pub fn parse_sqref(s: Option<&str>) -> Vec<RangeRef> {
     s.unwrap_or("").split_whitespace().filter_map(RangeRef::parse).collect()
 }
 
+fn read_sparkline_group(cx: &Ctx<'_>, group: &El, sheet: &mut Sheet) {
+    let Some(members) = group.child("sparklines") else { return };
+    let kind = match group.attr("type") {
+        Some("column") => SparklineKind::Column,
+        Some("stacked") => SparklineKind::WinLoss,
+        _ => SparklineKind::Line,
+    };
+    let color = group.child("colorSeries").map(|c| read_color(c, &cx.palette)).unwrap_or_default();
+    let markers = group.flag("markers", false);
+    let axis = |kind, manual| match group.attr(kind) {
+        Some("individual") => Some(SparklineAxis::Individual),
+        Some("group") => Some(SparklineAxis::Group),
+        Some("custom") => Some(SparklineAxis::Custom(group.attr_f64(manual))),
+        _ => None,
+    };
+    let empty = match group.attr("displayEmptyCellsAs") {
+        Some("gap") => Some(SparklineEmpty::Gap),
+        Some("zero") => Some(SparklineEmpty::Zero),
+        Some("span") => Some(SparklineEmpty::Span),
+        _ => None,
+    };
+    let start = sheet.sparklines.len();
+    let settings = SparklineGroup {
+        id: start,
+        minimum: axis("minAxisType", "manualMin"),
+        maximum: axis("maxAxisType", "manualMax"),
+        empty,
+        display_hidden: group.attr_bool("displayHidden"),
+    };
+    for member in members.kids("sparkline") {
+        let source = member.child("f").map(|f| f.text.trim().to_string()).unwrap_or_default();
+        if let Some(cell) = member.child("sqref").and_then(|q| CellRef::parse(q.text.trim())) {
+            sheet.sparklines.push(Sparkline { cell, source, kind, color, markers, group: Some(settings) });
+        }
+    }
+    // Old GridCraft files and newly authored sparklines use a one-member gap group.
+    if sheet.sparklines.len() == start + 1
+        && settings.minimum.is_none()
+        && settings.maximum.is_none()
+        && settings.empty == Some(SparklineEmpty::Gap)
+        && settings.display_hidden.is_none()
+        && let Some(member) = sheet.sparklines.get_mut(start)
+    {
+        member.group = None;
+    }
+}
+
 /// Worksheet extensions: x14 data validations and sparklines.
 fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64) {
     for ext in e.kids("ext") {
@@ -1201,20 +1250,8 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                     }
                 }
                 "sparklineGroups" => {
-                    for g in c.kids("sparklineGroup") {
-                        let kind = match g.attr("type") {
-                            Some("column") => SparklineKind::Column,
-                            Some("stacked") => SparklineKind::WinLoss,
-                            _ => SparklineKind::Line,
-                        };
-                        let color = g.child("colorSeries").map(|c| read_color(c, &cx.palette)).unwrap_or_default();
-                        let markers = g.flag("markers", false);
-                        for s in g.child("sparklines").map(|s| s.kids("sparkline").collect::<Vec<_>>()).unwrap_or_default() {
-                            let source = s.child("f").map(|f| f.text.trim().to_string()).unwrap_or_default();
-                            if let Some(cell) = s.child("sqref").and_then(|q| CellRef::parse(q.text.trim())) {
-                                sheet.sparklines.push(Sparkline { cell, source, kind, color, markers });
-                            }
-                        }
+                    for group in c.kids("sparklineGroup") {
+                        read_sparkline_group(cx, group, sheet);
                     }
                 }
                 "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),
@@ -1301,6 +1338,7 @@ mod tests {
             xf_map: vec![],
             dxfs: vec![],
             palette: vec![],
+            shape_outline_theme: None,
             date_system: DateSystem::D1900,
             styles: Default::default(),
             persons: Default::default(),
