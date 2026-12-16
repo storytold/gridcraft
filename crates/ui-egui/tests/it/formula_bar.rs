@@ -107,6 +107,68 @@ fn bar_grows_to_five_lines_then_scrolls_with_name_box_pinned() {
 }
 
 #[test]
+fn right_click_keeps_the_formula_bar_text_selected() {
+    use egui::PointerButton;
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut session = blank();
+    session.execute("cell.set", json!({"cell": "A1", "input": "Entertainment"})).unwrap();
+    let mut h = crate::common::os_harness(session, egui::os::OperatingSystem::Nix);
+    h.state_mut().begin_edit(None, true);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    let id = egui::Id::unique("gridcraft.formula_bar");
+    let selected = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap().cursor.char_range().unwrap();
+    assert!(!selected.is_empty());
+    let field = h.get_by_label("Formula Bar").rect();
+    let pos = field.left_center() + vec2(20.0, 0.0);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        let current = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap().cursor.char_range().unwrap();
+        assert_eq!(current, selected, "right-click preserves the highlighted text");
+    }
+    h.run_steps(2);
+    h.check_accessibility();
+    assert!(egui::Popup::is_any_open(&h.ctx), "right-click opens the text menu");
+    h.get_by_label("Copy").click();
+    let mut copied = false;
+    for _ in 0..3 {
+        h.step();
+        copied |= h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "Entertainment"));
+    }
+    assert!(copied, "the mouse Copy action publishes the selected text");
+    assert_eq!(h.state().editor.as_ref().unwrap().text, "Entertainment");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(id));
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    assert!(
+        h.output().platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "Entertainment"))
+    );
+
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape closes the text menu");
+    assert!(h.state().editor.is_some(), "closing the menu keeps the cell edit open");
+    h.check_accessibility();
+}
+
+#[test]
 fn enter_that_closes_a_message_box_adds_no_line_to_the_entry() {
     // A message box over the editor (a data validation alert) takes Enter to close. The bar's
     // field is multi-line, and a field of its own would add a line on that Enter; the editor
@@ -206,4 +268,30 @@ fn code_editor_indents_and_keeps_indentation() {
     h.input_mut().events.push(Event::Text("z".into()));
     h.run_steps(1);
     assert_eq!(h.state().text, "if x:\n    y = 1\n        z");
+}
+
+#[test]
+fn escape_in_the_frame_the_copy_menu_opens_keeps_the_edit() {
+    use egui::PointerButton;
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut h = crate::common::os_harness(blank(), egui::os::OperatingSystem::Nix);
+    h.state_mut().begin_edit(Some("unsaved text".into()), true);
+    h.run_steps(3);
+    let id = egui::Id::unique("gridcraft.formula_bar");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(id), "the editor initially owns the keyboard");
+    let pos = h.get_by_label("Formula Bar").rect().left_center() + vec2(20.0, 0.0);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.input_mut().events.extend(key(Key::Escape, Modifiers::NONE));
+    h.run_steps(1);
+    assert_eq!(h.state().editor.as_ref().map(|edit| edit.text.as_str()), Some("unsaved text"), "the opening menu owns Escape");
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape also closes the opening menu");
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), Some(id), "closing the opening menu restores editor focus");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().editor.is_none(), "ordinary Escape still cancels the edit");
 }
