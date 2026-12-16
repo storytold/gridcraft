@@ -241,6 +241,9 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     // Group boundaries (header in the first row).
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    if sh.tables.iter().any(|table| table.range.intersects(&r)) {
+        return Err(bad("data.subtotal", "Subtotals cannot be inserted into a table. Use Convert to Range first."));
+    }
     let mut groups: Vec<(u32, u32, String)> = Vec::new();
     let first = r.start.row + u32::from(header);
     let mut start = first;
@@ -252,10 +255,29 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
             start = row;
         }
     }
+    let caption_column_insert = cols.contains(&group_col);
+    if caption_column_insert && sh.tables.iter().any(|table| table.range.start.col < r.start.col && r.start.col <= table.range.end.col) {
+        return Err(bad("data.subtotal", "Subtotals cannot be inserted into a table. Use Convert to Range first."));
+    }
+    // Whole-row inserts can expand a table in adjacent columns even when the source rectangle is
+    // disjoint. Simulate the bottom-up insert sequence before any command mutates the sheet.
+    let mut table_ranges: Vec<RangeRef> = sh.tables.iter().map(|table| table.range).collect();
+    let grand_total_insert = r.end.row + groups.len() as u32 + 1;
+    for at in groups.iter().rev().map(|(_, g1, _)| *g1 + 1).chain(std::iter::once(grand_total_insert)) {
+        if table_ranges.iter().any(|table| table.start.row < at && at <= table.end.row) {
+            return Err(bad("data.subtotal", "Subtotals cannot be inserted into a table. Use Convert to Range first."));
+        }
+        for table in &mut table_ranges {
+            if at <= table.start.row {
+                table.start.row += 1;
+                table.end.row += 1;
+            }
+        }
+    }
     let summary_below = sh.summary_below;
     // When the grouping field is itself summarised its total cells can't hold the captions, so,
     // as Excel does, a caption column goes in front of the list and the list moves one right.
-    let (label_col, cols, end_col) = if cols.contains(&group_col) {
+    let (label_col, cols, end_col) = if caption_column_insert {
         let at = RangeRef::cols(r.start.col, r.start.col).a1();
         s.execute("home.insertColumns", json!({"sheet": sheet, "cols": at}))?;
         let shifted = cols.iter().map(|&c| if c >= r.start.col { c.saturating_add(1) } else { c }).collect::<Vec<u32>>();
