@@ -152,7 +152,8 @@ pub struct Window {
 }
 
 impl Window {
-    /// A client for the window on `127.0.0.1:port` with `token`; connects on the first call.
+    /// A client for the window on `127.0.0.1:port` with `token`. It only stores them: each call
+    /// opens and authenticates its own connection.
     pub fn new(port: u16, token: String) -> Self {
         Self { addr: SocketAddr::from(([127, 0, 0, 1], port)), token, next_id: 1 }
     }
@@ -162,9 +163,19 @@ impl Window {
         self.open_connection().map(drop).map_err(AttemptError::message)
     }
 
+    /// Checks only that something accepts connections on the window's port, without the
+    /// handshake: the first call authenticates anyway.
+    fn reachable(&self) -> Result<(), String> {
+        self.tcp_connect().map(drop).map_err(AttemptError::message)
+    }
+
+    fn tcp_connect(&self) -> Result<TcpStream, AttemptError> {
+        TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT)
+            .map_err(|e| AttemptError::Unsent(format!("could not connect to the GridCraft window ({e})")))
+    }
+
     fn open_connection(&self) -> Result<(BufReader<TcpStream>, TcpStream), AttemptError> {
-        let stream = TcpStream::connect_timeout(&self.addr, CONNECT_TIMEOUT)
-            .map_err(|e| AttemptError::Unsent(format!("could not connect to the GridCraft window ({e})")))?;
+        let stream = self.tcp_connect()?;
         stream.set_nodelay(true).ok();
         let setup_error = |e: io::Error| AttemptError::Unsent(e.to_string());
         stream.set_read_timeout(Some(CALL_TIMEOUT)).map_err(setup_error)?;
@@ -305,7 +316,9 @@ pub fn control_window(addr: &str) -> Result<Window, String> {
     }
     .map_err(|e| format!("no control token: {e} (start GridCraft with --control on this machine and user, or set {TOKEN_ENV})"))?;
     let window = Window::new(port, token);
-    window.connect().map_err(|e| format!("cannot reach the GridCraft app on 127.0.0.1:{port}: {e} (start it with `gridcraft --control {port}`)"))?;
+    window
+        .reachable()
+        .map_err(|e| format!("cannot reach the GridCraft app on 127.0.0.1:{port}: {e} (start it with `gridcraft --control {port}`)"))?;
     Ok(window)
 }
 
