@@ -8,6 +8,7 @@ use crate::*;
 
 mod budget;
 mod data_table;
+mod long_series;
 
 const ALL_KINDS: [ChartKind; 29] = [
     ChartKind::ColumnClustered,
@@ -720,7 +721,7 @@ fn axis_labels_use_number_format() {
 #[test]
 fn resolve_from_workbook() {
     let mut wb = Workbook::new();
-    let cur = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt(Arc::from("$#,##0")), ..Style::default() });
+    let cur = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt::new("$#,##0"), ..Style::default() });
     {
         let s = wb.sheet_mut(0).unwrap();
         s.name = "Sales".into();

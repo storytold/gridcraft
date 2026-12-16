@@ -236,6 +236,9 @@ struct Discovery {
     /// Identity (dev+inode) of each collected file, so a rescan reached by a shallower path doesn't add it twice.
     #[cfg(unix)]
     file_ids: std::collections::HashSet<(u64, u64)>,
+    /// Shallowest depth at which each directory identity was scanned.
+    #[cfg(unix)]
+    directory_depths: std::collections::HashMap<(u64, u64), usize>,
     failures: Vec<FileReport>,
 }
 
@@ -260,11 +263,16 @@ impl Discovery {
 /// (`~$…`) are skipped.
 fn collect_inputs(inputs: &[String]) -> Discovery {
     let mut out = Discovery::default();
-    let mut seen = std::collections::HashMap::new();
     for i in inputs {
         let p = PathBuf::from(i);
         if p.is_dir() {
-            if !walk(&p, 0, false, &mut out, &mut seen) {
+            if !walk(
+                &p,
+                0,
+                &mut out,
+                #[cfg(unix)]
+                false,
+            ) {
                 break;
             }
         } else if !out.add_file(p) {
@@ -280,11 +288,9 @@ fn collect_inputs(inputs: &[String]) -> Discovery {
     out
 }
 
-/// Returns false only when the global file budget stops traversal. `seen` holds the shallowest
-/// depth each directory was scanned from; `rescan` is set below a directory reached again from a
-/// shallower path (its depth-limited subtree may now fit), where already collected files are skipped.
-#[cfg_attr(not(unix), allow(unused_mut))]
-fn walk(dir: &Path, depth: usize, mut rescan: bool, out: &mut Discovery, seen: &mut std::collections::HashMap<(u64, u64), usize>) -> bool {
+/// Returns false only when the global file budget stops traversal. On Unix, `rescan` is set below
+/// a directory reached again from a shallower path, where already collected files are skipped.
+fn walk(dir: &Path, depth: usize, out: &mut Discovery, #[cfg(unix)] mut rescan: bool) -> bool {
     // A directory is visited once by identity (dev+inode on unix) unless reached from a shallower
     // path: several links to the same directory are aliases, not exponential branches of the scan
     // (each directory is scanned at most MAX_DEPTH + 1 times). Other platforms keep the depth cap only.
@@ -295,13 +301,13 @@ fn walk(dir: &Path, depth: usize, mut rescan: bool, out: &mut Discovery, seen: &
             let identity = (m.dev(), m.ino());
             // A directory past the depth limit is not scanned, so it is not recorded: asked for
             // by name later, it is walked from depth 0.
-            match seen.get(&identity) {
+            match out.directory_depths.get(&identity) {
                 Some(&shallowest) if shallowest <= depth => return true,
                 Some(_) => rescan = true,
                 None => {}
             }
             if depth <= MAX_DEPTH {
-                seen.insert(identity, depth);
+                out.directory_depths.insert(identity, depth);
             }
         }
     }
@@ -337,7 +343,13 @@ fn walk(dir: &Path, depth: usize, mut rescan: bool, out: &mut Discovery, seen: &
             }
         };
         if metadata.is_dir() {
-            if !walk(&p, depth + 1, rescan, out, seen) {
+            if !walk(
+                &p,
+                depth + 1,
+                out,
+                #[cfg(unix)]
+                rescan,
+            ) {
                 return false;
             }
         } else if p.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm")) {

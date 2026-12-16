@@ -3072,6 +3072,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "unicode-segmentation",
+ "url",
  "web-time",
  "zip",
 ]
@@ -3083,6 +3084,7 @@ dependencies = [
  "gridcraft-core",
  "serde",
  "thiserror 2.0.21",
+ "unicode-general-category",
 ]
 
 [[package]]
@@ -3221,6 +3223,7 @@ dependencies = [
  "craft-cfb",
  "craft-csv",
  "craft-drawingml",
+ "craft-gridcraft-format",
  "craft-math",
  "craft-ods",
  "craft-offcrypto",
@@ -3234,6 +3237,7 @@ dependencies = [
  "gridcraft-math",
  "gridcraft-model",
  "quick-xml 0.42.0",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zip",
