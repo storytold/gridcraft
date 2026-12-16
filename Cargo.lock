@@ -2961,6 +2961,7 @@ version = "0.20.0"
 dependencies = [
  "arboard",
  "chrono",
+ "craft-atomic",
  "craft-automation",
  "craft-control",
  "craft-nightly",

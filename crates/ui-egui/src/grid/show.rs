@@ -72,15 +72,16 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         Rect::from_min_max(pos2((rect.left() + ruler).min(rect.right()), (rect.top() + ruler).min(rect.bottom())), rect.max)
     };
     let Some(lines) = sheet_lines(app, &wb, si) else { return };
+    let percent = app.session.worksheet_zoom(sh);
     let make_geo = |app: &mut SheetApp, scroll: egui::Vec2| -> Geo {
         if paper {
-            let probe = Geo::with_lines(sh, grid_rect, scroll, &lines);
+            let probe = Geo::with_lines_at_zoom(sh, grid_rect, scroll, &lines, percent);
             if let Some(g) = crate::paper_view::grid_for(app, &wb, si, sh, probe.cells.size(), scroll) {
                 let g = crate::paper_view::with_dragged_margin(app, &wb, si, g);
-                return Geo::paged_with_lines(sh, grid_rect, scroll, g, &lines);
+                return probe.on_pages(g);
             }
         }
-        Geo::with_lines(sh, rect, scroll, &lines)
+        Geo::with_lines_at_zoom(sh, rect, scroll, &lines, percent)
     };
     // Scrolling.
     let (scroll_delta, zoom_delta, modifiers, now) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.time));
@@ -89,7 +90,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             // egui's zoom factor is e^(speed × points); one notch is `line_scroll_speed` points.
             let notch = ui.ctx().options(|o| o.input_options.scroll_zoom_speed * o.input_options.line_scroll_speed);
             let turned = zoom_delta.ln() / notch;
-            let mut zooming = WheelZoom::at(app, place, sh.zoom, now);
+            let mut zooming = WheelZoom::at(app, place, percent, now);
             if now - zooming.time > WHEEL_ZOOM_IDLE {
                 zooming.notches = 0.0;
             }
@@ -100,7 +101,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
             // A notch steps once 60% of it has turned, and the rest of it brings `notches` back to
             // about 0. (Past half, so what's left after a step can't step back.) Steps count from
             // where a glide is going, not from where it has got to.
-            let from = zooming.glide.map_or(sh.zoom, |(to, _)| to);
+            let from = zooming.glide.map_or(percent, |(to, _)| to);
             let mut z = from;
             while zooming.notches >= 0.6 {
                 z = wheel_zoom_step(z, true);
@@ -111,11 +112,11 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 zooming.notches += 1.0;
             }
             if z != from {
-                zooming.glide = Some((z, sh.zoom));
+                zooming.glide = Some((z, percent));
             }
             app.grid.wheel_zoom = Some(zooming);
         } else if scroll_delta != egui::Vec2::ZERO {
-            let z = if paper { make_geo(app, view.scroll).z } else { sh.zoom as f32 / 100.0 * DISPLAY_SCALE };
+            let z = if paper { make_geo(app, view.scroll).z } else { percent as f32 / 100.0 * DISPLAY_SCALE };
             let mut d = scroll_delta;
             // A horizontal swipe moves the content the way the fingers go, which is towards
             // higher columns on a mirrored sheet.
@@ -134,14 +135,14 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         app.grid.touch_pan = true;
     }
     if app.grid.touch_pan && resp.dragged() && ui.input(|i| i.multi_touch().is_none()) {
-        let z = if paper { make_geo(app, view.scroll).z } else { sh.zoom as f32 / 100.0 * DISPLAY_SCALE };
+        let z = if paper { make_geo(app, view.scroll).z } else { percent as f32 / 100.0 * DISPLAY_SCALE };
         let mut d = resp.drag_delta();
         if sh.right_to_left {
             d.x = -d.x;
         }
         view.scroll -= d / z;
     }
-    update_zoom_glide(app, ui, place, sh.zoom, now);
+    update_zoom_glide(app, ui, place, percent, now);
     view.scroll = view.scroll.max(egui::Vec2::ZERO);
     let (mut max_x, mut max_y) = (lines.ci.start(MAX_COLS - 20) as f32, lines.ri.start(MAX_ROWS - 40) as f32);
     if paper {
@@ -964,6 +965,74 @@ fn paint_pages(app: &mut SheetApp, p: &Painter, geo: &Geo, sh: &Sheet) {
         );
     }
     p.rect_stroke(pr, 0.0, Stroke::new(3.0, blue), StrokeKind::Outside);
+}
+
+#[cfg(test)]
+mod desktop_zoom_tests {
+    use super::*;
+
+    fn app() -> SheetApp {
+        let mut s = gridcraft_engine::Session::new();
+        s.new_workbook();
+        SheetApp::new(s, Default::default())
+    }
+
+    #[test]
+    fn review5394_custom_views_respect_personal_zoom() {
+        let mut app = app();
+        app.run("view.zoom", json!({"percent":85})).unwrap();
+        app.run("view.customViews", json!({"save":"Legacy"})).unwrap();
+        app.session.remember_worksheet_zoom = true;
+        app.run("view.zoom", json!({"percent":120})).unwrap();
+        app.run("view.customViews", json!({"show":"Legacy"})).unwrap();
+        assert_eq!(app.session.prefs.worksheet_zoom, Some(120));
+        let views = app.session.execute("view.customViews", json!({"save":"Personal"})).unwrap();
+        assert!(views["Personal"].is_object() && views["Personal"].get("zoom").is_none());
+        assert_eq!(views["Legacy"]["zoom"], 85);
+        app.run("view.zoom", json!({"percent":135})).unwrap();
+        app.run("view.customViews", json!({"show":"Personal"})).unwrap();
+        assert_eq!(app.session.prefs.worksheet_zoom, Some(135));
+        assert_eq!(app.session.doc().unwrap().wb.active().unwrap().zoom, 85);
+    }
+    #[test]
+    fn desktop_zoom_survives_restart_and_leaves_file_zoom_untouched() {
+        let mut first = app();
+        first.session.remember_worksheet_zoom = true;
+        first.run("view.zoom", json!({"percent": 120})).unwrap();
+        let prefs = serde_json::to_vec(&first.session.prefs).unwrap();
+        let mut next = app();
+        next.session.remember_worksheet_zoom = true;
+        next.session.prefs = serde_json::from_slice(&prefs).unwrap();
+        let shown = |app: &SheetApp| app.session.worksheet_zoom(app.session.doc().unwrap().wb.active().unwrap());
+        assert_eq!(shown(&next), 120);
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().zoom = 85;
+        let bytes = gridcraft_engine::io::save_bytes(&wb, "view.xlsx").unwrap();
+        next.run("file.open", json!({"name":"view.xlsx", "base64":gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+        assert_eq!(shown(&next), 120);
+        let sh = next.session.doc().unwrap().wb.active().unwrap();
+        let geo = Geo::at_zoom(sh, Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0)), egui::Vec2::ZERO, shown(&next));
+        assert!((geo.z - 1.2 * DISPLAY_SCALE).abs() < 0.001);
+        next.run("view.zoom100", json!({})).unwrap();
+        assert_eq!(shown(&next), 100);
+        let doc = next.session.doc().unwrap();
+        assert!(!doc.is_dirty());
+        let bytes = gridcraft_engine::io::save_bytes(&doc.wb, "view.xlsx").unwrap();
+        let (saved, _) = gridcraft_engine::io::open_bytes("view.xlsx", &bytes).unwrap();
+        assert_eq!(saved.active().unwrap().zoom, 85);
+        next.session.new_workbook();
+        assert_eq!(shown(&next), 100);
+        assert_eq!(next.session.prefs.worksheet_zoom, Some(100));
+    }
+
+    #[test]
+    fn invalid_zoom_preserves_other_preferences() {
+        for bad in [json!(9), json!(401), json!("120"), json!(1.5), json!(null)] {
+            let prefs: gridcraft_engine::Prefs = serde_json::from_value(json!({"worksheetZoom":bad, "r1c1":true})).unwrap();
+            assert_eq!(prefs.worksheet_zoom, None);
+            assert!(prefs.r1c1);
+        }
+    }
 }
 
 #[cfg(test)]

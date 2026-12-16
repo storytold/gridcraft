@@ -31,6 +31,7 @@ mod opener;
 mod print;
 mod process_identity;
 mod profile_root;
+mod window;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -45,6 +46,8 @@ use serde_json::json;
 struct App {
     app: SheetApp,
     windows: DocWindows,
+    window: window::WindowState,
+    checkpoint: Checkpoint,
     #[cfg(target_os = "macos")]
     menu: Option<native_menu::NativeMenu>,
     #[cfg(target_os = "macos")]
@@ -56,7 +59,14 @@ struct App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let zoom = ctx.zoom_factor();
+        // Native macOS Zoom can change without updating the cached egui maximized flag.
+        let live = if cfg!(target_os = "macos") { frame.winit_window().map(|w| w.is_maximized()) } else { None };
+        ctx.input(|i| self.window.update_geometry(i.viewport(), zoom, i.content_rect().size(), live));
+        if prefs_enabled() {
+            self.checkpoint.tick(ctx, &self.app, self.window);
+        }
         #[cfg(target_os = "macos")]
         {
             if self.menu.is_none() && std::env::var_os("GRIDCRAFT_NO_NATIVE_MENU").is_none() {
@@ -93,7 +103,9 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self) {
         print::finish_pending_jobs();
-        save_prefs(&self.app);
+        if prefs_enabled() {
+            self.checkpoint.finish(&self.app, self.window);
+        }
         // A ready update installs once the process has exited. The macOS exit below skips
         // dropping the app, so the helper is started here. A nightly has no updater at all.
         if gridcraft_ui_egui::channel::stable_services_allowed() {
@@ -187,15 +199,15 @@ fn log_dir() -> Option<std::path::PathBuf> {
     app_dirs::log_dir()
 }
 
-fn load_prefs(app: &mut SheetApp) {
+fn load_prefs(app: &mut SheetApp) -> window::WindowState {
     if !prefs_enabled() {
-        return;
+        return Default::default();
     }
     // First run (or a ui.json without a usable language): follow the desktop's language.
     app.ui.language = gridcraft_ui_egui::i18n::Language::system();
     // ...and its light or dark appearance (#239), until a theme is chosen and saved in ui.json.
     app.ui.system_theme = true;
-    let Some(dir) = config_dir() else { return };
+    let Some(dir) = config_dir() else { return Default::default() };
     if let Ok(b) = std::fs::read(dir.join("ui.json"))
         && let Ok(ui) = serde_json::from_slice::<gridcraft_ui_egui::UiState>(&b)
     {
@@ -208,20 +220,143 @@ fn load_prefs(app: &mut SheetApp) {
         && let Ok(p) = serde_json::from_slice(&b)
     {
         app.session.prefs = p;
+        if let Ok(value) = serde_json::from_slice(&b) {
+            return window::WindowState::from_prefs(&value);
+        }
     }
+    Default::default()
 }
 
-fn save_prefs(app: &SheetApp) {
-    if !prefs_enabled() {
-        return;
+type Snapshot = [Vec<u8>; 2];
+
+#[derive(Default)]
+struct Checkpoint {
+    last: Option<std::time::Instant>,
+    written: Option<Snapshot>,
+    pending: Option<std::thread::JoinHandle<Option<Snapshot>>>,
+}
+
+#[allow(clippy::disallowed_methods, reason = "The native desktop host can use the system clock.")]
+impl Checkpoint {
+    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+    fn snapshot(app: &SheetApp, window: window::WindowState) -> Option<Snapshot> {
+        let mut prefs = serde_json::to_value(&app.session.prefs).ok()?;
+        window.store(&mut prefs);
+        Some([serde_json::to_vec_pretty(&app.ui).ok()?, serde_json::to_vec_pretty(&prefs).ok()?])
     }
-    let Some(dir) = config_dir() else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(b) = serde_json::to_vec_pretty(&app.ui) {
-        let _ = std::fs::write(dir.join("ui.json"), b);
+
+    fn write(dir: &std::path::Path, data: Snapshot, previous: Option<&Snapshot>) -> Option<Snapshot> {
+        std::fs::create_dir_all(dir).ok()?;
+        // Merge only locally changed fields under a short cross-process lock.
+        let lock = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join("preferences.lock")).ok()?;
+        for delay in [5, 10, 20, 40, 80, 160, 0] {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if delay != 0 => std::thread::sleep(std::time::Duration::from_millis(delay)),
+                Err(_) => return None,
+            }
+        }
+        // Keep each successful baseline even if the sibling file is unavailable.
+        let mut written = previous.cloned().unwrap_or_default();
+        for (index, name) in ["ui.json", "prefs.json"].into_iter().enumerate() {
+            let bytes = &data[index];
+            let before = previous.map(|p| &p[index]);
+            if before == Some(bytes) {
+                continue;
+            }
+            if Self::write_file(dir, name, bytes, before.map(Vec::as_slice)).is_some() {
+                written[index].clone_from(bytes);
+            } else {
+                log::warn!("Unable to save {name}");
+            }
+        }
+        Some(written)
     }
-    if let Ok(b) = serde_json::to_vec_pretty(&app.session.prefs) {
-        let _ = std::fs::write(dir.join("prefs.json"), b);
+
+    fn write_file(dir: &std::path::Path, name: &str, bytes: &[u8], before: Option<&[u8]>) -> Option<()> {
+        let path = &dir.join(name);
+        let mut current: serde_json::Value = match std::fs::read(path) {
+            Ok(raw) => {
+                let valid = if name == "ui.json" {
+                    serde_json::from_slice::<gridcraft_ui_egui::UiState>(&raw).is_ok()
+                } else {
+                    serde_json::from_slice::<gridcraft_engine::Prefs>(&raw).is_ok()
+                };
+                if valid && let Ok(value @ serde_json::Value::Object(_)) = serde_json::from_slice(&raw) {
+                    value
+                } else {
+                    use std::io::Write;
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+                    let mut backup = std::fs::File::create_new(dir.join(format!("{name}.{stamp}.bak"))).ok()?;
+                    backup.write_all(&raw).ok()?;
+                    backup.sync_all().ok()?;
+                    craft_atomic::atomic_write(path, bytes).ok()?;
+                    return Some(());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A first write needs every default, including systemTheme.
+                return craft_atomic::atomic_write(path, bytes).ok();
+            }
+            _ => return None,
+        };
+        let old = before.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or(json!({}));
+        let next: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        for (key, value) in next.as_object()? {
+            if old.get(key) != Some(value) {
+                current.as_object_mut()?.insert(key.clone(), value.clone());
+            }
+        }
+        for key in old.as_object()?.keys() {
+            if next.get(key).is_none() {
+                current.as_object_mut()?.remove(key);
+            }
+        }
+        craft_atomic::atomic_write(path, &serde_json::to_vec_pretty(&current).ok()?).ok()?;
+        Some(())
+    }
+
+    fn join(&mut self) {
+        if let Some(job) = self.pending.take() {
+            if let Ok(Some(written)) = job.join() {
+                self.written = Some(written);
+            } else {
+                log::warn!("Unable to save preferences");
+            }
+        }
+    }
+
+    fn tick(&mut self, ctx: &egui::Context, app: &SheetApp, window: window::WindowState) {
+        let elapsed = self.last.map_or(Self::INTERVAL, |t| t.elapsed());
+        if elapsed < Self::INTERVAL {
+            ctx.request_repaint_after(Self::INTERVAL - elapsed);
+            return;
+        }
+        self.last = Some(std::time::Instant::now());
+        ctx.request_repaint_after(Self::INTERVAL);
+        if self.pending.as_ref().is_some_and(|job| !job.is_finished()) {
+            return;
+        }
+        self.join();
+        if let Some(data) = Self::snapshot(app, window)
+            && self.written.as_ref() != Some(&data)
+            && let Some(dir) = config_dir()
+        {
+            let previous = self.written.clone();
+            self.pending = std::thread::Builder::new().spawn(move || Self::write(&dir, data, previous.as_ref())).ok();
+        }
+    }
+
+    fn finish(&mut self, app: &SheetApp, window: window::WindowState) {
+        self.join();
+        if let Some(data) = Self::snapshot(app, window)
+            && self.written.as_ref() != Some(&data)
+            && let Some(dir) = config_dir()
+            && Self::write(&dir, data, self.written.as_ref()).is_none()
+        {
+            log::warn!("Unable to save preferences on exit");
+        }
     }
 }
 
@@ -592,7 +727,9 @@ fn main() -> eframe::Result<()> {
     if !nightly {
         app.start_update_check();
     }
-    load_prefs(&mut app);
+    let window = load_prefs(&mut app);
+    app.session.remember_worksheet_zoom = prefs_enabled();
+    let checkpoint = Checkpoint { written: Checkpoint::snapshot(&app, window), ..Default::default() };
     // Stamp the startup workbook's author from the persisted user name.
     if app.session.documents().is_empty() {
         app.session.new_workbook();
@@ -649,7 +786,9 @@ fn main() -> eframe::Result<()> {
     if let Some(i) = icon() {
         viewport = viewport.with_icon(i);
     }
-    let window_builder = viewport.clone();
+    let viewport = window.visible().apply(viewport);
+    let mut window_builder = viewport.clone().with_maximized(false);
+    window_builder.position = None;
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     #[cfg(target_os = "macos")]
     let mut options = options;
@@ -676,13 +815,13 @@ fn main() -> eframe::Result<()> {
     let apple_events = &apple_events;
     // The app waits here until a start gets as far as creating it; a start that fails before
     // (no graphics adapter, device or surface) leaves it here for the next attempt.
-    let pending = std::cell::Cell::new(Some(app));
+    let pending = std::cell::Cell::new(Some((app, checkpoint)));
     let run = |options: eframe::NativeOptions| {
         eframe::run_native(
             gridcraft_ui_egui::channel::name(),
             options,
             Box::new(|cc| {
-                let Some(mut app) = pending.take() else {
+                let Some((mut app, checkpoint)) = pending.take() else {
                     return Err("the app was already created".into());
                 };
                 gridcraft_ui_egui::framework::install(&cc.egui_ctx)?;
@@ -699,6 +838,8 @@ fn main() -> eframe::Result<()> {
                 Ok(Box::new(App {
                     app,
                     windows,
+                    window,
+                    checkpoint,
                     #[cfg(target_os = "macos")]
                     menu: None,
                     #[cfg(target_os = "macos")]
@@ -851,5 +992,94 @@ mod launch_separator_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used)]
+fn stale_window_does_not_reset_another_sessions_zoom() {
+    let dir = std::env::temp_dir().join(format!(
+        "gridcraft-merge-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let snapshot = |zoom, width| [b"{}".to_vec(), serde_json::to_vec(&json!({"worksheetZoom":zoom,"window":{"size":[width,650]}})).unwrap()];
+    let first = snapshot(120, 950);
+    Checkpoint::write(&dir, first.clone(), None).unwrap();
+    Checkpoint::write(&dir, snapshot(135, 950), Some(&first)).unwrap();
+    Checkpoint::write(&dir, snapshot(120, 1000), Some(&first)).unwrap();
+    let prefs: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+    assert_eq!(prefs["worksheetZoom"], 135);
+    assert_eq!(prefs["window"]["size"][0], 1000);
+    let lock = std::fs::File::options().write(true).open(dir.join("preferences.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        drop(lock);
+    });
+    std::fs::write(dir.join("prefs.json"), b"{bad").unwrap();
+    Checkpoint::write(&dir, snapshot(150, 950), Some(&first)).unwrap();
+    release.join().unwrap();
+    let backup = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.path().extension().is_some_and(|ext| ext == "bak")).unwrap();
+    assert_eq!(std::fs::read(backup.path()).unwrap(), b"{bad");
+    let repaired: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+    assert_eq!(repaired["worksheetZoom"], 150);
+    std::fs::write(dir.join("prefs.json"), br#"{"r1c1":"bad"}"#).unwrap();
+    Checkpoint::write(&dir, snapshot(160, 950), Some(&first)).unwrap();
+    let loaded: gridcraft_engine::Prefs = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+    assert_eq!(loaded.worksheet_zoom, Some(160));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+mod review5394 {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    fn fixture(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("gridcraft-checkpoint-{}-{name}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+    fn snapshot(scale: u32, zoom: u32) -> Snapshot {
+        [
+            serde_json::to_vec(&json!({"systemTheme":true,"interfaceScale":scale})).unwrap(),
+            serde_json::to_vec(&json!({"worksheetZoom":zoom,"r1c1":true})).unwrap(),
+        ]
+    }
+    #[test]
+    fn first_save_keeps_unchanged_defaults() {
+        let dir = fixture("fresh");
+        Checkpoint::write(&dir, snapshot(110, 120), Some(&snapshot(100, 100))).unwrap();
+        let ui: gridcraft_ui_egui::UiState = serde_json::from_slice(&std::fs::read(dir.join("ui.json")).unwrap()).unwrap();
+        let prefs: gridcraft_engine::Prefs = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(ui.system_theme && prefs.r1c1);
+    }
+    #[test]
+    fn retry_does_not_replay_successful_files() {
+        for blocked in 0..2 {
+            let dir = fixture(&format!("blocked-{blocked}"));
+            let paths = [dir.join("ui.json"), dir.join("prefs.json")];
+            let first = snapshot(100, 100);
+            let pending = snapshot(110, 120);
+            std::fs::create_dir(&paths[blocked]).unwrap();
+            let mut state = Checkpoint { written: Some(first.clone()), ..Default::default() };
+            let folder = dir.clone();
+            let data = pending.clone();
+            state.pending = Some(std::thread::spawn(move || Checkpoint::write(&folder, data, Some(&first))));
+            state.join();
+            let good = 1 - blocked;
+            assert_eq!(std::fs::read(&paths[good]).unwrap(), pending[good]);
+            let other = snapshot(130, 150);
+            std::fs::write(&paths[good], &other[good]).unwrap();
+            std::fs::remove_dir(&paths[blocked]).unwrap();
+            Checkpoint::write(&dir, pending.clone(), state.written.as_ref()).unwrap();
+            let unchanged = std::fs::read(&paths[good]).unwrap();
+            assert_eq!(std::fs::read(&paths[blocked]).unwrap(), pending[blocked]);
+            std::fs::remove_dir_all(dir).unwrap();
+            assert_eq!(unchanged, other[good]);
+        }
     }
 }

@@ -465,6 +465,14 @@ pub struct Prefs {
     /// (at most [`recent::MAX`]; see [`recent`]). An application list, as in Excel.
     #[serde(deserialize_with = "recent::lenient")]
     pub recent_functions: Vec<String>,
+    /// Last explicit worksheet zoom on desktop. Files keep their own view settings.
+    #[serde(deserialize_with = "lenient_zoom", skip_serializing_if = "Option::is_none")]
+    pub worksheet_zoom: Option<u16>,
+}
+
+fn lenient_zoom<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<u16>, D::Error> {
+    let value = <Json as serde::Deserialize>::deserialize(d)?;
+    Ok(value.as_u64().filter(|z| (10..=400).contains(z)).map(|z| z as u16))
 }
 
 /// The selection statistics shown on the status bar, set with `view.statusBar`. Excel turns on
@@ -500,6 +508,7 @@ impl Default for Prefs {
             formula_bar: true,
             status_bar: StatusBarStats::default(),
             recent_functions: recent::defaults(),
+            worksheet_zoom: None,
         }
     }
 }
@@ -538,6 +547,8 @@ pub struct Session {
     activation: u64,
     pub clipboard: Option<Clipboard>,
     pub prefs: Prefs,
+    /// Desktop opts into a shared display zoom. Other hosts keep workbook zoom semantics.
+    pub remember_worksheet_zoom: bool,
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]).
     pub journal: Vec<(String, Json)>,
@@ -603,6 +614,9 @@ pub struct Session {
 impl Session {
     pub fn new() -> Session {
         Session::default()
+    }
+    pub fn worksheet_zoom(&self, sheet: &model::Sheet) -> u16 {
+        if self.remember_worksheet_zoom { self.prefs.worksheet_zoom.unwrap_or(sheet.zoom) } else { sheet.zoom }
     }
     pub fn documents(&self) -> &[DocState] {
         &self.docs

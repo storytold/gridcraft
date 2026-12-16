@@ -111,7 +111,11 @@ pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
     let mut views = stash_map(&d.wb, VIEWS_NAME);
     if let Some(name) = str_param(p, "save") {
         let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
-        views[name] = json!({"sheet": d.wb.active_sheet(), "selection": d.selection.a1(), "zoom": sh.zoom, "freeze": sh.freeze});
+        views[name] = json!({"sheet": d.wb.active_sheet(), "selection": d.selection.a1(), "freeze": sh.freeze});
+        // A personal zoom belongs to the desktop, never to a saved Custom View.
+        if !s.remember_worksheet_zoom {
+            views[name]["zoom"] = json!(sh.zoom);
+        }
         let v = views.clone();
         edit(s, |cx| {
             stash_set(&mut cx.wb, VIEWS_NAME, &v);
@@ -125,7 +129,9 @@ pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(sel) = v["selection"].as_str() {
             s.execute("selection.set", json!({"range": sel}))?;
         }
-        if let Some(z) = v["zoom"].as_u64() {
+        if !s.remember_worksheet_zoom
+            && let Some(z) = v["zoom"].as_u64()
+        {
             s.execute("view.zoom", json!({"percent": z}))?;
         }
         if let Some(f) = v.get("freeze") {

@@ -38,7 +38,7 @@ pub(super) fn cell_center(app: &SheetApp, c: CellRef) -> Option<egui::Pos2> {
     let d = app.session.active()?;
     let sh = d.wb.active()?;
     let rect = app.grid.rect?;
-    let geo = crate::grid::Geo::new(sh, rect, app.view().scroll);
+    let geo = crate::grid::Geo::at_zoom(sh, rect, app.view().scroll, app.session.worksheet_zoom(sh));
     Some(geo.screen_cell_rect(sh, c).center())
 }
 

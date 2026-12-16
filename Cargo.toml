@@ -58,6 +58,7 @@ craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "842
 # client (`craft-control`, feature `agents`), and the app's link host, control server and Agents page
 # (`craft-automation`, features `agents` and `ui`).
 craft-control = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
 craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "0.1.0" }
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "1f6c3a21f85ed96f8fd4ddd5a959d4e1edbedb24", version = "0.1.0" }
 
