@@ -88,10 +88,14 @@ pub fn classify(target: &str) -> LinkKind {
     }
 }
 
+/// The longest link target the XLSX reader keeps; a longer pasted address would lose its link on reopening.
+const MAX_PASTED_LINK_TARGET: usize = 8_192;
+
 /// Detect a whole, explicitly qualified web address in pasted text.
 pub(crate) fn is_pasted_web_address(text: &str) -> bool {
     let Some((scheme, address)) = text.split_once("://") else { return false };
-    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    text.len() <= MAX_PASTED_LINK_TARGET
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         && !address.starts_with('/')
         && !text.contains('\\')
         && !text.chars().any(|c| c.is_whitespace() || c.is_control())

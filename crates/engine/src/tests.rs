@@ -124,6 +124,14 @@ fn pasting_a_web_address_creates_a_styled_link_in_the_same_undo_step() {
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(crate::links::cell_link(&s.doc().unwrap().wb, 0, at).unwrap().target, url);
 
+    let long = format!("https://example.com/{}", "a".repeat(8_192 - "https://example.com/".len()));
+    s.execute("edit.paste", json!({"at": "A2", "text": long})).unwrap();
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse("A2").unwrap()).is_some());
+    let too_long = format!("{long}a");
+    s.execute("edit.paste", json!({"at": "A3", "text": too_long})).unwrap();
+    assert_eq!(v(&s, "A3"), Value::text(too_long.as_str()));
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse("A3").unwrap()).is_none());
+
     for text in ["See https://example.com/report", "https://", "mailto:someone@example.com", "'https://example.com/report"] {
         s.execute("edit.paste", json!({"at": "A1", "text": text})).unwrap();
         assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap()).is_none(), "{text}");
