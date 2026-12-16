@@ -249,6 +249,7 @@ impl SheetApp {
             self.grid.tab_strip_layout = None;
             backstage::show(self, ui);
         } else {
+            tabs::document_tabs(self, ui);
             ribbon::show(self, ui);
             widgets::notice_bar(self, ui);
             // Python mode edits only in the formula bar: it shows while a Python edit is open,
