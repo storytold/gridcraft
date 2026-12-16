@@ -161,10 +161,7 @@ fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
                 let trimmed = token.trim_ascii();
                 let mut normalized = trimmed.to_vec();
                 normalized[offset] = b'.';
-                let finite = std::str::from_utf8(&normalized)
-                    .ok()
-                    .and_then(|text| text.parse::<f64>().ok())
-                    .is_some_and(|n| n.is_finite());
+                let finite = std::str::from_utf8(&normalized).ok().and_then(|text| text.parse::<f64>().ok()).is_some_and(|n| n.is_finite());
                 if finite {
                     out[start + leading + offset] = b'.';
                     i = end;
