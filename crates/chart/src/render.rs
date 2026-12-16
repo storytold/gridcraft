@@ -48,7 +48,8 @@ const MAX_LABELS: usize = 200;
 /// Columns and bars narrower than this (in pixels) are merged per pixel column into one rectangle.
 const MIN_BAR_PX: f32 = 0.25;
 /// Most wedges a doughnut draws for the whole chart. The per-series point budget does not bound
-/// the rings' product: 255 series of up to 100,000 points would be millions of wedges. Every drawable
+/// the rings' product: `points_per_series` bounds each ring, but the whole chart's budget still allows
+/// millions of points across 255 series, so millions of wedges. Every drawable
 /// ring shares this budget, so the innermost ring keeps its largest slices and the outer rings are
 /// capped instead of the chart dropping rings wholesale.
 pub(crate) const MAX_WEDGES: usize = 2_048;

@@ -259,7 +259,7 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let y0 = plot.bottom() - ys.frac(0.0) * plot.h;
     let mut pts = Vec::with_capacity(n);
     let mut cum = 0.0;
-    // Columns closer than a pixel are merged per pixel column (every one of them starts at the zero line).
+    // Columns closer than a pixel are merged per pixel column (every one touches the zero line, rising from it or hanging below it).
     let mut runs = PixelRuns::<1>::new(ctx, cw);
     let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bw, false, s.color, None);
     for (j, v) in vals.iter().enumerate() {

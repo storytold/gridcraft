@@ -29,7 +29,8 @@ fn first_len(data: &ChartData) -> usize {
     data.series.first().map(|s| s.values.len()).unwrap_or(0)
 }
 
-/// Label of category `j`: its name, or its number when the chart has no name for it.
+/// Label of category `j`: its name, or its number (1-based) when the chart has no name for that index,
+/// whether it has no names at all or fewer names than values.
 pub(super) fn cat_label(data: &ChartData, j: usize) -> Cow<'_, str> {
     data.categories.get(j).map_or_else(|| Cow::Owned((j + 1).to_string()), |c| Cow::Borrowed(c.as_str()))
 }
