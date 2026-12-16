@@ -1,0 +1,21 @@
+[package]
+name = "gridcraft-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GridCraft plugin host: worksheet functions served by a helper process over JSON lines"
+publish = false
+
+[lints]
+workspace = true
+
+# The reference plugin (docs/plugins.md); the host's tests run against it.
+[[bin]]
+name = "gridcraft-plugin-demo"
+path = "src/demo.rs"
+
+[dependencies]
+gridcraft-core = { workspace = true }
+gridcraft-functions = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }

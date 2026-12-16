@@ -579,6 +579,12 @@ fn main() -> eframe::Result<()> {
             None => logger.no_file(),
         }
     }
+    // Plugins before any workbook opens, so its formulas find their functions (docs/plugins.md).
+    if let Some(dir) = config_dir().filter(|_| prefs_enabled()) {
+        for e in gridcraft_plugin::load_dir(&dir.join("plugins")) {
+            log::warn!("{e}");
+        }
+    }
     let mut session = Session::new();
     if let Some(s) = &sample
         && let Err(e) = session.execute("file.new", json!({"sample": s}))

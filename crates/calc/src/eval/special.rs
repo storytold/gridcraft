@@ -162,6 +162,11 @@ impl Precedents<'_> {
             }
             Expr::Name(_) | Expr::Struct(_) => self.dynamic = true,
             Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => self.dynamic = true,
+            // A volatile plugin function (the constructor of an object the plugin keeps) is
+            // evaluated on every pass, as RAND is: after a reload the plugin has lost its objects.
+            Expr::Call(n, _) if gridcraft_functions::lookup(n).is_some_and(|f| f.volatile && f.category == gridcraft_functions::Category::AddIn) => {
+                self.dynamic = true
+            }
             // A range ending in a function's result (`A1:INDEX(B1:B9,n)`), or a chain of plain
             // references the parser can't fold into one (`A1:B2:C3`), covers the cells between the
             // references inside it, not only those references. Both operands are visited once,

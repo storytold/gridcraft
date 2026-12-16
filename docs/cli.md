@@ -34,6 +34,9 @@ cargo install --path apps/gridcraft-cli     # or: cargo run -p gridcraft-cli -- 
 | `send <port> <method> [json]` | `gridcraft-cli send 7979 engine.execute '{"command":"home.bold","params":{"range":"A1:C1"}}'` — one control-channel request to a running app (`gridcraft --control 7979`). |
 | `version` | Prints `gridcraft-cli <version>`. |
 
+`--plugin FILE.json` (repeatable, anywhere on the line) adds a plugin's worksheet functions:
+`gridcraft-cli eval '=DEMO_ECHO(1)' --plugin demo.json` ([plugins.md](plugins.md)).
+
 ## `run`
 
 ```sh

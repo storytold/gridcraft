@@ -254,6 +254,7 @@ fn insert_function(s: &mut Session, p: &Json) -> Result<Json> {
 pub fn function_list() -> Vec<Json> {
     let mut v: Vec<Json> = gridcraft_functions::all()
         .iter()
+        .chain(gridcraft_functions::all_external())
         .map(|f| json!({"name": f.name, "category": format!("{:?}", f.category), "signature": f.signature, "description": f.description}))
         .collect();
     let specials: &[(&str, &str, &str, &str)] = &[

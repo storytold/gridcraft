@@ -175,8 +175,11 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [hardware-parity.md](hardware-parity.md)
 
 ### 21. Automation and add-ins (F)
-- VBA out of scope (dropped on open, #6); no Office Scripts compatibility; no plugin or custom
-  function API. **Estimate:** 25–40 h plus an owner decision.
+- VBA out of scope (dropped on open, #6); no Office Scripts compatibility.
+- Custom worksheet functions come from plugins, helper processes that the user declares
+  ([plugins.md](plugins.md)). Left: calls are synchronous (a slow one blocks the recalculation
+  until its time limit); a plugin's objects are per process, not per workbook; no plugins on
+  the web; no plugin-defined commands.
 
 ### 22. AI features (F)
 - No in-app assistant, natural-language formulas or Analyze Data; agent control via MCP is

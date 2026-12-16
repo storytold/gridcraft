@@ -39,6 +39,7 @@ craft-update = { workspace = true }
 rfd = { workspace = true }
 arboard = { workspace = true, features = ["image-data"] }
 gridcraft-mcp = { workspace = true }
+gridcraft-plugin = { workspace = true }
 # Agents in the open window: the ArtCraft Launcher's switch and the stale connection file.
 craft-control = { workspace = true, features = ["agents"] }
 # `--control`: the framework's control server and its token, the ones the agents link runs.
