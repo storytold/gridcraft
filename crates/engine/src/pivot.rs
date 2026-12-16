@@ -264,14 +264,7 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 
 /// The style a PivotTable's look and custom style give the report cell `oc` in column `ci` of a
 /// `rk` row (`last_header`: the last of the header rows).
-fn report_style(
-    lk: &output::Look,
-    custom: Option<&gridcraft_model::CustomTableStyle>,
-    rk: RowKind,
-    last_header: bool,
-    ci: usize,
-    oc: &OutCell,
-) -> Style {
+fn report_style(lk: &output::Look, custom: Option<&CustomParts>, rk: RowKind, last_header: bool, ci: usize, oc: &OutCell) -> Style {
     let flag = match rk {
         RowKind::Header => last_header,
         RowKind::Filter => ci == 0,
@@ -284,13 +277,33 @@ fn report_style(
     }
 }
 
+/// Whether a saved report's lines are where its PivotTable's layout puts them. A source changed
+/// since the report was saved can give a report of the same size with its subtotals on other
+/// lines, and their formatting would land on item lines.
+///
+/// Only a report with subtotal or parent lines is checked: in any other, every item line looks the
+/// same. Each item line's row labels must be the ones the file has. Captions ("Grand Total", a
+/// subtotal's) are not compared: Excel writes them in its own language.
+fn lines_where_saved(sh: &gridcraft_model::Sheet, area: RangeRef, out: &Output) -> bool {
+    if !out.row_kinds.iter().any(|k| matches!(k, RowKind::Subtotal | RowKind::Item(true))) {
+        return true;
+    }
+    out.grid.iter().zip(&out.row_kinds).enumerate().filter(|(_, (_, k))| matches!(k, RowKind::Item(_))).all(|(ri, (row, _))| {
+        row.iter().enumerate().filter(|(_, oc)| oc.kind == CellKind::RowLabel).all(|(ci, oc)| {
+            let c = CellRef::new(area.start.row + ri as u32, area.start.col + ci as u32);
+            sh.value_ref(c).unwrap_or(&Value::Empty) == &oc.value
+        })
+    })
+}
+
 /// Most report lines [`style_loaded_reports`] lets a PivotTable's layout take, by a quick estimate.
 const MAX_LINES_ON_OPEN: u64 = 4 * MAX_OUTPUT_CELLS;
 
 /// Shows each PivotTable's style on a report a file brought: Excel keeps a style's formatting out
 /// of the cells and paints it when it shows the sheet, so the cells of a report it saved carry
 /// only their own formatting. The style goes under that formatting. A report whose size is not
-/// what its PivotTable computes, or that could be too large to lay out, is left as the file has it.
+/// what its PivotTable computes, whose lines are not where the layout puts them
+/// ([`lines_where_saved`]), or that could be too large to lay out, is left as the file has it.
 ///
 /// Only for a file another application wrote: a report this app saved has the style in its cells
 /// already, with what the user changed on top, and laying the style under them again would bring
@@ -311,8 +324,11 @@ pub fn style_loaded_reports(wb: &mut Workbook) {
             if area.height() != out.height().max(1) || area.width() != out.width.max(1) {
                 continue;
             }
+            if !wb.sheet(si).is_some_and(|sh| lines_where_saved(sh, area, &out)) {
+                continue;
+            }
             let lk = look(&pt.style);
-            let custom = wb.custom_table_styles.iter().find(|s| s.pivot && s.name == pt.style).cloned();
+            let custom = CustomParts::of(wb, &pt.style);
             let header_last = out.row_kinds.iter().rposition(|k| *k == RowKind::Header);
             let plain = wb.styles.get(StyleId::default()).font.color;
             let mut cache: HashMap<(StyleId, Style), StyleId> = HashMap::new();
