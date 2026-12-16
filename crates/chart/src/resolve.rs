@@ -555,6 +555,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
                 Some(code) if s.values.trim_start().starts_with('{') => code.clone(),
                 _ => ref_format(wb, sheet, &s.values),
             },
+            line_width: s.line_width,
         });
     }
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
