@@ -385,6 +385,36 @@ fn xml_deeper_than_importer_depth_is_an_error() {
 }
 
 #[test]
+fn properties_nesting_outside_target_element_is_depth_capped() {
+    // The depth cap binds the whole part, not only inside the element whose
+    // text is collected: deep nesting around (not in) dc:creator must fail
+    // closed instead of growing the namespace-resolver stack unbounded.
+    let core_with_nesting = |levels: usize| {
+        format!(
+            r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">{nested}<dc:creator>Quill Ramsey</dc:creator>{close}</cp:coreProperties>"#,
+            nested = "<g>".repeat(levels),
+            close = "</g>".repeat(levels),
+        )
+    };
+    let pkg_with_core = |core: String| {
+        zip(&[
+            ("[Content_Types].xml", content_types()),
+            ("_rels/.rels", root_rels()),
+            ("xl/workbook.xml", workbook(&sheet("Budget", "rId1", ""), "")),
+            ("xl/_rels/workbook.xml.rels", workbook_rels(&[("rId1", "worksheets/sheet1.xml")])),
+            ("xl/worksheets/sheet1.xml", format!(r#"<worksheet xmlns="{NS_X}"><sheetData/></worksheet>"#)),
+            ("docProps/core.xml", core),
+        ])
+    };
+    let deep = pkg_with_core(core_with_nesting(300));
+    assert!(matches!(audit_bytes(&deep), Err(AuditError::Limit(_))), "{:?}", audit_bytes(&deep).map(|_| ()));
+    // Shallow nesting around the target element still extracts its text.
+    let shallow = pkg_with_core(core_with_nesting(10));
+    let fs = findings(&shallow);
+    assert!(fs.iter().any(|f| f.id == "author-pii/core-properties" && f.detail == "Quill Ramsey"), "{fs:?}");
+}
+
+#[test]
 fn orphan_part_found() {
     let pkg = zip(&[
         ("[Content_Types].xml", content_types()),

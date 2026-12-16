@@ -672,7 +672,11 @@ fn texts_of(xml: &[u8], part: &str, ns: &str, local: &str) -> Result<Vec<String>
     }
     let mut buf = Vec::new();
     let mut out = Vec::new();
+    // `depth` tracks nesting inside the target element for text capture;
+    // `open` tracks nesting anywhere in the document so the depth cap
+    // binds outside the target element too, as in `for_each_element`.
     let mut depth: u32 = 0;
+    let mut open: u32 = 0;
     let mut current = String::new();
     let mut count: u64 = 0;
     loop {
@@ -684,6 +688,12 @@ fn texts_of(xml: &[u8], part: &str, ns: &str, local: &str) -> Result<Vec<String>
                 if count > MAX_XML_ELEMENTS {
                     return Err(AuditError::Limit(format!("{part}: too many XML elements")));
                 }
+                if matches!(event, Event::Start(_)) {
+                    open = open.saturating_add(1);
+                    if open > MAX_XML_DEPTH {
+                        return Err(AuditError::Limit(format!("{part}: XML nesting deeper than {MAX_XML_DEPTH}")));
+                    }
+                }
                 let el_ns: &str = match &resolution {
                     ResolveResult::Bound(n) => n.0,
                     _ => "",
@@ -693,9 +703,6 @@ fn texts_of(xml: &[u8], part: &str, ns: &str, local: &str) -> Result<Vec<String>
                     current.clear();
                 } else if depth > 0 {
                     depth = depth.saturating_add(1);
-                    if matches!(event, Event::Start(_)) && depth > MAX_XML_DEPTH {
-                        return Err(AuditError::Limit(format!("{part}: XML nesting deeper than {MAX_XML_DEPTH}")));
-                    }
                 }
                 if matches!(event, Event::Empty(_)) && depth > 0 {
                     depth = depth.saturating_sub(1);
@@ -705,6 +712,7 @@ fn texts_of(xml: &[u8], part: &str, ns: &str, local: &str) -> Result<Vec<String>
                 }
             }
             Event::End(_) => {
+                open = open.saturating_sub(1);
                 if depth > 0 {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
