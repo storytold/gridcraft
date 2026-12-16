@@ -1,5 +1,5 @@
 use super::graph::{Graph, HashMap, HashSet, Key};
-use super::{Evaluator, Host, Workbook, stack_position};
+use super::{Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
@@ -22,6 +22,8 @@ pub(super) struct PassHost<'a> {
     graph: &'a Graph,
     in_pass: &'a HashSet<Key>,
     pub(super) results: HashMap<Key, Value>,
+    pub(super) saved_formulas: Option<&'a HashMap<Key, SavedFormula>>,
+    pub(super) retained: Option<&'a mut HashMap<Key, SavedFormulaReason>>,
     pub(super) pending: HashSet<Key>,
     in_progress: HashSet<Key>,
     /// New spills found during the pass: anchor → array.
@@ -104,6 +106,8 @@ impl<'a> PassHost<'a> {
             graph,
             in_pass,
             results: HashMap::with_capacity_and_hasher(in_pass.len(), Default::default()),
+            saved_formulas: None,
+            retained: None,
             pending: in_pass.iter().copied().collect(),
             in_progress: HashSet::default(),
             spills: HashMap::default(),
@@ -558,8 +562,12 @@ impl PassHost<'_> {
         }
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
+        let saved = self.saved_formulas.and_then(|formulas| formulas.get(&k));
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
+            if saved.is_some() {
+                ev.track_unavailable();
+            }
             ev.value_root(&expr)
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
@@ -586,6 +594,20 @@ impl PassHost<'_> {
             self.taint = outer_taint;
             return Value::Error(CellError::Calc);
         }
+        // Resolve the fallback before storing the value or letting dependents read it.
+        let v = if let Some(saved) = saved {
+            let (value, reason) = saved.resolve(v);
+            if let Some(retained) = &mut self.retained {
+                if let Some(reason) = reason {
+                    retained.insert(k, reason);
+                } else {
+                    retained.remove(&k);
+                }
+            }
+            value
+        } else {
+            v
+        };
         // A legacy array formula fills the range it was entered in.
         let legacy = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.array);
         let v = match legacy {

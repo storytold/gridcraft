@@ -216,12 +216,19 @@ fn save_prefs(app: &SheetApp) {
         return;
     }
     let Some(dir) = config_dir() else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(b) = serde_json::to_vec_pretty(&app.ui) {
-        let _ = std::fs::write(dir.join("ui.json"), b);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        log::warn!("could not create the settings folder {}: {error}", dir.display());
+        return;
     }
-    if let Ok(b) = serde_json::to_vec_pretty(&app.session.prefs) {
-        let _ = std::fs::write(dir.join("prefs.json"), b);
+    for (name, bytes) in [("ui.json", serde_json::to_vec_pretty(&app.ui)), ("prefs.json", serde_json::to_vec_pretty(&app.session.prefs))] {
+        match bytes {
+            Ok(bytes) => {
+                if let Err(error) = std::fs::write(dir.join(name), bytes) {
+                    log::warn!("could not save {name}: {error}");
+                }
+            }
+            Err(error) => log::warn!("could not serialize {name}: {error}"),
+        }
     }
 }
 
@@ -412,7 +419,7 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 /// it is a file, even a name that reads like one — that is how the Launcher hands a nightly its
 /// documents (`launch_profile::restore_launcher_separator` preserves the separator first), so the
 /// separator itself is never opened as a file.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 struct DesktopArgs {
     control_port: Option<u16>,
     control_token: Option<String>,
@@ -425,6 +432,23 @@ struct DesktopArgs {
     invalid: Option<String>,
     sample: Option<String>,
     files: Vec<String>,
+}
+
+impl std::fmt::Debug for DesktopArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Destructured without `..`, so a field added later does not compile until it is decided
+        // here whether it may appear in diagnostics.
+        let Self { control_port, control_token, read_root, write_root, invalid, sample, files } = self;
+        f.debug_struct("DesktopArgs")
+            .field("control_port", control_port)
+            .field("control_token", &control_token.as_ref().map(|_| "<redacted>"))
+            .field("read_root", read_root)
+            .field("write_root", write_root)
+            .field("invalid", invalid)
+            .field("sample", sample)
+            .field("files", files)
+            .finish()
+    }
 }
 
 fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Option<String>) -> DesktopArgs {
@@ -803,6 +827,17 @@ mod launch_separator_tests {
     fn the_launchers_separator_is_never_a_file() {
         let parsed = desktop_args(&launcher_argv(&[]), None, None);
         assert_eq!(parsed, DesktopArgs::default(), "the separator must not reach the file list");
+    }
+
+    #[test]
+    fn the_control_token_stays_out_of_debug_output() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let argv = ["--control-token".to_string(), token.to_string()];
+        let shown = format!("{:?}", desktop_args(&argv, None, None));
+        assert!(!shown.contains(token), "the token must not be printed: {shown}");
+        assert!(shown.contains("<redacted>"), "a set token must show as redacted: {shown}");
+        let unset = format!("{:?}", desktop_args(&[], None, None));
+        assert!(!unset.contains("<redacted>"), "an unset token must not show as redacted: {unset}");
     }
 
     #[test]

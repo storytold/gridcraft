@@ -1,5 +1,6 @@
 //! `ui.dialog.confirm` runs a dialog's command with the parameters its OK button sends (#1459).
 
+use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::model::CfRule;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::control::{Outcome, handle};
@@ -32,6 +33,27 @@ fn confirming_a_highlight_cells_rule_adds_the_rule_like_ok() {
     assert_eq!(sheet.cond_formats.len(), 1, "{:?}", sheet.cond_formats);
     let rule = &sheet.cond_formats[0].rule;
     assert!(matches!(rule, CfRule::CellIs { a, .. } if a == "2"), "{rule:?}");
+}
+
+#[test]
+fn go_to_special_current_array_can_be_selected_from_the_keyboard() {
+    let mut h = harness();
+    h.state_mut().run("selection.set", json!({"range": "C1:C3"})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "C1", "input": "=20", "array": true})).unwrap();
+    h.state_mut().run("selection.set", json!({"cell": "C2"})).unwrap();
+    control(&mut h, "ui.dialog", json!({"name": "goToSpecial"}));
+    h.run_steps(3);
+    h.get_by_label("Current array").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["kind"], "currentArray");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    let state = h.state_mut().run("document.inspect", json!({})).unwrap();
+    assert_eq!(state["selection"], "C1:C3");
+    assert_eq!(state["activeCell"], "C2");
 }
 
 #[test]

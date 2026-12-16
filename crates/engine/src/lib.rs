@@ -29,6 +29,7 @@ pub mod selection;
 pub mod tables;
 pub mod windows;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_calc::Calc;
@@ -249,13 +250,22 @@ const UNDO_BYTES_LIMIT: usize = 128 * 1024 * 1024;
 /// Comment and hyperlink text of a sheet: a changed sheet's snapshot keeps its own copy of these
 /// strings (an edit deep-copies them), so they count against the history budget with the cells.
 fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
-    let comments = sheet.comments.values().fold(0usize, |sum, c| {
+    let comment_text_bytes = |author: &str, text: &str, replies: &Vec<(String, String)>, dates: &Vec<String>| {
         // The vectors' own storage counts too: an empty reply still takes an element.
-        let replies = c.replies.iter().fold(0usize, |n, (a, t)| n.saturating_add(a.len()).saturating_add(t.len()));
-        let replies = replies.saturating_add(c.replies.capacity().saturating_mul(std::mem::size_of::<(String, String)>()));
-        let dates = c.dates.iter().fold(0usize, |n, d| n.saturating_add(d.len()));
-        let dates = dates.saturating_add(c.dates.capacity().saturating_mul(std::mem::size_of::<String>()));
-        sum.saturating_add(std::mem::size_of::<gridcraft_model::Comment>() + c.author.len() + c.text.len() + replies + dates)
+        let replies = replies.iter().fold(replies.capacity().saturating_mul(std::mem::size_of::<(String, String)>()), |n, (a, t)| {
+            n.saturating_add(a.len()).saturating_add(t.len())
+        });
+        let dates = dates.iter().fold(dates.capacity().saturating_mul(std::mem::size_of::<String>()), |n, d| n.saturating_add(d.len()));
+        author.len().saturating_add(text.len()).saturating_add(replies).saturating_add(dates)
+    };
+    let comments = sheet.comments.values().fold(0usize, |sum, c| {
+        let primary = comment_text_bytes(&c.author, &c.text, &c.replies, &c.dates);
+        let other_storage = c.other_threads.capacity().saturating_mul(std::mem::size_of::<gridcraft_model::CommentThread>());
+        let others = c
+            .other_threads
+            .iter()
+            .fold(other_storage, |n, thread| n.saturating_add(comment_text_bytes(&thread.author, &thread.text, &thread.replies, &thread.dates)));
+        sum.saturating_add(std::mem::size_of::<gridcraft_model::Comment>()).saturating_add(primary).saturating_add(others)
     });
     sheet.hyperlinks.values().fold(comments, |sum, h| {
         sum.saturating_add(std::mem::size_of::<gridcraft_model::Hyperlink>() + h.target.len() + h.tooltip.as_ref().map_or(0, String::len))
@@ -264,6 +274,7 @@ fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
 
 fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     let mut bytes = std::mem::size_of::<Workbook>();
+    let mut old_notes = HashMap::new();
     for (index, sheet) in older.sheets.iter().enumerate() {
         // Moving or inserting sheets must not charge unchanged sheets at a new index.
         if newer.sheets.iter().any(|next| Arc::ptr_eq(sheet, next)) {
@@ -274,6 +285,25 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
         let next = newer.sheets.get(index).map_or(&empty, |next| &next.cells);
         bytes = bytes.saturating_add(sheet.cells.retained_bytes_against(next));
         bytes = bytes.saturating_add(sheet_text_bytes(sheet));
+        old_notes.extend(
+            sheet.comments.values().filter_map(|comment| comment.preserved_note_text.as_deref()).map(|note| (std::ptr::from_ref(note), note)),
+        );
+    }
+    // A copied or moved note can share the same formatted text, even on a different sheet.
+    for sheet in &newer.sheets {
+        if old_notes.is_empty() {
+            break;
+        }
+        for note in sheet.comments.values().filter_map(|comment| comment.preserved_note_text.as_deref()) {
+            old_notes.remove(&std::ptr::from_ref(note));
+        }
+    }
+    for note in old_notes.into_values() {
+        bytes = bytes
+            .saturating_add(std::mem::size_of_val(note))
+            .saturating_add(note.author.capacity())
+            .saturating_add(note.text.capacity())
+            .saturating_add(note.xml.capacity());
     }
     // Snapshots share the macro list until a change to it; a snapshot with its own list keeps it.
     if !older.macros.shares(&newer.macros) {

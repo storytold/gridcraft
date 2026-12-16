@@ -5,8 +5,8 @@ use gridcraft_model::{Orientation, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, str_param,
-    target_range, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, split_sheet,
+    str_param, target_range, target_sheet, u32_param,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -111,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Print Area",
             ["Page Layout", "Page Setup", "Print Area"],
             None,
-            "{range?, clear?: bool}",
+            "{sheet?: name or zero-based index, range?: A1:B2 or Sheet!A1:B2 (required when setting an inactive sheet), clear?: bool}",
             has_doc,
             print_area
         ),
@@ -405,10 +405,30 @@ fn margins(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "pageLayout.printArea";
     let clear = bool_param(p, "clear").unwrap_or(false);
+    let range = str_param(p, "range").or_else(|| str_param(p, "cell"));
+    let explicit_sheet = p.get("sheet").filter(|v| !v.is_null());
+    if let Some(sheet) = explicit_sheet
+        && !sheet.is_string()
+        && !sheet.as_u64().is_some_and(|i| usize::try_from(i).is_ok())
+    {
+        return Err(bad(CMD, "`sheet` must be a sheet name or zero-based index"));
+    }
+    let si = target_sheet(s, p)?;
+    let wb = &s.doc()?.wb;
+    // The shared resolver gives an explicit sheet precedence. Require agreement before editing.
+    if explicit_sheet.is_some()
+        && let Some((Some(name), _)) = range.map(split_sheet)
+        && wb.sheet_index(&name) != Some(si)
+    {
+        return Err(bad(CMD, format!("range names sheet `{name}`, which does not match `sheet`")));
+    }
+    if !clear && range.is_none() && si != wb.active_sheet() {
+        return Err(bad(CMD, "`range` is required when setting the print area of an inactive sheet"));
+    }
     let r = target_range(s, p)?;
     edit(s, |cx| {
-        let si = cx.sheet_index();
         cx.sheet_mut(si)?.print.print_area = if clear { None } else { Some(r) };
         Ok(Json::Null)
     })
