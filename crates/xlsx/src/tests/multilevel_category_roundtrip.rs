@@ -45,6 +45,8 @@ fn workbook(categories: &str, values: &str) -> Workbook {
         data_labels: false,
         data_table: None,
         gridlines: true,
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,

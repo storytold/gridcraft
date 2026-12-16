@@ -587,7 +587,7 @@ fn chartex_with_scoped_names(values: &str) -> Vec<u8> {
       <cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:f>[0]!_XLCHART.v1.0</cx:f></cx:strDim><cx:numDim type="val"><cx:f>_xlchart.v1.2</cx:f></cx:numDim></cx:data></cx:chartData>
       <cx:chart><cx:title pos="t" align="ctr" overlay="0"><cx:tx><cx:txData><cx:v>Bridge</cx:v></cx:txData></cx:tx></cx:title>
         <cx:plotArea><cx:plotAreaRegion><cx:series layoutId="waterfall" uniqueId="{1}"><cx:tx><cx:txData><cx:f>[0]!_xlchart.v1.1</cx:f><cx:v>Amount</cx:v></cx:txData></cx:tx><cx:dataLabels pos="outEnd"><cx:visibility seriesName="0" categoryName="0" value="1"/></cx:dataLabels><cx:dataId val="0"/><cx:layoutPr><cx:subtotals><cx:idx val="3"/></cx:subtotals></cx:layoutPr></cx:series></cx:plotAreaRegion>
-        <cx:axis id="0"><cx:catScaling gapWidth="0.5"/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines/><cx:tickLabels/></cx:axis></cx:plotArea>
+        <cx:axis id="0"><cx:catScaling gapWidth="0.5"/><cx:minorGridlines/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines/><cx:minorGridlines/><cx:tickLabels/></cx:axis></cx:plotArea>
         <cx:legend pos="t" align="ctr" overlay="0"/></cx:chart></cx:chartSpace>"#;
     let drels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2014/relationships/chartEx" Target="../charts/chartEx1.xml"/></Relationships>"#;
     let srels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
@@ -642,6 +642,7 @@ fn drawing_with_chartex_in_alternate_content() {
     assert_eq!(ch.series[0].categories.as_deref(), Some("Data!$A$2:$A$5"));
     assert_eq!(ch.series[0].values, "Data!$B$2:$B$5");
     assert!(ch.data_labels && ch.gridlines);
+    assert!(ch.minor_gridlines && ch.minor_category_gridlines);
     assert_eq!(ch.legend, gridcraft_model::LegendPos::Top);
 
     let (back, _) = read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
@@ -680,6 +681,8 @@ fn chartex_parts_as_excel_expects_them() {
         data_labels: false,
         data_table: None,
         gridlines: true,
+        minor_gridlines: true,
+        minor_category_gridlines: true,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
@@ -700,6 +703,7 @@ fn chartex_parts_as_excel_expects_them() {
     // Data through hidden `_xlchart` names, with style and colour parts.
     let cx = part("xl/charts/chartEx1.xml");
     assert!(cx.contains("<cx:f>_xlchart.v1.2</cx:f>") && !cx.contains("Data!"), "{cx}");
+    assert_eq!(cx.matches("<cx:minorGridlines>").count(), 2, "{cx}");
     // Fills are spelled out, not left to the style part.
     assert!(cx.contains(r#"<cx:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></cx:spPr>"#), "{cx}");
     assert!(cx.contains(r#"</cx:chart><cx:spPr><a:solidFill><a:schemeClr val="bg1"/>"#), "{cx}");
@@ -739,6 +743,8 @@ fn doughnut_writes_every_series_as_a_ring_with_hole_and_angle() {
         data_labels: false,
         data_table: None,
         gridlines: false,
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 2,
         hole_size: 25,
         first_slice_angle: 180,
@@ -782,6 +788,8 @@ fn pareto_chartex_parts() {
         data_labels: false,
         data_table: None,
         gridlines: true,
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
@@ -836,6 +844,8 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
         data_labels: false,
         data_table: None,
         gridlines: true,
+        minor_gridlines: false,
+        minor_category_gridlines: false,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,

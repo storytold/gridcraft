@@ -1,4 +1,4 @@
-//! The Format Chart Area pane's Chart Type section changes the chart's type and marks the current one.
+//! The Format Chart Area pane's chart type and gridline controls.
 
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -99,4 +99,39 @@ fn chart_type_offers_and_marks_the_hundred_percent_stacked_line_types() {
     assert_eq!(kind(&h, id), ChartKind::LineStacked100);
     click(&mut h, "100% Stacked Line with Markers");
     assert_eq!(kind(&h, id), ChartKind::LineStacked100Markers);
+}
+
+#[test]
+fn minor_gridline_controls_restore_each_axis_with_keyboard() {
+    let (mut h, id) = open_chart_type("column", "");
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Chart Type").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Elements").click();
+    h.run_steps(2);
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "minorGridlines": true, "minorCategoryGridlines": true})).unwrap();
+    h.run_steps(2);
+    let gridlines = |h: &Harness| {
+        let c = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap();
+        (c.gridlines, c.minor_gridlines, c.minor_category_gridlines)
+    };
+
+    h.get_by_role_and_label(Role::CheckBox, "Gridlines").click();
+    h.run_steps(2);
+    assert_eq!(gridlines(&h), (false, false, false));
+    h.get_by_role_and_label(Role::CheckBox, "Gridlines").click();
+    h.run_steps(2);
+    assert_eq!(gridlines(&h), (true, false, false));
+
+    h.get_by_role_and_label(Role::CheckBox, "Minor Value Gridlines").focus();
+    h.run_steps(2);
+    for (label, expected) in [("Minor Value Gridlines", (true, true, false)), ("Minor Category Gridlines", (true, true, true))] {
+        assert!(h.get_by_role_and_label(Role::CheckBox, label).is_focused());
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        assert_eq!(gridlines(&h), expected);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(!h.get_by_role_and_label(Role::CheckBox, "Minor Category Gridlines").is_focused());
 }
