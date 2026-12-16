@@ -122,7 +122,8 @@ fn commands_and_functions_filter_by_a_word_or_search() {
     assert_eq!(r.code, Some(0), "{}", r.err);
 }
 
-/// A failed command is exit 1 with `error:`; connection failures are command failures, not usage errors.
+/// A failed command is exit 1 with one `error:` line, last on stderr; connection failures are command failures, not
+/// usage errors. A notice such as the `--connect` deprecation may come before it.
 #[test]
 fn a_failed_command_exits_1_with_an_error_line() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -132,7 +133,9 @@ fn a_failed_command_exits_1_with_an_error_line() {
         let r = run(args);
         assert_eq!(r.code, Some(1), "{args:?}: {:?}", r.err);
         assert_eq!(r.out, "");
-        assert!(r.err.starts_with("error:"), "{args:?}: {:?}", r.err);
+        let lines: Vec<&str> = r.err.lines().collect();
+        assert!(lines.last().is_some_and(|l| l.starts_with("error:")), "{args:?}: {:?}", r.err);
+        assert_eq!(lines.iter().filter(|l| l.starts_with("error:")).count(), 1, "{args:?}: {:?}", r.err);
     }
 }
 
