@@ -1,0 +1,23 @@
+[package]
+name = "gridcraft-collab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GridCraft co-editing: the workbook as a Yjs document (schema 1), on the Craft apps' shared collaboration contract (craft-collab)"
+
+[lints]
+workspace = true
+
+[dependencies]
+gridcraft-core = { workspace = true }
+gridcraft-model = { workspace = true }
+craft-collab = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+sha2 = { workspace = true }
+yrs = { version = "0.28", features = ["sync"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
