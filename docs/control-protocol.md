@@ -38,13 +38,21 @@ the app's token. **There is no way to turn this off.**
   from it. The one-line `{"method":"auth","params":{"token":"…"}}` is accepted too.
 - No method is answered before authentication; a refused connection gets
   `{"ok":false,"error":"authentication required"}` and is closed.
-- `gridcraft-cli send` and `gridcraft-cli mcp` always use the challenge, with
-  `GRIDCRAFT_CONTROL_TOKEN` if set, else the token file. If TCP connection or socket setup fails,
-  or the command's initial write accepts no bytes, the client retries that command once on a fresh
-  authenticated connection. Authentication-handshake failures stop before the command is sent and
-  are not retried. Once any command-request bytes are accepted, a later write failure or an
+- `gridcraft-cli send` and `gridcraft-cli mcp --connect` first check that the app is reachable;
+  failure in that check is not retried. When plain `gridcraft-cli mcp` uses the open-window route,
+  `Live::resolve` can reuse its cached client for the same port, token and process. A lookup failure
+  or a failure connecting and authenticating a newly resolved window returns before `Window::call`
+  and its request retry. Direct `send` and `mcp --connect` use `GRIDCRAFT_CONTROL_TOKEN` if set,
+  else the settings token file; plain MCP gets the advertised token file from its connection
+  record. All three routes use the challenge. Once a request reaches `Window::call`, a TCP
+  connection or local socket-setup failure, or an initial command write that accepts no bytes,
+  retries once on a fresh authenticated connection. A failure in the per-call authentication
+  handshake stops before the command is sent and is not retried. Once any command-request bytes
+  are accepted, a later write failure or an
   incomplete, invalid or mismatched reply leaves the outcome uncertain: the client does not resend
-  the request, and you should check the workbook before retrying it manually.
+  the request. Before retrying manually, check the operation's effects. For workbook changes, check
+  the workbook; for `ui.printSubmit`, inspect `ui.printSettings` status/detail and the system print
+  queue to see whether submission occurred.
 
 ## Requests
 
