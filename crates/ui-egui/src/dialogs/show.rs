@@ -398,6 +398,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "saveLoss" => {
                     let lang = app.ui.language;
                     let pending = d.pending_save();
+                    #[cfg(target_os = "macos")]
+                    if pending.as_ref().is_some_and(|p| p.after.close) && app.last_document_waits_for_print() {
+                        ui.label(lang.tr("Wait for print submission to finish, then confirm the save again."));
+                    }
                     for loss in pending.iter().flat_map(|p| p.losses.messages()) {
                         ui.add(egui::Label::new(loss).wrap());
                     }

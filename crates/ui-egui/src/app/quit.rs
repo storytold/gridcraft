@@ -175,6 +175,10 @@ impl SheetApp {
             self.message = Some(("GridCraft".into(), "The workbook this question was about is no longer in front, so nothing was saved.".into()));
             return true;
         }
+        #[cfg(target_os = "macos")]
+        if pending.after.close && self.last_document_waits_for_print() {
+            return false;
+        }
         match answer {
             SaveLossAnswer::Cancel => {}
             // The workbook's file changed while the question was open (a Save As through
@@ -262,6 +266,33 @@ impl SheetApp {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_anyway_keeps_the_deferred_close_during_print_submission() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-loss-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Book.xlsx");
+        let ctx = egui::Context::default();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.native_windows = true;
+        app.run("file.save", json!({"path": path})).unwrap();
+        app.run("pageLayout.pageSetup", json!({"excluded": true})).unwrap();
+        assert!(app.answer_save_changes(SaveAnswer::Save, false, &ctx));
+        let pending = app.dialog.as_ref().and_then(|d| d.pending_save()).unwrap();
+        assert!(pending.after.close);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.printing.begin(receiver).unwrap();
+        assert!(!app.answer_save_loss(SaveLossAnswer::Anyway, pending.clone(), &ctx));
+        assert!(app.session.active().unwrap().is_dirty());
+        sender.send(Ok("queued".into())).unwrap();
+        app.poll_printing(&ctx);
+        assert!(app.answer_save_loss(SaveLossAnswer::Anyway, pending, &ctx));
+        assert!(app.session.documents().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// Save Anyway answers for the workbook that asked: with another one active, nothing is
     /// written and nothing is agreed to for it.
