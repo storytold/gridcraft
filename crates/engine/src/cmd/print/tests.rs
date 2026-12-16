@@ -961,12 +961,43 @@ fn draft_print_omits_graphics_but_keeps_text_and_page_setup() {
         for unchanged in ["/MediaBox [0 0 841.89 595.28]", "(Print text alpha) Tj", "(Print text omega) Tj", "0.867 0.933 0.667 rg"] {
             assert!(contains(&pdf, unchanged), "{unchanged}");
         }
-        assert!(!contains(&pdf, "(#VALUE!) Tj"), "a suppressed cell picture must not print its error fallback");
-        assert_eq!(String::from_utf8_lossy(&pdf).matches(" Do Q").count(), if draft { 0 } else { 2 });
+        // The floating and the cell picture have a Draft check each; this count fails without either.
+        assert_eq!(String::from_utf8_lossy(&pdf).matches(" Do Q").count(), if draft { 0 } else { 2 }, "pictures drawn with draft {draft}");
+        // Not a check that the picture is omitted (the count is): an omitted cell picture must not
+        // fall through to the text branch, which would print its fallback value.
+        assert!(!contains(&pdf, "(#VALUE!) Tj"), "the cell picture printed its fallback value with draft {draft}");
         assert_eq!(contains(&pdf, "0.933 0.2 0.4 rg"), !draft);
         let sh = s.doc().unwrap().wb.active().unwrap();
         assert_eq!((sh.images.len(), sh.shapes.len(), sh.cell_pictures.len()), (1, 1, 1));
     }
+}
+
+#[test]
+fn draft_print_omits_gridlines_and_keeps_the_gridlines_option() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Grid text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "Merged text"})).unwrap();
+    // A merged block outlines itself with the gridlines; its cells' own borders are not gridlines.
+    s.execute("home.mergeCells", json!({"range": "B3:C4"})).unwrap();
+    s.execute("home.borders", json!({"range": "A6:B6", "preset": "outside", "style": "thick"})).unwrap();
+    let mut print = |gridlines: bool, draft: bool| {
+        s.execute("pageLayout.pageSetup", json!({"gridlines": gridlines, "draft": draft})).unwrap();
+        let out = s.execute("file.print", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().print.gridlines, gridlines, "printing keeps the option");
+        crate::io::base64_decode(out["base64"].as_str().unwrap()).unwrap()
+    };
+    let strokes = |pdf: &[u8]| String::from_utf8_lossy(pdf).lines().filter(|l| l.ends_with(" S")).map(str::to_string).collect::<Vec<_>>();
+    let plain = print(false, false);
+    let normal = print(true, false);
+    let draft = print(true, true);
+    for pdf in [&plain, &normal, &draft] {
+        assert!(contains(pdf, "(Grid text) Tj") && contains(pdf, "(Merged text) Tj"));
+    }
+    assert!(!strokes(&plain).is_empty(), "the cell borders print");
+    assert!(strokes(&normal).len() > strokes(&plain).len(), "a normal print draws the gridlines");
+    assert_eq!(strokes(&draft), strokes(&plain), "Draft draws the borders and no gridlines");
+    assert!(draft == print(false, true), "in Draft the gridlines option changes nothing on the page");
+    assert!(print(true, false) == normal, "clearing Draft prints the gridlines again");
 }
 
 #[test]

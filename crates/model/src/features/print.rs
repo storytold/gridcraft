@@ -26,7 +26,7 @@ pub struct PrintSettings {
     pub fit_to: Option<(u16, u16)>,
     pub gridlines: bool,
     pub headings: bool,
-    /// Print worksheet cells without graphics (XLSX `pageSetup draft`).
+    /// Print worksheet cells without graphics or gridlines (XLSX `pageSetup draft`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draft: bool,
     pub center_h: bool,
