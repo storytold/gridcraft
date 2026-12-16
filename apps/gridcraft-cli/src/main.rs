@@ -3,13 +3,13 @@
 //! ```text
 //! gridcraft-cli info <file> [--json]
 //! gridcraft-cli convert <in> <out> [--sheet NAME]
-//! gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--json]
+//! gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--region TAG] [--json]
 //! gridcraft-cli cat <file> [--range A1:D20] [--sheet S] [--formulas] [--csv]
 //! gridcraft-cli check <file-or-dir>... [--json] [--tolerance 1e-9] [--max-report N]
-//! gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl] [--out FILE] [--print RANGE] [--quiet]
+//! gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl] [--out FILE] [--print RANGE] [--region TAG] [--quiet]
 //! gridcraft-cli commands [--json] [--search X]
 //! gridcraft-cli functions [--json] [--search X] [--category C]
-//! gridcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--in FILE | --sample NAME]
+//! gridcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--in FILE | --sample NAME] [--region TAG]
 //!                   [--automation-read-root DIR] [--automation-write-root DIR]
 //! gridcraft-cli send <port> <method> [json]
 //! gridcraft-cli sandbox-check [--read PATH]... [--exec PATH]... [-- PROGRAM ARGS...]
@@ -40,17 +40,17 @@ use serde_json::{Value, json};
 const USAGE: &str = "usage:
   gridcraft-cli info <file> [--json]                      sheets, used ranges, tables, charts, names
   gridcraft-cli convert <in> <out> [--sheet NAME]         xlsx/csv/tsv/json/html/pdf by extension
-  gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--json]
+  gridcraft-cli eval <formula> [--in FILE] [--sheet S] [--cell A1] [--region TAG] [--json]
   gridcraft-cli cat <file> [--range A1:D20] [--sheet S] [--formulas] [--csv]
   gridcraft-cli check <file-or-dir>... [--json] [--tolerance 1e-9] [--max-report N]
                      cached-value calc oracle + XLSX round-trip fidelity (exit 1 on any difference)
   gridcraft-cli run [--in FILE | --sample NAME] [--cmd 'id={json}']... [--script FILE.jsonl]
-                     [--out FILE] [--print RANGE] [--quiet]
+                     [--out FILE] [--print RANGE] [--region TAG] [--quiet]
                      a script line is id={json} or {\"command\": \"id\", \"params\": {…}};
                      blank lines and lines starting with # or // are skipped
   gridcraft-cli commands [--json] [--search X]
   gridcraft-cli functions [--json] [--search X] [--category C]
-  gridcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--in FILE | --sample NAME]
+  gridcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--in FILE | --sample NAME] [--region TAG]
                     [--automation-read-root DIR] [--automation-write-root DIR]
                      the open GridCraft window while AI agents may use it (ArtCraft Launcher ›
                      Settings › AI agents), otherwise a session without a window; --headless,
@@ -215,6 +215,21 @@ fn blank() -> Session {
     s
 }
 
+/// Applies `--region`, or the system locale without it, to the session and its open document;
+/// an unknown tag is an error.
+fn apply_region(s: &mut Session, a: &Args) -> Result<(), String> {
+    let Some(tag) = a.opt("region") else {
+        s.set_region(gridcraft_engine::core::region::system());
+        return Ok(());
+    };
+    let region = gridcraft_engine::core::region::find(tag).ok_or_else(|| {
+        let known: Vec<&str> = gridcraft_engine::core::region::all().iter().map(|r| r.tag).collect();
+        format!("unknown region {tag:?} (use one of {})", known.join(", "))
+    })?;
+    s.set_region(region);
+    Ok(())
+}
+
 fn activate_sheet(s: &mut Session, sheet: Option<&str>) -> Result<(), String> {
     if let Some(name) = sheet {
         let p = match name.parse::<u64>() {
@@ -344,13 +359,14 @@ fn convert(args: &[String]) -> Result<(), String> {
 }
 
 fn eval(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["in", "sheet", "cell"], &["json"])?;
+    let a = Args::parse(args, &["in", "sheet", "cell", "region"], &["json"])?;
     let formula = a.pos(0, "<formula>")?;
     a.no_extra(1)?;
     let mut s = match a.opt("in") {
         Some(p) => open(p)?,
         None => blank(),
     };
+    apply_region(&mut s, &a)?;
     activate_sheet(&mut s, a.opt("sheet"))?;
     let formula = if formula.starts_with('=') { formula.to_string() } else { format!("={formula}") };
     let mut p = json!({"formula": formula});
@@ -453,7 +469,7 @@ fn parse_command(text: &str) -> Result<Option<(String, Value)>, String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["in", "sample", "cmd", "script", "out", "print", "sheet"], &["quiet", "csv", "formulas"])?;
+    let a = Args::parse(args, &["in", "sample", "cmd", "script", "out", "print", "sheet", "region"], &["quiet", "csv", "formulas"])?;
     a.no_extra(0)?;
     let mut s = match (a.opt("in"), a.opt("sample")) {
         (Some(_), Some(_)) => return Err("give --in or --sample, not both".into()),
@@ -465,6 +481,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         (None, None) => blank(),
     };
+    apply_region(&mut s, &a)?;
     let quiet = a.has("quiet");
     let mut step = 0usize;
     for (name, value) in &a.opts {
@@ -568,7 +585,7 @@ const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and wil
 
 /// Validate MCP arguments without opening files, connecting or starting a server.
 fn mcp_args(args: &[String]) -> Result<Args, String> {
-    let a = Args::parse(args, &["connect", "in", "sample", "automation-read-root", "automation-write-root", "when-closed"], &["headless"])?;
+    let a = Args::parse(args, &["connect", "in", "sample", "region", "automation-read-root", "automation-write-root", "when-closed"], &["headless"])?;
     a.no_extra(0)?;
     for option in ["automation-read-root", "automation-write-root"] {
         if a.opts.iter().filter(|(name, _)| name == option).count() > 1 {
@@ -581,6 +598,9 @@ fn mcp_args(args: &[String]) -> Result<Args, String> {
     if a.opt("connect").is_some() && (a.opt("automation-read-root").is_some() || a.opt("automation-write-root").is_some()) {
         return Err("automation roots require headless MCP; --connect cannot enforce them in the desktop app".into());
     }
+    if a.opt("region").is_some() && a.opt("connect").is_some() {
+        return Err("--region cannot override the region of a running window".into());
+    }
     if a.opt("connect").is_some() && (a.has("headless") || a.opt("when-closed").is_some()) {
         return Err("--connect names a `gridcraft --control` app itself; --headless and --when-closed are for plain `mcp`".into());
     }
@@ -588,7 +608,7 @@ fn mcp_args(args: &[String]) -> Result<Args, String> {
         if craft_control::agents::WhenAppClosed::parse(choice).is_none() {
             return Err(format!("--when-closed must be launch, headless or error, not `{choice}`"));
         }
-        if a.has("headless") || a.opt("in").is_some() || a.opt("sample").is_some() {
+        if a.has("headless") || a.opt("in").is_some() || a.opt("sample").is_some() || a.opt("region").is_some() {
             return Err("--when-closed is for the open window; --headless, --in and --sample never reach it".into());
         }
     }
@@ -607,7 +627,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
     let read_root = a.opt("automation-read-root");
     let write_root = a.opt("automation-write-root");
     let roots = gridcraft_engine::file_access::AutomationRoots::new(read_root.map(std::path::Path::new), write_root.map(std::path::Path::new))?;
-    let headless_only = a.has("headless") || a.opt("in").is_some() || a.opt("sample").is_some();
+    let headless_only = a.has("headless") || a.opt("in").is_some() || a.opt("sample").is_some() || a.opt("region").is_some();
     let settings_dir = gridcraft_mcp::agents::settings_dir();
     let backend: Box<dyn Backend> = match (a.opt("connect"), settings_dir) {
         (Some(c), _) => {
@@ -642,7 +662,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
                     (None, None) => blank(),
                 })
             };
-            let (session, roots) = match roots {
+            let (mut session, roots) = match roots {
                 Some(roots) => {
                     if !gridcraft_engine::file_access::confine_process(roots.clone()) {
                         return Err("automation roots were already configured for this process".into());
@@ -656,6 +676,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
                     (session, none)
                 }
             };
+            apply_region(&mut session, &a)?;
             Box::new(Headless::with_session(session).with_automation_roots(Some(roots)))
         }
     };

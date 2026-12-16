@@ -368,8 +368,9 @@ impl DocState {
         Self::with_calc(wb, calc, path, title, trust)
     }
     /// A workbook as its file saved it: the dependency graph is built but nothing is
-    /// evaluated, so every value is the one the file holds until an edit reaches it. `trust`
-    /// is as for [`DocState::new`].
+    /// evaluated, so every value is the one the file holds until an edit reaches it, or until
+    /// the document adopts a region other than the file's (`adopt_region`), which calculates it
+    /// again. `trust` is as for [`DocState::new`].
     pub fn from_saved(wb: Workbook, path: Option<String>, title: String, trust: Trust) -> DocState {
         let mut calc = Calc::new();
         calc.rebuild(&wb);
@@ -410,6 +411,28 @@ impl DocState {
     }
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
+    }
+    /// Applies `region` to this workbook without making it dirty. The region belongs to the
+    /// window, not to the file, so a clean workbook stays clean (`saved` moves with it); and a
+    /// workbook another window shares is cloned only when the region really changes. Formulas
+    /// are calculated again unless calculation is manual, so a function that reads the workbook's
+    /// region gives its result in the new one. The workbook always gets a new `Arc` and the
+    /// document a new revision, so caches keyed on either (charts, print preview) see the change.
+    pub(crate) fn adopt_region(&mut self, region: &'static gridcraft_core::Region) {
+        if self.wb.region.tag == region.tag {
+            return;
+        }
+        let dirty = self.is_dirty();
+        let mut wb = (*self.wb).clone();
+        wb.region = region;
+        if wb.calc.mode != gridcraft_model::CalcMode::Manual {
+            self.calc.recalc_all(&mut wb);
+        }
+        self.wb = Arc::new(wb);
+        self.revision += 1;
+        if !dirty {
+            self.saved = self.wb.clone();
+        }
     }
     pub fn sheet_index(&self) -> usize {
         self.wb.active_sheet()
@@ -548,6 +571,10 @@ pub struct Session {
     pub clipboard: Option<Clipboard>,
     pub prefs: Prefs,
     pub mode: Mode,
+    /// The region new documents are opened in, and that the active document reads typed input
+    /// and writes displayed numbers in: the system's regional settings unless a command, the
+    /// CLI or a front end sets another.
+    region: Option<&'static gridcraft_core::Region>,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]).
     pub journal: Vec<(String, Json)>,
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
@@ -613,6 +640,35 @@ impl Session {
     pub fn new() -> Session {
         Session::default()
     }
+    /// The region typed input is read in and displayed values are written in.
+    pub fn region(&self) -> &'static gridcraft_core::Region {
+        self.region.unwrap_or_else(gridcraft_core::region::default_region)
+    }
+    /// Checks a region command before the UI commits drafts. `None` follows the system.
+    pub fn region_from_params(p: &Json) -> Result<Option<&'static gridcraft_core::Region>> {
+        let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
+        if tag.eq_ignore_ascii_case("auto") {
+            return Ok(None);
+        }
+        gridcraft_core::region::find(tag).map(Some).ok_or_else(|| {
+            let known: Vec<_> = gridcraft_core::region::all().iter().map(|r| r.tag).collect();
+            cmd::bad("app.region.set", format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
+        })
+    }
+    /// Sets the region, applies it to every open document, and opens the next documents in it.
+    pub fn set_region(&mut self, region: &'static gridcraft_core::Region) {
+        self.region = Some(region);
+        for d in &mut self.docs {
+            let before = d.wb.clone();
+            d.adopt_region(region);
+            // The region belongs to the window, not to an edit: an undo group open since before
+            // the change follows it, so ending the group records no step for it and rolling it
+            // back neither undoes the region nor leaves a clean workbook dirty.
+            for g in self.groups.iter_mut().filter(|g| g.doc == d.uid && Arc::ptr_eq(&g.wb, &before)) {
+                g.wb = d.wb.clone();
+            }
+        }
+    }
     pub fn documents(&self) -> &[DocState] {
         &self.docs
     }
@@ -658,7 +714,10 @@ impl Session {
         cmd::locked_cell_error(sh, at, &d.unlocked_ranges)
     }
     /// Opens a workbook in a new window, which becomes the active one.
-    pub fn add_document(&mut self, d: DocState) -> usize {
+    pub fn add_document(&mut self, mut d: DocState) -> usize {
+        // Only when the regions differ does `adopt_region` give the workbook a new `Arc`; a new
+        // window in the same region keeps sharing the `Arc` of the window it came from.
+        d.adopt_region(self.region());
         let uid = d.uid;
         self.docs.push(d);
         let w = self.push_window(uid);
@@ -1105,8 +1164,17 @@ impl Session {
         let g = self.take_group(&token)?;
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         if !Arc::ptr_eq(&d.wb, &g.wb) {
+            // The snapshot keeps the region of its time; the window's current one stays.
+            let region = d.wb.region;
+            let restored = Arc::clone(&g.wb);
             d.wb = g.wb;
             d.calc.rebuild(&d.wb);
+            d.adopt_region(region);
+            // An enclosing group that held the restored snapshot follows the adopted copy, as in
+            // `set_region`, so ending it records no step and rolling it back keeps the workbook clean.
+            for o in self.groups.iter_mut().filter(|o| o.doc == d.uid && Arc::ptr_eq(&o.wb, &restored)) {
+                o.wb = d.wb.clone();
+            }
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);

@@ -189,11 +189,26 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         values.retain(|v| !v.trim().is_empty());
         Some(FilterCriterion::Values { values, blanks, identities })
     } else if let Some(c) = p.get("custom") {
-        let a =
-            (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), c.get("value").map(crate::cmd::edit::json_to_input).unwrap_or_default());
-        let b =
-            c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(crate::cmd::edit::json_to_input).unwrap_or_default()));
-        Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) })
+        let wb = &s.doc()?.wb;
+        let mut literals = [None, None];
+        let mut operand = |op: &str, value: Option<&Json>, index: usize| {
+            let mut text = value.map(crate::cmd::edit::json_to_input).unwrap_or_default();
+            // Numeric JSON and XLSX use canonical separators. A typed number may also match a literal text cell.
+            if matches!(value, Some(Json::String(_)))
+                && matches!(op, "=" | "<>" | "<" | "<=" | ">" | ">=")
+                && let Some(n) = gridcraft_core::parse::parse_number_text_in_region(&text, wb.date_system, wb.region)
+            {
+                let canonical = crate::cmd::edit::json_to_input(&json!(n));
+                if matches!(op, "=" | "<>") && text != canonical {
+                    literals[index] = Some(text);
+                }
+                text = canonical;
+            }
+            (op.to_string(), text)
+        };
+        let a = operand(c.get("op").and_then(Json::as_str).unwrap_or("="), c.get("value"), 0);
+        let b = c.get("op2").and_then(Json::as_str).map(|op| operand(op, c.get("value2"), 1));
+        Some(FilterCriterion::custom(a, b, c.get("and").and_then(Json::as_bool).unwrap_or(true), literals))
     } else if let Some(t) = p.get("top") {
         Some(FilterCriterion::Top10 {
             bottom: t.get("bottom").and_then(Json::as_bool).unwrap_or(false),
@@ -366,6 +381,64 @@ fn cell_base_token(v: &Value, shown: &str) -> String {
     format!("{typed}:{}", pct_encode(&eff))
 }
 
+/// A checklist groups equal values by the display the user selected. Persist the region
+/// with numeric keys so that switching regions does not reinterpret that display.
+fn regional_base(v: &Value, shown: &str, region: &gridcraft_core::Region) -> String {
+    let key = cell_base_token(v, shown);
+    // en-US on purpose: keep the original XLSX key spelling for legacy checklists.
+    if region.tag != gridcraft_core::region::EN_US.tag
+        && let Some(number) = key.strip_prefix("n:")
+    {
+        return format!("n@{}:{number}", region.tag);
+    }
+    key
+}
+
+/// All entries from the same dropdown use the same region. Untagged numbers predate regional formatting.
+fn checklist_region(criterion: &FilterCriterion) -> Option<&'static gridcraft_core::Region> {
+    let FilterCriterion::Values { identities, .. } = criterion else { return None };
+    identities.iter().find_map(|id| {
+        let (mode, rest) = id.split_once(':')?;
+        if !matches!(mode, "d" | "f" | "c" | "w") {
+            return None;
+        }
+        let (kind, _) = rest.split_once(':')?;
+        if kind == "n" {
+            return Some(&gridcraft_core::region::EN_US);
+        }
+        gridcraft_core::region::find(kind.strip_prefix("n@")?)
+    })
+}
+
+struct ChecklistBase {
+    local: String,
+    // The identity and display in the region where the checklist was selected.
+    original: Option<(String, String)>,
+}
+
+impl ChecklistBase {
+    fn new(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str, source: Option<&gridcraft_core::Region>) -> Self {
+        let local = regional_base(v, shown, wb.region);
+        let original = source.filter(|r| matches!(v, Value::Number(_)) && r.tag != wb.region.tag).map(|region| {
+            let format = crate::display::parsed(wb.styles.get(sh.style_id(c)).num_fmt.as_str());
+            let text = crate::display::with_fill_space(gridcraft_numfmt::format_value_in(v, &format, wb.date_system, region));
+            (regional_base(v, &text, region), text)
+        });
+        Self { local, original }
+    }
+
+    fn matches(&self, key: &str) -> bool {
+        self.local == key || self.original.as_ref().is_some_and(|(original, _)| original == key)
+    }
+
+    fn selection<'a>(&'a self, shown: &'a str) -> (&'a str, &'a str) {
+        match &self.original {
+            Some((key, text)) => (key, text),
+            None => (&self.local, shown),
+        }
+    }
+}
+
 /// Slicer tile text for `c`: formatted value display (mode-independent of Show Formulas),
 /// falling back to the underlying value display only when a non-blank cell's formatted display is empty/whitespace.
 pub(crate) fn slicer_tile_text(wb: &Workbook, sh: &Sheet, c: CellRef) -> Option<String> {
@@ -404,17 +477,24 @@ fn cell_identity_token(wb: &Workbook, sh: &Sheet, c: CellRef, base: &str, shown:
 }
 
 /// Whether stored checklist identity `id` distinguishes formula vs constant rows for `base`.
-fn id_splits_base(id: &str, base: &str) -> bool {
-    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| b == base);
+fn id_splits_base(id: &str, base: &ChecklistBase) -> bool {
+    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| base.matches(b));
     id.strip_prefix("c:").and_then(stored).is_some_and(|(_, tail)| tail.is_none())
         || id.strip_prefix("f:").and_then(stored).is_some_and(|(_, tail)| tail.is_some())
 }
 
 /// Checks whether a non-blank cell with formatted value `shown` matches any primary stored identity (`d:`, `c:`, `f:`, `w:`, `s:`).
-fn row_matches_primary_identities(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str, identities: &[String]) -> bool {
-    let base = cell_base_token(v, shown);
+fn row_matches_primary_identities(
+    wb: &Workbook,
+    sh: &Sheet,
+    c: CellRef,
+    v: &Value,
+    shown: &str,
+    base: &ChecklistBase,
+    identities: &[String],
+) -> bool {
     // Stored bases are re-folded, so identities saved with ASCII-only folding match every row of their merged entry.
-    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| *b == base).map(|(_, tail)| tail);
+    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| base.matches(b)).map(|(_, tail)| tail);
     let mut formula_enc: Option<Option<String>> = None;
     let mut slicer_enc: Option<Option<String>> = None;
     identities.iter().any(|id| {
@@ -435,7 +515,8 @@ fn row_matches_primary_identities(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Val
             let Some(Some(tail)) = stored(rest) else {
                 return false;
             };
-            shown.trim().is_empty() && pct_encode(&shown.to_ascii_lowercase()) == tail
+            let (_, display) = base.selection(shown);
+            display.trim().is_empty() && pct_encode(&display.to_ascii_lowercase()) == tail
         } else if let Some(rest) = id.strip_prefix("s:") {
             slicer_enc.get_or_insert_with(|| slicer_tile_of(v, shown).map(|t| pct_encode(&t.to_lowercase()))).as_deref() == Some(rest)
         } else {
@@ -458,6 +539,7 @@ struct PreparedFilter<'a> {
     range: RangeRef,
     criteria: &'a [(u32, FilterCriterion)],
     criterion_blanks: Vec<bool>,
+    checklist_regions: Vec<Option<&'static gridcraft_core::Region>>,
     criterion_values: HashMap<usize, HashSet<String>>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
 }
@@ -502,12 +584,12 @@ impl<'a> PreparedFilter<'a> {
                 col_stats.insert(i, (thr, avg));
             }
         }
-        Self { range, criteria, criterion_blanks, criterion_values, col_stats }
+        let checklist_regions = criteria.iter().map(|(_, criterion)| checklist_region(criterion)).collect();
+        Self { range, criteria, criterion_blanks, checklist_regions, criterion_values, col_stats }
     }
 
-    /// Evaluates a single criterion `(i, off, crit)` on `row`. `known_shown` is the cell's formatted
-    /// value when the caller already has it; otherwise the cell is formatted at most once, and only
-    /// for criteria that read its text.
+    /// Evaluates a single criterion `(i, off, crit)` on `row`. Reuse the dropdown's display and
+    /// checklist key when available, otherwise compute only what the criterion needs.
     #[allow(clippy::too_many_arguments)]
     fn criterion_matches(
         &self,
@@ -519,7 +601,7 @@ impl<'a> PreparedFilter<'a> {
         crit: &FilterCriterion,
         pre_migration: bool,
         icon_uses_hidden: bool,
-        known_shown: Option<&str>,
+        known: Option<(&str, &ChecklistBase)>,
     ) -> bool {
         let Some(col) = self.range.start.col.checked_add(off) else {
             return true;
@@ -527,7 +609,7 @@ impl<'a> PreparedFilter<'a> {
         let c = CellRef::new(row, col);
         let v = sh.value(c);
         let formatted = std::cell::OnceCell::new();
-        let shown = || known_shown.unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)).as_str());
+        let shown = || known.map(|(text, _)| text).unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)).as_str());
         let text = || display_text(wb, sh, c, shown());
         match crit {
             FilterCriterion::Values { values, blanks, identities } => {
@@ -542,7 +624,14 @@ impl<'a> PreparedFilter<'a> {
                     }
                     let has_primary = identities.iter().any(|id| !id.starts_with("fmtws:"));
                     if has_primary {
-                        row_matches_primary_identities(wb, sh, c, &v, shown, identities)
+                        let base;
+                        let key = if let Some((_, key)) = known {
+                            key
+                        } else {
+                            base = ChecklistBase::new(wb, sh, c, &v, shown, self.checklist_regions[i]);
+                            &base
+                        };
+                        row_matches_primary_identities(wb, sh, c, &v, shown, key, identities)
                     } else {
                         self.criterion_values
                             .get(&i)
@@ -566,12 +655,19 @@ impl<'a> PreparedFilter<'a> {
                     matches_non_blank()
                 }
             }
-            FilterCriterion::Custom { a, b, and } => {
+            FilterCriterion::Custom { a, b, and } | FilterCriterion::CustomWithText { a, b, and, .. } => {
                 let text = text();
-                let x = custom_ok(&v, &text, &a.0, &a.1);
+                let matches = |index: usize, (op, canonical): &(String, String)| {
+                    let operand = match crit {
+                        FilterCriterion::CustomWithText { literals, .. } if v.as_f64().is_none() => literals[index].as_ref().unwrap_or(canonical),
+                        _ => canonical,
+                    };
+                    custom_ok(&v, &text, op, operand)
+                };
+                let x = matches(0, a);
                 match b {
                     Some(b) => {
-                        let y = custom_ok(&v, &text, &b.0, &b.1);
+                        let y = matches(1, b);
                         if *and { x && y } else { x || y }
                     }
                     None => x,
@@ -814,7 +910,8 @@ pub fn filter_by_cell_params(wb: &Workbook, sh: &Sheet, c: CellRef, col: &str) -
     let t = display_text(wb, sh, c, &shown);
     let has_visible_formula = sh.show_formulas && visible_formula_text(wb, sh, c).is_some();
     let raw = if has_visible_formula || t.trim().is_empty() { v.display().trim().to_string() } else { t.trim().to_string() };
-    let id = cell_identity_token(wb, sh, c, &cell_base_token(&v, &shown), &shown, sh.show_formulas, false);
+    let base = regional_base(&v, &shown, wb.region);
+    let id = cell_identity_token(wb, sh, c, &base, &shown, sh.show_formulas, false);
     json!({"column": col, "values": [raw], "identities": [id], "blanks": false})
 }
 
@@ -877,6 +974,7 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
         _ => None,
     };
     let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
+    let source = selected.and_then(|(i, _)| prepared.checklist_regions[i]);
     type ChoiceBucket = ((u8, i64, String), FilterChoice, (String, &'static str));
     let mut seen: std::collections::BTreeMap<Option<String>, ChoiceBucket> = std::collections::BTreeMap::new();
     // Imported end rows cannot add choices beyond the grid either.
@@ -897,14 +995,17 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
             ));
             continue;
         }
-        // Each row is formatted once; its label, identity and checkbox all reuse the text.
+        // The checkbox and label share the same local display and stable identity.
         let shown = formatted_value(wb, sh, c, &v);
         let t = display_text(wb, sh, c, &shown);
-        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some(&shown)));
-        let base = cell_base_token(&v, &shown);
+        let base = ChecklistBase::new(wb, sh, c, &v, &shown, source);
+        let on = selected
+            .is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some((&shown, &base))));
         let split_formulas = sh.show_formulas || selected_identities.is_some_and(|ids| ids.iter().any(|id| id_splits_base(id, &base)));
         let split_fmtws = true;
-        let id = cell_identity_token(wb, sh, c, &base, &shown, split_formulas, split_fmtws);
+        // Keep the original groups when two different entries now share a local label.
+        let (key, display) = base.selection(&shown);
+        let id = cell_identity_token(wb, sh, c, key, display, split_formulas, split_fmtws);
         let val_trimmed = v.display().trim().to_string();
         let formula_src = visible_formula_text(wb, sh, c);
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
@@ -925,6 +1026,8 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
             format!("formula: ={ft}")
         } else if disp_empty {
             "formatted blank".to_string()
+        } else if let (Some(region), Some((_, original))) = (source, &base.original) {
+            format!("{}: {}", region.tag, original.trim())
         } else if !val_trimmed.eq_ignore_ascii_case(base_label.trim()) {
             format!("value: {val_trimmed}")
         } else {

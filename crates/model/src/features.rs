@@ -1402,6 +1402,19 @@ pub enum FilterCriterion {
         set: String,
         id: Option<u32>,
     },
+    /// Like Custom, with the typed spelling for text equality when a numeric operand was normalized.
+    CustomWithText {
+        a: (String, String),
+        b: Option<(String, String)>,
+        and: bool,
+        literals: [Option<String>; 2],
+    },
+}
+
+impl FilterCriterion {
+    pub fn custom(a: (String, String), b: Option<(String, String)>, and: bool, literals: [Option<String>; 2]) -> Self {
+        if literals.iter().any(Option::is_some) { Self::CustomWithText { a, b, and, literals } } else { Self::Custom { a, b, and } }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

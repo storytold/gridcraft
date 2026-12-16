@@ -181,25 +181,39 @@ impl TrendFit {
         y.is_finite().then_some(y)
     }
 
-    /// Equation label text, e.g. `y = 2x + 1`, `y = 0.5x² - 2x + 1`, `y = 3e^(0.2x)`.
+    /// [`Self::equation_in`] with the en-US `.` decimal.
+    #[cfg(test)]
     pub(crate) fn equation(&self) -> String {
+        self.equation_in('.')
+    }
+
+    /// Equation label text, e.g. `y = 2x + 1`, `y = 0.5x² - 2x + 1`, `y = 3e^(0.2x)`, with
+    /// `decimal` as the decimal separator (`y = 0,5x² - 2x + 1` in `pt-BR`).
+    pub(crate) fn equation_in(&self, decimal: char) -> String {
         let c0 = self.coef.first().copied().unwrap_or(0.0);
         let c1 = self.coef.get(1).copied().unwrap_or(0.0);
+        let num = |v: f64| num_text_in(v, decimal);
         match self.kind {
-            TrendlineKind::Exponential => format!("y = {}e^({}x)", num_text(c0.exp()), num_text(c1)),
-            TrendlineKind::Power => format!("y = {}x^{}", num_text(c0.exp()), num_text(c1)),
-            TrendlineKind::Logarithmic => terms(&[(c1, "ln(x)"), (c0, "")]),
+            TrendlineKind::Exponential => format!("y = {}e^({}x)", num(c0.exp()), num(c1)),
+            TrendlineKind::Power => format!("y = {}x^{}", num(c0.exp()), num(c1)),
+            TrendlineKind::Logarithmic => terms(&[(c1, "ln(x)"), (c0, "")], decimal),
             _ => {
                 let parts: Vec<(f64, &str)> = self.coef.iter().enumerate().rev().map(|(k, c)| (*c, POWERS.get(k).copied().unwrap_or("x"))).collect();
-                terms(&parts)
+                terms(&parts, decimal)
             }
         }
     }
 
-    /// R² label text, e.g. `R² = 0.9963`.
+    /// [`Self::r_squared_in`] with the en-US `.` decimal.
+    #[cfg(test)]
     pub(crate) fn r_squared(&self) -> String {
+        self.r_squared_in('.')
+    }
+
+    /// R² label text, e.g. `R² = 0.9963`, with `decimal` as the decimal separator.
+    pub(crate) fn r_squared_in(&self, decimal: char) -> String {
         match self.r2 {
-            Some(r) => format!("R² = {}", num_text(r)),
+            Some(r) => format!("R² = {}", num_text_in(r, decimal)),
             None => "R² = #N/A".into(),
         }
     }
@@ -208,11 +222,11 @@ impl TrendFit {
 const POWERS: [&str; 7] = ["", "x", "x²", "x³", "x⁴", "x⁵", "x⁶"];
 
 /// `y = a·t1 ± b·t2 …`, skipping terms whose coefficient shows as 0.
-fn terms(parts: &[(f64, &str)]) -> String {
+fn terms(parts: &[(f64, &str)], decimal: char) -> String {
     let mut s = String::from("y = ");
     let mut first = true;
     for (c, t) in parts {
-        let txt = num_text(c.abs());
+        let txt = num_text_in(c.abs(), decimal);
         if txt == "0" {
             continue;
         }
@@ -237,8 +251,21 @@ fn terms(parts: &[(f64, &str)]) -> String {
     s
 }
 
-/// A coefficient as trendline labels show it: up to four decimals, scientific when tiny or huge.
+/// [`num_text_in`] with the en-US `.` decimal.
+#[cfg(test)]
 pub(crate) fn num_text(v: f64) -> String {
+    num_text_in(v, '.')
+}
+
+/// A coefficient as trendline labels show it: up to four decimals, scientific when tiny or huge,
+/// with `decimal` as the decimal separator (`0,5` in `pt-BR`).
+pub(crate) fn num_text_in(v: f64, decimal: char) -> String {
+    let s = num_text_dot(v);
+    if decimal == '.' { s } else { s.replace('.', &decimal.to_string()) }
+}
+
+/// [`num_text_in`] with the `.` decimal Rust's formatting writes.
+fn num_text_dot(v: f64) -> String {
     if !v.is_finite() {
         return "#NUM!".into();
     }

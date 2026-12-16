@@ -16,7 +16,7 @@ use egui::{Align2, Color32, Key, Modifiers, Rect, RichText, Sense, Stroke, Strok
 use serde_json::{Value as Json, json};
 
 use crate::SheetApp;
-use crate::i18n::{self, Language};
+use crate::i18n::Language;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
 
