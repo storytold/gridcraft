@@ -565,6 +565,12 @@ fn build_role_chain(
     let refs: Vec<(&str, u32)> = paths.iter().map(|(p, i)| (p.as_str(), *i)).collect();
     let mut chain: Vec<String> = Vec::new();
     let loaded = if system { try_load(&refs) } else { None };
+    // The web build reads no system face: a cell role's bold and italic are drawn in the regular
+    // cell face there, so they are imitated, as an installed family without those faces is.
+    if cfg!(target_arch = "wasm32") && role.starts_with("cell-") {
+        let own = loaded.is_some();
+        crate::fonts::imitate_style(role, role.contains("bold") && !own, role.contains("italic") && !own);
+    }
     if let Some(mut fd) = loaded {
         // Helvetica Neue Bold's own TrueType hints close Cyrillic е into ө at 13 pt on a Retina
         // screen (#1184). Core Text never runs them, so this draws it the way macOS does.
