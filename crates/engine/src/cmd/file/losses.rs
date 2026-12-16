@@ -48,8 +48,13 @@ impl SaveLosses {
         let mut messages = Vec::new();
         if !self.excluded.is_empty() {
             let list = sheet_list(&self.excluded);
+            let alternative = if self.native_alternative {
+                "A GridCraft workbook (.json) keeps it."
+            } else {
+                "A GridCraft workbook (.json) would keep it but would leave out chart sheets that it cannot retain."
+            };
             messages.push(format!(
-                "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. A GridCraft workbook (.json) keeps it."
+                "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. {alternative}"
             ));
         }
         if !self.omitted_charts.is_empty() {
