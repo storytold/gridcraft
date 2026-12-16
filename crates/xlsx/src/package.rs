@@ -19,6 +19,7 @@ const LIMITS: craft_opc::Limits = craft_opc::Limits::new(MAX_ENTRIES, MAX_PART, 
 pub struct Package<'a> {
     opc: craft_opc::LazyPackage<'a>,
     craft: craft_xlsx::Package<'a>,
+    bytes: &'a [u8],
 }
 
 /// A relationship.
@@ -61,7 +62,7 @@ impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Package<'a>, IoError> {
         let opc = craft_opc::LazyPackage::open(bytes, &LIMITS).map_err(error)?;
         let craft = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(craft_error)?;
-        Ok(Package { opc, craft })
+        Ok(Package { opc, craft, bytes })
     }
 
     pub(crate) fn craft_mut(&mut self) -> &mut craft_xlsx::Package<'a> {
@@ -76,6 +77,17 @@ impl<'a> Package<'a> {
 
     pub fn has(&self, part: &str) -> bool {
         self.opc.has(part)
+    }
+
+    /// A part's unpacked size, read from the zip directory without decompressing it; `None` when
+    /// the package has no such part.
+    pub fn part_size(&mut self, part: &str) -> Option<u64> {
+        let name = self.opc.canonical(part)?.to_ascii_lowercase();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(self.bytes)).ok()?;
+        (0..zip.len()).find_map(|i| {
+            let file = zip.by_index(i).ok()?;
+            (file.name().ok()?.to_ascii_lowercase() == name).then_some(file.size())
+        })
     }
 
     /// Reads a part's bytes; `Ok(None)` when it doesn't exist.

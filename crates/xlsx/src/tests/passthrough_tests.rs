@@ -1662,12 +1662,13 @@ fn the_data_model_is_kept_without_pivot_tables() {
 
 #[test]
 fn data_model_pivot_tables_without_the_model_are_kept_as_plain_cells() {
-    // No model part, or no room left to keep it: the PivotTable on the model couldn't be
-    // refreshed and is dropped (its cells stay); the one on a plain connection is kept.
+    // No model part: the PivotTable on the model couldn't be refreshed and is dropped (its cells
+    // stay); the one on a plain connection is kept. No room left to keep the model instead makes
+    // the writer refuse the save: the workbook cannot be saved without the model it had on read.
     for too_large in [false, true] {
         let pkg = ConnPkg { model_part: too_large, big_model: too_large, ..CONN_PKG };
         let src = conn_pivot_package(pkg);
-        let (wb, rep) = if too_large {
+        let (mut wb, rep) = if too_large {
             // Room for everything but the model: the caches are kept after it.
             let all = kept_bytes(&read_xlsx(&src).unwrap().0);
             crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(all - BIG_MODEL.len()));
@@ -1684,6 +1685,23 @@ fn data_model_pivot_tables_without_the_model_are_kept_as_plain_cells() {
             w.iter().any(|w| w.contains("1 PivotTable cache(s) on the workbook's Data Model were dropped") && w.contains("plain cells")),
             "{w:?}"
         );
+        if too_large {
+            // Fail closed: the model part was dropped by the keep budget, so the save refuses
+            // rather than write the workbook without it. The refusal leaves the workbook as it
+            // was, still recording the dropped model.
+            let err = write_xlsx(&wb).expect_err("a dropped data model must refuse the save");
+            match &err {
+                crate::IoError::DroppedPart { part, reason } => {
+                    assert_eq!(part, "xl/model/item.data");
+                    assert!(reason.contains("too large"), "{reason}");
+                }
+                other => panic!("expected DroppedPart, got {other:?}"),
+            }
+            assert_eq!(wb.dropped_model.as_ref().map(|d| d.name.as_str()), Some("xl/model/item.data"));
+            // A caller may accept losing the model; it then saves without the model part, and the
+            // caches kept after it behave as below.
+            wb.dropped_model = None;
+        }
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());
         u.assert_valid();
         assert!(!u.parts.contains_key("xl/model/item.data"));
@@ -1729,11 +1747,16 @@ fn connection_pivot_tables_need_their_connections() {
     // A cache naming a connection id the part doesn't have; the other cache is unaffected.
     let (missing, rep) = read_xlsx(&conn_pivot_package(ConnPkg { model_connection: 9, ..CONN_PKG })).unwrap();
     assert!(rep.warnings.iter().any(|w| w.contains("data connection is not in the workbook")), "{:?}", rep.warnings);
-    // A connections part that can't be kept: the model and every connection cache go with it.
+    // A connections part that can't be kept: the connection caches go with it.
     let (blocked, rep) = read_xlsx(&conn_pivot_package(ConnPkg { connections_blocked: true, ..CONN_PKG })).unwrap();
-    assert!(rep.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|w| w.contains("Data Model part is kept") && w.contains("connections were not kept")), "{:?}", rep.warnings);
     assert!(rep.warnings.iter().any(|w| w.contains("2 PivotTable cache(s)") && w.contains("connections were not kept")), "{:?}", rep.warnings);
     for (wb, all_gone) in [(none, true), (blocked, true), (missing, false)] {
+        // A cache on a Data Model whose connections are missing is dropped as a pivot, but the
+        // model database itself is still kept as workbook-level pass-through content: no data is
+        // lost, so the save is allowed. Only a model part the reader dropped (too large, an
+        // unreadable relationship set, preservation disabled) trips the fail-closed guard asserted
+        // in the test above.
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());
         u.assert_valid();
         assert!(written_pivot_tables(&u, "Report").is_empty());
@@ -1741,7 +1764,10 @@ fn connection_pivot_tables_need_their_connections() {
         if all_gone {
             assert!(written_pivot_tables(&u, "More").is_empty());
             assert!(written_pivot_caches(&u).is_empty());
-            assert!(!u.parts.contains_key("xl/model/item.data"));
+            // The model file survives without its connections, still related from the workbook.
+            assert_eq!(u.parts.get("xl/model/item.data").map(Vec::as_slice), Some(MODEL_DATA));
+            let wb_rels = u.rels("xl/workbook.xml");
+            assert!(wb_rels.iter().any(|r| r.1.ends_with("/powerPivotData") && r.2 == "xl/model/item.data"), "{wb_rels:?}");
         } else {
             assert_eq!(written_pivot_tables(&u, "More").len(), 1);
         }
@@ -2062,5 +2088,100 @@ fn damaged_or_oversized_kept_charts_fall_back_to_the_model() {
         damage(&mut p.charts[0]);
         sheet.preserved = Some(Arc::new(p));
         check(&wb, what);
+    }
+}
+
+#[test]
+fn two_sheets_from_different_workbooks_keep_their_own_printer_settings() {
+    // A caller can combine sheets read from different workbooks, and both can hold
+    // `xl/printerSettings/printerSettings1.bin` with different bytes. Deduplicating by source name
+    // gave the second sheet the first one's settings.
+    let other: &[u8] = &[9, 9, 9, 200, 201, 202, 203];
+    let sheet = |name: &str, settings: &'static [u8]| {
+        let part = gridcraft_model::preserved::PreservedPart {
+            name: "xl/printerSettings/printerSettings1.bin".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings".into(),
+            data: Arc::from(settings),
+            ..Default::default()
+        };
+        let rel = gridcraft_model::preserved::PreservedRel {
+            id: "rId1".into(),
+            rel_type: format!("{NS_R}/printerSettings"),
+            target: "xl/printerSettings/printerSettings1.bin".into(),
+            external: false,
+        };
+        let mut sheet = Sheet::new(name);
+        sheet.preserved = Some(Arc::new(gridcraft_model::preserved::Preserved {
+            parts: vec![part],
+            rels: vec![rel],
+            elements: vec![gridcraft_model::preserved::PreservedXml { slot: "pageSetup".into(), xml: "rId1".into() }],
+            ..Default::default()
+        }));
+        Arc::new(sheet)
+    };
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheet_mut(0).unwrap().name = "First".into();
+    wb.sheets.push(sheet("Second", other));
+    if let Some(first) = wb.sheet_mut(0) {
+        let part = gridcraft_model::preserved::PreservedPart {
+            name: "xl/printerSettings/printerSettings1.bin".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings".into(),
+            data: Arc::from(PRINTER),
+            ..Default::default()
+        };
+        let rel = gridcraft_model::preserved::PreservedRel {
+            id: "rId1".into(),
+            rel_type: format!("{NS_R}/printerSettings"),
+            target: "xl/printerSettings/printerSettings1.bin".into(),
+            external: false,
+        };
+        first.preserved = Some(Arc::new(gridcraft_model::preserved::Preserved {
+            parts: vec![part],
+            rels: vec![rel],
+            elements: vec![gridcraft_model::preserved::PreservedXml { slot: "pageSetup".into(), xml: "rId1".into() }],
+            ..Default::default()
+        }));
+    }
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    for (sheet, expected) in [("First", PRINTER), ("Second", other)] {
+        let part = sheet_part(&u, sheet);
+        let setup = attr_of(&u.text(&part), "pageSetup", "r:id");
+        let (_, target) = u.target(&part, &setup);
+        assert_eq!(u.parts.get(&target).map(Vec::as_slice), Some(expected), "{sheet} keeps its own settings part ({target})");
+    }
+    assert_eq!(u.find(PRINTER).len(), 1);
+    assert_eq!(u.find(other).len(), 1);
+}
+
+#[test]
+fn kept_pivot_tables_naming_their_cache_by_id_resolve_it() {
+    // The kept inspector must resolve a cache named only by `cacheId` like the package reader:
+    // without it a reopened pivot looked cacheless and reapplying it under its id failed.
+    let (wb, _) = read_xlsx(&conn_pivot_package(ConnPkg { table_rels: false, ..CONN_PKG })).unwrap();
+    let (parts, report) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(parts.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings.iter().all(|w| !w.contains("has no cache")), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_recovered_model_target_does_not_clear_a_failed_one() {
+    // Two parts are named as the model; the first is missing, the second readable. Seeing the
+    // second retained used to clear the drop record, and the save silently omitted the first.
+    let mut parts: HashMap<String, Vec<u8>> = Unpacked::new(&conn_pivot_package(CONN_PKG)).parts;
+    assert!(parts.remove("xl/model/item.data").is_some());
+    parts.insert("xl/model/item2.data".into(), MODEL_DATA.to_vec());
+    let wb_rels = String::from_utf8(parts.remove("xl/_rels/workbook.xml.rels").unwrap()).unwrap().replace(
+        "</Relationships>",
+        &format!(r#"<Relationship Id="rId99" Type="{NS_R}/powerPivotData" Target="model/item2.data"/></Relationships>"#),
+    );
+    parts.insert("xl/_rels/workbook.xml.rels".into(), wb_rels.into_bytes());
+    let list: Vec<(&str, &[u8])> = parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+    let (wb, _) = read_xlsx(&make_zip(&list)).unwrap();
+    assert_eq!(wb.dropped_model.as_ref().map(|d| d.name.as_str()), Some("xl/model/item.data"));
+    let err = write_xlsx(&wb).expect_err("a model the workbook still names cannot be left behind");
+    match err {
+        crate::IoError::DroppedPart { part, .. } => assert_eq!(part, "xl/model/item.data"),
+        other => panic!("expected DroppedPart, got {other:?}"),
     }
 }

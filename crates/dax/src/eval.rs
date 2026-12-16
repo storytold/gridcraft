@@ -33,29 +33,24 @@
 // functions rather than an import list.
 #![allow(clippy::wildcard_imports)]
 
-mod support;
-
-// The evaluator families link themselves in here and in `FAMILIES` below. Each family owns one
-// marker line in both lists, in `ALL_FAMILIES` order, so a family branch replaces exactly its own
-// line instead of inserting at a shared anchor and conflicting with its siblings.
 mod aggregation;
 mod date_time;
-// filter
-// financial
+mod filter;
 mod information;
 mod logical;
 mod math_trig;
 mod model_info;
-// other
-// parent_child
-// statistical
-// table_manipulation
-// text
+mod other;
+mod parent_child;
+mod statistical;
+mod support;
+mod table_manipulation;
 mod time_intelligence;
-// visual
+mod visual;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::ast::{BinaryOp, Literal, UnaryOp};
@@ -104,24 +99,21 @@ pub const ALL_FAMILIES: &[&str] = &[
 ///
 /// The catalog-wide audits in `tests/` read this to tell a function whose family is not linked
 /// from one that genuinely lacks an evaluator path: the "every catalogued function evaluates"
-/// assertion only holds for a build that links all of [`ALL_FAMILIES`]. Each family replaces its
-/// own marker line below with its `Family` entry.
+/// assertion only holds for a build that links all of [`ALL_FAMILIES`].
 const FAMILIES: &[Family] = &[
     Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     Family { name: "date_time", scalar: date_time::call, table: date_time::call_table },
-    // filter
-    // financial
+    Family { name: "filter", scalar: filter::call, table: filter::call_table },
     Family { name: "information", scalar: information::call, table: information::call_table },
     Family { name: "logical", scalar: logical::call, table: logical::call_table },
     Family { name: "math_trig", scalar: math_trig::call, table: math_trig::call_table },
     Family { name: "model_info", scalar: model_info::call, table: model_info::call_table },
-    // other
-    // parent_child
-    // statistical
-    // table_manipulation
-    // text
+    Family { name: "other", scalar: other::call, table: other::call_table },
+    Family { name: "parent_child", scalar: parent_child::call, table: parent_child::call_table },
+    Family { name: "statistical", scalar: statistical::call, table: statistical::call_table },
+    Family { name: "table_manipulation", scalar: table_manipulation::call, table: table_manipulation::call_table },
     Family { name: "time_intelligence", scalar: time_intelligence::call, table: time_intelligence::call_table },
-    // visual
+    Family { name: "visual", scalar: visual::call, table: visual::call_table },
 ];
 
 /// The names of the evaluator families linked into this build, in dispatch order.
@@ -165,11 +157,22 @@ impl RelationshipFlow {
     }
 }
 
+/// The row combinations a multi-column table filter keeps. `columns` names the constrained model
+/// columns in tuple order; columns outside the list stay unconstrained.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowFilter {
+    pub columns: Vec<usize>,
+    pub rows: BTreeSet<Vec<ScalarKey>>,
+}
+
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterContext {
     pub filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// Row combinations selected by a multi-column table filter, keyed by table and folded to the
+    /// filter collation. A row must match one combination *and* every column filter.
+    pub tuples: BTreeMap<usize, RowFilter>,
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
@@ -178,6 +181,7 @@ pub struct FilterContext {
 impl FilterContext {
     pub fn clear(&mut self) {
         self.filters.clear();
+        self.tuples.clear();
     }
 
     /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
@@ -189,6 +193,7 @@ impl FilterContext {
 
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
+        self.tuples.remove(&table);
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
@@ -222,6 +227,10 @@ pub(crate) struct RowFrame {
     pub(crate) names: Vec<String>,
     pub(crate) values: Vec<Scalar>,
     pub(crate) model_columns: Vec<Option<usize>>,
+    /// The frame's position in the table expression it was iterated from, when it has one. A
+    /// visual calculation uses it to tell duplicate rows apart: two equal rows both match the axis
+    /// by value, and only the position names the occurrence the expression runs on.
+    pub(crate) row_index: Option<usize>,
 }
 
 impl RowFrame {
@@ -321,11 +330,10 @@ pub struct Evaluator<'a> {
     /// is the behaviour this evaluator had before storage existed.
     storage_error: Option<StorageError>,
     counters: StorageCounters,
-    /// One memo slot a family may fill with an expensive per-evaluation value (a BM25 corpus, an
+    /// One memo slot a family may fill with an expensive per-evaluation value (a hierarchy map, an
     /// index). It lives on the `Evaluator`, so it is built once per evaluation and cannot leak
-    /// across models — a thread-local would survive a second evaluation on the same stack.
-    #[allow(dead_code)] // the family that fills it (a corpus statistic) ships in its own slice
-    memo: std::sync::Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
+    /// across models.
+    memo: Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -348,15 +356,14 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: std::sync::Mutex::new(None) })
+        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: Mutex::new(None) })
     }
 
     /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
     ///
-    /// A family that needs an expensive statistic once per evaluation (a corpus, an index) stores
-    /// it here. `T` is cloned out of the slot, so `with` cannot deadlock on the lock; a slot
-    /// written for another tag is replaced.
-    #[allow(dead_code)]
+    /// A family that needs an expensive statistic once per evaluation (a hierarchy map, a corpus,
+    /// an index) stores it here. `T` is cloned out of the slot, so `with` cannot deadlock on the
+    /// lock; a slot written for another tag is replaced.
     pub(crate) fn memoized<T: 'static + Send + Clone, R>(&self, tag: &'static str, build: impl FnOnce() -> T, with: impl FnOnce(&T) -> R) -> R {
         let cached = {
             let slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -611,6 +618,21 @@ impl<'a> Evaluator<'a> {
             });
         }
         let mut rows = rows.unwrap_or_else(|| (0..table_storage.row_count()).collect());
+        if let Some(tuples) = filters.tuples.get(&table) {
+            rows.retain(|row| {
+                let key: Vec<ScalarKey> = tuples
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        storage
+                            .value(table, *column, *row)
+                            .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
+                            .unwrap_or(ScalarKey::Blank)
+                    })
+                    .collect();
+                tuples.rows.contains(&key)
+            });
+        }
 
         for (index, relationship) in storage.relationships().iter().enumerate() {
             let flow = filters
@@ -709,6 +731,16 @@ impl<'a> Evaluator<'a> {
             .filter(|row| {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
             })
+            .filter(|row| {
+                filters.tuples.get(&table).is_none_or(|tuples| {
+                    let key: Vec<ScalarKey> = tuples
+                        .columns
+                        .iter()
+                        .map(|column| row.get(*column).map(|value| crate::value::folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                        .collect();
+                    tuples.rows.contains(&key)
+                })
+            })
             .collect();
 
         // Propagate filters across active relationships: a filtered related table restricts this
@@ -775,7 +807,7 @@ impl<'a> Evaluator<'a> {
         if !visited.insert(table) {
             return false;
         }
-        if filters.filters.keys().any(|(filtered, _)| *filtered == table) {
+        if filters.filters.keys().any(|(filtered, _)| *filtered == table) || filters.tuples.contains_key(&table) {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
@@ -902,6 +934,13 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
+                // Relationship overrides first: a removal modifier must see the effective
+                // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
+                for arg in &args[1..] {
+                    if is_relationship_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, ctx)?;
+                    }
+                }
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -910,7 +949,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
@@ -922,8 +961,8 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
@@ -1015,8 +1054,8 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
@@ -1030,6 +1069,13 @@ impl<'a> Evaluator<'a> {
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
+                // Relationship overrides first: a removal modifier must see the effective
+                // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
+                for arg in &args[1..] {
+                    if is_relationship_modifier(arg) {
+                        self.apply_filter(arg, &mut filters, ctx)?;
+                    }
+                }
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -1038,7 +1084,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
+                    if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
@@ -1196,8 +1242,8 @@ impl<'a> Evaluator<'a> {
                     expressions.push(expr);
                 }
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let mut out = if select { Vec::new() } else { row.clone() };
                     for expr in &expressions {
                         out.push(self.eval(expr, ctx)?);
@@ -1278,8 +1324,8 @@ impl<'a> Evaluator<'a> {
                 }
                 let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
                 let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (row_index, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for(self, &table, row, row_index));
                     let mut keys = Vec::with_capacity(pairs.len());
                     for (expr, _) in &pairs {
                         keys.push(self.eval(expr, ctx)?);
@@ -1353,8 +1399,8 @@ impl<'a> Evaluator<'a> {
         let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("iterator needs a table"))?, ctx)?;
         let expression = args.get(1).ok_or_else(|| EvalError::new("iterator needs an expression"))?;
         let mut values = Vec::with_capacity(table.rows.len());
-        for row in &table.rows {
-            ctx.rows.push(frame_for(self, &table, row));
+        for (row_index, row) in table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for(self, &table, row, row_index));
             let value = self.eval(expression, ctx);
             ctx.rows.pop();
             values.push(value?);
@@ -1582,6 +1628,13 @@ impl<'a> Evaluator<'a> {
                 self.apply_relationship_modifier(spec.name, args, filters)?;
                 Ok(())
             }
+            BoundExpr::Call { spec, args } if spec.name == "ALLCROSSFILTERED" => {
+                let Some(BoundExpr::Table(table)) = args.first() else {
+                    return Err(EvalError::new("ALLCROSSFILTERED needs a table reference"));
+                };
+                self.clear_cross_filters(*table, filters);
+                Ok(())
+            }
             BoundExpr::Call { spec, args } if spec.name == "TREATAS" => {
                 // TREATAS maps its source columns onto the target columns it names; the filter
                 // must land on the target, not on the table the values came from.
@@ -1661,16 +1714,87 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
                 filters.remove_table(table_index);
-                for (position, column) in table.columns.iter().enumerate() {
-                    // A table expression may expose a subset/reordering of the model columns
-                    // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
-                    let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    filters.set(table_index, model_column, keys);
+                if table.columns.len() > 1 {
+                    // A multi-column table is a set of row combinations, not independent column
+                    // filters: `(East,1)` and `(West,2)` must not also admit `(East,2)`.
+                    let mut columns: Vec<(usize, usize)> = Vec::new();
+                    for (position, column) in table.columns.iter().enumerate() {
+                        // A table expression may expose a subset/reordering of the model
+                        // columns, so map by name, not by position.
+                        if let Some(model_column) = self.model.column_index(table_index, &column.name) {
+                            columns.push((position, model_column));
+                        }
+                    }
+                    let mut tuples = BTreeSet::new();
+                    for row in &table.rows {
+                        let tuple: Vec<ScalarKey> = columns
+                            .iter()
+                            .map(|(position, _)| {
+                                row.get(*position).map(|value| crate::value::folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+                            })
+                            .collect();
+                        tuples.insert(tuple);
+                    }
+                    let constrained = columns.iter().map(|(_, model_column)| *model_column).collect();
+                    filters.tuples.insert(table_index, RowFilter { columns: constrained, rows: tuples });
+                } else {
+                    for (position, column) in table.columns.iter().enumerate() {
+                        // A table expression may expose a subset/reordering of the model columns
+                        // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
+                        let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
+                        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                        filters.set(table_index, model_column, keys);
+                    }
                 }
                 Ok(())
             }
         }
+    }
+
+    /// Removes every filter that reaches `table`: its own and the filters on tables that
+    /// cross-filter it under the effective relationship direction, walked through every path. A
+    /// default one-to-many relationship therefore removes the one-side filter that reaches the
+    /// many side, a bidirectional (or `CROSSFILTER(..., BOTH)`) relationship removes both sides,
+    /// and a chain `Category → Products → Sales` removes the Category filter from Sales too: a
+    /// reader of Sales follows both relationships and would otherwise still find it.
+    /// Links disabled with `CROSSFILTER(..., NONE)` are not walked, and filters on tables with no
+    /// path to `table` stay in context.
+    fn clear_cross_filters(&self, table: usize, filters: &mut FilterContext) {
+        let mut visited = BTreeSet::from([table]);
+        let mut pending = vec![table];
+        while let Some(target) = pending.pop() {
+            for (index, relationship) in self.model.relationships.iter().enumerate() {
+                let flow = filters
+                    .relationships
+                    .get(&index)
+                    .copied()
+                    .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+                if flow == RelationshipFlow::NONE {
+                    continue;
+                }
+                let from = self.model.table_index(&relationship.from_table);
+                let to = self.model.table_index(&relationship.to_table);
+                // The many side (`from`) is cross-filtered by the one side (`to`) when filters flow
+                // one-to-many; the one side is cross-filtered by the many side only for the reverse
+                // direction.
+                let upstream = if from == Some(target) && flow.one_to_many {
+                    to
+                } else if to == Some(target) && flow.many_to_one {
+                    from
+                } else {
+                    None
+                };
+                if let Some(upstream) = upstream
+                    && visited.insert(upstream)
+                {
+                    // The relationship is bidirectional in a chain (`Sales → Products → Category`),
+                    // so a table reached once must not be walked again.
+                    filters.remove_table(upstream);
+                    pending.push(upstream);
+                }
+            }
+        }
+        filters.remove_table(table);
     }
 
     /// `USERELATIONSHIP` and `CROSSFILTER` change how a relationship filters for the duration
@@ -1933,7 +2057,13 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, .. }
         if spec.name.eq_ignore_ascii_case("ALL")
             || spec.name.eq_ignore_ascii_case("REMOVEFILTERS")
-            || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
+            || spec.name.eq_ignore_ascii_case("ALLEXCEPT")
+            || spec.name.eq_ignore_ascii_case("ALLCROSSFILTERED"))
+}
+
+fn is_relationship_modifier(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, .. }
+        if spec.name.eq_ignore_ascii_case("USERELATIONSHIP") || spec.name.eq_ignore_ascii_case("CROSSFILTER"))
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`
