@@ -7,8 +7,8 @@
 //! caches and lists, timelines, the data model, PivotTable caches, Google Sheets custom data with
 //! its `r:id`) are left out: GridCraft rewrites or drops what they point at. Extensions GridCraft
 //! models itself (x14 conditional formats, data validations, sparklines) are read into the model
-//! and written by the sheet writer, never kept here. Every other extension is dropped and counted
-//! in a read warning.
+//! and written by the sheet writer, never kept here. Other dropped extensions are counted in a
+//! read warning, apart from PlanMaker's private settings (`smNativeData`).
 //!
 //! Kept extensions go into the owner's [`Preserved`] as elements of slot `"ext"`: the workbook's
 //! are written by `write.rs`, a sheet's after the extensions the sheet writer emits, skipping any
@@ -166,8 +166,11 @@ fn calc_features(ext: &El) -> Option<String> {
     Some(x)
 }
 
-/// Adds `uri` to the dropped list once.
+/// Adds `uri` to the dropped list once, skipping the exact PlanMaker URI before deduplication.
 fn dropped(list: &mut Vec<String>, uri: &str) {
+    if uri == "smNativeData" {
+        return;
+    }
     let u = if uri.is_empty() { "(no URI)".to_string() } else { uri.to_string() };
     if !list.iter().any(|d| d.eq_ignore_ascii_case(&u)) {
         list.push(u);
@@ -179,13 +182,13 @@ fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
     if list.is_empty() {
         return;
     }
-    let mut named = list.iter().take(MAX_NAMED).cloned().collect::<Vec<_>>().join(", ");
-    if list.len() > MAX_NAMED {
-        let _ = write!(named, " and {} more", list.len() - MAX_NAMED);
-    }
     let n = list.len();
+    let mut named = list[..n.min(MAX_NAMED)].join(", ");
+    if n > MAX_NAMED {
+        let _ = write!(named, " and {} more", n - MAX_NAMED);
+    }
     cx.warn(format!(
-        "{owner}: {n} Excel extension{} GridCraft does not model {} dropped ({named})",
+        "{owner}: {n} XLSX extension{} GridCraft does not model {} dropped ({named})",
         if n == 1 { "" } else { "s" },
         if n == 1 { "was" } else { "were" }
     ));
