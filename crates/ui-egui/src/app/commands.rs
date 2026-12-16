@@ -17,6 +17,11 @@ impl SheetApp {
     }
 
     #[cfg(target_os = "macos")]
+    pub(crate) fn last_document_waits_for_print(&self) -> bool {
+        self.native_windows && self.session.documents().len() == 1 && (self.printing.busy() || self.print_busy_at_frame_start)
+    }
+
+    #[cfg(target_os = "macos")]
     fn closes_last_window(&self, id: &str, params: &Json) -> bool {
         self.native_windows
             && matches!(id, "file.close" | "window.close")

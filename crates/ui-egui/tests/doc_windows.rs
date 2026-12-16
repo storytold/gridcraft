@@ -265,6 +265,12 @@ fn closing_the_last_clean_window_quits_the_desktop_app() {
 #[cfg(target_os = "macos")]
 fn printing_desk() -> (Desk, std::sync::mpsc::Sender<Result<String, String>>) {
     let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    let sender = start_print(&mut desk);
+    (desk, sender)
+}
+
+#[cfg(target_os = "macos")]
+fn start_print(desk: &mut Desk) -> std::sync::mpsc::Sender<Result<String, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let pending = RefCell::new(Some(receiver));
     desk.app.services.print_native = Some(Box::new(move |_, _| pending.borrow_mut().take().unwrap()));
@@ -278,7 +284,38 @@ fn printing_desk() -> (Desk, std::sync::mpsc::Sender<Result<String, String>>) {
     desk.app.run("ui.printSettings", json!({"printer": "Test"})).unwrap();
     desk.app.run("ui.printSubmit", json!({"sheets": "active"})).unwrap();
     assert!(desk.app.printing.busy());
-    (desk, sender)
+    sender
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn explicit_quit_supersedes_a_queued_empty_window_close() {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    desk.close(desk.window_of(0));
+    let sent = desk.frame_with(|app, ctx| {
+        app.run("file.new", json!({})).unwrap();
+        let _ = gridcraft_ui_egui::control::handle(app, ctx, "app.quit", &json!({}));
+    });
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert!(desk.app.allow_close);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn save_changes_waits_if_printing_started_after_the_prompt_opened() {
+    for answer in [SaveAnswer::DontSave, SaveAnswer::Save] {
+        let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+        desk.app.run("cell.set", json!({"cell":"A1", "input":"42"})).unwrap();
+        desk.close(desk.window_of(0));
+        let sender = start_print(&mut desk);
+        assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+        assert!(!desk.app.answer_save_changes(answer, false, &desk.ctx));
+        assert!(desk.app.session.documents()[0].is_dirty());
+        sender.send(Ok("receipt".into())).unwrap();
+        desk.frames(2);
+        let sent = desk.answer(SaveAnswer::DontSave);
+        assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    }
 }
 
 #[cfg(target_os = "macos")]

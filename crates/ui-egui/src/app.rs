@@ -97,6 +97,8 @@ impl SheetApp {
             macros: macro_ui::MacroUi::default(),
             started: now_ms(),
             allow_close: false,
+            #[cfg(target_os = "macos")]
+            empty_close_pending: false,
             window_controls: false,
             viewport_commands: Vec::new(),
             bring_forward: false,

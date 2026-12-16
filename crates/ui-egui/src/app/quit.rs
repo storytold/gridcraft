@@ -4,6 +4,15 @@ use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
 use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
 
 impl SheetApp {
+    /// An explicit quit supersedes any queued close for an earlier empty session.
+    pub(crate) fn authorize_quit(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.empty_close_pending = false;
+        }
+        self.allow_close = true;
+    }
+
     /// The root window was asked to close (the close button, Alt+F4, the OS quitting the app): whether it closes
     /// now. A running print job holds it. With a native window per workbook the close is that window's
     /// ([`crate::doc_windows`]) unless the app is quitting. Otherwise unsaved changes hold it while they are asked
@@ -54,7 +63,7 @@ impl SheetApp {
                 self.bring_forward = true;
             }
             None => {
-                self.allow_close = true;
+                self.authorize_quit();
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
         }
@@ -65,6 +74,12 @@ impl SheetApp {
     /// Returns whether the question is settled: Save keeps it open when the cell being edited
     /// can't be entered.
     pub fn answer_save_changes(&mut self, answer: SaveAnswer, quitting: bool, ctx: &egui::Context) -> bool {
+        // Printing may have started after the prompt opened. Keep the choice available
+        // instead of saving or discarding and then finding that the close is blocked.
+        #[cfg(target_os = "macos")]
+        if !matches!(answer, SaveAnswer::Cancel) && self.last_document_waits_for_print() {
+            return false;
+        }
         match answer {
             SaveAnswer::Cancel => {}
             SaveAnswer::DontSave => {
