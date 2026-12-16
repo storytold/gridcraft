@@ -42,6 +42,8 @@ impl SheetApp {
             notice: None,
             services,
             printing: Default::default(),
+            #[cfg(target_os = "macos")]
+            print_busy_at_frame_start: false,
             print_feedback_seen: None,
             synthetic: Default::default(),
             ctrl_wheel: false,
@@ -158,6 +160,10 @@ impl SheetApp {
         control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
         // frames still see worker completion. `ui` and the desktop app no longer poll it.
+        #[cfg(target_os = "macos")]
+        if ctx.current_pass_index() == 0 {
+            self.print_busy_at_frame_start = self.printing.busy();
+        }
         self.poll_printing(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::tick(self, ctx);

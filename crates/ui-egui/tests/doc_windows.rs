@@ -268,7 +268,13 @@ fn printing_desk() -> (Desk, std::sync::mpsc::Sender<Result<String, String>>) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let pending = RefCell::new(Some(receiver));
     desk.app.services.print_native = Some(Box::new(move |_, _| pending.borrow_mut().take().unwrap()));
-    desk.app.printing.printers.push(gridcraft_ui_egui::printing::Printer::new("Test"));
+    desk.app.services.printers = Some(Box::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(vec![gridcraft_ui_egui::printing::Printer::new("Test")]).unwrap();
+        rx
+    }));
+    desk.app.run("ui.printSettings", json!({"refresh": true})).unwrap();
+    desk.frames(2);
     desk.app.run("ui.printSettings", json!({"printer": "Test"})).unwrap();
     desk.app.run("ui.printSubmit", json!({"sheets": "active"})).unwrap();
     assert!(desk.app.printing.busy());
@@ -289,6 +295,38 @@ fn last_window_keeps_the_print_receipt_available_until_close_is_retried() {
     assert_eq!(status["detail"], "queued");
     let sent = desk.close(desk.window_of(0));
     assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn queued_quit_does_not_close_a_replacement_workbook() {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    desk.close(desk.window_of(0));
+    assert!(desk.app.allow_close);
+    INFOS.with(|i| i.borrow_mut().entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close));
+    let sent = desk.frame_with(|app, _| {
+        app.run("file.new", json!({})).unwrap();
+        app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    });
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::CancelClose));
+    assert!(!desk.app.allow_close);
+    assert!(desk.app.dialog.is_none());
+    desk.close(desk.window_of(0));
+    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn print_panel_poll_cannot_bypass_the_last_window_guard() {
+    let (mut desk, sender) = printing_desk();
+    desk.app.run("ui.backstage", json!({"page": "print"})).unwrap();
+    desk.frames(2);
+    let window = desk.window_of(0);
+    sender.send(Ok("receipt".into())).unwrap();
+    let sent = desk.close(window);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(desk.windows.root_window(), Some(window));
+    assert_eq!(desk.app.run("ui.printSettings", json!({})).unwrap()["detail"], "receipt");
 }
 
 #[cfg(target_os = "macos")]

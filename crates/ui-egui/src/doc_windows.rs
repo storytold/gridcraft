@@ -36,13 +36,24 @@ pub struct DocWindows {
     quit_with_last_window: bool,
     /// The root viewport is hidden because no window is open.
     root_hidden: bool,
+    /// A queued root close belongs to the empty session, never a replacement workbook.
+    #[cfg(target_os = "macos")]
+    empty_close_pending: bool,
 }
 
 impl DocWindows {
     /// Takes over `app`'s windows. `base` is the root window's builder, used for new windows.
     pub fn new(app: &mut SheetApp, base: egui::ViewportBuilder, quit_with_last_window: bool) -> DocWindows {
         app.native_windows = true;
-        DocWindows { list: WindowList::new(), viewports: Viewports::default(), base, quit_with_last_window, root_hidden: false }
+        DocWindows {
+            list: WindowList::new(),
+            viewports: Viewports::default(),
+            base,
+            quit_with_last_window,
+            root_hidden: false,
+            #[cfg(target_os = "macos")]
+            empty_close_pending: false,
+        }
     }
 
     /// Quit on every desktop platform. On macOS a Dock click cannot reopen a hidden root (#3779).
@@ -146,6 +157,10 @@ impl DocWindows {
                     return;
                 }
                 if !app.allow_close {
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.empty_close_pending = true;
+                    }
                     app.allow_close = true;
                     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
@@ -154,6 +169,11 @@ impl DocWindows {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
             }
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.empty_close_pending {
+            // Revoke before close_path runs, even when the queued event arrives later.
+            app.allow_close = false;
         }
         if self.root_hidden {
             self.root_hidden = false;
@@ -238,6 +258,15 @@ impl DocWindows {
     /// The root window's close request is held by the app's close path ([`SheetApp::close_decision`]),
     /// so closing it closes only its workbook window, as for any other window.
     fn close_requested(&mut self, app: &mut SheetApp, id: WindowId) -> Option<u64> {
+        #[cfg(target_os = "macos")]
+        if self.viewports.root() == Some(id) && std::mem::take(&mut self.empty_close_pending) {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        if app.print_busy_at_frame_start && !app.printing.busy() && app.session.windows().len() == 1 {
+            // Keep the result visible even if it arrived while drawing the Print panel.
+            return None;
+        }
         if app.allow_close {
             // Quitting: every workbook has been answered for; the root's close ends the app.
             return None;

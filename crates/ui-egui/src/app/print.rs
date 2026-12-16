@@ -69,13 +69,6 @@ impl SheetApp {
     /// Polls printing feedback. Called once per frame from [`Self::logic`]; the direct calls in
     /// `tests/native_print.rs` deliberately bypass the lifecycle to test this helper alone.
     pub fn poll_printing(&mut self, ctx: &egui::Context) {
-        // Control has already read the submission status. Let the last window's close
-        // handler see the same busy state, then deliver the result on the next frame.
-        #[cfg(target_os = "macos")]
-        if self.native_windows && self.printing.busy() && self.session.windows().len() == 1 && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.request_repaint();
-            return;
-        }
         self.printing.poll(ctx);
         if self.printing.message == self.print_feedback_seen {
             return;

@@ -270,6 +270,9 @@ pub struct SheetApp {
     pub notice: Option<Notice>,
     pub services: Services,
     pub printing: printing::State,
+    /// A native close must see the submission state from before either logic or the Print panel polled it.
+    #[cfg(target_os = "macos")]
+    print_busy_at_frame_start: bool,
     print_feedback_seen: Option<printing::Feedback>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
