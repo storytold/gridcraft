@@ -457,21 +457,50 @@ pub struct DxfStated {
     pub protection: bool,
 }
 
-/// A custom table or PivotTable style read from a file (`<tableStyle>` in `xl/styles.xml`): the
-/// differential format of each part it styles, by the file's element name (`wholeTable`,
-/// `headerRow`, `totalRow`, `pageFieldLabels`, …).
+/// The custom table and PivotTable styles read from a file (`<tableStyles>` in `xl/styles.xml`).
+/// Each differential format is held once in `formats`, however many style elements name it, so a
+/// file can't make the workbook grow by naming one format many times.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CustomTableStyles {
+    pub formats: Vec<Style>,
+    pub styles: Vec<CustomTableStyle>,
+}
+
+/// One custom style (`<tableStyle>`): each part it styles, by the file's element name
+/// (`wholeTable`, `headerRow`, `totalRow`, `pageFieldLabels`, …), with the index of its
+/// differential format in [`CustomTableStyles::formats`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CustomTableStyle {
     pub name: String,
     /// The style may be applied to a PivotTable (`pivot`, on unless the file turns it off).
     pub pivot: bool,
-    pub elements: Vec<(String, Style)>,
+    pub elements: Vec<(String, u32)>,
 }
 
-impl CustomTableStyle {
-    /// The format of the part named `kind`, if the style sets one.
-    pub fn element(&self, kind: &str) -> Option<&Style> {
-        self.elements.iter().find(|(k, _)| k == kind).map(|(_, s)| s)
+impl CustomTableStyles {
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty()
+    }
+
+    /// Adds a style whose parts have formats of their own.
+    pub fn push(&mut self, name: impl Into<String>, pivot: bool, elements: Vec<(String, Style)>) {
+        let mut indexed = Vec::with_capacity(elements.len());
+        for (kind, format) in elements {
+            indexed.push((kind, self.formats.len() as u32));
+            self.formats.push(format);
+        }
+        self.styles.push(CustomTableStyle { name: name.into(), pivot, elements: indexed });
+    }
+
+    /// The style named `name` that may be applied to a PivotTable.
+    pub fn pivot_style(&self, name: &str) -> Option<&CustomTableStyle> {
+        self.styles.iter().find(|s| s.pivot && s.name == name)
+    }
+
+    /// The format of `style`'s part named `kind`, if the style sets one.
+    pub fn element(&self, style: &CustomTableStyle, kind: &str) -> Option<&Style> {
+        let (_, format) = style.elements.iter().find(|(k, _)| k == kind)?;
+        self.formats.get(*format as usize)
     }
 }
 

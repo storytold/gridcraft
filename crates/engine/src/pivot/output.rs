@@ -484,7 +484,7 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
 /// of the cell's part over it (what the part states wins, a bold turned off too). A part the style
 /// doesn't set stays plain, as in Excel; the report filters take no whole-table format. The
 /// layout's alignment, indent and number format are kept.
-pub(super) fn custom_cell_style(cs: &gridcraft_model::CustomTableStyle, rk: RowKind, col: usize, laid: Style) -> Style {
+pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, col: usize, laid: Style) -> Style {
     if rk == RowKind::Placeholder {
         return laid;
     }
@@ -499,10 +499,31 @@ pub(super) fn custom_cell_style(cs: &gridcraft_model::CustomTableStyle, rk: RowK
         _ => None,
     };
     let whole = (rk != RowKind::Filter).then_some("wholeTable");
-    for e in whole.into_iter().chain(part).filter_map(|k| cs.element(k)) {
+    for e in whole.into_iter().chain(part).filter_map(|k| cs.part(k)) {
         lay_over(&mut s, e);
     }
     Style { align: laid.align, num_fmt: laid.num_fmt, ..s }
+}
+
+/// The parts of a custom style that a report paints.
+const CUSTOM_PARTS: [&str; 7] =
+    ["wholeTable", "headerRow", "totalRow", "firstRowSubheading", "firstSubtotalRow", "pageFieldLabels", "pageFieldValues"];
+
+/// The formats a report paints with, from the custom PivotTable style it names: one per part,
+/// whatever the style's size in the file.
+pub(super) struct CustomParts(Vec<(&'static str, Style)>);
+
+impl CustomParts {
+    /// The parts of the workbook's custom PivotTable style `name`, if it has one.
+    pub(super) fn of(wb: &gridcraft_model::Workbook, name: &str) -> Option<Self> {
+        let all = &wb.custom_table_styles;
+        let style = all.pivot_style(name)?;
+        Some(Self(CUSTOM_PARTS.iter().filter_map(|k| Some((*k, all.element(style, k)?.clone()))).collect()))
+    }
+
+    fn part(&self, kind: &str) -> Option<&Style> {
+        self.0.iter().find(|(k, _)| *k == kind).map(|(_, s)| s)
+    }
 }
 
 /// Puts what the differential format `e` states over `s`: its fill, font colour and borders when

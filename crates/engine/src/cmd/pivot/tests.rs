@@ -639,22 +639,19 @@ fn source_follows_a_renamed_table() {
 
 #[test]
 fn a_custom_style_from_the_file_paints_the_refreshed_report() {
-    use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, CustomTableStyle, Fill, Font, Style};
+    use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, Font, Style};
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
     let red = Fill::solid(Color::Rgb(0xFF0000));
     let header = Style { fill: red, font: Font { bold: true, ..Font::default() }, ..Style::default() };
     let left = BorderLine { style: BorderStyle::Thin, color: Color::Rgb(0) };
     let whole = Style { borders: Borders { left, ..Borders::default() }, ..Style::default() };
-    let style = |name: &str, pivot: bool| CustomTableStyle {
-        name: name.into(),
-        pivot,
-        elements: vec![("wholeTable".into(), whole.clone()), ("headerRow".into(), header.clone()), ("pageFieldValues".into(), header.clone())],
-    };
+    let elements = || vec![("wholeTable".into(), whole.clone()), ("headerRow".into(), header.clone()), ("pageFieldValues".into(), header.clone())];
     {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
-        wb.custom_table_styles = vec![style("Ours", true), style("Tables only", false)];
+        wb.custom_table_styles.push("Ours", true, elements());
+        wb.custom_table_styles.push("Tables only", false, elements());
     }
     let at = |s: &Session, a: &str| {
         let d = s.doc().unwrap();
@@ -680,7 +677,7 @@ fn a_custom_style_from_the_file_paints_the_refreshed_report() {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
         let elements = vec![("wholeTable".into(), bold), ("headerRow".into(), not_bold)];
-        wb.custom_table_styles.push(CustomTableStyle { name: "Plain header".into(), pivot: true, elements });
+        wb.custom_table_styles.push("Plain header", true, elements);
     }
     edit_pt(&mut s, |pt| pt.style = "Plain header".into());
     assert!(!at(&s, "A3").font.bold);
