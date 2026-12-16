@@ -140,17 +140,29 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         }
     }
 
-    // BLANK counts as zero, as in DAX's default comparison; every other number-class variant has
-    // a numeric value, so the NaN fallback is unreachable but keeps the function total.
+    // BLANK counts as zero, as in DAX's default comparison. Integer and Currency have exact
+    // scaled representations; comparing them through f64 loses bits for values beyond 2^53, so
+    // keep those two classes in their exact i128 domain before falling back to float ordering.
     fn number(value: &Scalar) -> f64 {
         value.to_number().unwrap_or(f64::NAN)
+    }
+    fn exact(value: &Scalar) -> Option<i128> {
+        match value {
+            Scalar::Blank => Some(0),
+            Scalar::Integer(value) => Some(i128::from(*value) * 10_000),
+            Scalar::Currency(value) => Some(i128::from(*value)),
+            _ => None,
+        }
     }
 
     match class(left).cmp(&class(right)) {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
-            _ => number(left).total_cmp(&number(right)),
+            _ => match (exact(left), exact(right)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                _ => number(left).total_cmp(&number(right)),
+            },
         },
         ordering => ordering,
     }

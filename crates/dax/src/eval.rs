@@ -41,7 +41,7 @@ mod support;
 mod aggregation;
 mod date_time;
 // filter
-// financial
+mod financial;
 mod information;
 mod logical;
 mod math_trig;
@@ -50,7 +50,7 @@ mod model_info;
 // parent_child
 // statistical
 // table_manipulation
-// text
+mod text;
 mod time_intelligence;
 // visual
 
@@ -110,7 +110,7 @@ const FAMILIES: &[Family] = &[
     Family { name: "aggregation", scalar: aggregation::call, table: aggregation::call_table },
     Family { name: "date_time", scalar: date_time::call, table: date_time::call_table },
     // filter
-    // financial
+    Family { name: "financial", scalar: financial::call, table: financial::call_table },
     Family { name: "information", scalar: information::call, table: information::call_table },
     Family { name: "logical", scalar: logical::call, table: logical::call_table },
     Family { name: "math_trig", scalar: math_trig::call, table: math_trig::call_table },
@@ -119,7 +119,7 @@ const FAMILIES: &[Family] = &[
     // parent_child
     // statistical
     // table_manipulation
-    // text
+    Family { name: "text", scalar: text::call, table: text::call_table },
     Family { name: "time_intelligence", scalar: time_intelligence::call, table: time_intelligence::call_table },
     // visual
 ];
@@ -1009,6 +1009,7 @@ impl<'a> Evaluator<'a> {
         None
     }
 
+    #[allow(clippy::cognitive_complexity)]
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         match name.to_ascii_uppercase().as_str() {
             "FILTER" => {
@@ -1305,15 +1306,64 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("DATATABLE rows must be a table constructor"));
                 };
                 let mut columns = Vec::new();
+                let mut types = Vec::new();
                 for pair in args[..args.len() - 1].chunks(2) {
                     if let Some(BoundExpr::Literal(Literal::String(name))) = pair.first() {
                         columns.push(TableColumn { name: name.clone() });
+                        if let Some(BoundExpr::Literal(Literal::String(ty))) = pair.get(1) {
+                            types.push(ty.clone());
+                        } else {
+                            types.push(String::new());
+                        }
                     }
                 }
                 let mut out = Vec::new();
                 for row in rows {
-                    let BoundExpr::Tuple(values) = row else { continue };
-                    out.push(values.iter().map(|value| self.eval(value, ctx)).collect::<Result<Vec<_>, _>>()?);
+                    // The documented brace form parses each row as a table constructor; the
+                    // parenthesized form is a tuple.
+                    let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else {
+                        return Err(EvalError::new("DATATABLE rows must be tuples or table constructors"));
+                    };
+                    if !columns.is_empty() && values.len() != columns.len() {
+                        return Err(EvalError::new("DATATABLE row has the wrong number of values"));
+                    }
+                    // DAX documents the data values as constants: they "cannot refer to columns,
+                    // tables, relationships, or anything else". A cell that names model data
+                    // would read the active row, so the result would depend on the row context,
+                    // and a cell that computes a value is not a data value either.
+                    for value in values {
+                        if !datatable_cell_is_constant(value) {
+                            return Err(EvalError::new(
+                                "DATATABLE data cells must be constants: only literal, blank and date or time values are allowed",
+                            ));
+                        }
+                    }
+                    let mut row_values = Vec::with_capacity(values.len());
+                    for (i, value) in values.iter().enumerate() {
+                        let evaluated = self.eval(value, ctx)?;
+                        if evaluated.is_blank() {
+                            row_values.push(evaluated);
+                            continue;
+                        }
+                        if i < types.len() {
+                            let ty = &types[i];
+                            let converted = match ty.as_str() {
+                                "INTEGER" => match evaluated {
+                                    Scalar::Integer(n) => Some(Scalar::Integer(n)),
+                                    _ => evaluated.to_number().map(|n| Scalar::Integer(n as i64)),
+                                },
+                                "DOUBLE" | "DECIMAL" | "CURRENCY" => evaluated.to_number().map(Scalar::Decimal),
+                                "BOOLEAN" => evaluated.to_bool().map(Scalar::Boolean),
+                                "STRING" | "TEXT" => Some(Scalar::String(evaluated.to_text())),
+                                "DATETIME" | "DATE" => evaluated.to_number().map(Scalar::DateTime),
+                                _ => Some(evaluated),
+                            };
+                            row_values.push(converted.ok_or_else(|| EvalError::new(format!("DATATABLE cell is not a {ty}")))?);
+                        } else {
+                            row_values.push(evaluated);
+                        }
+                    }
+                    out.push(row_values);
                 }
                 Ok(TableValue::new(columns, out))
             }
@@ -1936,6 +1986,44 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
 }
 
+/// Whether a `DATATABLE` data cell is one of the constant forms the function accepts.
+///
+/// DAX documents the data values as constants: they "cannot refer to columns, tables,
+/// relationships, or anything else". A cell naming model data reads the model or the row
+/// context, so the table would depend on where it is evaluated. The accepted forms are a
+/// literal, a blank, a date or a time built from constant arguments, a signed numeric literal,
+/// or the documented `DATE(...) + TIME(...)` combination of two such date/time constants.
+fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Literal(_) => true,
+        // `TRUE`, `FALSE` and a model name that shadows a keyword bind as a keyword.
+        BoundExpr::Keyword(_) => true,
+        BoundExpr::Call { spec, args } => {
+            matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant)
+        }
+        // Microsoft documents `DATE(...) + TIME(...)` as a DATATABLE data value. Both operands
+        // must still be constant date/time calls: ordinary arithmetic stays a computed cell.
+        BoundExpr::Binary { op: BinaryOp::Add, left, right } => datetime_constant_call(left) && datetime_constant_call(right),
+        // A sign on a numeric literal is still a literal, not a computed expression.
+        BoundExpr::Unary { op: UnaryOp::Plus | UnaryOp::Neg, expr } => {
+            matches!(expr.as_ref(), BoundExpr::Literal(Literal::Integer(_) | Literal::Decimal(_)))
+        }
+        BoundExpr::Unary { .. } | BoundExpr::Binary { .. } => false,
+        BoundExpr::Column { .. }
+        | BoundExpr::UnqualifiedColumn { .. }
+        | BoundExpr::Table(_)
+        | BoundExpr::Measure(_)
+        | BoundExpr::Variable { .. }
+        | BoundExpr::VarReturn { .. }
+        | BoundExpr::TableConstructor(_)
+        | BoundExpr::Tuple(_) => false,
+    }
+}
+
+fn datetime_constant_call(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, args } if matches!(spec.name, "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant))
+}
+
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`
 /// never matches them, so relationship lookups fall back for this value.
 fn is_nan_key(value: &Scalar) -> bool {
@@ -2229,6 +2317,17 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "ISINTEGER" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Integer(_)))),
         "ISCURRENCY" => Ok(Scalar::Boolean(matches!(arg(0)?, Scalar::Currency(_)))),
         "DATE" => Ok(Scalar::DateTime(date_serial(number(0)? as i64, number(1)? as i64, number(2)? as i64, 0, 0, 0))),
+        "TIME" => {
+            const MAX_TIME_PART: f64 = 32_767.0;
+            let (h, m, sec) = (number(0)?, number(1)?, number(2)?);
+            for value in [h, m, sec] {
+                if !value.is_finite() || !(0.0..=MAX_TIME_PART).contains(&value) {
+                    return Err(EvalError::new("TIME argument must be between 0 and 32767"));
+                }
+            }
+            let seconds = (h * 3600.0 + m * 60.0 + sec).rem_euclid(86_400.0);
+            Ok(Scalar::DateTime(seconds / 86_400.0))
+        }
         "YEAR" => Ok(Scalar::Integer(date_parts(number(0)?).0)),
         "MONTH" => Ok(Scalar::Integer(date_parts(number(0)?).1)),
         "DAY" => Ok(Scalar::Integer(date_parts(number(0)?).2)),
