@@ -635,6 +635,38 @@ fn reads_iterative_calculation_settings() {
 }
 
 #[test]
+fn xls_import_warns_when_iteration_limits_change() {
+    use gridcraft_model::CalcSettings;
+
+    let read_calc = |count: &[u8], delta: &[u8]| {
+        let sheet = cat(&[&bof(0x0010), &rec(0x000C, count), &rec(0x0010, delta), &eof()]);
+        let globals = |pos: u32| {
+            let boundsheet = rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, 1, 0, b'A']]));
+            cat(&[&bof(0x0005), &boundsheet, &eof()])
+        };
+        let pos = globals(0).len() as u32;
+        read_xls(&compound("Workbook", &cat(&[&globals(pos), &sheet])))
+    };
+    let cases: [(u16, f64, u32, f64, &[&str]); 4] = [
+        (1, 0.0, 1, 0.0, &[]),
+        (32767, 0.25, CalcSettings::MAX_ITERATIONS, 0.25, &[]),
+        (0, -2.0, 1, 2.0, &["Maximum Iterations changed from 0 to 1 on import.", "Maximum Change changed from -2 to 2 on import."]),
+        (32768, f64::NAN, CalcSettings::MAX_ITERATIONS, CalcSettings::DEFAULT_CHANGE, &["Maximum Iterations changed from 32768 to 32767 on import."]),
+    ];
+    for (raw_iterations, raw_change, iterations, change, warnings) in cases {
+        let (wb, report) = read_calc(&raw_iterations.to_le_bytes(), &raw_change.to_le_bytes()).unwrap();
+        assert_eq!((wb.calc.max_iterations, wb.calc.max_change), (iterations, change), "{raw_iterations}, {raw_change}");
+        let actual: Vec<_> = report.warnings.iter().map(String::as_str).filter(|w| w.starts_with("Maximum ")).collect();
+        assert_eq!(actual.as_slice(), warnings, "{raw_iterations}, {raw_change}");
+    }
+
+    // BIFF calculation records have fixed-size fields. Short fields still make the file invalid.
+    for error in [read_calc(&[0], &0.25f64.to_le_bytes()), read_calc(&1u16.to_le_bytes(), &[0; 4])] {
+        assert!(matches!(error, Err(crate::IoError::Format(message)) if message.contains("shorter than its contents")));
+    }
+}
+
+#[test]
 fn a_format_shorter_than_its_count_keeps_its_characters() {
     // A FORMAT whose cch is one more than the characters in the record (seen in real files):
     // Excel opens them, the record's characters are the format code.
