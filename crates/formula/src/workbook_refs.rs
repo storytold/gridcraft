@@ -31,11 +31,11 @@ pub fn workbook_reference_ordinals(text: &str) -> impl Iterator<Item = (Range<us
                                 i = end;
                                 continue;
                             }
-                            // A later quote in the same failed span cannot start a sheet prefix.
+                            // A later quote in the same failed first name cannot start a sheet prefix.
                             Err(end) => sheet_checked_until = end,
                         }
                     }
-                    i = if after_paren { string_end } else { after_quote(bytes, i, byte) }.unwrap_or(bytes.len());
+                    i = if after_paren { string_end } else { after_quote(bytes, i, byte) }.unwrap_or(i);
                 }
                 b'\'' => {
                     let open = i;
@@ -141,7 +141,7 @@ fn unquoted_sheet_prefix_end(bytes: &[u8], start: usize) -> Result<usize, usize>
         Some(b':') => {
             let second = first_end + 1;
             let second_end = unquoted_sheet_end(bytes, second);
-            if second_end > second && bytes.get(second_end) == Some(&b'!') { Ok(second_end + 1) } else { Err(second_end) }
+            if second_end > second && bytes.get(second_end) == Some(&b'!') { Ok(second_end + 1) } else { Err(first_end) }
         }
         _ => Err(first_end),
     }
@@ -207,6 +207,14 @@ mod tests {
 
         let text = r#"=LEN("X!+[2]Fake!A1")&[3]Real!B1"#;
         assert_eq!(workbook_reference_ordinals(text).map(|(_, ordinal)| ordinal).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn unterminated_double_quotes_do_not_hide_later_workbook_ordinals() {
+        for (text, expected) in [(r#"=A"B C!A1+[2]Real!B1"#, 2), (r#"=A"B"C:D"E:F!A1+[2]X!A1"#, 2)] {
+            let actual: Vec<_> = workbook_reference_ordinals(text).map(|(_, ordinal)| ordinal).collect();
+            assert_eq!(actual, [expected], "{text}");
+        }
     }
 
     #[test]
