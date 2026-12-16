@@ -51,8 +51,11 @@ the app's token. **There is no way to turn this off.**
   are accepted, a later write failure or an
   incomplete, invalid or mismatched reply leaves the outcome uncertain: the client does not resend
   the request. Before retrying manually, check the operation's effects. For workbook changes, check
-  the workbook; for `ui.printSubmit`, inspect `ui.printSettings` status/detail and the system print
-  queue to see whether submission occurred.
+  the workbook state. For `ui.printSubmit`, inspect `ui.printSettings` status/detail and the system
+  print queue, but neither supplies a per-request identifier. A status or queue entry may describe
+  a different job, and no visible job does not show whether this request ran. Use positive evidence
+  about this particular submission where available; another job or no visible job leaves the
+  outcome uncertain, so do not retry solely on either observation.
 
 ## Requests
 
