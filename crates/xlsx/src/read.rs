@@ -578,6 +578,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names = Vec::new();
+    // Written in one batch after the loop: each write parses the changed definitions.
+    let mut defined = Vec::new();
     if let Some(dn) = wb_xml.child("definedNames") {
         for d in dn.kids("definedName") {
             let Some(name) = d.attr("name") else { continue };
@@ -611,7 +613,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 }
                 continue;
             }
-            wb.names.push(DefinedName {
+            defined.push(DefinedName {
                 name: name.to_string(),
                 scope,
                 formula: crate::fmla::from_file(text),
@@ -620,6 +622,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             });
         }
     }
+    wb.names_mut().extend(defined);
 
     if !chart_names.is_empty() {
         for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
