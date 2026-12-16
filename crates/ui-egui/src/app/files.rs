@@ -30,7 +30,7 @@ impl SheetApp {
     /// Turns the `warnings` a `file.open` result carries into an info-bar notice, choosing the
     /// most important one. The Sheets fallback advisory stays visible alongside other warnings.
     pub fn show_open_warnings(&mut self, r: &Json) {
-        const SHEETS_ADVISORY_PREFIX: &str = "Some Google Sheets formulas ";
+        use gridcraft_engine::io::GOOGLE_SHEETS_ADVISORY_PREFIX as SHEETS_ADVISORY_PREFIX;
         // The opened workbook's window shows them, however it was opened (a script may have run
         // `file.open` on the session directly).
         self.follow_active_window();
@@ -201,7 +201,10 @@ mod tests {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
-        let warning = "Some Google Sheets formulas could not be restored and may keep returning saved fallback values when inputs change. Affected cells (1 total): 'VBA macros'!A1.";
+        let warning: &str = &format!(
+            "{}could not be restored and may keep returning saved fallback values when inputs change. Affected cells (1 total): 'VBA macros'!A1.",
+            gridcraft_engine::io::GOOGLE_SHEETS_ADVISORY_PREFIX
+        );
         app.show_open_warnings(&json!({"warnings": [warning]}));
         let notice = app.notice.as_ref().unwrap();
         assert_eq!(notice.text, warning);

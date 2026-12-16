@@ -274,6 +274,10 @@ fn unwrap_dummy_functions(e: Expr, known: &dyn Fn(&str) -> bool) -> Option<Expr>
     Some(rewritten)
 }
 
+/// How the open warning about retained Google Sheets fallbacks begins; the interface recognises
+/// the warning by it.
+pub const GOOGLE_SHEETS_ADVISORY_PREFIX: &str = "Some Google Sheets formulas ";
+
 /// A workbook-level summary of formulas still holding Google Sheets fallback values after import.
 #[derive(Default)]
 pub(crate) struct GoogleSheetsFallbacks {
@@ -331,7 +335,7 @@ impl GoogleSheetsFallbacks {
         let count = self.cells;
         let examples = self.examples.join(", ");
         let mut message = format!(
-            "Some Google Sheets formulas could not be restored and may keep returning saved fallback values when inputs change. Affected cells ({count} total): {examples}."
+            "{GOOGLE_SHEETS_ADVISORY_PREFIX}could not be restored and may keep returning saved fallback values when inputs change. Affected cells ({count} total): {examples}."
         );
         if !self.functions.is_empty() {
             message.push_str(&format!(" Unsupported functions include {}.", self.functions.join(", ")));

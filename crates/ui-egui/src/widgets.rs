@@ -666,7 +666,9 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
     };
     let mut dismiss = false;
     let mut action: Option<(String, String)> = None;
-    egui::Panel::top("notice_bar").frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::symmetric(12, 0))).show(ui, |ui| {
+    egui::Panel::top("notice_bar").frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::symmetric(12, 4))).show(ui, |ui| {
+        // A long warning scrolls inside the bar rather than taking over the window.
+        let max_text_height = (ui.ctx().viewport_rect().height() * 0.2).clamp(48.0, 120.0);
         // Bottom border as a 1px strip spanning the bar.
         let bar = ui.max_rect();
         ui.painter().rect_stroke(bar, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
@@ -685,7 +687,9 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                     border,
                 );
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                egui::ScrollArea::vertical().max_height(max_text_height).min_scrolled_height(max_text_height).show(ui, |ui| {
+                    ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                });
             },
             |ui| {
                 if icon_button(ui, Icon::Close, t.text_dim, "Dismiss", vec2(20.0, 20.0)).clicked() {

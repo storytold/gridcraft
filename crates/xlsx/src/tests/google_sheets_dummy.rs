@@ -157,7 +157,7 @@ fn google_sheets_warning_counts_array_cells_and_ignores_local_lambda_calls() {
         "",
     );
     let (wb, report) = read_xlsx_with(&bytes, &crate::fmla::test_known_function).unwrap();
-    let message = report.warnings.iter().find(|message| message.starts_with("Some Google Sheets formulas ")).unwrap();
+    let message = report.warnings.iter().find(|message| message.starts_with(crate::GOOGLE_SHEETS_ADVISORY_PREFIX)).unwrap();
     assert!(message.contains("Affected cells (5 total): Data!B1:C2, Data!E1."), "{message}");
     assert!(message.ends_with("Unsupported functions include QUERY, SPLIT."), "{message}");
     assert_eq!(formula(&wb, "B1").array, gridcraft_core::RangeRef::parse("B1:C2"));
