@@ -12,6 +12,8 @@ workspace = true
 # The UI runtime that hosts this egui UI (`src/framework.rs`) and the framework dialogs, from the
 # one craft-libs revision every craft-libs dependency uses (see the root Cargo.toml).
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da" }
+# Installed-font folders shared with the other Craft apps (platform, fontconfig, Flatpak, font store).
+craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", default-features = false }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-keymap = { workspace = true }

@@ -61,7 +61,8 @@ pub struct Face {
     pub italic: bool,
 }
 
-/// The font folders of the platform (the system's and the user's). Empty on wasm.
+/// The font folders of the platform (the system's and the user's, including fontconfig's
+/// configured folders, Flatpak's host mounts and the Craft font store). Empty on wasm.
 pub fn system_font_dirs() -> Vec<PathBuf> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -69,26 +70,9 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
-        if cfg!(target_os = "macos") {
-            dirs.extend(["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"].map(Into::into));
-            if let Some(h) = &home {
-                dirs.push(h.join("Library/Fonts"));
-            }
-        } else if cfg!(windows) {
-            let root = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
-            dirs.push(root.join("Fonts"));
-            if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-                dirs.push(PathBuf::from(l).join("Microsoft\\Windows\\Fonts"));
-            }
-        } else {
-            dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts", "/usr/share/fonts/TTF"].map(Into::into));
-            if let Some(h) = &home {
-                dirs.push(h.join(".fonts"));
-                dirs.push(h.join(".local/share/fonts"));
-            }
-        }
+        let env = craft_font_catalog::FontEnv::from_process();
+        let mut dirs = craft_font_catalog::font_dirs(&env);
+        dirs.extend(craft_font_catalog::font_store_dir(&env));
         dirs
     }
 }
@@ -713,5 +697,22 @@ mod tests {
         let Ok(data) = std::fs::read(root.join("Fonts").join("malgun.ttf")) else { return };
         let faces = file_faces(&data);
         assert!(faces.iter().any(|(_, family, names, _)| family == "Malgun Gothic" && names.iter().any(|n| n == "맑은 고딕")), "{faces:?}");
+    }
+
+    /// Installed-font discovery uses the shared Craft catalog folders (fontconfig on Linux, the
+    /// platform folders elsewhere, Flatpak's host mounts and the Craft font store).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn system_font_dirs_include_the_shared_catalog_folders() {
+        let env = craft_font_catalog::FontEnv::from_process();
+        let shared = craft_font_catalog::font_dirs(&env);
+        assert!(!shared.is_empty(), "the platform has font folders");
+        let dirs = system_font_dirs();
+        for dir in shared {
+            assert!(dirs.contains(&dir), "missing shared font folder {}", dir.display());
+        }
+        if let Some(store) = craft_font_catalog::font_store_dir(&env) {
+            assert!(dirs.contains(&store), "missing Craft font store {}", store.display());
+        }
     }
 }
