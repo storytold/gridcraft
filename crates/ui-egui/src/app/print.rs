@@ -46,7 +46,29 @@ impl SheetApp {
         }
     }
 
-    pub(super) fn submit_print(&mut self, params: Json) -> Result<Json, String> {
+    /// Submit a job using missing options from the open Print page; explicit control options win.
+    /// Null and empty-object parameters inherit the same selected print options.
+    pub(super) fn submit_print(&mut self, mut params: Json) -> Result<Json, String> {
+        if params.is_null() {
+            params = json!({});
+        }
+        if let Some(bs) = &self.backstage
+            && bs.page == crate::backstage::Page::Print
+            && let Some(map) = params.as_object_mut()
+        {
+            let defaults = bs.print_params(self);
+            if !map.contains_key("sheets") {
+                map.insert("sheets".into(), defaults["sheets"].clone());
+                if !map.contains_key("range")
+                    && let Some(range) = defaults.get("range")
+                {
+                    map.insert("range".into(), range.clone());
+                }
+            }
+            if !map.contains_key("scaling") && !map.contains_key("fitToPage") {
+                map.insert("scaling".into(), defaults["scaling"].clone());
+            }
+        }
         if self.services.print_native.is_some() && !self.printing.ready() {
             return Err("Select an available printer in File > Print before submitting.".into());
         }
@@ -62,7 +84,7 @@ impl SheetApp {
         } else {
             return Err("Printing is unavailable here; export a PDF instead.".into());
         }
-        Ok(json!({"printing": true, "bytes": len, "pending": self.services.print_native.is_some()}))
+        Ok(json!({"printing": true, "bytes": len, "pages": pdf["pages"], "pending": self.services.print_native.is_some()}))
     }
 
     /// Terminal feedback also reaches the normal window when printing starts through control.
