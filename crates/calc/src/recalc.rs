@@ -47,6 +47,7 @@ pub struct Calc {
     pub fixed_now: Option<f64>,
     /// Cells whose formulas have errors from cycles.
     pub circular: Vec<Key>,
+    circular_paths: HashMap<Key, Vec<Key>>,
     pub last_recalc_cells: usize,
     /// Which anchors held a spill when the current calculation started (see [`Standing`]).
     standing: Standing,
@@ -160,6 +161,7 @@ impl Default for Calc {
             rng: 0x9E37_79B9_7F4A_7C15,
             fixed_now: None,
             circular: vec![],
+            circular_paths: HashMap::default(),
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
@@ -236,6 +238,12 @@ impl Calc {
         Self::default()
     }
 
+    /// The observed cycle in read order, starting at its first cell in sheet and row order.
+    /// A suspended evaluation or a rebuild from cached workbook values may only have a representative.
+    pub fn circular_path(&self, representative: Key) -> Option<&[Key]> {
+        self.circular_paths.get(&representative).map(Vec::as_slice)
+    }
+
     fn now(&self) -> f64 {
         if let Some(n) = self.fixed_now {
             return n;
@@ -269,6 +277,7 @@ impl Calc {
         }
         self.graph.settle();
         self.circular = if wb.calc.iterative { Vec::new() } else { self.loops_among(&circ) };
+        self.circular_paths.clear();
     }
 
     /// The circular references of a rebuilt workbook (after undo, redo or a rollback, which put
@@ -594,7 +603,7 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
-            let (results, spills, cycles) = {
+            let (results, spills, cycles, cycle_paths) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
@@ -607,7 +616,7 @@ impl Calc {
                         eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
                     }
                 }
-                (host.results, host.spills, host.cycles)
+                (host.results, host.spills, host.cycles, host.cycle_paths)
             };
             self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
@@ -619,8 +628,10 @@ impl Calc {
             if !self.circular.is_empty() {
                 let evaluated: HashSet<Key> = dirty.iter().copied().collect();
                 self.circular.retain(|k| !evaluated.contains(k));
+                self.circular_paths.retain(|_, path| path.iter().all(|k| !evaluated.contains(k)));
             }
             self.circular.extend(cycles);
+            self.circular_paths.extend(cycle_paths);
             let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
@@ -645,8 +656,10 @@ impl Calc {
         // Iterative calculation reports none.
         if wb.calc.iterative {
             self.circular.clear();
+            self.circular_paths.clear();
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
+            self.circular_paths.retain(|_, path| path.iter().all(|k| self.graph.nodes.contains_key(k)));
         }
     }
 
