@@ -1608,6 +1608,25 @@ fn mixed_open_warning_wraps_the_advisory_and_leaves_the_macro_action_clickable()
 }
 
 #[test]
+fn a_short_notice_takes_much_less_height_than_a_long_wrapped_one() {
+    let size = egui::vec2(700.0, 900.0);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(size), crate::common::app(blank()), 4);
+    let grid_top = |h: &crate::common::Harness| h.state().grid.rect.expect("grid drawn").top();
+    let none = grid_top(&h);
+    let notice = |text: String| gridcraft_ui_egui::Notice { text, kind: gridcraft_ui_egui::NoticeKind::Info, action: None };
+
+    h.state_mut().notice = Some(notice("The workbook has macros.".into()));
+    h.run_steps(3);
+    let short = grid_top(&h) - none;
+    h.state_mut().notice = Some(notice("A long notice that wraps over several lines. ".repeat(20)));
+    h.run_steps(3);
+    let long = grid_top(&h) - none;
+
+    assert!(short > 0.0, "the notice takes room: {short}");
+    assert!(short * 2.0 < long, "a one-line notice ({short}px) is much shorter than a wrapped one ({long}px)");
+}
+
+#[test]
 fn dropped_macro_warning_never_promises_to_keep_macros() {
     let mut h = harness(blank());
     for w in ["macros (VBA project) reference a missing part and were dropped", "macros (VBA project) could not be read and were dropped: bad zip"] {

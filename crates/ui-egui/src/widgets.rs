@@ -687,8 +687,11 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                     border,
                 );
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(max_text_height).min_scrolled_height(max_text_height).show(ui, |ui| {
-                    ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                // `Sides` centres its children, so the scroll area sits in a top-down layout to shrink to its text.
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical().max_height(max_text_height).min_scrolled_height(max_text_height).show(ui, |ui| {
+                        ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                    });
                 });
             },
             |ui| {
