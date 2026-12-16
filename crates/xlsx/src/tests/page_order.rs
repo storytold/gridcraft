@@ -1,7 +1,7 @@
 //! Page Setup › Sheet › Page order: `<pageSetup pageOrder>` is read and written back. As in
 //! Excel's files, only "over, then down" is written; "down, then over" is the schema default.
 
-use gridcraft_model::{PageOrder, Workbook};
+use gridcraft_model::{ErrorPrintMode, PageOrder, Workbook};
 
 use super::minimal;
 use crate::{read_xlsx, write_xlsx};
@@ -16,6 +16,40 @@ fn page_setup(xml: &str) -> &str {
     let start = xml.find("<pageSetup").unwrap_or_else(|| panic!("no pageSetup: {xml}"));
     let len = xml[start..].find("/>").unwrap() + 2;
     &xml[start..start + len]
+}
+
+#[test]
+fn print_error_modes_survive_xlsx_save_and_reopen() {
+    // Handwritten fixture based on ST_PrintError. Change only the optional attribute.
+    for (xml_mode, mode) in [
+        (None, None),
+        (Some("displayed"), Some(ErrorPrintMode::Displayed)),
+        (Some("blank"), Some(ErrorPrintMode::Blank)),
+        (Some("dash"), Some(ErrorPrintMode::Dash)),
+        (Some("NA"), Some(ErrorPrintMode::Na)),
+        (Some("unsupported"), None),
+    ] {
+        let attr = xml_mode.map_or_else(String::new, |value| format!(r#" errors="{value}""#));
+        let body = format!(r#"<sheetData/><pageSetup paperSize="9" orientation="landscape" scale="93"{attr}/>"#);
+        let (wb, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+        let print = &wb.sheet(0).unwrap().print;
+        assert_eq!(print.error_print_mode, mode, "{xml_mode:?}");
+        let bytes = write_xlsx(&wb).unwrap();
+        let xml = sheet_xml(&bytes);
+        let setup = page_setup(&xml);
+        if let Some(value) = xml_mode.filter(|_| mode.is_some()) {
+            assert!(setup.contains(&format!(r#"errors="{value}""#)), "{setup}");
+        } else {
+            assert!(!setup.contains("errors="), "{setup}");
+        }
+        let (reopened, _) = read_xlsx(&bytes).unwrap();
+        let reopened_print = &reopened.sheet(0).unwrap().print;
+        assert_eq!(reopened_print.error_print_mode, mode);
+        assert_eq!(
+            (reopened_print.paper.as_str(), reopened_print.orientation, reopened_print.scale),
+            ("A4", gridcraft_model::Orientation::Landscape, 93)
+        );
+    }
 }
 
 #[test]

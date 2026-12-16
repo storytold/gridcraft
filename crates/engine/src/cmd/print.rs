@@ -59,6 +59,7 @@ pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
+pub use text::cell_print_text_override;
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
 
