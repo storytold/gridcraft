@@ -183,14 +183,16 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
 /// are followed into their own formulas, the way the evaluator looks them up; each name once per
 /// chart, so a cycle ends. Names nested deeper than [`MAX_NAME_DEPTH`], or more than
 /// [`MAX_NAMES_FOLLOWED`] distinct names, count as volatile: a chart whose stability isn't
-/// established is not cached.
+/// established is not cached. An `INDIRECT` whose target is computed counts as volatile only when
+/// the workbook has a defined name that is volatile, as such a target can reach volatility only
+/// through a name.
 pub fn has_volatile_series(wb: &Workbook, sheet: usize, ch: &Chart) -> bool {
-    let mut seen = Seen::new();
+    let mut scan = Scan::new(true);
     ch.series.iter().any(|s| {
         [s.name.as_deref(), s.categories.as_deref(), Some(s.values.as_str()), s.bubble_sizes.as_deref()]
             .into_iter()
             .flatten()
-            .any(|f| formula_volatile(wb, sheet, f, 0, &mut seen))
+            .any(|f| formula_volatile(wb, sheet, f, 0, &mut scan))
     })
 }
 
@@ -198,7 +200,7 @@ pub fn has_volatile_series(wb: &Workbook, sheet: usize, ch: &Chart) -> bool {
 /// `RANDBETWEEN`, `RANDARRAY`), directly or through the defined names it uses, with the same
 /// rules as [`has_volatile_series`]: a result evaluated from it earlier may be stale.
 pub fn formula_is_volatile(wb: &Workbook, sheet: usize, f: &str) -> bool {
-    formula_volatile(wb, sheet, f, 0, &mut Seen::new())
+    formula_volatile(wb, sheet, f, 0, &mut Scan::new(true))
 }
 
 /// Names followed inside names before a formula counts as volatile.
@@ -209,38 +211,69 @@ const MAX_NAMES_FOLLOWED: usize = 64;
 /// Defined names already followed for one chart, each with the sheet its formula is read on.
 type Seen<'a> = Vec<(&'a gridcraft_model::DefinedName, usize)>;
 
-fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, seen: &mut Seen<'a>) -> bool {
+/// State of one volatility check.
+struct Scan<'a> {
+    seen: Seen<'a>,
+    /// Whether a computed `INDIRECT` target counts (when the workbook has a volatile name). Off
+    /// while the names themselves are checked: a name over `INDIRECT(cell)` is not volatile of
+    /// itself, only what its target can reach.
+    computed_counts: bool,
+    /// Whether the workbook has a volatile name, once worked out.
+    name_volatile: Option<bool>,
+}
+
+impl Scan<'_> {
+    fn new(computed_counts: bool) -> Self {
+        Scan { seen: Vec::new(), computed_counts, name_volatile: None }
+    }
+}
+
+/// Whether any defined name of `wb` is volatile or cannot be shown stable, leaving out the
+/// computed `INDIRECT` targets inside names.
+fn has_volatile_name(wb: &Workbook) -> bool {
+    wb.names.iter().any(|n| {
+        let at = n.scope.unwrap_or(0);
+        let mut scan = Scan::new(false);
+        scan.seen.push((n, at));
+        formula_volatile(wb, at, &n.formula, 1, &mut scan)
+    })
+}
+
+fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, scan: &mut Scan<'a>) -> bool {
     if calls_volatile(f) {
         return true;
     }
     // `INDIRECT("Clock")` evaluates the defined name written in its text, so the names in a
     // literal text argument are followed like the ones written directly.
-    let Some(literals) = indirect_literals(f) else {
-        // A computed reference can resolve to a volatile name without mentioning it in the formula.
+    let (literals, computed) = indirect_literals(f);
+    // A computed reference can resolve to a volatile name without mentioning it in the formula.
+    if computed && scan.computed_counts && *scan.name_volatile.get_or_insert_with(|| has_volatile_name(wb)) {
         return true;
-    };
+    }
     name_tokens(f).into_iter().chain(literals.iter().flat_map(|l| name_tokens(l))).any(|t| {
         let Some((n, at)) = defined_name(wb, sheet, t) else { return false };
         // Followed already, or being followed (a cycle): a volatile call in it is found there.
-        if seen.iter().any(|&(m, s)| std::ptr::eq(m, n) && s == at) {
+        if scan.seen.iter().any(|&(m, s)| std::ptr::eq(m, n) && s == at) {
             return false;
         }
-        if depth >= MAX_NAME_DEPTH || seen.len() >= MAX_NAMES_FOLLOWED {
+        if depth >= MAX_NAME_DEPTH || scan.seen.len() >= MAX_NAMES_FOLLOWED {
             return true;
         }
-        seen.push((n, at));
-        formula_volatile(wb, at, &n.formula, depth + 1, seen)
+        scan.seen.push((n, at));
+        formula_volatile(wb, at, &n.formula, depth + 1, scan)
     })
 }
 
-/// Literal first arguments of `INDIRECT` calls, or `None` if any target needs evaluation.
-fn indirect_literals(f: &str) -> Option<Vec<String>> {
+/// Literal first arguments of the `INDIRECT` calls in `f`, and whether any call has a target that
+/// needs evaluation. Text with a quote that is never closed (`Bob's sales`) ends the scan.
+fn indirect_literals(f: &str) -> (Vec<String>, bool) {
     const NAMES: [&str; 4] = ["INDIRECT", "_xlfn.INDIRECT", "_xlws.INDIRECT", "_xlfn._xlws.INDIRECT"];
     let mut literals = Vec::new();
     let mut i = 0;
     while let Some(c) = f[i..].chars().next() {
         if matches!(c, '"' | '\'') {
-            i = quoted_end(f, i, c)?;
+            let Some(end) = quoted_end(f, i, c) else { break };
+            i = end;
             continue;
         }
         if !is_ident_char(c) {
@@ -255,16 +288,17 @@ fn indirect_literals(f: &str) -> Option<Vec<String>> {
         let Some(args) = f[i..].trim_start().strip_prefix('(') else { continue };
         let first = args.trim_start();
         if !first.starts_with('"') {
-            return None;
+            return (literals, true);
         }
         let open = f.len() - first.len();
-        i = quoted_end(f, open, '"')?;
+        let Some(end) = quoted_end(f, open, '"') else { return (literals, true) };
+        i = end;
         if !f[i..].trim_start().starts_with([',', ')']) {
-            return None;
+            return (literals, true);
         }
         literals.push(f[open + 1..i - 1].replace("\"\"", "\""));
     }
-    Some(literals)
+    (literals, false)
 }
 
 /// Whether formula text `f` calls one of the volatile functions by name.
