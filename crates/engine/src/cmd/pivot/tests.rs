@@ -63,6 +63,103 @@ fn insert_creates_placeholder_on_new_sheet() {
     assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
 }
 
+fn store_sales() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Store", "Sales"], ["Cedar", 10], ["Maple", 20], ["Oak", 30]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s
+}
+
+#[test]
+fn implicit_pivot_body_selection_includes_its_header_and_all_records_after_xlsx_reopen() {
+    // Synthetic worksheet for #4834, authored directly with the engine's commands.
+    let mut s = store_sales();
+    s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+    let result = s.execute("insert.pivotTable", json!({"destination": "E1", "rows": ["Store"], "values": ["Sales"]})).unwrap();
+    assert_eq!(result["source"], "Sheet1!$A$1:$B$4");
+    assert_eq!(result["fields"], json!(["Store", "Sales"]));
+
+    let assert_records = |s: &Session| {
+        for (store, sales) in [("Cedar", 10.0), ("Maple", 20.0), ("Oak", 30.0)] {
+            let row = find_row(s, store).expect("each store must appear as a report record");
+            assert_eq!(val(s, &format!("F{}", row + 1)), Value::Number(sales), "{store}");
+        }
+    };
+    assert_records(&s);
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "stores.xlsx").unwrap();
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "stores.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let (sheet, source) = crate::pivot::resolve_source(&back.doc().unwrap().wb, &pt(&back).source, 0).unwrap();
+    assert_eq!(sheet, 0);
+    assert_eq!(source.a1(), "A1:B4");
+    back.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_records(&back);
+}
+
+#[test]
+fn pivot_header_inference_preserves_explicit_ranges_complete_selections_and_tables() {
+    for (selection, params, expected_source, expected_fields) in [
+        ("A2:B4", json!({"source": "Sheet1!A2:B4", "destination": "E1"}), "Sheet1!A2:B4", json!(["Cedar", "10"])),
+        ("A2:B4", json!({"range": "A2:B4", "destination": "E1"}), "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        ("A1:B4", json!({"destination": "E1"}), "Sheet1!$A$1:$B$4", json!(["Store", "Sales"])),
+        ("A2", json!({"destination": "E1"}), "Sheet1!$A$1:$B$4", json!(["Store", "Sales"])),
+    ] {
+        let mut s = store_sales();
+        s.execute("selection.set", json!({"range": selection})).unwrap();
+        let result = s.execute("insert.pivotTable", params).unwrap();
+        assert_eq!(result["source"], expected_source, "{selection}");
+        assert_eq!(result["fields"], expected_fields, "{selection}");
+    }
+
+    let mut s = store_sales();
+    s.execute("insert.table", json!({"range": "A1:B4", "name": "SalesData", "header": true})).unwrap();
+    s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+    let result = s.execute("insert.pivotTable", json!({"destination": "E1"})).unwrap();
+    assert_eq!(result["source"], "SalesData");
+    assert_eq!(result["fields"], json!(["Store", "Sales"]));
+}
+
+#[test]
+fn pivot_header_inference_uses_the_first_nonblank_source_parameter() {
+    for (source, range, expected_source, expected_fields) in [
+        ("", "A2:B4", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        (" \t", " A2:B4 ", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        (" A2:B4 ", "A1:B4", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+        (" \t", " ", "Sheet1!$A$1:$B$4", json!(["Store", "Sales"])),
+    ] {
+        let mut s = store_sales();
+        s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+        let result = s.execute("insert.pivotTable", json!({"source": source, "range": range, "destination": "E1"})).unwrap();
+        assert_eq!(result["source"], expected_source, "source {source:?}, range {range:?}");
+        assert_eq!(result["fields"], expected_fields, "source {source:?}, range {range:?}");
+    }
+}
+
+#[test]
+fn pivot_header_inference_respects_selection_and_header_boundaries() {
+    for (selection, expected_source, expected_fields) in [
+        ("A2:A4", "Sheet1!$A$2:$A$4", json!(["Cedar"])),
+        ("A2:B3", "Sheet1!$A$2:$B$3", json!(["Cedar", "10"])),
+        ("A3:B4", "Sheet1!$A$3:$B$4", json!(["Maple", "20"])),
+        ("A1,A2:B4", "Sheet1!$A$2:$B$4", json!(["Cedar", "10"])),
+    ] {
+        let mut s = store_sales();
+        s.execute("selection.set", json!({"range": selection})).unwrap();
+        let result = s.execute("insert.pivotTable", json!({"destination": "E1"})).unwrap();
+        assert_eq!(result["source"], expected_source, "{selection}");
+        assert_eq!(result["fields"], expected_fields, "{selection}");
+    }
+
+    let mut s = store_sales();
+    s.execute("cell.set", json!({"cell": "B1", "input": ""})).unwrap();
+    s.execute("selection.set", json!({"range": "A2:B4"})).unwrap();
+    let result = s.execute("insert.pivotTable", json!({"destination": "E1"})).unwrap();
+    assert_eq!(result["source"], "Sheet1!$A$2:$B$4");
+    assert_eq!(result["fields"], json!(["Cedar", "10"]));
+}
+
 #[test]
 fn region_by_product_sum_of_sales() {
     let mut s = sales();
@@ -504,6 +601,40 @@ fn refresh_after_source_edits() {
     // Old rows were cleared.
     assert_eq!(sh.value(CellRef::parse("A7").unwrap()), Value::Empty);
     s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+}
+
+/// #3737: renaming the source table keeps a table-backed PivotTable working, before and after an
+/// XLSX round trip.
+#[test]
+fn source_follows_a_renamed_table() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Amount"], ["East", 10], ["West", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true, "name": "Sales"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": "Sales", "destination": "Sheet1!E1", "name": "RegionPivot", "rows": ["Region"], "values": [{"field": "Amount", "func": "sum"}]}),
+    )
+    .unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "RegionPivot"})).unwrap();
+    let source = |s: &Session| s.doc().unwrap().wb.sheet(0).unwrap().pivots[0].source.clone();
+    let total = |s: &Session| s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::parse("F4").unwrap());
+    s.execute("table.rename", json!({"table": "Sales", "name": "RenamedSales"})).unwrap();
+    assert_eq!(source(&s), "RenamedSales");
+    // Undo restores the old source with the old table name.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(source(&s), "Sales");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(source(&s), "RenamedSales");
+    s.execute("cell.set", json!({"cell": "B2", "input": "12"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "RegionPivot"})).unwrap();
+    assert_eq!(total(&s), Value::Number(32.0));
+    // The PivotTable is saved and still resolves after reopening.
+    let wb = (*s.doc().unwrap().wb).clone();
+    let (back, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+    let pts = &back.sheet(0).unwrap().pivots;
+    assert_eq!(pts.len(), 1);
+    assert!(crate::pivot::resolve_source(&back, &pts[0].source, 0).is_ok(), "{}", pts[0].source);
 }
 
 /// Edits the active sheet's last PivotTable in the model (settings only a file sets) and
@@ -2149,4 +2280,51 @@ fn a_rename_cannot_disconnect_a_pivottable_from_its_named_source() {
     s.execute("pivot.refresh", json!({})).unwrap();
     let gt = find_row(&s, "Grand Total").unwrap();
     assert_eq!(val(&s, &CellRef::new(gt, 1).a1()), Value::Number(72.0));
+}
+
+/// #3738: renaming the source worksheet keeps a range-backed PivotTable working, before and after
+/// an XLSX round trip.
+#[test]
+fn source_follows_a_renamed_sheet() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"name": "Source"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Amount"], ["East", 10], ["West", 20]]})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Report"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": "Source!A1:B3", "destination": "Report!A1", "name": "RegionPivot", "rows": ["Region"], "values": [{"field": "Amount", "func": "sum"}]}),
+    )
+    .unwrap();
+    let source = |s: &Session| {
+        let d = s.doc().unwrap();
+        let si = d.wb.sheet_index("Report").unwrap();
+        d.wb.sheet(si).unwrap().pivots[0].source.clone()
+    };
+    let total = |s: &Session| {
+        let d = s.doc().unwrap();
+        let si = d.wb.sheet_index("Report").unwrap();
+        d.wb.sheet(si).unwrap().value(CellRef::parse("B4").unwrap())
+    };
+    s.execute("sheet.rename", json!({"sheet": "Source", "name": "RenamedSource"})).unwrap();
+    assert_eq!(source(&s), "RenamedSource!A1:B3");
+    s.execute("cell.set", json!({"sheet": "RenamedSource", "cell": "B2", "input": "12"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "RegionPivot"})).unwrap();
+    assert_eq!(total(&s), Value::Number(32.0));
+    // A name that needs quotes is quoted.
+    s.execute("sheet.rename", json!({"sheet": "RenamedSource", "name": "My Data"})).unwrap();
+    assert_eq!(source(&s), "'My Data'!A1:B3");
+    // Undo restores the source with the sheet name.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(source(&s), "RenamedSource!A1:B3");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(source(&s), "'My Data'!A1:B3");
+    s.execute("pivot.refresh", json!({"pivot": "RegionPivot"})).unwrap();
+    // The PivotTable is saved and still refreshes after reopening.
+    let wb = (*s.doc().unwrap().wb).clone();
+    let (back, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+    let si = back.sheet_index("Report").unwrap();
+    let pts = &back.sheet(si).unwrap().pivots;
+    assert_eq!(pts.len(), 1);
+    assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }

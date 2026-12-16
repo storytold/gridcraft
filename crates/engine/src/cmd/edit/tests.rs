@@ -979,3 +979,96 @@ fn find_and_replace_within_the_selection() {
     let all = s.execute("edit.find", json!({"what": "pear", "all": true})).unwrap();
     assert_eq!(all["count"], 3, "A1, A3 and A4 on the whole sheet");
 }
+
+#[test]
+fn paste_special_skip_blanks_copies_notes_from_empty_cells() {
+    // #3893: Skip Blanks must still copy a source note when the source cell has no value,
+    // while preserving the destination cell's existing value.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("review.newNote", json!({"cell": "A1", "text": "SOURCE NOTE"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "777"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D2", "input": "888"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "D2", "text": "OLD NOTE"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D3", "input": "999"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "D3", "text": "OLD NOTE"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D4", "input": "555"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "D4", "text": "KEEP NOTE"})).unwrap();
+
+    let get = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap();
+
+    // Comments + Skip Blanks onto unnoted destination.
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "comments", "skipBlanks": true})).unwrap();
+    assert_eq!(get(&mut s, "D1")["value"], json!(777.0));
+    assert_eq!(get(&mut s, "D1")["comment"]["text"], "SOURCE NOTE");
+
+    // Comments + Skip Blanks onto noted destination replaces the old note.
+    s.execute("selection.set", json!({"range": "D2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "comments", "skipBlanks": true})).unwrap();
+    assert_eq!(get(&mut s, "D2")["value"], json!(888.0));
+    assert_eq!(get(&mut s, "D2")["comment"]["text"], "SOURCE NOTE");
+
+    // All + Skip Blanks copies the note while preserving the destination value.
+    s.execute("selection.set", json!({"range": "D3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true})).unwrap();
+    assert_eq!(get(&mut s, "D3")["value"], json!(999.0));
+    assert_eq!(get(&mut s, "D3")["comment"]["text"], "SOURCE NOTE");
+
+    // Truly blank source without a note leaves the destination note intact.
+    s.execute("edit.copy", json!({"range": "B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D4"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "comments", "skipBlanks": true})).unwrap();
+    assert_eq!(get(&mut s, "D4")["value"], json!(555.0));
+    assert_eq!(get(&mut s, "D4")["comment"]["text"], "KEEP NOTE");
+}
+
+#[test]
+fn paste_special_notes_respect_sheet_protection() {
+    // #5392: pastes that add or replace a note are refused on a protected destination sheet.
+    let setup = |protect: bool| {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("review.newNote", json!({"cell": "A1", "text": "New"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "plain"})).unwrap();
+        s.execute("review.newNote", json!({"cell": "C1", "text": "Original"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Open"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        if protect {
+            s.execute("review.protectSheet", json!({})).unwrap();
+        }
+        s
+    };
+    let note = |s: &Session, a: &str| s.doc().unwrap().wb.sheet(0).unwrap().comments.get(&CellRef::parse(a).unwrap()).map(|c| c.text.clone());
+    let routes = [json!({"what": "comments"}), json!({"what": "comments", "skipBlanks": true}), json!({"what": "all", "skipBlanks": true})];
+
+    for params in routes {
+        let mut s = setup(true);
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        let (before, undo) = (s.doc().unwrap().wb.clone(), s.doc().unwrap().undo.len());
+        let mut p = params.clone();
+        p["at"] = json!("C1");
+        assert!(s.execute("edit.pasteSpecial", p).is_err(), "{params}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before));
+        assert_eq!(s.doc().unwrap().undo.len(), undo);
+        assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
+
+        // Same paste on an unprotected sheet still replaces the note.
+        let mut s = setup(false);
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        let mut p = params.clone();
+        p["at"] = json!("C1");
+        s.execute("edit.pasteSpecial", p).unwrap();
+        assert_eq!(note(&s, "C1").as_deref(), Some("New"));
+    }
+
+    // Protection of the destination decides, not the source or active sheet: paste from the
+    // protected sheet into an unprotected one works; a note-free comments paste still succeeds.
+    let mut s = setup(true);
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "comments", "sheet": "Open", "at": "C1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
+    assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
+}
