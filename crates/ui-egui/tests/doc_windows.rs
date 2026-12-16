@@ -277,13 +277,45 @@ fn printing_desk() -> (Desk, std::sync::mpsc::Sender<Result<String, String>>) {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn closing_the_last_window_quits_when_print_submission_finishes() {
+fn last_window_keeps_the_print_receipt_available_until_close_is_retried() {
     let (mut desk, sender) = printing_desk();
     let sent = desk.close(desk.window_of(0));
     assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
     sender.send(Ok("queued".into())).unwrap();
     let sent = desk.frames(3);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    let status = desk.app.run("ui.printSettings", json!({})).unwrap();
+    assert_eq!(status["busy"], false);
+    assert_eq!(status["detail"], "queued");
+    let sent = desk.close(desk.window_of(0));
     assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn printing_allows_an_extra_view_to_close_but_keeps_the_last_one() {
+    let (mut desk, sender) = printing_desk();
+    desk.app.run("view.newWindow", json!({})).unwrap();
+    desk.frames(3);
+    assert!(desk.app.run("file.close", json!({"document": true})).is_err());
+    desk.app.run("file.close", json!({})).unwrap();
+    assert_eq!(desk.app.session.windows().len(), 1);
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    assert!(desk.windows.root_window().is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn file_close_preserves_the_window_for_a_print_error() {
+    let (mut desk, sender) = printing_desk();
+    let window = desk.window_of(0);
+    assert!(desk.app.run("file.close", json!({})).is_err());
+    sender.send(Err("offline".into())).unwrap();
+    let sent = desk.frames(3);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(desk.windows.root_window(), Some(window));
+    assert!(desk.app.message.as_ref().unwrap().1.contains("offline"));
 }
 
 #[cfg(target_os = "macos")]
@@ -291,16 +323,18 @@ fn closing_the_last_window_quits_when_print_submission_finishes() {
 fn a_workbook_opened_during_print_submission_still_asks_before_closing() {
     let (mut desk, sender) = printing_desk();
     desk.close(desk.window_of(0));
+    let _ = desk.app.message.take();
     desk.app.run("file.new", json!({})).unwrap();
+    let new_window = desk.app.session.active_window().unwrap();
     desk.app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
     sender.send(Ok("queued".into())).unwrap();
     let sent = desk.frames(3);
     assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
-    let sent = desk.close(desk.window_of(0));
-    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::CancelClose));
+    let sent = desk.close(new_window);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
     assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
     desk.answer(SaveAnswer::Cancel);
-    assert!(desk.app.session.documents()[0].is_dirty());
+    assert!(desk.app.session.active().unwrap().is_dirty());
 }
 
 #[test]

@@ -17,6 +17,17 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        // Keep the last window available to show the result and serve ui.printSettings.
+        // Closing it first would quit as soon as the worker reports success or failure.
+        #[cfg(target_os = "macos")]
+        if matches!(id, "file.close" | "window.close")
+            && self.native_windows
+            && self.printing.busy()
+            && (self.session.windows().len() == 1
+                || (id == "file.close" && params["document"] == true && self.session.documents().len() == 1))
+        {
+            return Err(self.ui.language.tr("Wait for print submission to finish, then close the window again.").to_owned());
+        }
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
