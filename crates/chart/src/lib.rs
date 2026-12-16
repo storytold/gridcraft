@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
-pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_with_labels, supports_trendline};
+pub use render::{
+    ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_in, render_in_with_labels, render_with_labels, supports_trendline,
+};
 pub use resolve::{default_palette, has_volatile_series, resolve, series_color};
 pub use sparkline::render_sparkline;
 

@@ -80,7 +80,7 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
                 }
                 s.push_str("</filters>");
             }
-            FilterCriterion::Custom { a, b, and } => {
+            FilterCriterion::Custom { a, b, and } | FilterCriterion::CustomWithText { a, b, and, .. } => {
                 let _ = write!(s, "<customFilters{}>", if *and { " and=\"1\"" } else { "" });
                 for (op, v) in std::iter::once(a).chain(b.iter()) {
                     let _ = write!(s, "<customFilter{} val=\"{}\"/>", filter_operator(op), esc_attr(v));
@@ -113,22 +113,31 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
         }
         s.push_str("</filterColumn>");
     }
-    let ext_cols: Vec<(u32, &[String])> = criteria
-        .iter()
-        .filter_map(|(col, c)| match c {
-            FilterCriterion::Values { identities, .. } if !identities.is_empty() => Some((*col, identities.as_slice())),
-            _ => None,
-        })
-        .collect();
-    if !ext_cols.is_empty() {
-        let _ = write!(s, "<extLst><ext uri=\"{GC_FILTER_EXT_URI}\" xmlns:gc=\"{GC_FILTER_NS}\"><gc:identities>");
-        for (col, ids) in ext_cols {
-            let _ = write!(s, "<gc:col colId=\"{col}\">");
-            for id in ids {
+    let mut extension = false;
+    for (col, c) in criteria {
+        let has_ids = matches!(c, FilterCriterion::Values { identities, .. } if !identities.is_empty());
+        if !has_ids && !matches!(c, FilterCriterion::CustomWithText { .. }) {
+            continue;
+        }
+        if !extension {
+            let _ = write!(s, "<extLst><ext uri=\"{GC_FILTER_EXT_URI}\" xmlns:gc=\"{GC_FILTER_NS}\"><gc:identities>");
+            extension = true;
+        }
+        let _ = write!(s, "<gc:col colId=\"{col}\">");
+        if let FilterCriterion::Values { identities, .. } = c {
+            for id in identities {
                 let _ = write!(s, "<gc:i v=\"{}\"/>", esc_attr(id));
             }
-            s.push_str("</gc:col>");
+        } else if let FilterCriterion::CustomWithText { a, b, literals, .. } = c {
+            for (i, (_, val)) in std::iter::once(a).chain(b.iter()).enumerate() {
+                if let Some(text) = &literals[i] {
+                    let _ = write!(s, "<gc:operand index=\"{i}\" val=\"{}\" text=\"{}\"/>", esc_attr(val), esc_attr(text));
+                }
+            }
         }
+        s.push_str("</gc:col>");
+    }
+    if extension {
         s.push_str("</gc:identities></ext></extLst>");
     }
     s.push_str("</autoFilter>");
