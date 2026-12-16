@@ -79,9 +79,11 @@ pub(crate) fn render(wb: &Workbook, si: usize, sp: &Sparkline, (w, h): (f32, f32
 
 /// `v` rounded to 1/64 px. A cell's on-screen width is the difference of its two edges, so it
 /// changes in the last bits as the sheet scrolls; the rounded size stays the same and the
-/// difference is far below a pixel.
+/// difference is far below a pixel. A size under 1 px stays under it: `render_sparkline` draws
+/// nothing there, and rounding up to 1 would draw a one-pixel sparkline.
 fn quantize(v: f32) -> f32 {
-    (v * 64.0).round() / 64.0
+    let q = (v * 64.0).round() / 64.0;
+    if v < 1.0 { q.min(1.0 - 1.0 / 64.0) } else { q }
 }
 
 /// What the grid painter needs to reach the cache: the cache, and the document whose workbook is
@@ -326,6 +328,23 @@ pub(crate) mod tests {
         );
         assert_eq!(&*wide, &render(&d.wb, si, sp, (120.0, 17.0))[..]);
         assert_ne!(&*wide, &render(&d.wb, si, sp, size)[..]);
+    }
+
+    #[test]
+    fn rounding_the_size_never_lifts_a_box_over_the_one_pixel_cut_off() {
+        for v in [0.0, 0.5, 0.99, 0.992, 0.9999, 0.999_999_9] {
+            assert!(quantize(v) < 1.0, "{v} stays under 1 px");
+            let drawn = gridcraft_chart::render_sparkline(
+                gridcraft_engine::model::SparklineKind::Line,
+                &[Some(1.0), Some(2.0), Some(3.0)],
+                [0, 0, 0, 255],
+                false,
+                quantize(v),
+                17.0,
+            );
+            assert!(drawn.is_empty(), "{v} draws nothing, as before rounding");
+        }
+        assert!(quantize(1.0) >= 1.0 && quantize(1.001) >= 1.0);
     }
 
     #[test]
