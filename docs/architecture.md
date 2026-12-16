@@ -40,8 +40,10 @@ including tests, 2026-10-10.
    step from its start to the restored workbook, so Undo still returns to the state before it.
    Only the outermost command is journaled: a command that runs other commands (Subtotal, From
    Text/CSV, Remove Duplicates) is one journal entry, so a recorded script or a replayed journal
-   doesn't run its inner steps and then the command again. Run Script isn't journaled itself; the
-   steps it runs are, once each.
+   doesn't run its inner steps and then the command again. Run Script is journaled as one
+   `automate.runScript` entry that carries the steps it ran (`commands`), so replay keeps its single undo
+   step even if the saved script is later deleted. The entry holds no trust: replaying it in a workbook
+   whose scripts are untrusted is refused. A script that fails part way is rolled back and not journaled.
 2. **Edits** change the model through copy-on-write bands; undo keeps the previous snapshot.
    Undo retains at most 100 steps and trims older steps when its estimated retained cell storage
    exceeds 128 MiB. The newest step remains undoable even if that step alone exceeds the budget.

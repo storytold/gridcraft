@@ -538,8 +538,9 @@ pub struct Session {
     pub recorder: Option<record::Recorder>,
     /// How many `execute` calls are running (0 between top-level commands).
     depth: u32,
-    /// How many journaled commands are running. Only the outermost one is journaled; Run Script
-    /// stores its steps together so replay preserves its single undo boundary.
+    /// How many journaled commands are running, plus one while Run Script runs its steps (it
+    /// raises the count itself, as it is not a journaled command). Only the outermost one is
+    /// journaled; Run Script stores its steps together so replay preserves its single undo boundary.
     journal_nesting: u32,
     /// The steps the last successful `automate.runScript` or `macro.run` ran while a recorder was
     /// on, for the recorder to keep with that step (see [`record::Recorder::ran`]); taken by the
@@ -715,9 +716,6 @@ impl Session {
         command_specs().iter().map(|c| c.info(self)).collect()
     }
 
-    /// Runs a command by id. Undoable commands record a history step when the workbook changed,
-    /// unless an undo group is open on the document (the group then makes the step).
-    /// Panics inside commands are caught and reported; the workbook is restored.
     fn ensure_command_enabled(&self, id: &str, spec: &CommandSpec) -> Result<()> {
         (spec.enabled)(self).map_err(|why| EngineError::Disabled(id.to_string(), why))
     }
@@ -782,10 +780,12 @@ impl Session {
         }
         if journals && self.journal_paused == 0 {
             self.push_journal(id, cmd::journal_params(params));
-            recent::note(&mut self.prefs.recent_functions, id, params);
         }
     }
 
+    /// Runs a command by id. Undoable commands record a history step when the workbook changed,
+    /// unless an undo group is open on the document (the group then makes the step).
+    /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let (spec, query) = self.prepare_command(id)?;
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
@@ -828,6 +828,8 @@ impl Session {
         // Run Script writes its own composite journal entry, but remains one recorder step with
         // the exact commands it ran attached for the macro recorder.
         let records_script = id == "automate.runScript" && self.journal_nesting == 0;
+        // A panic leaves the counter as it was, also when a command raised it by hand (Run Script).
+        let nesting_before = self.journal_nesting;
         self.depth = self.depth.saturating_add(1);
         if spec.journal {
             self.journal_nesting = self.journal_nesting.saturating_add(1);
@@ -851,6 +853,7 @@ impl Session {
                 // Restore the workbook and its history as they were, and drop the undo groups the
                 // command opened.
                 self.groups.retain(|g| g.id < first_group);
+                self.journal_nesting = nesting_before;
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
@@ -896,6 +899,11 @@ impl Session {
             self.rollback_groups_from(first_group);
         }
         self.record_and_journal(id, &params, &result, (journals, records_script), (place, requests_before), before.as_ref());
+        // Recently Used follows every journaled command that succeeded, at any depth: the steps a
+        // script or another command runs enter formulas as well.
+        if spec.journal && result.is_ok() && self.journal_paused == 0 {
+            recent::note(&mut self.prefs.recent_functions, id, &params);
+        }
         // Inside an undo group the group owns the step. A command that ended a group open before
         // it leaves the group its step and makes one of its own for what it changed after the end.
         // A command that opened and closed its own groups makes one step of its own, which

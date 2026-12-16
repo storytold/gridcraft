@@ -552,8 +552,9 @@ fn subtotal_near_the_history_limit_keeps_the_oldest_steps() {
     for i in 0..99 {
         s.execute("cell.set", json!({"cell": "N1", "input": i.to_string()})).unwrap();
     }
+    let before = undo_depth(&s);
     s.execute("data.subtotal", json!({"columns": ["J"], "groupBy": "A"})).unwrap();
-    assert_eq!(undo_depth(&s), 100);
+    assert_eq!(undo_depth(&s), before + 1, "Subtotal adds one step and the history drops none");
     s.execute("edit.undo", json!({"steps": 100})).unwrap();
     assert_eq!(workbook(&s), start);
 }
@@ -642,7 +643,7 @@ fn record_and_replay(fresh: fn() -> Session, act: impl Fn(&mut Session), expect:
     s.execute("automate.recordActions", json!({})).unwrap();
     let depth = undo_depth(&s);
     act(&mut s);
-    // fix/subtotal-single-undo: each recorded action is still one undo step.
+    // Each recorded action is still the one undo step it is on its own.
     assert_eq!(undo_depth(&s), depth + undo_steps);
     let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Rec"})).unwrap();
     let mut ids = Vec::new();
@@ -694,8 +695,8 @@ fn a_recorded_subtotal_replays_once() {
 
 #[test]
 fn a_recorded_run_script_replays_its_steps_once() {
-    // Run Script isn't journaled itself; the steps it runs are, once each, so the recording
-    // replays on a copy that doesn't have the script.
+    // Run Script is journaled as one entry that carries its steps (not once for each step), so
+    // the recording replays on a copy that doesn't have the script.
     fn with_script() -> Session {
         let mut s = sales();
         let cmds = json!([
@@ -723,9 +724,8 @@ fn a_recorded_run_script_replays_its_steps_once() {
 }
 
 #[test]
-fn a_command_that_runs_commands_like_a_plugin_is_journaled_once() {
-    // From Text/CSV runs Insert Sheet, Set Values, Insert Table and AutoFit, as a plugin command
-    // runs the engine commands it answers with.
+fn a_command_that_runs_other_commands_is_journaled_once() {
+    // From Text/CSV runs Insert Sheet, Set Values, Insert Table and AutoFit.
     fn book() -> Session {
         let mut s = Session::new();
         s.new_workbook();
@@ -752,6 +752,61 @@ fn a_failed_nested_step_leaves_the_journal_working() {
     let at = s.journal.len();
     s.execute("cell.set", json!({"cell": "N1", "input": "1"})).unwrap();
     assert_eq!(s.journal.len(), at + 1);
+}
+
+#[test]
+fn functions_entered_by_script_steps_reach_recently_used() {
+    let mut s = sales();
+    s.execute("automate.newScript", json!({"name": "Len", "commands": [{"command": "cell.set", "params": {"cell": "N1", "input": "=LEN(\"a\")"}}]}))
+        .unwrap();
+    s.execute("automate.runScript", json!({"name": "Len"})).unwrap();
+    assert_eq!(s.prefs.recent_functions.first().map(String::as_str), Some("LEN"));
+}
+
+#[test]
+fn a_failed_script_changes_nothing_and_journals_nothing() {
+    let mut s = sales();
+    let start = workbook(&s);
+    let (depth, journal) = (undo_depth(&s), s.journal.len());
+    let steps = json!([
+        {"command": "cell.set", "params": {"cell": "N1", "input": "ok"}},
+        {"command": "cell.set", "params": {}},
+        {"command": "cell.set", "params": {"cell": "N3", "input": "ok"}},
+    ]);
+    assert!(s.execute("automate.runScript", json!({"commands": steps})).is_err());
+    assert_eq!(workbook(&s), start);
+    assert_eq!(undo_depth(&s), depth);
+    assert_eq!(s.journal.len(), journal);
+    // The journal still works afterwards.
+    s.execute("cell.set", json!({"cell": "N1", "input": "1"})).unwrap();
+    assert_eq!(s.journal.len(), journal + 1);
+}
+
+#[test]
+fn a_journaled_script_run_is_refused_in_a_workbook_whose_scripts_are_not_trusted() {
+    let mut s = opened_with_script();
+    s.execute("automate.trustScripts", json!({})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Fill"})).unwrap();
+    let (id, params) = s.journal.iter().find(|(id, _)| id == "automate.runScript").cloned().expect("the run is journaled");
+    assert!(params.get("trusted").is_none(), "{params}");
+    let mut fresh = opened_with_script();
+    assert!(fresh.execute(&id, params.clone()).is_err());
+    assert_eq!(v(&fresh, "B1"), Value::Empty);
+    // The person's own consent for the call is still theirs to give.
+    let mut consent = params;
+    consent["trusted"] = json!(true);
+    fresh.execute(&id, consent).unwrap();
+    assert_eq!(v(&fresh, "B1"), Value::Text("ran".into()));
+}
+
+#[test]
+fn run_script_commands_must_be_an_array_and_an_empty_one_leaves_the_name_to_run() {
+    let mut s = sales();
+    s.execute("automate.newScript", json!({"name": "S", "commands": [{"command": "cell.set", "params": {"cell": "N1", "input": "x"}}]})).unwrap();
+    assert!(s.execute("automate.runScript", json!({"name": "S", "commands": "junk"})).is_err());
+    assert_eq!(v(&s, "N1"), Value::Empty);
+    assert_eq!(s.execute("automate.runScript", json!({"name": "S", "commands": []})).unwrap()["ran"], 1);
+    assert_eq!(v(&s, "N1"), Value::Text("x".into()));
 }
 
 #[test]
