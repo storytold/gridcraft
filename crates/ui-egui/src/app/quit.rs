@@ -134,6 +134,8 @@ impl SheetApp {
                 if !self.hold_save(SaveRequest::Download { save_as }) {
                     self.download_workbook("xlsx", save_as);
                 }
+                // A download writes no file of the workbook's own, so it closes only once
+                // clean, as before.
                 false
             }
         };
