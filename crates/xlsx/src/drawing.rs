@@ -743,7 +743,10 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
     } else if line_c.is_some() || line_width.is_some() || sh.kind == ShapeKind::Arrow {
-        let width = craft_drawingml::pt_to_emu(line_width.unwrap_or(0.75));
+        // The grid paints a line or arrow with no stored width 2 px thick (1.5 pt), so that is the
+        // width saved for it; it then looks the same after reopening.
+        let default_width = if matches!(sh.kind, ShapeKind::Line | ShapeKind::Arrow) { 1.5 } else { 0.75 };
+        let width = craft_drawingml::pt_to_emu(line_width.unwrap_or(default_width));
         let _ = write!(s, "<a:ln w=\"{width}\">");
         match line_c {
             Some(c) => {

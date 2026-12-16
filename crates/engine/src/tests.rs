@@ -596,6 +596,23 @@ fn shape_text_edit_undo_redo_and_noop() {
 }
 
 #[test]
+fn shape_outline_makes_an_imported_no_line_shape_visible() {
+    let mut s = s();
+    let id = s.execute("insert.textBox", json!({"at": "C4", "width": 210, "height": 90, "text": "Box"})).unwrap()["shape"].clone();
+    s.execute("shape.setText", json!({"id": id, "text": "Box"})).unwrap();
+    let si = s.doc().unwrap().wb.active_sheet();
+    crate::cmd::edit(&mut s, |cx| {
+        cx.sheet_mut(si)?.shapes[0].format.no_line = true;
+        Ok(serde_json::Value::Null)
+    })
+    .unwrap();
+    s.execute("chart.shapeOutline", json!({"kind": "shape", "id": id, "color": "#FF0000"})).unwrap();
+    let shape = s.doc().unwrap().wb.active().unwrap().shapes[0].clone();
+    assert!(!shape.format.no_line);
+    assert_eq!(shape.line, gridcraft_model::Color::from_hex("#FF0000").unwrap());
+}
+
+#[test]
 fn shape_text_rejects_invalid_targets_and_params() {
     let mut s = s();
     let id = s.execute("insert.textBox", json!({"text": "Original"})).unwrap()["shape"].clone();
