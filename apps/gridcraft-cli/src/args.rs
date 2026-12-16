@@ -342,7 +342,28 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     {
         return Err(Cli::command().error(clap::error::ErrorKind::InvalidValue, "sandbox-check: a program is required after `--`"));
     }
+    // `eval` takes a formula that starts with one dash (`-1+3`), so clap accepts a mistyped option as the formula too;
+    // typed before any `--`, a formula that starts with `--` is that mistyped option, and is refused by name.
+    if let Command::Eval(eval) = &cli.command
+        && eval.formula.starts_with("--")
+        && formula_typed_as_option(args, &eval.formula)
+    {
+        return Err(Cli::command().error(
+            clap::error::ErrorKind::UnknownArgument,
+            format!("unexpected option `{}` (a formula that starts with `--` is `={}`, or follows `--`)", eval.formula, eval.formula),
+        ));
+    }
     Ok(cli)
+}
+
+/// Whether the formula text was typed before any `--` (so it was read as an option), rather than after it as a value.
+fn formula_typed_as_option(args: &[OsString], formula: &str) -> bool {
+    let delimiter = args.iter().position(|arg| arg == "--");
+    match (args.iter().position(|arg| arg.to_str() == Some(formula)), delimiter) {
+        (Some(typed), Some(delimiter)) => typed < delimiter,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 #[cfg(test)]
