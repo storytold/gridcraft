@@ -581,6 +581,15 @@ fn mcp_args(args: &[String]) -> Result<Args, String> {
     if a.opt("connect").is_some() && (a.opt("automation-read-root").is_some() || a.opt("automation-write-root").is_some()) {
         return Err("automation roots require headless MCP; --connect cannot enforce them in the desktop app".into());
     }
+    // Rule 18: an agent entry point refuses to start without both roots. A session that names a
+    // headless workbook cannot borrow the launcher's folders, so it has no other source for them.
+    if (a.has("headless") || a.opt("in").is_some() || a.opt("sample").is_some()) && a.opt("connect").is_none() {
+        for option in ["automation-read-root", "automation-write-root"] {
+            if a.opt(option).is_none() {
+                return Err(format!("headless MCP requires both --automation-read-root and --automation-write-root; --{option} is missing"));
+            }
+        }
+    }
     if a.opt("connect").is_some() && (a.has("headless") || a.opt("when-closed").is_some()) {
         return Err("--connect names a `gridcraft --control` app itself; --headless and --when-closed are for plain `mcp`".into());
     }

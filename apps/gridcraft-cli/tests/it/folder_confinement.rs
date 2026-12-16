@@ -22,13 +22,36 @@ fn folder_confinement_cli_checks_initial_in_before_reading() {
     let root = p.join("allowed");
     let outside = p.join("outside/in.csv");
     let inside = root.join("in.csv");
-    let denied = run(&["mcp", "--automation-read-root", root.to_str().unwrap(), "--in", outside.to_str().unwrap()]);
+    let r = root.to_str().unwrap();
+    let denied = run(&["mcp", "--automation-read-root", r, "--automation-write-root", r, "--in", outside.to_str().unwrap()]);
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("outside the read root"));
-    let allowed = run(&["mcp", "--automation-read-root", root.to_str().unwrap(), "--in", inside.to_str().unwrap()]);
+    let allowed = run(&["mcp", "--automation-read-root", r, "--automation-write-root", r, "--in", inside.to_str().unwrap()]);
     assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stderr));
-    let inline = format!("--automation-read-root={}", root.display());
-    assert!(run(&["mcp", &inline, "--in", inside.to_str().unwrap()]).status.success());
+    let inline = format!("--automation-read-root={r}");
+    let inline_write = format!("--automation-write-root={r}");
+    assert!(run(&["mcp", &inline, &inline_write, "--in", inside.to_str().unwrap()]).status.success());
+}
+#[test]
+fn headless_mcp_refuses_to_start_without_both_roots() {
+    let p = base("roots");
+    let r = p.join("allowed");
+    let r = r.to_str().unwrap();
+    let inside = p.join("allowed/in.csv");
+    for args in [
+        vec!["mcp", "--headless"],
+        vec!["mcp", "--in", inside.to_str().unwrap()],
+        vec!["mcp", "--sample", "sales"],
+        vec!["mcp", "--headless", "--automation-read-root", r],
+        vec!["mcp", "--headless", "--automation-write-root", r],
+    ] {
+        let o = run(&args);
+        assert!(!o.status.success(), "{args:?} started without both roots");
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(e.contains("automation-read-root") && e.contains("automation-write-root"), "{args:?}: {e}");
+    }
+    let started = run(&["mcp", "--headless", "--automation-read-root", r, "--automation-write-root", r]);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
 }
 #[test]
 fn folder_confinement_cli_rejects_ambiguous_or_unenforceable_configuration() {
