@@ -244,14 +244,26 @@ fn set_prop(node: &mut XmlNode, tag: &str, value: impl ToString) -> Result<()> {
     let properties = match properties {
         Some(properties) => properties,
         None => {
-            node.children.push(XmlNode { name: "Properties".into(), attrs: Vec::new(), text: String::new(), children: Vec::new() });
+            node.children.push(XmlNode {
+                name: "Properties".into(),
+                attrs: Vec::new(),
+                text: String::new(),
+                children: Vec::new(),
+                ..XmlNode::default()
+            });
             node.children.last_mut().ok_or_else(|| ModelFileError::Corrupt("properties".into()))?
         }
     };
     let existing = properties.children.iter_mut().find(|child| child.local_name() == tag);
     match existing {
         Some(child) => child.text = value.to_string(),
-        None => properties.children.push(XmlNode { name: tag.to_string(), attrs: Vec::new(), text: value.to_string(), children: Vec::new() }),
+        None => properties.children.push(XmlNode {
+            name: tag.to_string(),
+            attrs: Vec::new(),
+            text: value.to_string(),
+            children: Vec::new(),
+            ..XmlNode::default()
+        }),
     }
     Ok(())
 }
@@ -848,7 +860,11 @@ pub fn column_metrics(data: &[u8]) -> Result<Vec<ModelColumnMetrics>> {
     let order = layout.dimensions_in_order()?;
     let mut result = Vec::new();
     for dimension in &order {
-        let Some(table) = layout.table(&dimension.id) else { continue };
+        // The same rule `read_model` applies: a cube dimension without table metadata is a corrupt
+        // container, not a table with no columns to report.
+        let Some(table) = layout.table(&dimension.id) else {
+            return Err(ModelFileError::Corrupt(format!("cube dimension {} has no table metadata", dimension.id)));
+        };
         let row_count = row_count_of(&table.columns);
         check_row_count(row_count, &dimension.name)?;
         for column in &table.columns {
@@ -939,8 +955,10 @@ pub fn write_model(base: &[u8], model: &ModelData) -> Result<Vec<u8>> {
     let loaded = Base::load(base)?;
     let layout = ModelLayout::load(&loaded)?;
     // Preserve every stored byte of a column whose values did not change: Excel's own ids,
-    // dictionaries and hierarchy arrays are known-good and need no rebuild.
-    let previous = read_model(base).unwrap_or_default();
+    // dictionaries and hierarchy arrays are known-good and need no rebuild. A base the reader
+    // refuses is refused here too: treating it as empty would mark every column as changed and
+    // rebuild the whole container from a model nobody could read back.
+    let previous = read_model(base)?;
     let plan = build_write_plan(&loaded, &layout, model, &previous)?;
     apply_write_plan(&loaded, &layout, model, plan)
 }
@@ -1087,7 +1105,8 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
                 _ => {}
             }
         }
-        let rows = rows.unwrap_or_else(|| row_count_of(&table.columns));
+        let stored_rows = row_count_of(&table.columns);
+        let rows = rows.unwrap_or(stored_rows);
         let mut columns = Vec::new();
         for column in &data_columns {
             let model_column = model_column(table_model, &names, &column.storage)
@@ -1099,22 +1118,17 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
                         && previous_column.values == model_column.values
                 })
             });
-            let mut write = build_column_write(layout, column, model_column, rows, unchanged)?;
-            write.unchanged = unchanged;
-            if unchanged && let Some(ids) = stored_column_ids(base, column, rows)? {
-                // An unchanged column keeps Excel's own payload, and its ids are not guaranteed to
-                // follow the sorted dictionary this writer would produce. A relationship index
-                // rebuilt from recomputed ids would map foreign rows to the wrong primary row.
-                if ids.len() != rows {
-                    return Err(ModelFileError::Corrupt(format!(
-                        "column {} decodes {} rows but the metadata declares {rows}",
-                        column.storage,
-                        ids.len()
-                    )));
-                }
-                write.ids = ids;
+            if unchanged {
+                columns.push(unchanged_column_write(base, column, model_column, rows)?);
+                continue;
             }
-            columns.push(write);
+            // A value-encoded column's hierarchy arrays and hash index depend only on the set of
+            // data ids it references, so a change that keeps that set keeps Excel's own files.
+            let stored_ids = match column.encoding {
+                ColumnEncoding::Value { .. } => stored_column_ids(base, column, stored_rows)?,
+                _ => None,
+            };
+            columns.push(build_column_write(layout, column, model_column, rows, stored_ids.as_deref())?);
         }
         if let Some(row_number) = table.columns.iter().find(|column| column.row_number) {
             let idf = encode_row_number(rows)?;
@@ -1213,12 +1227,6 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
                     relationship.id
                 )));
             }
-            actual.insert((
-                from_name.to_ascii_lowercase(),
-                from_display.to_ascii_lowercase(),
-                to_name.to_ascii_lowercase(),
-                to_display.to_ascii_lowercase(),
-            ));
             let from_write = tables
                 .iter()
                 .find(|table| table.name.eq_ignore_ascii_case(&from_name))
@@ -1227,7 +1235,21 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
                 .iter()
                 .find(|table| table.name.eq_ignore_ascii_case(&to_name))
                 .and_then(|table| table.columns.iter().find(|column| column.storage == relationship.to_attribute));
-            let (Some(from_write), Some(to_write)) = (from_write, to_write) else { continue };
+            // A relationship whose key column the plan does not hold cannot have its index rebuilt,
+            // so it must not count as present either: its stored index would keep mapping the old
+            // ids of a column that may have changed.
+            let (Some(from_write), Some(to_write)) = (from_write, to_write) else {
+                return Err(ModelFileError::Corrupt(format!(
+                    "relationship {} joins {from_name}[{from_display}] to {to_name}[{to_display}], but a key column is not among the stored columns",
+                    relationship.id
+                )));
+            };
+            actual.insert((
+                from_name.to_ascii_lowercase(),
+                from_display.to_ascii_lowercase(),
+                to_name.to_ascii_lowercase(),
+                to_display.to_ascii_lowercase(),
+            ));
             if from_write.unchanged && to_write.unchanged {
                 // Both key columns keep their original ids and payloads, so the stored index is
                 // still valid; leaving it untouched also avoids re-deriving Excel's id order.
@@ -1304,12 +1326,57 @@ fn string_dictionary(values: &[Scalar], name: &str) -> Result<(Vec<String>, Vec<
     Ok((dictionary, ids, has_nulls))
 }
 
+/// The write of a column whose values did not change: it keeps every stored file byte for byte,
+/// so nothing is encoded — an encoder that would refuse the stored values (or a chain longer than
+/// its hash layout) must not fail a write that leaves the column alone.
+///
+/// The ids are the ones the column's payload stores, not ids this writer would derive: Excel's ids
+/// need not follow the sorted dictionary this writer produces, and a relationship index rebuilt
+/// from recomputed ids would map foreign rows to the wrong primary row. A column without a stored
+/// payload holds only blanks.
+fn unchanged_column_write(base: &Base<'_>, column: &ColumnMeta, model_column: &ModelColumnData, rows: usize) -> Result<ColumnWrite> {
+    let ids = match stored_column_ids(base, column, rows)? {
+        Some(ids) if ids.len() != rows => {
+            return Err(ModelFileError::Corrupt(format!("column {} decodes {} rows but the metadata declares {rows}", column.storage, ids.len())));
+        }
+        Some(ids) => ids,
+        None => vec![2; rows],
+    };
+    Ok(ColumnWrite {
+        storage: column.storage.clone(),
+        row_number: false,
+        unchanged: true,
+        has_payload: column.idf.is_some(),
+        rows,
+        values: model_column.values.clone(),
+        has_nulls: ids.contains(&2),
+        ids,
+        packed_values: 0,
+        rle_runs: 0,
+        others_rle_runs: 0,
+        distinct_incl_null: 0,
+        non_null_distinct: 0,
+        min: 0,
+        min_id: 0,
+        max_id: 0,
+        width: 0,
+        idf_name: column.idf.clone(),
+        idf: Vec::new(),
+        hidx: None,
+        dictionary: None,
+        value_base_id: None,
+        hierarchy: None,
+    })
+}
+
+/// The write of a changed column. `stored_ids` are the ids a value-encoded column stores now:
+/// when the new ids reference the same set, its hierarchy arrays and hash index stay as stored.
 fn build_column_write(
     layout: &ModelLayout,
     column: &ColumnMeta,
     model_column: &ModelColumnData,
     rows: usize,
-    unchanged: bool,
+    stored_ids: Option<&[u32]>,
 ) -> Result<ColumnWrite> {
     let kind = column.kind();
     validate_values(kind, &model_column.values, &model_column.name)?;
@@ -1317,9 +1384,9 @@ fn build_column_write(
     let mut value_base_id = None;
     let ids: Vec<u32>;
     match (&column.encoding, kind) {
-        (ColumnEncoding::Value { magnitude, .. }, _) => {
+        (ColumnEncoding::Value { magnitude, base_id }, _) => {
             let magnitude = if magnitude.is_finite() && *magnitude != 0.0 { *magnitude } else { 1.0 };
-            let (encoded, base_id, _) = value_encoded_ids(model_column, magnitude)?;
+            let (encoded, base_id, _) = value_encoded_ids(model_column, magnitude, Some(*base_id))?;
             value_base_id = Some(base_id);
             ids = encoded;
         }
@@ -1382,15 +1449,15 @@ fn build_column_write(
         positions.push(2);
     }
     positions.extend(distinct.iter().copied().filter(|id| *id != 2));
-    // An unchanged column keeps Excel's own hierarchy arrays byte for byte, so deriving them here
-    // would only allocate arrays sized by the column's largest data id and be thrown away.
+    // The same referenced id set means the same positions: Excel's hierarchy arrays and hash index
+    // are still exact, so they are kept byte for byte rather than re-derived (re-deriving would
+    // also reject a valid Excel chain longer than this encoder's bucket layout).
+    let same_ids = stored_ids.is_some_and(|stored| stored.iter().copied().collect::<BTreeSet<u32>>() == distinct);
     let hierarchy = match &column.hierarchy {
-        Some(name) if !unchanged => build_hierarchy_write(layout, name, &positions)?,
+        Some(name) if !same_ids => Some(build_hierarchy_write(layout, name, &positions)?),
         _ => None,
     };
-    // An unchanged column keeps Excel's hash index byte for byte, so never re-derive it (that
-    // would also reject a valid Excel chain longer than this encoder's bucket layout).
-    let hidx = if unchanged || !matches!(column.encoding, ColumnEncoding::Value { .. }) { None } else { build_column_hidx(column, &positions)? };
+    let hidx = if same_ids || !matches!(column.encoding, ColumnEncoding::Value { .. }) { None } else { build_column_hidx(column, &positions)? };
     Ok(ColumnWrite {
         storage: column.storage.clone(),
         row_number: false,
@@ -1445,12 +1512,30 @@ fn validate_values(kind: ColumnKind, values: &[Scalar], name: &str) -> Result<()
 fn numeric_raw(value: &Scalar, real: bool) -> Result<i64> {
     match (value, real) {
         (Scalar::Integer(number), false) => Ok(*number),
-        (Scalar::Integer(number), true) => Ok((*number as f64).to_bits() as i64),
+        (Scalar::Integer(number), true) => {
+            // A real slot holds 53 bits of mantissa: an integer beyond them would be stored as its
+            // rounded neighbour. Compared through i128 so `i64::MAX`, which rounds up to 2^63 and
+            // saturates back to itself in an `as` cast, is caught too.
+            let real = *number as f64;
+            if real as i128 != i128::from(*number) {
+                return Err(ModelFileError::InvalidModel(format!("integer {number} cannot be stored exactly in a real dictionary")));
+            }
+            Ok(real.to_bits() as i64)
+        }
         (Scalar::Decimal(number), true) => Ok(number.to_bits() as i64),
         (Scalar::Decimal(number), false) => {
+            // NaN fails every comparison and a cast saturates, so a non-finite or out-of-range
+            // value would be stored as 0 or an integer bound instead of being refused.
+            if !number.is_finite() {
+                return Err(ModelFileError::InvalidModel("a long dictionary cannot store a non-finite value".into()));
+            }
             let rounded = number.round();
             if (number - rounded).abs() > 1.0e-6 {
                 return Err(ModelFileError::InvalidModel("a fractional value cannot be stored in a long dictionary".into()));
+            }
+            // 2^63 is the first value past the range; every f64 below it in magnitude converts exactly.
+            if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&rounded) {
+                return Err(ModelFileError::InvalidModel(format!("{number} is outside the range of a long dictionary")));
             }
             Ok(rounded as i64)
         }
@@ -1497,9 +1582,12 @@ fn build_column_hidx(column: &ColumnMeta, positions: &[u32]) -> Result<Option<(S
     Ok(Some((name.clone(), super::vertipaq::encode_hierarchy_hidx(positions)?)))
 }
 
-fn build_hierarchy_write(layout: &ModelLayout, name: &str, positions: &[u32]) -> Result<Option<HierarchyWrite>> {
+/// The rebuilt `POS_TO_ID`/`ID_TO_POS` arrays of the hierarchy `name`. The column's ids are being
+/// rewritten, so a hierarchy whose metadata is missing would keep arrays that map the old ids:
+/// that is an error, not a hierarchy to skip.
+fn build_hierarchy_write(layout: &ModelLayout, name: &str, positions: &[u32]) -> Result<HierarchyWrite> {
     let Some((_, _, xml)) = layout.hierarchies.iter().find(|(_, hierarchy, _)| hierarchy == name) else {
-        return Ok(None);
+        return Err(ModelFileError::Corrupt(format!("missing hierarchy metadata {name}")));
     };
     let (ids, inverse, total) = hierarchy_mapping(positions)?;
     let records_per_segment = positions.len().max(1);
@@ -1531,7 +1619,7 @@ fn build_hierarchy_write(layout: &ModelLayout, name: &str, positions: &[u32]) ->
             _ => {}
         }
     }
-    Ok(Some(HierarchyWrite { name: name.to_string(), total, records_per_segment, segments, files }))
+    Ok(HierarchyWrite { name: name.to_string(), total, records_per_segment, segments, files })
 }
 
 /// The `POS_TO_ID` and `ID_TO_POS` arrays of a hierarchy, and their length.
@@ -1898,12 +1986,17 @@ fn apply_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pl
         }
     }
     for relationship in &plan.relationships {
-        // The relationship table metadata is located by the payload name it owns.
-        let Some((index, _, xml)) = layout.relationship_tables.iter().find(|(_, _, xml)| {
-            parse_columns(xml)
-                .map(|columns| columns.iter().any(|column| column.idf.as_deref() == Some(relationship.idf_name.as_str())))
-                .unwrap_or(false)
-        }) else {
+        // The relationship table metadata is located by the payload name it owns. A table whose
+        // columns cannot be parsed is reported as that, not as metadata that is missing.
+        let mut found = None;
+        for (index, _, xml) in &layout.relationship_tables {
+            let columns = parse_columns(xml)?;
+            if columns.iter().any(|column| column.idf.as_deref() == Some(relationship.idf_name.as_str())) {
+                found = Some((index, xml));
+                break;
+            }
+        }
+        let Some((index, xml)) = found else {
             return Err(ModelFileError::Corrupt(format!("missing relationship metadata for {}", relationship.idf_name)));
         };
         let rewritten = rewrite_relationship_metadata(&serialize_xml(xml)?, relationship)?;
@@ -1956,9 +2049,12 @@ fn update_log_sizes(content: &[u8], sizes: &BTreeMap<String, usize>) -> Result<V
     while let Some(node) = stack.pop() {
         if node.local_name() == "BackupFile" {
             let storage = node.child("StoragePath").map(|child| child.text.trim().to_string()).unwrap_or_default();
-            if let Some(size) = sizes.get(&storage)
-                && let Some(slot) = node.children.iter_mut().find(|child| child.local_name() == "Size")
-            {
+            if let Some(size) = sizes.get(&storage) {
+                // An entry without a Size would keep describing the file's old length; the
+                // rebuilt container would then disagree with its own backup log.
+                let Some(slot) = node.children.iter_mut().find(|child| child.local_name() == "Size") else {
+                    return Err(ModelFileError::Corrupt(format!("the LOG entry for {storage} has no Size element")));
+                };
                 slot.text = size.to_string();
             }
         }
@@ -2345,6 +2441,175 @@ mod tests {
         // allocating two arrays of that length is not a write the writer can afford to attempt.
         let beyond = u32::try_from(super::super::vertipaq::MAX_COLUMN_RECORDS + 1).expect("cap fits u32");
         assert!(matches!(hierarchy_mapping(&[2, 3, beyond]), Err(ModelFileError::TooLarge)));
+    }
+
+    /// Table metadata with one column `column` of OLE DB type `db_type`, stored in `{table}.{column}.dat` at `width` bits
+    /// (minimum id 3), with `members` added to the column's members (after its statistics) and
+    /// `data_objects` added to its data objects (before the payload).
+    fn column_table(table: &str, column: &str, db_type: i32, rows: usize, width: u32, members: &str, data_objects: &str) -> String {
+        format!(
+            concat!(
+                r#"<Table name="{table}">"#,
+                r#"<Collections><Collection><Name>Columns</Name>"#,
+                r#"<XMObject class="XMRawColumn" name="{column}">"#,
+                r#"<Members><Member><Name>ColumnStats</Name><XMObject class="XMColumnStats"><Properties>"#,
+                r#"<RowCount>{rows}</RowCount><DBType>{db_type}</DBType><XMType>1</XMType><DistinctStates>0</DistinctStates>"#,
+                r#"</Properties></XMObject></Member>{members}</Members>"#,
+                r#"<Collections><Collection><Name>Segments</Name>"#,
+                r#"<XMObject class="XMColumnSegment"><Properties><Records>{rows}</Records></Properties>"#,
+                r#"<Members><Member><Name>SubSegment</Name><XMObject class="XMSubSegment">"#,
+                r#"<Properties><Records>{rows}</Records></Properties>"#,
+                r#"<Members><Member><Name>CompressionInfo</Name>"#,
+                r#"<XMObject class="XMRENoSplitCompressionInfo<{width}>"><Properties><Min>3</Min></Properties></XMObject>"#,
+                r#"</Member></Members></XMObject></Member></Members></XMObject>"#,
+                r#"</Collection></Collections>"#,
+                r#"<DataObjects>{data_objects}<DataObject><XMObject class="XMRawColumnPartitionDataObject" name="{table}.{column}.dat"/></DataObject></DataObjects>"#,
+                r#"</XMObject></Collection></Collections></Table>"#,
+            ),
+            table = table,
+            column = column,
+            db_type = db_type,
+            rows = rows,
+            width = width,
+            members = members,
+            data_objects = data_objects,
+        )
+    }
+
+    /// A value-encoded data object with the given BaseId and a magnitude of one.
+    fn value_dictionary(base_id: i64) -> String {
+        format!(
+            r#"<DataObject><XMObject class="XMValueDataDictionary"><Properties><BaseId>{base_id}</BaseId><Magnitude>1</Magnitude></Properties></XMObject></DataObject>"#
+        )
+    }
+
+    #[test]
+    fn write_model_refuses_a_base_the_reader_refuses() {
+        let ids = [3u32; 4];
+        let idf = encode_column_ids(&ids, 3, 1).expect("encode").bytes;
+        let valid = container_with_files(&[("Sales.tbl.xml", table_with_segment(4, 4).as_bytes()), ("C.dat", &idf)]);
+        let model = read_model(&valid).expect("valid model reads");
+        // The segment claims more rows than the table: the reader refuses the container, and the
+        // writer used to take that as "no previous model", mark every column changed and write.
+        let crafted = container_with_files(&[("Sales.tbl.xml", table_with_segment(3, 4).as_bytes()), ("C.dat", &idf)]);
+        match write_model(&crafted, &model) {
+            Err(ModelFileError::Corrupt(message)) => assert!(message.contains("declares 4 records"), "{message}"),
+            other => panic!("expected the reader's Corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn column_metrics_refuses_a_dimension_without_table_metadata_like_read_model() {
+        let cube = "<Cube><Dimensions><Dimension><ID>Ghost</ID><Name>Ghost</Name></Dimension></Dimensions></Cube>";
+        let data = container_with_files(&[("Model.cub.xml", cube.as_bytes())]);
+        assert!(matches!(read_model(&data), Err(ModelFileError::Corrupt(_))));
+        match column_metrics(&data) {
+            Err(ModelFileError::Corrupt(message)) => assert!(message.contains("Ghost"), "{message}"),
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_column_is_kept_without_running_the_encoder() -> Result<()> {
+        // A real value-encoded column whose stored BaseId puts its values past the range the
+        // encoder accepts: the reader decodes them, and re-encoding would refuse them. The column
+        // is not edited, so the write must keep it as stored instead of failing.
+        let ids = [3u32, 4];
+        let idf = encode_column_ids(&ids, 3, 1)?.bytes;
+        let table = column_table("Sales", "C", 5, ids.len(), 1, "", &value_dictionary(10_000_000_000_000_000));
+        let data = container_with_files(&[("Sales.tbl.xml", table.as_bytes()), ("Sales.C.dat", &idf)]);
+        let model = read_model(&data)?;
+        assert_eq!(model.tables[0].columns[0].values, vec![Scalar::Decimal(1.0e16 + 3.0), Scalar::Decimal(1.0e16 + 4.0)]);
+        let written = write_model(&data, &model)?;
+        assert_eq!(read_model(&written)?, model);
+        let before = stored_contents(&data)?;
+        let after = stored_contents(&written)?;
+        let payload = |files: &[(String, Vec<u8>)]| files.iter().find(|(name, _)| name == "Sales.C.dat").map(|(_, bytes)| bytes.clone());
+        assert_eq!(payload(&after), payload(&before), "the unchanged payload keeps its stored bytes");
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_column_whose_hierarchy_metadata_is_missing_is_an_error() -> Result<()> {
+        // The column names its hierarchy, but the container has no `H$` table for it: the ids are
+        // rewritten, and skipping the hierarchy would leave POS_TO_ID/ID_TO_POS mapping the old ones.
+        let ids = [3u32, 3, 3, 3];
+        let idf = encode_column_ids(&ids, 3, 1)?.bytes;
+        let hierarchy = r#"<Member><Name>IntrinsicHierarchy</Name><XMObject class="XMHierarchy"><Properties><TableStore>H$Sales$C</TableStore></Properties></XMObject></Member>"#;
+        let table = column_table("Sales", "C", 2, ids.len(), 1, hierarchy, &value_dictionary(0));
+        let data = container_with_files(&[("Sales.tbl.xml", table.as_bytes()), ("Sales.C.dat", &idf)]);
+        let mut model = read_model(&data)?;
+        model.tables[0].columns[0].values[0] = Scalar::Integer(4);
+        match write_model(&data, &model) {
+            Err(ModelFileError::Corrupt(message)) => assert!(message.contains("missing hierarchy metadata H$Sales$C"), "{message}"),
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_relationship_whose_key_column_is_not_stored_is_an_error() -> Result<()> {
+        // The relationship's foreign attribute names no stored column: its index can never be
+        // rebuilt, so the write must not count it as present and succeed around it.
+        let idf = encode_column_ids(&[3u32, 3], 3, 1)?.bytes;
+        let sales = column_table("Sales", "C", 2, 2, 1, "", "");
+        let region = column_table("Region", "K", 2, 2, 1, "", "");
+        let end = |dimension: &str, multiplicity: &str, attribute: &str| {
+            format!(
+                "<DimensionID>{dimension}</DimensionID><Multiplicity>{multiplicity}</Multiplicity><Attributes><Attribute><AttributeID>{attribute}</AttributeID></Attribute></Attributes>"
+            )
+        };
+        let sales_dimension = format!(
+            "<Dimension><ID>Sales</ID><Name>Sales</Name><Relationships><Relationship><ID>r1</ID><FromRelationshipEnd>{}</FromRelationshipEnd><ToRelationshipEnd>{}</ToRelationshipEnd></Relationship></Relationships></Dimension>",
+            end("Sales", "Many", "Missing"),
+            end("Region", "One", "K"),
+        );
+        let region_dimension = "<Dimension><ID>Region</ID><Name>Region</Name></Dimension>";
+        let data = container_with_files(&[
+            ("Sales.tbl.xml", sales.as_bytes()),
+            ("Sales.C.dat", &idf),
+            ("Region.tbl.xml", region.as_bytes()),
+            ("Region.K.dat", &idf),
+            ("Sales.dim.xml", sales_dimension.as_bytes()),
+            ("Region.dim.xml", region_dimension.as_bytes()),
+        ]);
+        let model = read_model(&data)?;
+        assert_eq!(model.relationships.len(), 1, "the reader reports the relationship");
+        match write_model(&data, &model) {
+            Err(ModelFileError::Corrupt(message)) => assert!(message.contains("r1"), "{message}"),
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_log_entry_for_a_rewritten_file_without_a_size_is_an_error() {
+        let log = utf16_bom("<BackupLog><BackupFile><Path>x</Path><StoragePath>S</StoragePath></BackupFile></BackupLog>");
+        let sizes = BTreeMap::from([("S".to_string(), 5usize)]);
+        assert!(matches!(update_log_sizes(&log, &sizes), Err(ModelFileError::Corrupt(_))));
+        // An entry for a file that was not rewritten needs no Size.
+        assert!(update_log_sizes(&log, &BTreeMap::new()).is_ok());
+    }
+
+    #[test]
+    fn a_long_dictionary_refuses_non_finite_and_out_of_range_decimals() {
+        // NaN fails every comparison and a cast saturates, so these were stored as 0 or i64::MAX.
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e19, -1.0e19, 9_223_372_036_854_775_808.0] {
+            assert!(matches!(numeric_raw(&Scalar::Decimal(number), false), Err(ModelFileError::InvalidModel(_))), "{number}");
+        }
+        assert_eq!(numeric_raw(&Scalar::Decimal(-9_223_372_036_854_775_808.0), false), Ok(i64::MIN));
+        assert_eq!(numeric_raw(&Scalar::Decimal(42.0), false), Ok(42));
+    }
+
+    #[test]
+    fn a_real_dictionary_refuses_an_integer_it_cannot_hold_exactly() {
+        // Above 2^53 an f64 cannot hold every integer: 2^53 + 1 would be stored as 2^53.
+        let exact = 9_007_199_254_740_992i64;
+        assert_eq!(numeric_raw(&Scalar::Integer(exact), true).map(|bits| f64::from_bits(bits as u64)), Ok(exact as f64));
+        for number in [exact + 1, i64::MAX, i64::MIN + 1] {
+            assert!(matches!(numeric_raw(&Scalar::Integer(number), true), Err(ModelFileError::InvalidModel(_))), "{number}");
+        }
+        assert!(numeric_raw(&Scalar::Integer(i64::MIN), true).is_ok(), "-2^63 is a power of two");
     }
 
     #[test]

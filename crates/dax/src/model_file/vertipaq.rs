@@ -370,6 +370,11 @@ pub fn encode_string_dictionary(strings: &[String], nulls: bool, hash_informatio
     let mut handles = Vec::with_capacity(strings.len());
     let mut longest = 0usize;
     for value in strings {
+        // Each string is stored NUL-terminated and the reader stops at the first NUL, so a value
+        // holding U+0000 would read back cut short at it: refuse it instead of truncating it.
+        if value.contains('\0') {
+            return Err(ModelFileError::InvalidModel("a text value containing U+0000 cannot be stored in a string dictionary".into()));
+        }
         handles.push(u32::try_from(buffer.len() / 2).map_err(|_| ModelFileError::TooLarge)?);
         let units: Vec<u16> = value.encode_utf16().collect();
         longest = longest.max(units.len());
@@ -593,24 +598,31 @@ pub fn decode_string_dictionary(data: &[u8], hash_information: bool) -> Result<V
 
 /// Converts `ModelColumnData` values into ids plus a mapping for hash-encoded columns.
 ///
-/// The caller supplies the base column's encoding so a rewrite keeps its encoding kind.
-pub fn value_encoded_ids(column: &ModelColumnData, magnitude: f64) -> Result<(Vec<u32>, i64, i64)> {
+/// The caller supplies the base column's encoding so a rewrite keeps its encoding kind. When
+/// `stored_base_id` is given (the column's current `BaseId`) and every value still maps into the
+/// data-id range with it, it is kept: the ids of the values the column already held then stay
+/// where they were, and so do the structures keyed by them.
+pub fn value_encoded_ids(column: &ModelColumnData, magnitude: f64, stored_base_id: Option<i64>) -> Result<(Vec<u32>, i64, i64)> {
+    use crate::value::Scalar;
     if !magnitude.is_finite() || magnitude == 0.0 {
         return Err(ModelFileError::InvalidModel("column magnitude must be a finite non-zero number".into()));
     }
     let mut scaled: Vec<Option<i64>> = Vec::with_capacity(column.values.len());
     for value in &column.values {
+        // Each value must read back as itself through the reader's `(id + BaseId) * Magnitude`:
+        // a value that is not a multiple of the magnitude would otherwise be rounded to its
+        // neighbour without a word.
         let raw = match value {
-            crate::value::Scalar::Blank => None,
-            crate::value::Scalar::Boolean(flag) => Some(i64::from(*flag)),
+            Scalar::Blank => None,
+            Scalar::Boolean(flag) => Some(i64::from(*flag)),
             // Value-encoded columns store `value / magnitude`; an Integer cell must scale too,
             // or a Real column with magnitude 0.01 stores 10 and decodes as 0.1.
-            crate::value::Scalar::Integer(number) if (magnitude - 1.0).abs() < 1.0e-9 => Some(*number),
-            crate::value::Scalar::Integer(number) => Some(round_scaled(*number as f64 / magnitude)?),
-            crate::value::Scalar::Currency(scaled) => Some(round_scaled(*scaled as f64 / 10_000.0 / magnitude)?),
-            crate::value::Scalar::Decimal(number) => Some(round_scaled(*number / magnitude)?),
-            crate::value::Scalar::DateTime(serial) => Some(round_scaled(*serial / magnitude)?),
-            crate::value::Scalar::String(_) => {
+            Scalar::Integer(number) if (magnitude - 1.0).abs() < 1.0e-9 => Some(*number),
+            Scalar::Integer(number) => Some(scaled_id(*number as f64, magnitude, |back| back.round() as i64 == *number)?),
+            Scalar::Currency(units) => Some(scaled_id(*units as f64 / 10_000.0, magnitude, |back| (back * 10_000.0).round() as i64 == *units)?),
+            Scalar::Decimal(number) => Some(scaled_id(*number, magnitude, |back| same_float(back, *number))?),
+            Scalar::DateTime(serial) => Some(scaled_id(*serial, magnitude, |back| same_float(back, *serial))?),
+            Scalar::String(_) => {
                 return Err(ModelFileError::InvalidModel(format!("text value in value-encoded column {}", column.name)));
             }
         };
@@ -620,9 +632,20 @@ pub fn value_encoded_ids(column: &ModelColumnData, magnitude: f64) -> Result<(Ve
     let Some(minimum) = minimum else {
         return Ok((vec![2; scaled.len()], 0, 2));
     };
-    // `value = (id + BaseId) * Magnitude`, so the smallest value must map to id 3:
-    // `BaseId = minimum - 3` and `id = value - BaseId`.
-    let base_id = minimum.checked_sub(3).ok_or_else(|| ModelFileError::InvalidModel("value range overflows the id space".into()))?;
+    let maximum = scaled.iter().flatten().copied().max().unwrap_or(minimum);
+    // `value = (id + BaseId) * Magnitude`. The stored BaseId is kept while it maps every value
+    // into the id range; otherwise the smallest value maps to id 3: `BaseId = minimum - 3`. The
+    // arrays keyed by data id reach the largest id, so a stored BaseId far below the values (one
+    // that more than doubles the largest id) is not kept either.
+    let tight_maximum = maximum.checked_sub(minimum).and_then(|span| span.checked_add(3)).unwrap_or(i64::MAX);
+    let fits = |base: i64| {
+        minimum.checked_sub(base).is_some_and(|id| id >= 3)
+            && maximum.checked_sub(base).is_some_and(|id| (3..=MAX_ID).contains(&id) && id <= tight_maximum.saturating_mul(2))
+    };
+    let base_id = match stored_base_id.filter(|base| fits(*base)) {
+        Some(base) => base,
+        None => minimum.checked_sub(3).ok_or_else(|| ModelFileError::InvalidModel("value range overflows the id space".into()))?,
+    };
     let has_nulls = scaled.iter().any(Option::is_none);
     let min = if has_nulls { 2 } else { 3 };
     let mut ids = Vec::with_capacity(scaled.len());
@@ -644,15 +667,25 @@ pub fn value_encoded_ids(column: &ModelColumnData, magnitude: f64) -> Result<(Ve
     Ok((ids, base_id, maximum_id))
 }
 
-fn round_scaled(number: f64) -> Result<i64> {
+/// The stored integer for `value` in a column of `magnitude`, refused unless `reads_back` accepts
+/// the value the reader decodes from it (`stored * magnitude`).
+fn scaled_id(value: f64, magnitude: f64, reads_back: impl Fn(f64) -> bool) -> Result<i64> {
+    let number = value / magnitude;
     if !number.is_finite() || number.abs() > 9.0e15 {
         return Err(ModelFileError::InvalidModel("numeric value is out of range".into()));
     }
     let rounded = number.round();
-    if (number - rounded).abs() > 1.0e-6 {
-        return Err(ModelFileError::InvalidModel("value is not a multiple of the column magnitude".into()));
+    if !reads_back(rounded * magnitude) {
+        return Err(ModelFileError::InvalidModel(format!("value {value} is not a multiple of the column magnitude {magnitude}")));
     }
     Ok(rounded as i64)
+}
+
+/// Whether two floats are the same value up to the last bits a multiplication can disturb: `0.3`
+/// stored as `3 * 0.1` reads back as `0.30000000000000004`, which is the same number, while
+/// `1.0000001` stored at magnitude `0.01` would read back as `1` and is not.
+fn same_float(left: f64, right: f64) -> bool {
+    left == right || (left - right).abs() <= 4.0 * f64::EPSILON * left.abs().max(right.abs())
 }
 
 /// Entries a `.hidx` header declares per bucket.
@@ -775,11 +808,42 @@ mod tests {
             data_type: "Currency".into(),
             values: vec![Scalar::Currency(100), Scalar::Blank, Scalar::Currency(300), Scalar::Currency(600)],
         };
-        let (ids, base_id, maximum) = value_encoded_ids(&column, 0.01)?;
+        let (ids, base_id, maximum) = value_encoded_ids(&column, 0.01, None)?;
         assert_eq!(ids, vec![3, 2, 5, 8]);
         assert_eq!(base_id, 1 - 3);
         assert_eq!(maximum, 8);
         Ok(())
+    }
+
+    #[test]
+    fn value_encoding_keeps_a_stored_base_id_the_values_still_fit() -> Result<()> {
+        let column = ModelColumnData { name: "C".into(), data_type: "Int64".into(), values: vec![Scalar::Integer(10), Scalar::Integer(12)] };
+        // The stored BaseId maps the values to ids 5 and 7: it is kept, so the ids do not move.
+        let (ids, base_id, _) = value_encoded_ids(&column, 1.0, Some(5))?;
+        assert_eq!((ids, base_id), (vec![5, 7], 5));
+        // A BaseId that would put a value below id 3 is replaced by `minimum - 3`.
+        let (ids, base_id, _) = value_encoded_ids(&column, 1.0, Some(9))?;
+        assert_eq!((ids, base_id), (vec![3, 5], 7));
+        Ok(())
+    }
+
+    #[test]
+    fn value_encoding_refuses_a_value_the_magnitude_cannot_hold() -> Result<()> {
+        let column = |value: f64| ModelColumnData { name: "C".into(), data_type: "Double".into(), values: vec![Scalar::Decimal(value)] };
+        // `1.0000001 / 0.01` is within the old 1e-6 tolerance of 100, so it was stored as 1.
+        assert!(matches!(value_encoded_ids(&column(1.000_000_1), 0.01, None), Err(ModelFileError::InvalidModel(_))));
+        // A multiple of the magnitude is accepted even when the product is off in the last bit.
+        let (ids, base_id, _) = value_encoded_ids(&column(0.3), 0.1, None)?;
+        assert_eq!(i64::from(ids[0]) + base_id, 3);
+        let currency = ModelColumnData { name: "C".into(), data_type: "Currency".into(), values: vec![Scalar::Currency(1)] };
+        assert!(value_encoded_ids(&currency, 0.01, None).is_err(), "0.0001 is not a whole cent");
+        Ok(())
+    }
+
+    #[test]
+    fn a_string_holding_a_nul_is_refused_instead_of_read_back_truncated() {
+        let strings = vec!["a\0b".to_string()];
+        assert!(matches!(encode_string_dictionary(&strings, false, false), Err(ModelFileError::InvalidModel(_))));
     }
 
     #[test]

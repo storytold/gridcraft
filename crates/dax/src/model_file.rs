@@ -36,7 +36,7 @@
 use std::borrow::Cow;
 
 use quick_xml::escape::unescape;
-use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesDecl, BytesEnd, BytesPI, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
 use serde::{Deserialize, Serialize};
 
@@ -302,6 +302,33 @@ struct XmlNode {
     attrs: Vec<(String, String)>,
     text: String,
     children: Vec<XmlNode>,
+    /// What the node is. Anything but an element has an empty name, so no lookup by element name
+    /// ever selects it, and keeps its markup's raw content in `text`.
+    markup: Markup,
+}
+
+/// The kind of an [`XmlNode`]: an element, or markup that is not one but must survive a rewrite.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Markup {
+    #[default]
+    Element,
+    /// `<!--text-->`.
+    Comment,
+    /// `<?text?>`.
+    Instruction,
+    /// `<?xml text?>`; `attrs` holds its `version`, `encoding` and `standalone`.
+    Declaration,
+    /// `<!DOCTYPE text>`.
+    Doctype,
+}
+
+/// A parsed XML document: the root element with the comments, processing instructions and
+/// declaration around it, so a rewrite keeps them.
+#[derive(Clone, Debug, Default)]
+struct XmlDocument {
+    before: Vec<XmlNode>,
+    root: XmlNode,
+    after: Vec<XmlNode>,
 }
 
 impl XmlNode {
@@ -341,10 +368,26 @@ fn xml_error(error: impl std::fmt::Display) -> ModelFileError {
 }
 
 fn parse_xml(xml: &str) -> Result<XmlNode> {
+    parse_document(xml).map(|document| document.root)
+}
+
+/// Parses `xml` keeping its comments, processing instructions, declaration and doctype, inside the
+/// root element and around it, so [`serialize_document`] writes them back.
+fn parse_document(xml: &str) -> Result<XmlDocument> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut stack: Vec<XmlNode> = Vec::new();
     let mut root: Option<XmlNode> = None;
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let mut markup = |stack: &mut Vec<XmlNode>, root: &Option<XmlNode>, markup: Markup, text: String, attrs: Vec<(String, String)>| {
+        let node = XmlNode { text, attrs, markup, ..XmlNode::default() };
+        match stack.last_mut() {
+            Some(parent) => parent.children.push(node),
+            None if root.is_none() => before.push(node),
+            None => after.push(node),
+        }
+    };
 
     loop {
         match reader.read_event() {
@@ -361,6 +404,24 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
             Ok(Event::End(_)) => {
                 let node = stack.pop().ok_or_else(|| ModelFileError::Corrupt("unbalanced XML end tag".into()))?;
                 attach_node(&mut stack, &mut root, node)?;
+            }
+            Ok(Event::Comment(event)) => markup(&mut stack, &root, Markup::Comment, event.into_inner().into_owned(), Vec::new()),
+            Ok(Event::PI(event)) => markup(&mut stack, &root, Markup::Instruction, event.into_inner().into_owned(), Vec::new()),
+            Ok(Event::DocType(event)) => markup(&mut stack, &root, Markup::Doctype, event.into_inner().into_owned(), Vec::new()),
+            Ok(Event::Decl(event)) => {
+                // Only what the declaration states is kept; reading a document never depended on
+                // a well-formed declaration, so a damaged one is not an error here either.
+                let mut attrs = Vec::new();
+                if let Ok(version) = event.version() {
+                    attrs.push(("version".to_string(), version.into_owned()));
+                }
+                if let Some(Ok(encoding)) = event.encoding() {
+                    attrs.push(("encoding".to_string(), encoding.into_owned()));
+                }
+                if let Some(Ok(standalone)) = event.standalone() {
+                    attrs.push(("standalone".to_string(), standalone.into_owned()));
+                }
+                markup(&mut stack, &root, Markup::Declaration, String::new(), attrs);
             }
             Ok(Event::Text(event)) => {
                 let escaped = event.into_inner();
@@ -395,7 +456,6 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
                 }
             }
             Ok(Event::Eof) => break,
-            Ok(_) => {}
             Err(error) => return Err(xml_error(error)),
         }
     }
@@ -403,7 +463,8 @@ fn parse_xml(xml: &str) -> Result<XmlNode> {
     if !stack.is_empty() {
         return Err(ModelFileError::Corrupt("unclosed XML element".into()));
     }
-    root.ok_or_else(|| ModelFileError::Corrupt("empty XML document".into()))
+    let root = root.ok_or_else(|| ModelFileError::Corrupt("empty XML document".into()))?;
+    Ok(XmlDocument { before, root, after })
 }
 
 fn start_node(event: &BytesStart<'_>) -> Result<XmlNode> {
@@ -416,7 +477,7 @@ fn start_node(event: &BytesStart<'_>) -> Result<XmlNode> {
         let value = attribute.normalized_value(XmlVersion::Implicit1_0).map_err(xml_error)?.into_owned();
         attrs.push((key, value));
     }
-    Ok(XmlNode { name, attrs, text: String::new(), children: Vec::new() })
+    Ok(XmlNode { name, attrs, text: String::new(), children: Vec::new(), ..XmlNode::default() })
 }
 
 fn attach_node(stack: &mut [XmlNode], root: &mut Option<XmlNode>, node: XmlNode) -> Result<()> {
@@ -431,6 +492,22 @@ fn attach_node(stack: &mut [XmlNode], root: &mut Option<XmlNode>, node: XmlNode)
 }
 
 fn write_xml_node(node: &XmlNode, writer: &mut Writer<Vec<u8>>) -> Result<()> {
+    let event = match node.markup {
+        Markup::Element => None,
+        Markup::Comment => Some(Event::Comment(BytesText::from_escaped(node.text.as_str()))),
+        Markup::Instruction => Some(Event::PI(BytesPI::new(node.text.as_str()))),
+        Markup::Doctype => Some(Event::DocType(BytesText::from_escaped(node.text.as_str()))),
+        Markup::Declaration => {
+            let attr = |name: &str| node.attrs.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+            // The document is written back as UTF-8 whatever it was read from, so a declared
+            // encoding names UTF-8 rather than the source's (a stale `UTF-16` would misdescribe it).
+            Some(Event::Decl(BytesDecl::new(attr("version").unwrap_or("1.0"), attr("encoding").map(|_| "UTF-8"), attr("standalone"))))
+        }
+    };
+    if let Some(event) = event {
+        writer.write_event(event).map_err(xml_error)?;
+        return Ok(());
+    }
     let mut start = BytesStart::new(node.name.as_str());
     for (key, value) in &node.attrs {
         start.push_attribute((key.as_str(), value.as_str()));
@@ -456,8 +533,24 @@ fn serialize_xml(root: &XmlNode) -> Result<String> {
     String::from_utf8(writer.into_inner()).map_err(|_| ModelFileError::Corrupt("XML writer produced invalid UTF-8".into()))
 }
 
+/// [`serialize_xml`] for a whole document: the markup before and after the root is written back
+/// in place, one item per line as XML lays a prolog out.
+fn serialize_document(document: &XmlDocument) -> Result<String> {
+    let mut writer = Writer::new(Vec::new());
+    for node in &document.before {
+        write_xml_node(node, &mut writer)?;
+        writer.get_mut().push(b'\n');
+    }
+    write_xml_node(&document.root, &mut writer)?;
+    for node in &document.after {
+        writer.get_mut().push(b'\n');
+        write_xml_node(node, &mut writer)?;
+    }
+    String::from_utf8(writer.into_inner()).map_err(|_| ModelFileError::Corrupt("XML writer produced invalid UTF-8".into()))
+}
+
 fn push_text_element(name: &str, text: &str) -> XmlNode {
-    XmlNode { name: name.to_string(), attrs: Vec::new(), text: text.to_string(), children: Vec::new() }
+    XmlNode { name: name.to_string(), attrs: Vec::new(), text: text.to_string(), children: Vec::new(), ..XmlNode::default() }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -498,6 +591,11 @@ impl Header {
         let vdir_size = parse_usize_tag(&xml, "DataSize")?;
         let files = parse_usize_tag(&xml, "Files")?;
         let data_offset = parse_usize_tag(&xml, "m_cbOffsetData")?;
+        // The header fills the first page, so the files section cannot start inside it: a smaller
+        // offset would let a file alias the header, and the rebuild places files after it anyway.
+        if data_offset < PAGE_SIZE {
+            return Err(ModelFileError::Corrupt(format!("the files section starts at {data_offset}, inside the header page")));
+        }
         Ok(Self { xml, error_code, apply_compression, data_offset, vdir_offset, vdir_size, files })
     }
 }
@@ -1064,37 +1162,54 @@ const MEASURE_COMMAND_HEADER: &str = "------------------------------------------
 
 fn measure_command(measure: &ModelMeasure) -> XmlNode {
     let text = format!("{MEASURE_COMMAND_HEADER}\n\n\n{}\n", measure_statement(measure));
-    let mut annotations = XmlNode { name: "Annotations".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+    let mut annotations =
+        XmlNode { name: "Annotations".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
     for (name, value) in [("FullName", measure.name.as_str()), ("Table", measure.table.as_str())] {
-        let mut annotation = XmlNode { name: "Annotation".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+        let mut annotation =
+            XmlNode { name: "Annotation".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
         annotation.children.push(push_text_element("Name", name));
         annotation.children.push(push_text_element("Value", value));
         annotations.children.push(annotation);
     }
-    let mut command = XmlNode { name: "Command".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+    let mut command = XmlNode { name: "Command".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
     command.children.push(push_text_element("Text", &text));
     command.children.push(annotations);
     command
 }
 
-/// The text before a measure statement with the Power Pivot command header removed.
+/// The comments and whitespace in front of a measure statement, verbatim.
 ///
-/// `statement` starts at the previous terminator, so it carries the comments and whitespace in
-/// front of the measure. Keeping that text preserves a user's comment when the measure is
-/// resubmitted; dropping the header's three comment lines keeps the command from carrying a stale
-/// copy of the header [`measure_command`] writes for a new one.
-fn measure_leading_text(statement: &str) -> String {
-    let start = skip_trivia(statement.as_bytes(), 0);
-    let prefix = statement.get(..start).unwrap_or_default();
-    let mut kept = String::with_capacity(prefix.len());
-    for line in prefix.split_inclusive('\n') {
-        let text = line.trim_end_matches(['\r', '\n']).trim();
-        let header_line = !text.is_empty() && MEASURE_COMMAND_HEADER.lines().any(|header| header.trim() == text);
-        if !header_line {
-            kept.push_str(line);
+/// `statement` starts at the previous terminator, so it carries what precedes the measure: a
+/// user's comment, and above the command's first measure the Power Pivot header. A resubmitted
+/// measure is replaced in place and no second header is ever written for it (only a command
+/// [`measure_command`] creates for a new measure gets one), so all of it is kept.
+fn measure_leading_text(statement: &str) -> &str {
+    statement.get(..skip_trivia(statement.as_bytes(), 0)).unwrap_or_default()
+}
+
+/// Points a rewritten command's `FullName`/`Table` annotations at the measure that replaced the
+/// one they described: a resubmitted measure can change its home table or the case of its name,
+/// and the annotations [`measure_command`] writes must keep describing the declaration.
+fn update_command_annotations(command: &mut XmlNode, replaced: &[(String, usize)], measures: &[ModelMeasure]) {
+    let Some(annotations) = command.child_mut("Annotations") else { return };
+    let value_of = |annotation: &XmlNode, name: &str| {
+        annotation.child("Name").is_some_and(|node| node.text.trim() == name).then(|| annotation.child("Value").map(|node| node.text.clone()))
+    };
+    let full_name = annotations.children.iter().filter(|child| child.local_name() == "Annotation").find_map(|child| value_of(child, "FullName"));
+    let Some(Some(full_name)) = full_name else { return };
+    let Some(measure) = replaced.iter().find(|(old, _)| same_measure_name(old, full_name.trim())).and_then(|(_, index)| measures.get(*index)) else {
+        return;
+    };
+    for annotation in annotations.children.iter_mut().filter(|child| child.local_name() == "Annotation") {
+        let new = match annotation.child("Name").map(|node| node.text.trim()) {
+            Some("FullName") => &measure.name,
+            Some("Table") => &measure.table,
+            _ => continue,
+        };
+        if let Some(value) = annotation.child_mut("Value") {
+            value.text.clone_from(new);
         }
     }
-    kept
 }
 
 fn decimal_places(format: &str) -> usize {
@@ -1152,7 +1267,8 @@ fn format_string_expression(format: &str) -> String {
 }
 
 fn calculation_property(measure: &ModelMeasure) -> XmlNode {
-    let mut property = XmlNode { name: "CalculationProperty".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+    let mut property =
+        XmlNode { name: "CalculationProperty".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
     property.children.push(push_text_element("CalculationReference", &mdx_name(&measure.name)));
     property.children.push(push_text_element("CalculationType", "Member"));
     property.children.push(push_text_element("Description", ""));
@@ -1163,9 +1279,11 @@ fn calculation_property(measure: &ModelMeasure) -> XmlNode {
         property.children.push(push_text_element(empty, ""));
     }
 
-    let mut annotations = XmlNode { name: "Annotations".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+    let mut annotations =
+        XmlNode { name: "Annotations".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
     for (name, value) in [("Type", "User"), ("IsPrivate", "False")] {
-        let mut annotation = XmlNode { name: "Annotation".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+        let mut annotation =
+            XmlNode { name: "Annotation".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
         annotation.children.push(push_text_element("Name", name));
         annotation.children.push(push_text_element("Value", value));
         annotations.children.push(annotation);
@@ -1178,14 +1296,16 @@ fn calculation_property(measure: &ModelMeasure) -> XmlNode {
 
 /// The `Format` annotation: a `Name` marker and a `Value` holding the typed payload Excel reads.
 fn format_annotation(format: &str) -> XmlNode {
-    let mut annotation = XmlNode { name: "Annotation".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+    let mut annotation =
+        XmlNode { name: "Annotation".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
     annotation.children.push(push_text_element("Name", "Format"));
-    let mut value = XmlNode { name: "Value".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new() };
+    let mut value = XmlNode { name: "Value".to_string(), attrs: Vec::new(), text: String::new(), children: Vec::new(), ..XmlNode::default() };
     let mut format_element = XmlNode {
         name: "Format".to_string(),
         attrs: format_attributes(format).into_iter().map(|(key, value)| (key.to_string(), value)).collect(),
         text: String::new(),
         children: Vec::new(),
+        ..XmlNode::default()
     };
     // The annotation's payload is in no namespace even though the outer document has a default
     // namespace; Excel writes `xmlns=""` here.
@@ -1209,16 +1329,24 @@ fn ensure_child<'a>(parent: &'a mut XmlNode, name: &str) -> &'a mut XmlNode {
         &mut parent.children[index]
     } else {
         let prefix = element_prefix(&parent.name).to_string();
-        parent.children.push(XmlNode { name: format!("{prefix}{name}"), attrs: Vec::new(), text: String::new(), children: Vec::new() });
+        parent.children.push(XmlNode {
+            name: format!("{prefix}{name}"),
+            attrs: Vec::new(),
+            text: String::new(),
+            children: Vec::new(),
+            ..XmlNode::default()
+        });
         let index = parent.children.len().saturating_sub(1);
         &mut parent.children[index]
     }
 }
 
 fn rewrite_script(xml: &str, measures: &[ModelMeasure]) -> Result<String> {
-    let mut root = parse_xml(xml)?;
-    apply_script_edits(&mut root, measures)?;
-    let rewritten = serialize_xml(&root)?;
+    // The document is parsed whole: its declaration, comments and processing instructions are
+    // part of the stored script and survive a measure edit.
+    let mut document = parse_document(xml)?;
+    apply_script_edits(&mut document.root, measures)?;
+    let rewritten = serialize_document(&document)?;
     // The reader rejects a logical script above `MAX_FILE_CONTENT`; the compressed form can hide
     // that size, so refuse to write a script the next read would refuse.
     if rewritten.len() > MAX_FILE_CONTENT {
@@ -1251,6 +1379,8 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
             // measures it uses, and a resubmitted measure must not move behind the others.
             let text = command_text(&child).to_string();
             let mut rewritten = String::new();
+            // The declarations replaced in this command: (old name, index of the new measure).
+            let mut replaced: Vec<(String, usize)> = Vec::new();
             let mut cursor = 0usize;
             while cursor < text.len() {
                 let bytes = text.as_bytes();
@@ -1259,8 +1389,10 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
                 let statement = text.get(cursor..stop).unwrap_or_default();
                 // The statement is classified by parsing it, not by looking for the keyword: a
                 // comment that merely mentions `CREATE MEASURE` must not take the command it
-                // precedes (a `CALCULATE;`) with it.
-                match parse_measure_statements(statement).unwrap_or_default().first() {
+                // precedes (a `CALCULATE;`) with it. A declaration that does not parse is the
+                // same error `read_measures` reports: keeping it verbatim would write a script
+                // the reader then refuses, while the write reported success.
+                match parse_measure_statements(statement)?.first() {
                     Some(measured) => {
                         // The incoming list is authoritative: a statement the caller did not
                         // resubmit is dropped, a resubmitted one is replaced by its definition.
@@ -1270,10 +1402,9 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
                         if let Some(position) = position {
                             let index = unplaced.remove(position);
                             if let Some(measure) = measures.get(index) {
-                                // Keep a user's comment above the resubmitted measure (but not
-                                // the stale Power Pivot header the command already carries).
-                                rewritten.push_str(&measure_leading_text(statement));
+                                rewritten.push_str(measure_leading_text(statement));
                                 rewritten.push_str(&measure_statement(measure));
+                                replaced.push((measured.name.clone(), index));
                             }
                         } else {
                             dropped.push(measured.name.clone());
@@ -1293,6 +1424,7 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
             if let Some(text) = command.child_mut("Text") {
                 text.text = rewritten;
             }
+            update_command_annotations(&mut command, &replaced, measures);
             kept.push(command);
         }
         commands.children = kept;
@@ -1331,15 +1463,20 @@ fn apply_script_edits(root: &mut XmlNode, measures: &[ModelMeasure]) -> Result<(
         properties.children = kept;
         for measure in measures {
             let position = retained.iter().position(|(reference, _)| same_measure_name(reference, &measure.name));
-            let mut property = match position {
+            let property = match position {
+                // A retained property's names already carry the prefix it was read with; only
+                // the elements the update creates are put into that namespace.
                 Some(position) => {
                     let (_, mut property) = retained.remove(position);
                     update_property_format(&mut property, &measure.format);
                     property
                 }
-                None => calculation_property(measure),
+                None => {
+                    let mut property = calculation_property(measure);
+                    prefix_generated(&mut property, &prefix);
+                    property
+                }
             };
-            prefix_generated(&mut property, &prefix);
             properties.children.push(property);
         }
     }
@@ -1375,14 +1512,24 @@ fn prefix_generated(node: &mut XmlNode, prefix: &str) {
 /// Applies the caller's format to a retained property's `FormatString` and its `Format`
 /// annotation. `""` is General, so an empty format resets a stored measure instead of meaning
 /// "unchanged": the measure reads back as `format`.
+///
+/// The property was read from the script, so its names already carry their namespace prefix: an
+/// element created here takes the property's own prefix, and nothing already there is prefixed
+/// again.
 fn update_property_format(property: &mut XmlNode, format: &str) {
+    let prefix = element_prefix(&property.name).to_string();
     let expression = format_string_expression(format);
     match property.children.iter_mut().find(|child| child.local_name() == "FormatString") {
         Some(string) => string.text = expression,
-        None => property.children.push(push_text_element("FormatString", &expression)),
+        None => {
+            let mut string = push_text_element("FormatString", &expression);
+            prefix_generated(&mut string, &prefix);
+            property.children.push(string);
+        }
     }
     let Some(annotations) = property.children.iter_mut().find(|child| child.local_name() == "Annotations") else { return };
-    let replacement = format_annotation(format);
+    let mut replacement = format_annotation(format);
+    prefix_generated(&mut replacement, &prefix);
     match annotations.children.iter_mut().find(|child| is_format_annotation(child)) {
         Some(slot) => *slot = replacement,
         None => annotations.children.push(replacement),
@@ -1459,10 +1606,10 @@ fn build_vdir(entries: &[VdirEntry], blobs: &[Vec<u8>], offsets: &[usize]) -> Re
 
 fn rebuild(header: &Header, entries: &[VdirEntry], blobs: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut offsets = Vec::with_capacity(entries.len());
-    let mut position = header.data_offset.max(PAGE_SIZE);
-    if !position.is_multiple_of(PAGE_SIZE) {
-        position = align_up(position, PAGE_SIZE)?;
-    }
+    // The files section starts where the container put it (page aligned); the header records
+    // that offset, so a rebuild keeps the two in agreement whatever the source declared.
+    let data_start = align_up(header.data_offset.max(PAGE_SIZE), PAGE_SIZE)?;
+    let mut position = data_start;
     for blob in blobs {
         offsets.push(position);
         position = position.checked_add(blob.len()).ok_or(ModelFileError::TooLarge)?;
@@ -1477,6 +1624,7 @@ fn rebuild(header: &Header, entries: &[VdirEntry], blobs: &[Vec<u8>]) -> Result<
     let mut header_xml = replace_tag_text(&header.xml, "m_cbOffsetHeader", &vdir_offset.to_string())?;
     header_xml = replace_tag_text(&header_xml, "DataSize", &vdir_bytes.len().to_string())?;
     header_xml = replace_tag_text(&header_xml, "Files", &entries.len().to_string())?;
+    header_xml = replace_tag_text(&header_xml, "m_cbOffsetData", &data_start.to_string())?;
     let header_bytes = encode_utf16(&header_xml);
     if header_bytes.len() + 72 > PAGE_SIZE {
         return Err(ModelFileError::Corrupt("header no longer fits in one page".into()));
@@ -1491,6 +1639,8 @@ fn rebuild(header: &Header, entries: &[VdirEntry], blobs: &[Vec<u8>]) -> Result<
     output.extend_from_slice(&encode_utf16(SIGNATURE));
     output.extend_from_slice(&header_bytes);
     output.resize(PAGE_SIZE, 0);
+    // A files section that starts past the first page is preceded by zero padding.
+    output.resize(data_start, 0);
     for (index, blob) in blobs.iter().enumerate() {
         let expected = offsets.get(index).copied().ok_or_else(|| ModelFileError::Corrupt("file offset mismatch".into()))?;
         if output.len() != expected {
@@ -1508,9 +1658,7 @@ fn rebuild(header: &Header, entries: &[VdirEntry], blobs: &[Vec<u8>]) -> Result<
 }
 
 fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Result<Option<Vec<u8>>> {
-    let Ok(text) = decode_utf16(content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(content), true) else {
-        return Ok(None);
-    };
+    let text = decode_utf16(content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(content), true)?;
     let mut changed = false;
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0usize;
@@ -1678,14 +1826,16 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
         }
     }
 
-    // Keep the backup log's per-file Size in sync with the rewritten script.
-    if let Some(log_index) = container.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG"))
-        && let Ok(log_content) = container.decode_entry(&container.entries[log_index])
-        && let Some(updated) = update_log_content(&log_content, &script_entry.path, new_xml.len())?
-    {
-        let blob = encode_file(&updated, false, container.header.error_code)?;
-        if let Some(slot) = blobs.get_mut(log_index) {
-            *slot = blob;
+    // Keep the backup log's per-file Size in sync with the rewritten script. A log that cannot be
+    // decoded is an error: skipping it would leave the script's old Size in a container that is
+    // otherwise rebuilt around the new one.
+    if let Some(log_index) = container.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG")) {
+        let log_content = container.decode_entry(&container.entries[log_index])?;
+        if let Some(updated) = update_log_content(&log_content, &script_entry.path, new_xml.len())? {
+            let blob = encode_file(&updated, false, container.header.error_code)?;
+            if let Some(slot) = blobs.get_mut(log_index) {
+                *slot = blob;
+            }
         }
     }
 
@@ -1990,7 +2140,8 @@ mod tests {
     #[test]
     fn resubmitted_measures_keep_the_comment_above_them() -> Result<()> {
         // Excel writes the Power Pivot header above the first measure; a user comment between the
-        // header and the statement must survive the rewrite, and the header must not be duplicated.
+        // header and the statement must survive the rewrite, and so must the header — the measure
+        // is replaced in place, so nothing writes a second copy of it.
         let script = load(
             "<ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>\
 ----------------------------------------------------------
@@ -2009,7 +2160,9 @@ CREATE MEASURE 'Sales'[Net]=1;\n</Text></Command></Commands><CalculationProperti
         let comment = text.find("// quarterly rollup").expect("comment");
         let statement = text.find("SUM(Sales[Amount])").expect("the replacement");
         assert!(comment < statement, "the comment stays above the measure: {text}");
-        assert_eq!(text.matches("PowerPivot measures command").count(), 0, "the stale header is dropped: {text}");
+        assert_eq!(text.matches("PowerPivot measures command").count(), 1, "the command keeps its header, once: {text}");
+        let header = text.find("PowerPivot measures command").expect("header");
+        assert!(header < comment, "the header stays above the measures: {text}");
         assert_eq!(read_measures(&updated)?, vec![measure.clone()]);
         // A second write is stable: the comment is not duplicated and the script bytes do not move.
         let twice = write_measures(&updated, std::slice::from_ref(&measure))?;
@@ -2265,6 +2418,154 @@ CREATE MEASURE 'Sales'[Net]=1;\n</Text></Command></Commands><CalculationProperti
         let measures = read_measures(&container)?;
         assert_eq!(measures.len(), 1, "{measures:?}");
         assert_eq!(measures[0].name, "Real");
+        Ok(())
+    }
+
+    #[test]
+    fn a_retained_prefixed_property_is_not_prefixed_twice() -> Result<()> {
+        // The property is read with its `as:` names; prefixing it again as if it were generated
+        // wrote `<as:as:CalculationProperty>`, which no reader resolves.
+        let script = load(
+            "<as:ObjectDefinition><as:MdxScript><as:Name>MdxScript</as:Name><as:Commands><as:Command><as:Text>CREATE MEASURE 'Sales'[Net]=1;\n</as:Text></as:Command></as:Commands>\
+<as:CalculationProperties><as:CalculationProperty><as:CalculationReference>[Net]</as:CalculationReference><as:DisplayFolder>Reporting</as:DisplayFolder>\
+<as:Annotations><as:Annotation><as:Name>Format</as:Name><as:Value><Format Format=\"General\" xmlns=\"\"/></as:Value></as:Annotation></as:Annotations>\
+</as:CalculationProperty></as:CalculationProperties></as:MdxScript></as:ObjectDefinition>",
+        );
+        let container = synthetic_container(&script)?;
+        let measure = ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "2".to_string(), format: "0.00".to_string() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        let text = script_text(&updated)?;
+        assert!(!text.contains("as:as:"), "{text}");
+        assert!(text.contains("<as:CalculationProperty>"), "{text}");
+        assert!(text.contains("<as:DisplayFolder>Reporting</as:DisplayFolder>"), "the retained field keeps its one prefix: {text}");
+        assert!(text.contains("<as:FormatString>"), "an element the update creates takes the property's prefix: {text}");
+        assert_eq!(read_measures(&updated)?, vec![measure]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_scripts_declaration_comments_and_instructions() -> Result<()> {
+        let script = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- authored by hand -->\n{}",
+            load(
+                "<ObjectDefinition><MdxScript><Name>MdxScript</Name><!-- keep me --><Commands><Command><Text>CALCULATE;</Text></Command></Commands>\
+<?app note?><CalculationProperties/></MdxScript></ObjectDefinition>"
+            )
+        );
+        let container = synthetic_container(&script)?;
+        let measure = ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "1".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        let text = script_text(&updated)?;
+        assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"), "{text}");
+        for kept in ["<!-- authored by hand -->", "<!-- keep me -->", "<?app note?>"] {
+            assert!(text.contains(kept), "{kept} must survive the rewrite: {text}");
+        }
+        assert_eq!(read_measures(&updated)?, vec![measure.clone()]);
+        // A second rewrite is stable.
+        let again = write_measures(&updated, std::slice::from_ref(&measure))?;
+        assert_eq!(script_text(&again)?, text);
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_measure_declaration_fails_the_write() -> Result<()> {
+        // The reader refuses this statement; keeping it verbatim wrote a script that cannot be read
+        // back while the write reported success.
+        let script = load(
+            "<ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CREATE MEASURE Sales[Net]=1;\n</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition>",
+        );
+        let container = synthetic_container(&script)?;
+        assert!(matches!(read_measures(&container), Err(ModelFileError::Corrupt(_))));
+        let measure = ModelMeasure { table: "Sales".to_string(), name: "Other".to_string(), formula: "1".to_string(), format: String::new() };
+        assert!(matches!(write_measures(&container, std::slice::from_ref(&measure)), Err(ModelFileError::Corrupt(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_resubmitted_measure_updates_its_command_annotations() -> Result<()> {
+        // The command's FullName/Table annotations describe its declaration: moving the measure to
+        // another table or changing the case of its name must not leave them naming the old one.
+        let script = load(
+            "<ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CREATE MEASURE 'Sales'[Net]=1;\n</Text>\
+<Annotations><Annotation><Name>FullName</Name><Value>Net</Value></Annotation><Annotation><Name>Table</Name><Value>Sales</Value></Annotation></Annotations>\
+</Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition>",
+        );
+        let container = synthetic_container(&script)?;
+        let measure = ModelMeasure { table: "Orders".to_string(), name: "NET".to_string(), formula: "2".to_string(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        let text = script_text(&updated)?;
+        assert!(text.contains("<Name>FullName</Name><Value>NET</Value>"), "{text}");
+        assert!(text.contains("<Name>Table</Name><Value>Orders</Value>"), "{text}");
+        assert_eq!(read_measures(&updated)?, vec![measure]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_backup_log_that_cannot_be_decoded_fails_the_write() -> Result<()> {
+        // An odd byte count is not UTF-16. Skipping the log left the script's old Size in it.
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands/><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let container = container_with(&[("LOG", "odd"), ("SCRIPT", script)])?;
+        let measure = ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "1".to_string(), format: String::new() };
+        assert!(matches!(write_measures(&container, std::slice::from_ref(&measure)), Err(ModelFileError::Corrupt(_))));
+        Ok(())
+    }
+
+    /// `data` with the header's `m_cbOffsetData` set to `value`.
+    fn with_data_offset(data: &[u8], value: usize) -> Result<Vec<u8>> {
+        let mut data = data.to_vec();
+        let raw = decode_utf16(&data[72..PAGE_SIZE], false)?;
+        let end = raw.find("</BackupLog>").ok_or_else(|| ModelFileError::Corrupt("header".into()))? + "</BackupLog>".len();
+        let start = raw.find("<m_cbOffsetData>").ok_or_else(|| ModelFileError::Corrupt("tag".into()))? + "<m_cbOffsetData>".len();
+        let close = raw.find("</m_cbOffsetData>").ok_or_else(|| ModelFileError::Corrupt("tag".into()))?;
+        let patched = format!("{}{value}{}", &raw[..start], &raw[close..end]);
+        let bytes = encode_utf16(&patched);
+        data[72..PAGE_SIZE].fill(0);
+        data[72..72 + bytes.len()].copy_from_slice(&bytes);
+        Ok(data)
+    }
+
+    #[test]
+    fn a_files_section_inside_the_header_page_is_corrupt() -> Result<()> {
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands/><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let data = synthetic_container(script)?;
+        for offset in [0, 72, PAGE_SIZE - 1] {
+            assert!(matches!(read_measures(&with_data_offset(&data, offset)?), Err(ModelFileError::Corrupt(_))), "offset {offset}");
+        }
+        assert!(read_measures(&with_data_offset(&data, PAGE_SIZE)?).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_files_section_past_the_first_page_survives_a_rewrite() -> Result<()> {
+        // The files start one page later than usual: the reader accepted the container, and every
+        // rebuild failed because it laid the files out from the first page regardless.
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands/><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+        let header_xml = "<BackupLog><ErrorCode>true</ErrorCode><ApplyCompression>true</ApplyCompression><m_cbOffsetHeader>0</m_cbOffsetHeader><DataSize>0</DataSize><Files>1</Files><m_cbOffsetData>8192</m_cbOffsetData></BackupLog>";
+        let header = Header {
+            xml: header_xml.to_string(),
+            error_code: true,
+            apply_compression: true,
+            data_offset: 2 * PAGE_SIZE,
+            vdir_offset: 0,
+            vdir_size: 0,
+            files: 1,
+        };
+        let entry = VdirEntry {
+            path: "SCRIPT".to_string(),
+            size: 0,
+            offset: 0,
+            delete: "false".to_string(),
+            created: "0".to_string(),
+            access: "0".to_string(),
+            last_write: "0".to_string(),
+        };
+        let data = rebuild(&header, &[entry], &[encode_file(script.as_bytes(), true, true)?])?;
+        let container = Container::parse(&data)?;
+        assert_eq!(container.header.data_offset, 2 * PAGE_SIZE);
+        assert_eq!(container.entries[0].offset, 2 * PAGE_SIZE, "the file sits where the header says the section starts");
+        let measure = ModelMeasure { table: "Sales".to_string(), name: "Net".to_string(), formula: "1".to_string(), format: String::new() };
+        let updated = write_measures(&data, std::slice::from_ref(&measure))?;
+        assert_eq!(read_measures(&updated)?, vec![measure]);
         Ok(())
     }
 
