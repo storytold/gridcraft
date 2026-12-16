@@ -96,9 +96,10 @@ fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == 13 || b == 10 {
+        if b == b'\n' {
             // A record boundary ends any quoted field and starts a new record, so a stray
-            // quote in one record cannot suppress the next record's fields.
+            // quote in one record cannot suppress the next record's fields. The parser splits
+            // records on LF/CRLF (`lines()`), so a bare CR is part of the record, not a boundary.
             in_quotes = false;
             field_start = true;
             value_start = true;
@@ -145,7 +146,7 @@ fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
             let mut end = start;
             while end < bytes.len() {
                 match bytes[end] {
-                    13 | 10 => break,
+                    b'\n' => break,
                     b';' if bytes.get(end + 1) == Some(&b';') => end += 2,
                     b';' => break,
                     _ => end += 1,
@@ -174,6 +175,9 @@ fn normalize_comma_decimals(bytes: &[u8]) -> Vec<u8> {
 
 /// Reads a SYLK file into a one-sheet workbook. Returns the workbook and its warnings.
 pub fn read(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
+    if bytes.len() > sylk::MAX_BYTES {
+        return Err(EngineError::Other(format!("We can't open '{name}': the SYLK file is larger than {} MB.", sylk::MAX_BYTES >> 20)));
+    }
     let normalized = normalize_comma_decimals(bytes);
     let file = sylk::read(&normalized).map_err(|e| match e {
         sylk::Error::TooLarge => EngineError::Other(format!("We can't open '{name}': the SYLK file is larger than {} MB.", sylk::MAX_BYTES >> 20)),

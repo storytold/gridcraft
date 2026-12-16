@@ -79,4 +79,32 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn sylk_bare_cr_does_not_turn_comma_text_into_decimal() {
+        let encode = |bytes: &[u8]| -> String {
+            const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let n = (chunk[0] as u32) << 16 | ((*chunk.get(1).unwrap_or(&0)) as u32) << 8 | (*chunk.get(2).unwrap_or(&0)) as u32;
+                out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+                out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+                out.push(if chunk.len() > 1 { ALPHABET[(n >> 6) as usize & 63] as char } else { '=' });
+                out.push(if chunk.len() > 2 { ALPHABET[n as usize & 63] as char } else { '=' });
+            }
+            out
+        };
+        let dir = std::env::temp_dir().join(format!("gridcraft-sylk-bare-cr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.csv");
+        let bytes = b"ID;P\nC;Y1;X1;K0,125\rtail\nE\n";
+        let mut session = gridcraft_engine::Session::new();
+        session.execute("file.open", serde_json::json!({"name": "bare-cr.slk", "base64": encode(bytes)})).unwrap();
+        let _ = std::fs::remove_file(&path);
+        session.execute("file.exportCsv", serde_json::json!({"path": path.to_str().unwrap()})).unwrap();
+        let csv = std::fs::read_to_string(&path).unwrap();
+        assert!(csv.contains("0,125"), "a bare CR is not a record boundary, so the comma text survives: {csv:?}");
+        assert!(!csv.contains("0.125"), "the comma inside text must not be rewritten to a dot: {csv:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
