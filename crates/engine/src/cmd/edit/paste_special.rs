@@ -1,11 +1,25 @@
-use super::clipboard::What;
+use super::clipboard::{What, external_text, paste_text};
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
 };
 
+/// Why Paste Special refuses an option for text copied in another program.
+const EXTERNAL_PASTE_SPECIAL: &str = "Text copied in another program is pasted only as text: choose All or All except borders and no operation, and leave Skip blanks, Transpose and Paste Link off.";
+
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
+    if (p.get("text").is_some() || p.get("html").is_some()) && str_param(p, "text").is_none_or(str::is_empty) {
+        return Err(EngineError::Other("Nothing to paste.".into()));
+    }
+    if let Some(text) = external_text(s, p) {
+        let plain = |key: &str, choices: &[&str]| p.get(key).is_none_or(|v| v.as_str().is_some_and(|s| choices.contains(&s)));
+        let modified = ["skipBlanks", "transpose", "link"].iter().any(|key| p.get(*key).is_some_and(|v| v.as_bool() != Some(false)));
+        if !plain("what", &["all", "allExceptBorders"]) || !plain("operation", &["none"]) || modified {
+            return Err(EngineError::Other(EXTERNAL_PASTE_SPECIAL.into()));
+        }
+        return paste_text(s, p, text);
+    }
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
     let what = match str_param(p, "what").unwrap_or("all") {
         "all" => What::All,

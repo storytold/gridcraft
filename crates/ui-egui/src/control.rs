@@ -425,8 +425,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
-                    let r = d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params));
+                    let r = d.validate_page_setup_target(app).and_then(|()| app.run_dialog_command(cmd, params));
                     if r.is_err() {
+                        if d.name == "pasteSpecial" {
+                            d.values.remove("link");
+                        }
                         app.return_dialog(home, d);
                     }
                     wrap(r)
