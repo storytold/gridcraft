@@ -386,6 +386,9 @@ pub struct DocProps {
     pub company: String,
     pub keywords: String,
     pub description: String,
+    /// Exact custom document property XML. Missing in older native workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_properties: Option<crate::CustomProperties>,
 }
 
 /// One phonetic (furigana) run of a string item (`<rPh>`): the reading `text` and the range of the
@@ -466,6 +469,9 @@ pub struct Workbook {
     pub custom_lists: Vec<Vec<String>>,
     /// Named cell styles (Cell Styles gallery): name → style.
     pub cell_styles: Vec<(String, crate::style::Style)>,
+    /// Imported XLSX table-style definitions carried through an ordinary XLSX save.
+    #[serde(skip)]
+    pub preserved_table_styles: Option<Arc<crate::preserved::PreservedTableStyles>>,
     /// Phonetic (furigana) data of shared strings (`xl/sharedStrings.xml`), one entry per string
     /// text, so that an open + save keeps a Japanese workbook's readings. Written back next to the
     /// `<si>` holding the same text.
@@ -852,6 +858,7 @@ impl Workbook {
             write_reservation: None,
             custom_lists: vec![],
             cell_styles: vec![],
+            preserved_table_styles: None,
             phonetics: vec![],
             vba_project: None,
             csv_delimiter: None,

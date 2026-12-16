@@ -31,12 +31,15 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
 
 mod graph;
 mod pass_host;
+mod saved_formulas;
 
 #[cfg(test)]
 use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
+use saved_formulas::SavedFormula;
+pub use saved_formulas::SavedFormulaReason;
 
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
@@ -64,6 +67,7 @@ pub struct Calc {
     /// formula holding a name is dynamic (see `precedents`). [`Calc::cells_changed`] and
     /// [`Calc::resolve_again`] build the graph again first when the workbook's setting differs.
     iterative: bool,
+    saved_formulas: HashMap<Key, SavedFormula>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -175,6 +179,7 @@ impl Default for Calc {
             name_areas: 0,
             name_charges: HashMap::default(),
             iterative: false,
+            saved_formulas: HashMap::default(),
         }
     }
 }
@@ -248,6 +253,31 @@ impl Calc {
         Self::default()
     }
 
+    /// Recalculates a loaded workbook while keeping saved scalar results for cells that
+    /// need an unavailable external workbook or function. Call before normal calculation
+    /// can overwrite the saved results. Returns each retained cell and the reason.
+    /// A saved result remains an alternative for the original formula at its original
+    /// cell until that formula is replaced. A reachable unavailable error can select it
+    /// again after a successful calculation. Legacy arrays and saved spills calculate normally.
+    pub fn recalc_all_with_saved_unavailable(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
+        self.saved_formulas.clear();
+        let mut retained = HashMap::default();
+        for (sheet, sh) in wb.sheets.iter().enumerate() {
+            for (at, cell) in sh.cells.iter() {
+                if let Some(saved) = SavedFormula::capture(wb, sheet, at, cell) {
+                    if saved.unparsed_external {
+                        retained.insert((sheet, at), SavedFormulaReason::ExternalWorkbook);
+                    }
+                    self.saved_formulas.insert((sheet, at), saved);
+                }
+            }
+        }
+        self.recalc_all_recording(wb, Some(&mut retained));
+        let mut retained: Vec<_> = retained.into_iter().collect();
+        retained.sort_by_key(|&((sheet, at), _)| (sheet, at.row, at.col));
+        retained
+    }
+
     fn now(&self) -> f64 {
         if let Some(n) = self.fixed_now {
             return n;
@@ -257,6 +287,7 @@ impl Calc {
 
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
+        self.saved_formulas.retain(|&key, saved| saved.same_formula(wb, key));
         self.graph = Graph::default();
         self.iterative = wb.calc.iterative;
         let mut circ = Vec::new();
@@ -377,6 +408,10 @@ impl Calc {
 
     /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
     pub fn recalc_all(&mut self, wb: &mut Workbook) {
+        self.recalc_all_recording(wb, None);
+    }
+
+    fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         self.rebuild(wb);
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
@@ -404,15 +439,15 @@ impl Calc {
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
-        self.run_and_resolve(wb, all, true);
+        self.run_and_resolve(wb, all, true, retained);
         self.standing = Standing::default();
     }
 
     /// Runs a pass ([`Calc::run`]), full or incremental, then resolves the GETPIVOTDATA readers
     /// again if the pass built the value index of some report ([`Calc::resolve_indexed_readers`]).
-    fn run_and_resolve(&mut self, wb: &mut Workbook, dirty: Vec<Key>, full: bool) {
+    fn run_and_resolve(&mut self, wb: &mut Workbook, dirty: Vec<Key>, full: bool, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         let unindexed = Self::unindexed_reports(wb);
-        self.run(wb, dirty, full);
+        self.run(wb, dirty, full, retained);
         if unindexed > 0 && Self::unindexed_reports(wb) < unindexed {
             self.resolve_indexed_readers(wb);
         }
@@ -491,6 +526,13 @@ impl Calc {
         let mut names = NameCache::with_stored(self.name_areas);
         self.give_back_charges(&mut names, changed);
         for &k in changed {
+            if let Some(saved) = self.saved_formulas.get(&k) {
+                if !saved.same_formula(wb, k) {
+                    self.saved_formulas.remove(&k);
+                } else if saved.unparsed_external {
+                    continue;
+                }
+            }
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
                 self.spill_errors.insert(k);
             } else {
@@ -544,7 +586,7 @@ impl Calc {
         if wb.calc.mode == CalcMode::Manual {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
-            self.run_and_resolve(wb, own, false);
+            self.run_and_resolve(wb, own, false, None);
             return;
         }
         let mut seeds: Vec<Key> = changed.to_vec();
@@ -617,7 +659,7 @@ impl Calc {
         let dirty = self.dirty_closure(wb, &seeds, &areas);
         let t1 = prof_now();
         let n = dirty.len();
-        self.run_and_resolve(wb, dirty, false);
+        self.run_and_resolve(wb, dirty, false, None);
         if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
             eprintln!("recalc: {} seeds, closure {} cells {:.1} ms, run {:.1} ms", seeds.len(), n, t1 - t0, prof_now() - t1);
         }
@@ -679,7 +721,7 @@ impl Calc {
     }
 
     /// Evaluates the dirty set and writes results (and spills) back.
-    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool) {
+    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
         let mut seen: HashSet<Key> = HashSet::default();
@@ -727,6 +769,10 @@ impl Calc {
             let tp = prof_now();
             let (results, spills, cycles) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+                if !self.saved_formulas.is_empty() {
+                    host.saved_formulas = Some(&self.saved_formulas);
+                    host.retained = retained.as_deref_mut();
+                }
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
