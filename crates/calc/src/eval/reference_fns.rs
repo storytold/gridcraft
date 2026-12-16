@@ -375,6 +375,20 @@ impl<'h> Evaluator<'h> {
         }
     }
 
+    fn eval_aggregate_k(&mut self, expr: &Expr) -> Ev {
+        let mut result = self.eval(expr);
+        // Intersect a bare row or column before its coordinates are lost during dereference.
+        if let (Expr::Ref(_), Ev::R(areas)) = (expr, &mut result)
+            && let [area] = areas.as_mut_slice()
+            && !area.range.is_single()
+            && (area.range.width() == 1 || area.range.height() == 1)
+        {
+            let Some(cell) = self.implicit_intersect(area) else { return err(CellError::Value) };
+            area.range = RangeRef::cell(cell);
+        }
+        result
+    }
+
     pub(super) fn subtotal(&mut self, name: &str, args: &[Expr]) -> Ev {
         // SUBTOTAL needs function_num and ref1; AGGREGATE needs function_num, options and ref1.
         let min_args = if name == "AGGREGATE" { 3 } else { 2 };
@@ -409,7 +423,10 @@ impl<'h> Evaluator<'h> {
         let mut k = None;
         let refs = if name == "AGGREGATE" && func >= 14 { &rest[..1.min(rest.len())] } else { rest };
         if name == "AGGREGATE" && func >= 14 {
-            k = rest.get(1).map(|e| self.value(e));
+            k = rest.get(1).map(|e| {
+                let selector = self.eval_aggregate_k(e);
+                self.deref(selector)
+            });
         }
         // Every cell visited (even one skipped as hidden, nested or an error) and every value
         // counts against one budget for the whole call. All arguments are evaluated (references

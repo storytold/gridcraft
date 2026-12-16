@@ -145,14 +145,17 @@ fn hostile_threaded_comments_persons_and_note_vml() {
     let mut wb = Workbook::new();
     let s = std::sync::Arc::make_mut(&mut wb.sheets[0]);
     let c = |threaded| Comment {
+        uid: Default::default(),
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
+        other_threads: vec![],
         threaded,
         resolved: false,
         visible: false,
         dates: vec![],
         note_box: None,
+        preserved_note_text: None,
     };
     s.comments.insert(CellRef::new(0, 0), c(true));
     s.comments.insert(CellRef::new(1, 1), c(false));
