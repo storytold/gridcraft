@@ -161,6 +161,10 @@ pub const SAVE_TYPES: [(&str, &str); 4] =
     [("xlsx", "Excel Workbook (*.xlsx)"), ("csv", "CSV UTF-8 (Comma delimited) (*.csv)"), ("html", "Web Page (*.html)"), ("pdf", "PDF (*.pdf)")];
 
 impl Backstage {
+    pub(crate) fn clear_recent_metadata(&mut self) {
+        self.recent = RecentFiles::default();
+    }
+
     pub fn new(page: Page) -> Backstage {
         Backstage {
             page,
@@ -191,6 +195,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let typing = bs.text_edit_focused;
     let t = Tokens::get(&ctx);
     let lang = app.ui.language;
+    let mut clear_recent = false;
     let mut out = Outcome::default();
     let (nav_bg, nav_text, nav_sel) =
         if t.dark { (t.accent_soft, t.text, Color32::from_white_alpha(30)) } else { (t.accent, Color32::WHITE, Color32::from_black_alpha(46)) };
@@ -244,9 +249,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 ui.label(RichText::new(lang.tr(bs.page.label())).font(theme::ui_font(28.0)).color(t.text));
                 ui.add_space(18.0);
                 match bs.page {
-                    Page::Home => home(app, ui, &mut bs, &mut out),
+                    Page::Home => home(app, ui, &mut bs, &mut out, &mut clear_recent),
                     Page::New => new_page(app, ui, &mut out),
-                    Page::Open => open_page(app, ui, &mut bs, &mut out),
+                    Page::Open => open_page(app, ui, &mut bs, &mut out, &mut clear_recent),
                     Page::Info => info(app, ui, &mut bs),
                     Page::SaveAs => save_as(app, ui, &mut bs, &mut out),
                     Page::Print => print(app, ui, &mut bs, &mut out),
@@ -269,6 +274,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         app.backstage = None;
     } else if app.backstage.is_none() {
         app.backstage = Some(bs);
+    }
+    if clear_recent {
+        app.run_or_alert("ui.clearRecentFiles", json!({}));
+        ctx.request_repaint();
     }
 }
 
@@ -396,14 +405,6 @@ const MODIFIED_W: f32 = 150.0;
 fn recent_list(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome, limit: usize) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
-    section(ui, lang, "Recent");
-    if !cfg!(target_arch = "wasm32") {
-        let clear = egui::Button::new(lang.tr("Clear recent files")).min_size(vec2(0.0, 24.0));
-        if ui.add_enabled(!app.ui.recent.is_empty(), clear).clicked() {
-            app.ui.recent.clear();
-            bs.recent = RecentFiles::default();
-        }
-    }
     if app.ui.recent.is_empty() {
         let empty = dim(ui, lang.tr("No recent workbooks yet."));
         ui.ctx().accesskit_node_builder(empty.id, |node| node.set_live(egui::accesskit::Live::Polite));
@@ -581,11 +582,13 @@ fn square_button(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
 
 // ---------------------------------------------------------------- pages
 
-fn home(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
+fn home(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome, clear_recent: &mut bool) {
     let lang = app.ui.language;
     section(ui, lang, "New");
     new_tiles(app, ui, out);
     ui.add_space(22.0);
+    section(ui, lang, "Recent");
+    clear_recent_button(app, ui, clear_recent);
     recent_list(app, ui, bs, out, 8);
     if app.ui.recent.len() > 8 {
         ui.add_space(6.0);
@@ -599,7 +602,7 @@ fn new_page(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
     new_tiles(app, ui, out);
 }
 
-fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
+fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome, clear_recent: &mut bool) {
     let lang = app.ui.language;
     if square_button(ui, Icon::OpenFolder, lang.tr("Browse…")).clicked() {
         let before = app.session.active().map(|d| d.uid);
@@ -610,7 +613,19 @@ fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outc
         }
     }
     ui.add_space(22.0);
+    section(ui, lang, "Recent");
+    clear_recent_button(app, ui, clear_recent);
     recent_list(app, ui, bs, out, usize::MAX);
+}
+
+fn clear_recent_button(app: &mut SheetApp, ui: &mut Ui, clear_recent: &mut bool) {
+    if !cfg!(target_arch = "wasm32") {
+        let lang = app.ui.language;
+        let clear = egui::Button::new(lang.tr("Clear recent files")).min_size(vec2(0.0, 24.0));
+        if ui.add_enabled(!app.ui.recent.is_empty(), clear).clicked() {
+            *clear_recent = true;
+        }
+    }
 }
 
 /// Review › Protect Workbook and File › Info › Protect Workbook: the protect dialog (with an
