@@ -129,6 +129,10 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        if ctx.current_pass_index() == 0 {
+            self.print_busy_at_frame_start = self.printing.busy();
+        }
         self.ensure_text_width(ctx);
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One
@@ -160,10 +164,6 @@ impl SheetApp {
         control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
         // frames still see worker completion. `ui` and the desktop app no longer poll it.
-        #[cfg(target_os = "macos")]
-        if ctx.current_pass_index() == 0 {
-            self.print_busy_at_frame_start = self.printing.busy();
-        }
         self.poll_printing(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::tick(self, ctx);

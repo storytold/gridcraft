@@ -362,6 +362,20 @@ fn printing_allows_an_extra_view_to_close_but_keeps_the_last_one() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn file_close_after_the_print_poll_requires_a_fresh_close() {
+    let (mut desk, sender) = printing_desk();
+    sender.send(Ok("receipt".into())).unwrap();
+    desk.frames(1);
+    assert!(!desk.app.printing.busy());
+    assert!(desk.app.run("file.close", json!({})).is_err());
+    assert_eq!(desk.app.run("ui.printSettings", json!({})).unwrap()["detail"], "receipt");
+    desk.frames(1);
+    desk.app.run("file.close", json!({})).unwrap();
+    assert!(sent_to(&desk.frames(1), ViewportId::ROOT, &ViewportCommand::Close));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn file_close_preserves_the_window_for_a_print_error() {
     let (mut desk, sender) = printing_desk();
     let window = desk.window_of(0);

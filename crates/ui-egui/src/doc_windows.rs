@@ -262,11 +262,6 @@ impl DocWindows {
         if self.viewports.root() == Some(id) && std::mem::take(&mut self.empty_close_pending) {
             return None;
         }
-        #[cfg(target_os = "macos")]
-        if app.print_busy_at_frame_start && !app.printing.busy() && app.session.windows().len() == 1 {
-            // Keep the result visible even if it arrived while drawing the Print panel.
-            return None;
-        }
         if app.allow_close {
             // Quitting: every workbook has been answered for; the root's close ends the app.
             return None;
