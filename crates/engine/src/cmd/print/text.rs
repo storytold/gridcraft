@@ -267,6 +267,20 @@ pub(super) struct TextPlacement<'a> {
     pub limits: (f32, f32),
 }
 
+fn should_expand_text_overflow(
+    wrap_blocks_overflow: bool,
+    merged: bool,
+    is_num: bool,
+    rotation: i16,
+    across: f32,
+    text_width: f32,
+    pad: f32,
+    indent: f32,
+    cell_width: f32,
+) -> bool {
+    !wrap_blocks_overflow && !merged && !is_num && rotation.abs() != 90 && across <= 0.0 && text_width + 2.0 * pad + indent > cell_width
+}
+
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
     let TextPlacement { cell: c, look: l, rect, merged, merges, limits } = placement;
     let (x, y, w, h) = rect;
@@ -364,7 +378,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     // Match the grid's clip rule, which uses the raw setting even when a value cannot wrap.
     // Other angles retain their established neighbour-overflow behavior.
     let wrap_blocks_overflow = st.align.wrap && matches!(rot, 0 | 255);
-    if !wrap_blocks_overflow && !merged && !is_num && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
+    if should_expand_text_overflow(wrap_blocks_overflow, merged, is_num, rot, across, tw, pad, indent, w) {
         let need = tw + 2.0 * pad + indent - w;
         (clip_l, clip_r) = extend_text_bounds(sh, c, merges, b.k, need, h_align, (clip_l, clip_r));
     }
