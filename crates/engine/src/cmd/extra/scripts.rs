@@ -143,17 +143,19 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
     let _sandbox = crate::io::ScriptSandbox::enter();
     let journal_parent = s.journal_nesting;
     s.journal_nesting = s.journal_nesting.saturating_add(1);
-    let saved = s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone()));
+    let saved = s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone()));
     let run = run_steps(s, &steps);
     s.journal_nesting = journal_parent;
     if run.is_err()
-        && let Some((uid, wb, selection, undo, redo)) = saved
+        && let Some((uid, wb, saved_mark, selection, undo, redo)) = saved
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         // A step failed: the steps before it are taken back, with the history they made.
         // (An undo group would do the same, but a step may be Undo or Redo, which a group
         // refuses.)
+        // The saved mark goes back too: a view step on a clean workbook moves it along.
         d.wb = wb;
+        d.saved = saved_mark;
         d.selection = selection;
         d.undo = undo;
         d.redo = redo;

@@ -783,6 +783,22 @@ fn a_failed_script_changes_nothing_and_journals_nothing() {
 }
 
 #[test]
+fn a_failed_script_leaves_a_clean_workbook_clean_after_a_view_step() {
+    let mut s = sales();
+    {
+        let d = s.doc_mut().unwrap();
+        d.saved = d.wb.clone();
+    }
+    assert!(!s.doc().unwrap().is_dirty());
+    let steps = json!([
+        {"command": "view.zoom", "params": {"percent": 120}},
+        {"command": "cell.set", "params": {}},
+    ]);
+    assert!(s.execute("automate.runScript", json!({"commands": steps})).is_err());
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+#[test]
 fn a_journaled_script_run_is_refused_in_a_workbook_whose_scripts_are_not_trusted() {
     let mut s = opened_with_script();
     s.execute("automate.trustScripts", json!({})).unwrap();
