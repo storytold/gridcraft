@@ -442,8 +442,19 @@ pub struct NumFmt {
     // Keep the existing string field in serialized styles.
     #[serde(rename = "num_fmt")]
     code: Arc<str>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "locale_builtin_id")]
     xlsx_builtin_num_fmt: Option<u8>,
+}
+
+/// Reads the kept XLSX ID, refusing one outside the locale-dependent set (27–36, 50–58).
+fn locale_builtin_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    let id = Option::<u8>::deserialize(d)?;
+    match id {
+        Some(id) if !NumFmt::is_locale_xlsx_builtin(id) => {
+            Err(serde::de::Error::custom(format!("xlsx_builtin_num_fmt must be a locale-dependent XLSX ID (27–36 or 50–58), not {id}")))
+        }
+        _ => Ok(id),
+    }
 }
 
 impl Default for NumFmt {
@@ -569,6 +580,12 @@ mod tests {
         assert_ne!(id, StyleId::DEFAULT);
         assert_ne!(id, styles.derive(id, |s| s.num_fmt = NumFmt::default().with_xlsx_builtin_id(27)));
         assert_eq!(styles.derive(id, |s| s.num_fmt = NumFmt::new("General")), StyleId::DEFAULT);
+
+        // An ID outside the locale-dependent set is refused rather than stored and echoed.
+        for bad in [14, 0, 26, 37, 49, 59, 164] {
+            json["xlsx_builtin_num_fmt"] = bad.into();
+            assert!(serde_json::from_value::<Style>(json.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]
