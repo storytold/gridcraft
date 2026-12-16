@@ -733,6 +733,23 @@ fn quit_with_the_macro_editor_open_goes_on_once_the_editor_has_closed() {
     assert_eq!(desk.app.session.documents().len(), 1, "the workbook was not closed on its own");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macro_draft_keeps_the_pending_close_while_printing() {
+    let mut desk = Desk::new(false);
+    desk.edited_new_macro();
+    desk.app.run("file.close", json!({})).unwrap();
+    desk.frames(3);
+    let sender = start_print(&mut desk);
+    desk.key(egui::Key::Enter);
+    assert!(desk.app.macros.editor.as_ref().is_some_and(|ed| ed.ask_close && ed.dirty && ed.then_close.is_some()));
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    desk.key(egui::Key::Enter);
+    assert!(desk.app.macros.editor.is_none());
+    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+}
+
 #[test]
 fn quit_takes_over_a_workbook_close_waiting_on_the_macro_editor() {
     let mut desk = Desk::new(false);

@@ -28,10 +28,15 @@ impl SheetApp {
             && (self.session.windows().len() == 1 || (id == "file.close" && params["document"] == true && self.session.documents().len() == 1))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn close_waits_for_print(&self, id: &str, params: &Json) -> bool {
+        (self.printing.busy() || self.print_busy_at_frame_start) && self.closes_last_window(id, params)
+    }
+
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
         // Control and UI closes must both leave the print result available for at least this frame.
         #[cfg(target_os = "macos")]
-        if (self.printing.busy() || self.print_busy_at_frame_start) && self.closes_last_window(id, &params) {
+        if self.close_waits_for_print(id, &params) {
             if !self.printing.busy() {
                 return Err(self.ui.language.tr("Check the print result before closing the window again.").to_owned());
             }
