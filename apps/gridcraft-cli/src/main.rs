@@ -203,6 +203,82 @@ fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {
     r
 }
 
+/// Office Scripts: the same local folder and Bun discovery as the app, so the CLI can run and
+/// export scripts. A run with preferences disabled keeps no folder of its own, as the app does.
+fn scripts_dir() -> Option<String> {
+    scripts_dir_with(config_dir(), prefs_enabled())
+}
+
+/// The default `<config>/scripts` folder, or none when preferences are disabled
+/// (`GRIDCRAFT_NO_PREFS`): script storage then stays off unless `GRIDCRAFT_SCRIPTS` names a folder.
+fn scripts_dir_with(config: Option<std::path::PathBuf>, prefs: bool) -> Option<String> {
+    if !prefs {
+        return None;
+    }
+    config.map(|b| b.join("scripts").display().to_string())
+}
+
+/// Runs without preferences (`GRIDCRAFT_NO_PREFS`, agents' test runs) neither read nor write
+/// them and keep no scripts folder, like the app.
+fn prefs_enabled() -> bool {
+    std::env::var_os("GRIDCRAFT_NO_PREFS").is_none()
+}
+
+/// Which folder a CLI session uses: an explicit `$GRIDCRAFT_SCRIPTS` wins over the folder saved
+/// in the app, which wins over the default `<config>/scripts`.
+fn choose_scripts_dir(explicit: Option<String>, saved: Option<String>, default: Option<String>) -> Option<String> {
+    explicit.or(saved).or(default)
+}
+
+/// The settings folder the app writes `prefs.json` (and `ui.json`) in.
+fn config_dir() -> Option<std::path::PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("APPDATA").map(std::path::PathBuf::from).map(|p| p.join("GridCraft"))
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p| p.join("Library/Application Support/GridCraft"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+            .map(|p| p.join("gridcraft"))
+    }
+}
+
+/// The scripts folder the person chose in the app (`script.folder` saves it in `prefs.json`), so
+/// a CLI session lists and runs the same scripts the app shows.
+fn saved_scripts_dir(config: &std::path::Path) -> Option<String> {
+    if !prefs_enabled() {
+        return None;
+    }
+    let bytes = std::fs::read(config.join("prefs.json")).ok()?;
+    let prefs: gridcraft_engine::Prefs = serde_json::from_slice(&bytes).ok()?;
+    prefs.scripts_dir
+}
+
+/// Installs the Office Scripts folder on a session made by the CLI, without a runtime: an MCP
+/// session is confined to its automation roots, and a native Bun would run outside them, so
+/// `script.run` stays "no runtime" there while listing, import and export follow the roots.
+/// `GRIDCRAFT_SCRIPTS` overrides the folder (tests use a temp one).
+fn with_script_storage(mut s: Session) -> Session {
+    let explicit = std::env::var_os("GRIDCRAFT_SCRIPTS").map(|p| std::path::PathBuf::from(p).display().to_string());
+    let default = scripts_dir();
+    if let Some(dir) = explicit.clone().or(default.clone()) {
+        s.scripts_dir_default = Some(dir);
+        let saved = if explicit.is_some() { None } else { config_dir().and_then(|config| saved_scripts_dir(&config)) };
+        s.scripts_dir = choose_scripts_dir(explicit, saved, default);
+    }
+    s
+}
+
+/// Installs the Office Scripts runtime and folder on a session made by the CLI for a local run
+/// (`gridcraft-cli run`, the person at the keyboard): no automation roots confine it, so scripts
+/// run as they do in the app.
+fn with_scripts(s: Session) -> Session {
+    let mut s = with_script_storage(s);
+    s.script_host = Some(gridcraft_script_bun::script_host());
+    s
+}
+
 fn open(path: &str) -> Result<Session, String> {
     let mut s = Session::new();
     exec(&mut s, "file.open", json!({"path": path}))?;
@@ -455,7 +531,7 @@ fn parse_command(text: &str) -> Result<Option<(String, Value)>, String> {
 fn run(args: &[String]) -> Result<(), String> {
     let a = Args::parse(args, &["in", "sample", "cmd", "script", "out", "print", "sheet"], &["quiet", "csv", "formulas"])?;
     a.no_extra(0)?;
-    let mut s = match (a.opt("in"), a.opt("sample")) {
+    let s = match (a.opt("in"), a.opt("sample")) {
         (Some(_), Some(_)) => return Err("give --in or --sample, not both".into()),
         (Some(p), None) => open(p)?,
         (None, Some(name)) => {
@@ -465,6 +541,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         (None, None) => blank(),
     };
+    let mut s = with_scripts(s);
     let quiet = a.has("quiet");
     let mut step = 0usize;
     for (name, value) in &a.opts {
@@ -620,6 +697,15 @@ fn mcp(args: &[String]) -> Result<(), String> {
             cfg.read_root = read_root.map(std::path::PathBuf::from);
             cfg.write_root = write_root.map(std::path::PathBuf::from);
             cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, gridcraft_mcp::agents::APP_EXE));
+            // The fallback session (`--when-closed headless`) gets the same Office Scripts setup
+            // as the `--headless` arm below: the folder, so listing/import/export work there too,
+            // applied after its automation roots are installed (the shared code does that first),
+            // and no native runtime, which would run outside them.
+            cfg.prepare = Some(Box::new(|h: &mut gridcraft_mcp::Headless| {
+                let session = std::mem::replace(&mut h.session, Session::new());
+                h.session = with_script_storage(session);
+                Ok(())
+            }));
             Box::new(LiveBackend::new(cfg))
         }
         (None, None) if !headless_only && a.opt("when-closed").is_some() => {
@@ -647,10 +733,10 @@ fn mcp(args: &[String]) -> Result<(), String> {
                     if !gridcraft_engine::file_access::confine_process(roots.clone()) {
                         return Err("automation roots were already configured for this process".into());
                     }
-                    (open_session()?, roots)
+                    (with_script_storage(open_session()?), roots)
                 }
                 None => {
-                    let session = open_session()?;
+                    let session = with_script_storage(open_session()?);
                     let none = gridcraft_engine::file_access::AutomationRoots::none();
                     gridcraft_engine::file_access::confine_process(none.clone());
                     (session, none)
@@ -701,6 +787,43 @@ mod tests {
         assert_eq!(launch_profile_argument(&args(&["--", "--profile-root=/tmp/p"])), None);
         assert_eq!(launch_profile_argument(&args(&["info", "a.xlsx", "--json"])), None);
         assert_eq!(launch_profile_argument(&[]), None);
+    }
+
+    #[test]
+    fn an_explicit_scripts_folder_wins_over_the_saved_one() {
+        // `GRIDCRAFT_SCRIPTS` is explicit: the app's saved folder must not replace it.
+        assert_eq!(choose_scripts_dir(Some("/env".into()), Some("/saved".into()), Some("/default".into())), Some("/env".into()));
+        assert_eq!(choose_scripts_dir(None, Some("/saved".into()), Some("/default".into())), Some("/saved".into()));
+        assert_eq!(choose_scripts_dir(None, None, Some("/default".into())), Some("/default".into()));
+        assert_eq!(choose_scripts_dir(None, None, None), None);
+    }
+
+    #[test]
+    fn a_run_without_preferences_keeps_no_scripts_folder() {
+        // `GRIDCRAFT_NO_PREFS` (agents' test runs) writes nothing into the user's settings
+        // folder: the default folder is unset, as in the app, unless `GRIDCRAFT_SCRIPTS` names one.
+        let config = Some(std::path::PathBuf::from("/config"));
+        let default = std::path::PathBuf::from("/config").join("scripts").display().to_string();
+        assert_eq!(scripts_dir_with(config.clone(), true), Some(default));
+        assert_eq!(scripts_dir_with(config, false), None, "no preferences: no folder of its own");
+        assert_eq!(scripts_dir_with(None, true), None);
+        // An explicit folder is still honoured with preferences off.
+        assert_eq!(choose_scripts_dir(Some("/env".into()), None, scripts_dir_with(None, false)), Some("/env".into()));
+    }
+
+    #[test]
+    fn a_saved_scripts_folder_is_what_the_cli_uses() {
+        let config = std::env::temp_dir().join(format!("gridcraft-cli-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        std::fs::create_dir_all(&config).unwrap();
+        // No prefs.json: the default folder stands.
+        assert_eq!(saved_scripts_dir(&config), None);
+        std::fs::write(config.join("prefs.json"), br#"{"scriptsDir":"/shared/scripts"}"#).unwrap();
+        assert_eq!(saved_scripts_dir(&config), Some("/shared/scripts".to_string()));
+        // Reset in the app: the field is absent and the default folder is used again.
+        std::fs::write(config.join("prefs.json"), br#"{}"#).unwrap();
+        assert_eq!(saved_scripts_dir(&config), None);
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     #[test]
@@ -778,6 +901,16 @@ mod tests {
             let args: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
             assert!(mcp_args(&args).is_err(), "{flags:?}");
         }
+    }
+
+    /// An MCP session is confined to its automation roots; a native runtime would act outside
+    /// them, so the session gets the scripts folder but no runtime, while a local run gets both.
+    #[test]
+    fn an_mcp_session_has_the_scripts_folder_but_no_native_runtime() {
+        let mcp = with_script_storage(Session::new());
+        assert!(mcp.script_host.is_none(), "no native runtime in a confined MCP session");
+        let local = with_scripts(Session::new());
+        assert!(local.script_host.is_some(), "a local run keeps the runtime");
     }
 
     #[test]

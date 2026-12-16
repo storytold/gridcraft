@@ -20,6 +20,7 @@ pub mod print;
 pub mod python;
 pub mod quick_analysis;
 pub mod review;
+pub mod script;
 pub mod sheet;
 pub mod slicer;
 pub mod solver;
@@ -173,6 +174,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(data::specs());
         v.extend(formulas::specs());
         v.extend(review::specs());
+        v.extend(script::specs());
         v.extend(view::specs());
         v.extend(inspect::specs());
         v.extend(extra::specs());

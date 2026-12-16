@@ -17,6 +17,13 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        // A window's Office Scripts draft lives only in that window's pane: closing it without a
+        // save or a Discard would lose the work (File › Close and quitting pass `force`).
+        if matches!(id, "window.close" | "file.close")
+            && let Some(refused) = crate::window_ui::draft_blocks_close(self, id, &params)
+        {
+            return Err(refused);
+        }
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));

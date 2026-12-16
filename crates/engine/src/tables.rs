@@ -502,6 +502,13 @@ fn expand_pass(cx: &mut crate::cmd::Ctx, changed: &[(usize, CellRef)], rows: boo
     }
 }
 
+/// Whether `new_range` covers merged cells: a table can't hold one (`insert.table` unmerges the
+/// merged cells it covers and `table.resize` refuses), so it doesn't grow over one either; the
+/// entry stays outside the table.
+fn over_merges(cx: &crate::cmd::Ctx, si: usize, new_range: RangeRef) -> bool {
+    cx.wb.sheet(si).is_some_and(|sh| sh.merges.iter().any(|m| m.intersects(&new_range)))
+}
+
 /// Grows table `ti` of sheet `si` down to the row of `c`, an entry just below it: validation,
 /// formats and the calculated columns' formulas follow into the new rows.
 fn grow_down(
@@ -515,7 +522,7 @@ fn grow_down(
 ) {
     let new_range = RangeRef::new(t_range.start, CellRef::new(c.row, t_range.end.col));
     let arr = arrays.entry(si).or_insert_with(|| cx.wb.sheet(si).map(multi_cell_arrays).unwrap_or_default());
-    if other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range)) {
+    if over_merges(cx, si, new_range) || other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range)) {
         return;
     }
     let old_end_row = t_range.end.row;
@@ -654,7 +661,7 @@ fn grow_right(
 ) {
     let new_range = RangeRef::new(t_range.start, CellRef::new(t_range.end.row, c.col));
     let arr = arrays.entry(si).or_insert_with(|| cx.wb.sheet(si).map(multi_cell_arrays).unwrap_or_default());
-    if other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range)) {
+    if over_merges(cx, si, new_range) || other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range)) {
         return;
     }
 
@@ -1321,6 +1328,29 @@ mod tests {
         s.execute("insert.table", json!({"range": "A1:A2", "header": true})).unwrap();
         s.execute("insert.checkbox", json!({"range": "A3:A4"})).unwrap();
         assert_eq!(range(&s), "A1:A2");
+    }
+
+    #[test]
+    fn table_auto_expand_does_not_grow_over_merged_cells() {
+        // A table can't hold merged cells: `insert.table` unmerges the cells it covers and
+        // `table.resize` refuses, so an entry below or to the right whose new row/column would
+        // cover a merge stays outside the table and the merge is untouched.
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["A", "B"], [1, 2]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+        s.execute("home.mergeCells", json!({"range": "B3:C4"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A3", "input": 3})).unwrap();
+        assert_eq!(range(&s), "A1:B2", "the row below would cover the merge");
+        assert!(s.doc().unwrap().wb.sheet(0).unwrap().merges.iter().any(|m| m.a1() == "B3:C4"), "the merge is untouched");
+
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["A", "B"], [1, 2]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+        s.execute("home.mergeCells", json!({"range": "C2:D3"})).unwrap();
+        s.execute("cell.set", json!({"cell": "C1", "input": "C"})).unwrap();
+        assert_eq!(range(&s), "A1:B2", "the column to the right would cover the merge");
     }
 
     #[test]

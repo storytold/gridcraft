@@ -221,6 +221,12 @@ pub fn current() -> Option<Arc<AutomationRoots>> {
     }
 }
 
+/// Whether automation roots are in force on this thread. A native runtime would act outside
+/// them, so a confined session runs no script even when it has a Bun host.
+pub fn confined() -> bool {
+    current().is_some()
+}
+
 /// May `path` be read here? Always, without roots in force.
 pub fn check_read(path: &str) -> Result<(), String> {
     current().map_or(Ok(()), |r| r.check(path, Access::Read))
@@ -231,18 +237,95 @@ pub fn check_write(path: &str) -> Result<(), String> {
     current().map_or(Ok(()), |r| r.check(path, Access::Write))
 }
 
+/// Creates `path` and its missing parents. With roots in force the folders are made relative to
+/// the retained write root, so the checked pathname is never reopened after the check (a native
+/// script folder, rather than a document I/O path).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn create_dir_all(path: &str) -> Result<(), String> {
+    match current() {
+        Some(roots) => {
+            let (root, relative) = roots.checked(path, Access::Write)?;
+            if relative.as_os_str().is_empty() {
+                return Ok(());
+            }
+            root.dir.create_dir_all(&relative).map_err(|e| format!("{path}: {e}"))
+        }
+        None => std::fs::create_dir_all(path).map_err(|e| format!("{path}: {e}")),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn create_dir_all(path: &str) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Writes and removes one exclusive probe file in `dir`: `.gridcraft-write-test-<pid>-<n>`.
+/// With roots in force the probe is created through the retained write root, so a folder swapped
+/// for an escaping symlink after the check is never followed; each attempt uses a new name, so a
+/// leftover from a crashed run is skipped instead of making the folder look read-only.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_probe(dir: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let text = dir.display().to_string();
+    let folder = match current() {
+        Some(roots) => roots.checked(&text, Access::Write).and_then(|(root, relative)| {
+            // The write root itself has an empty relative path; `open_dir("")` rejects it.
+            if relative.as_os_str().is_empty() {
+                root.dir.try_clone().map_err(|e| format!("{text}: {e}"))
+            } else {
+                root.dir.open_dir(&relative).map_err(|e| format!("{text}: {e}"))
+            }
+        }),
+        None => cap_std::fs::Dir::open_ambient_dir(dir, cap_std::ambient_authority()).map_err(|e| format!("{text}: {e}")),
+    }?;
+    for _ in 0..8 {
+        let name = format!(".gridcraft-write-test-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        match folder.open_with(&name, &options) {
+            Ok(mut file) => {
+                let written = file.write_all(b"gridcraft");
+                drop(file);
+                let _ = folder.remove_file(&name);
+                return written.map_err(|e| e.to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("no probe file name could be made".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn write_probe(_dir: &std::path::Path) -> Result<(), String> {
+    Err("no file system in the browser".to_string())
+}
+
 /// Open a document relative to the retained read root, or use ordinary I/O when unconfined.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
     let result = match current() {
         Some(roots) => {
             let (root, relative) = roots.checked(path, Access::Read)?;
-            // Check through the retained authority: a FIFO must not block the GUI thread.
-            // As in ordinary I/O, a type swap between metadata and open still needs O_NONBLOCK.
-            if !root.dir.metadata(&relative).map_err(|e| format!("{path}: {e}"))?.is_file() {
+            // Check through the retained authority: a FIFO must not block the GUI thread. The
+            // open itself is nonblocking and does not follow a final link, as in ordinary I/O,
+            // so a type swapped in after the metadata check cannot hang the open.
+            #[cfg(unix)]
+            let opened = {
+                use cap_std::fs::OpenOptionsExt;
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+                root.dir.open_with(&relative, &options)
+            };
+            #[cfg(not(unix))]
+            let opened = root.dir.open(&relative);
+            let opened = opened.map_err(|e| format!("{path}: {e}"))?;
+            if !opened.metadata().map_err(|e| format!("{path}: {e}"))?.is_file() {
                 return Err(format!("{path}: only regular files can be opened"));
             }
-            root.dir.open(relative).map(cap_std::fs::File::into_std)
+            Ok(opened.into_std())
         }
         None => {
             if !std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file() {
