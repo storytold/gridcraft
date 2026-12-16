@@ -1254,8 +1254,11 @@ fn long_line_sparklines_keep_each_pixel_columns_highest_and_lowest_point() {
     values[50_001] = Some(9.5); // A single spike in the long run.
     values[n] = Some(1000.0); // Beyond the input cap.
 
-    let point = |j: usize, value: f64| [2.0 + j as f32 / (n - 1) as f32 * 60.0, 23.0 - ((value + 2.0) / 12.0) as f32 * 21.0];
-    let prims = render_sparkline(SparklineKind::Line, &values, color, true, 64.0, 25.0);
+    // The plot is the box minus its padding; values run from -2 to 10.
+    let (w, h, pad) = (64.0f32, 25.0f32, 2.0f32);
+    let (iw, ih) = (w - 2.0 * pad, h - 2.0 * pad);
+    let point = |j: usize, value: f64| [pad + j as f32 / (n - 1) as f32 * iw, pad + ih - ((value + 2.0) / 12.0) as f32 * ih];
+    let prims = render_sparkline(SparklineKind::Line, &values, color, true, w, h);
     let lines: Vec<_> = prims.iter().filter_map(|p| if let Prim::Line { pts, .. } = p { Some(pts) } else { None }).collect();
     let runs = [1..4001, 4002..8003, 8202..n];
     assert_eq!(lines.len(), runs.len());
@@ -1284,6 +1287,7 @@ fn long_line_sparklines_keep_each_pixel_columns_highest_and_lowest_point() {
         }
     }
     // Markers still sit on the true data points.
+    let circles: Vec<_> = prims.into_iter().filter(|p| matches!(p, Prim::Circle { .. })).collect();
     let expected: Vec<_> = (0..n)
         .step_by(200)
         .filter_map(|j| {
@@ -1291,7 +1295,6 @@ fn long_line_sparklines_keep_each_pixel_columns_highest_and_lowest_point() {
             Some(Prim::Circle { cx, cy, r: 2.0, fill: Some(color), stroke: None })
         })
         .collect();
-    let circles: Vec<_> = prims.into_iter().filter(|p| matches!(p, Prim::Circle { .. })).collect();
     assert_eq!(circles, expected);
 }
 
@@ -1302,7 +1305,9 @@ fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
     // One rectangle per bar, as drawn before bars were merged.
     let per_bar = |kind: SparklineKind, values: &[Option<f64>]| {
         let n = values.len();
-        let (pad, iw, ih) = (2.0f32, 60.0f32, 21.0f32);
+        // The plot is the box minus its padding.
+        let pad = 2.0f32;
+        let (iw, ih) = (w - 2.0 * pad, h - 2.0 * pad);
         let slot = iw / n as f32;
         let bw = (slot * 0.8).max(0.25);
         let win = kind == SparklineKind::WinLoss;
@@ -1340,10 +1345,13 @@ fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
         }
         assert!(merged.len() <= 2 * 62, "{kind:?} {n}: {} rectangles", merged.len());
         let (a, b) = (rasterize(&merged, 64, 25, [255; 4]), rasterize(&reference, 64, 25, [255; 4]));
-        // Ink per pixel column (summed over rows and channels, in pixels) differs by less than
-        // one pixel: a merged column is as tall as its tallest bar. Columns that bars of one colour cover only in
-        // part (the ends and where the sign changes) are skipped: there the per-bar renderer
-        // stacks the anti-aliased edges of overlapping bars into a darker pixel than their area.
+        // Ink per pixel column (each pixel's darkness against white, summed over rows and
+        // channels and scaled by 1/765) differs by less than 1.0. A fully covered pixel counts as
+        // the fill's contrast with white, about 0.5 for these colours, so the bound allows
+        // nearly two pixels of coverage: a merged column is as tall as its tallest bar.
+        // Columns that bars of one colour cover only in part (the ends and where the sign
+        // changes) are skipped: there the per-bar renderer stacks the anti-aliased edges of
+        // overlapping bars into a darker pixel than their area.
         let ink = |img: &[u8], x: usize| {
             img.chunks(4).skip(x).step_by(64).map(|p| p.iter().take(3).map(|c| f32::from(255 - c)).sum::<f32>() / 765.0).sum::<f32>()
         };
@@ -1359,14 +1367,18 @@ fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
         let skipped: Vec<_> = (0..64).filter(|x| partial(*x)).collect();
         assert!(skipped.len() <= 6, "{kind:?} {n}: partly covered columns {skipped:?}");
         let worst = (0..64).filter(|x| !skipped.contains(x)).map(|x| (ink(&a, x) - ink(&b, x)).abs()).fold(0.0, f32::max);
-        assert!(worst < 1.0, "{kind:?} {n}: a pixel column's ink differs by {worst} px");
+        assert!(worst < 1.0, "{kind:?} {n}: a pixel column's ink differs by {worst}");
     }
-    // A single tall bar among short ones keeps its full height in its merged column.
+    // A single tall bar among short ones keeps its full height in its merged column: the merged
+    // rectangles reach as high as that bar does when drawn on its own.
     let mut values = vec![Some(1.0); 10_000];
     values[5_003] = Some(20.0);
     let merged = render_sparkline(SparklineKind::Column, &values, color, false, w, h);
-    let top = merged.iter().filter_map(|p| if let Prim::Rect { y, .. } = p { Some(*y) } else { None }).fold(f32::INFINITY, f32::min);
-    assert_eq!((merged.len() <= 62, top), (true, 2.0));
+    let highest =
+        |prims: &[Prim]| prims.iter().filter_map(|p| if let Prim::Rect { y, .. } = p { Some(*y) } else { None }).fold(f32::INFINITY, f32::min);
+    let one_per_bar = per_bar(SparklineKind::Column, &values);
+    assert!(merged.len() <= 62, "{} rectangles", merged.len());
+    assert_eq!(highest(&merged), highest(&one_per_bar));
 }
 
 #[test]

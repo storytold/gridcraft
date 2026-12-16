@@ -2,7 +2,7 @@
 
 use gridcraft_model::SparklineKind;
 
-use crate::render::{DOWN, finalize};
+use crate::render::{DOWN, MIN_BAR_PX, finalize};
 use crate::resolve::MAX_POINTS;
 use crate::{Prim, Rgba};
 
@@ -110,9 +110,8 @@ fn render(kind: SparklineKind, values: &[Option<f64>], color: Rgba, markers: boo
             }
         }
         SparklineKind::Column | SparklineKind::WinLoss => {
-            const MIN_BAR_W: f32 = 0.25;
             let slot = iw / n as f32;
-            let bw = (slot * 0.8).max(MIN_BAR_W);
+            let bw = (slot * 0.8).max(MIN_BAR_PX);
             let win = kind == SparklineKind::WinLoss;
             let (lo0, hi0) = if win { (-1.0, 1.0) } else { (lo.min(0.0), hi.max(0.0)) };
             let span = hi0 - lo0;
@@ -132,12 +131,15 @@ fn render(kind: SparklineKind, values: &[Option<f64>], color: Rgba, markers: boo
             });
             let rect =
                 |neg: bool, [x, y, w, h]: [f32; 4]| Prim::Rect { x, y, w, h, fill: Some(if neg { DOWN } else { color }), stroke: None, radius: 0.0 };
-            // Keep each bar in vector output, preserve translucent compositing, and leave gaps
-            // between bars spaced farther apart than the minimum width
-            if !merge_dense_bars || slot > MIN_BAR_W || color[3] < 255 {
+            // Keep each bar in vector output and leave bars spaced farther apart than the minimum
+            // width (the gap between them would be lost). Unlike the full charts, which merge
+            // narrow bars whatever the colour, translucent sparkline bars are exempt: merging
+            // them would change how overlapping bars composite.
+            if !merge_dense_bars || slot > MIN_BAR_PX || color[3] < 255 {
                 out.extend(bars.map(|(neg, b)| rect(neg, b)));
             } else {
-                // Neighbouring bars touch or overlap: draw the bars of one sign that start in the
+                // The slot is at most the minimum bar width, and bars are at least that wide, so
+                // neighbouring bars touch or overlap: draw the bars of one sign that start in the
                 // same pixel column as one rectangle. A missing value or win/loss zero that leaves
                 // a hole wider than a bar ends the rectangle, so the hole stays empty.
                 let mut open: [Option<[f32; 4]>; 2] = [None, None];
