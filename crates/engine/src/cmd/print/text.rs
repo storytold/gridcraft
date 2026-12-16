@@ -267,6 +267,28 @@ pub(super) struct TextPlacement<'a> {
     pub limits: (f32, f32),
 }
 
+struct CellTextLayout {
+    wrap: bool,
+    rotated: bool,
+    rotation: i16,
+    font: Font,
+    size: f32,
+    avail: f32,
+    upright_avail: f32,
+    direction: TextDirection,
+}
+
+fn cell_text_lines(text: String, layout: CellTextLayout) -> Vec<TextLine> {
+    match (layout.wrap, layout.rotated) {
+        (true, false) => wrap_lines(&text, layout.font, layout.size, layout.avail.max(layout.size), layout.direction),
+        (true, true) if layout.rotation.abs() == 90 => {
+            wrap_lines(&text, layout.font, layout.size, layout.upright_avail.max(layout.size), layout.direction)
+        }
+        (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction: layout.direction }],
+        (false, _) => vec![TextLine { text, direction: layout.direction }],
+    }
+}
+
 fn should_expand_text_overflow(wrap_blocks_overflow: bool, merged: bool, is_num: bool, rotation: i16, across: f32, text_exceeds_cell: bool) -> bool {
     !wrap_blocks_overflow && !merged && !is_num && rotation.abs() != 90 && across <= 0.0 && text_exceeds_cell
 }
@@ -333,12 +355,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
     let rotated = rot != 0 && rot != 255;
     // Rotated text wraps along its own direction: upright (±90°) text to the row height.
-    let lines: Vec<TextLine> = match (wrap, rotated) {
-        (true, false) => wrap_lines(&text, font, size, avail.max(size), direction),
-        (true, true) if rot.abs() == 90 => wrap_lines(&text, font, size, upright_avail.max(size), direction),
-        (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction }],
-        (false, _) => vec![TextLine { text, direction }],
-    };
+    let lines = cell_text_lines(text, CellTextLayout { wrap, rotated, rotation: rot, font, size, avail, upright_avail, direction });
     let extents = lines
         .iter()
         .filter_map(|line| pg.text_vertical_extents_with_direction(font, size, &line.text, line.direction))
