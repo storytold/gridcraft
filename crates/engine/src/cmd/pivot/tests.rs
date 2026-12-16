@@ -2458,7 +2458,7 @@ fn a_saved_report_whose_lines_moved_is_left_unstyled_on_open() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region", "Product"], "values": ["Sales"]})).unwrap();
     assert_eq!(text(&s, "A3"), "Row Labels");
-    let styled_header = |s: &mut Session, stale: bool| {
+    let styled_header = |s: &mut Session, saved: [&str; 2]| {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
         let si = wb.active_sheet();
@@ -2468,13 +2468,15 @@ fn a_saved_report_whose_lines_moved_is_left_unstyled_on_open() {
         for c in area.iter().collect::<Vec<_>>() {
             sh.set_style(c, Default::default());
         }
-        if stale {
-            sh.set_value(CellRef::parse("A5").unwrap(), Value::text("an item the source no longer has"));
-        }
+        sh.set_value(CellRef::parse("A5").unwrap(), Value::text(saved[0]));
+        sh.set_value(CellRef::parse("A6").unwrap(), Value::text(saved[1]));
         crate::pivot::style_loaded_reports(wb);
         let sh = wb.sheet(si).unwrap();
         wb.styles.get(sh.style_id(CellRef::parse("A3").unwrap())).font.bold
     };
-    assert!(styled_header(&mut s, false), "a report whose lines are in place gets its style");
-    assert!(!styled_header(&mut s, true), "a report with an item line elsewhere is left as saved");
+    // A5 and A6 are two products of the first region.
+    let (a5, a6) = (text(&s, "A5"), text(&s, "A6"));
+    assert!(styled_header(&mut s, [&a5, &a6]), "a report whose lines are in place gets its style");
+    assert!(styled_header(&mut s, [&a6, &a5]), "so does one whose items are in another order");
+    assert!(!styled_header(&mut s, [&a5, "East Total"]), "a report with another line where an item goes is left as saved");
 }

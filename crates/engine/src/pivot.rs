@@ -282,17 +282,27 @@ fn report_style(lk: &output::Look, custom: Option<&CustomParts>, rk: RowKind, la
 /// lines, and their formatting would land on item lines.
 ///
 /// Only a report with subtotal or parent lines is checked: in any other, every item line looks the
-/// same. Each item line's row labels must be the ones the file has. Captions ("Grand Total", a
-/// subtotal's) are not compared: Excel writes them in its own language.
+/// same. On each item line, the row label the file has must be a label the layout gives some item
+/// line of that kind (parent or not, same indent, same column). The order is not compared, since
+/// Excel can order equal items another way, nor are captions ("Grand Total", a subtotal's), which
+/// Excel writes in its own language.
 fn lines_where_saved(sh: &gridcraft_model::Sheet, area: RangeRef, out: &Output) -> bool {
     if !out.row_kinds.iter().any(|k| matches!(k, RowKind::Subtotal | RowKind::Item(true))) {
         return true;
     }
-    out.grid.iter().zip(&out.row_kinds).enumerate().filter(|(_, (_, k))| matches!(k, RowKind::Item(_))).all(|(ri, (row, _))| {
-        row.iter().enumerate().filter(|(_, oc)| oc.kind == CellKind::RowLabel).all(|(ci, oc)| {
-            let c = CellRef::new(area.start.row + ri as u32, area.start.col + ci as u32);
-            sh.value_ref(c).unwrap_or(&Value::Empty) == &oc.value
+    let labels = || {
+        out.grid.iter().zip(&out.row_kinds).enumerate().flat_map(|(ri, (row, rk))| {
+            let parent = match rk {
+                RowKind::Item(parent) => Some(*parent),
+                _ => None,
+            };
+            row.iter().enumerate().filter(|(_, oc)| oc.kind == CellKind::RowLabel).filter_map(move |(ci, oc)| Some((ri, ci, parent?, oc)))
         })
+    };
+    let known: HashSet<(bool, u8, usize, String)> = labels().map(|(_, ci, parent, oc)| (parent, oc.indent, ci, oc.value.display())).collect();
+    labels().all(|(ri, ci, parent, oc)| {
+        let c = CellRef::new(area.start.row + ri as u32, area.start.col + ci as u32);
+        known.contains(&(parent, oc.indent, ci, sh.value_ref(c).unwrap_or(&Value::Empty).display()))
     })
 }
 
