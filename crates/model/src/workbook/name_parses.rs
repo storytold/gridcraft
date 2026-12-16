@@ -67,4 +67,17 @@ fn a_swap_that_keeps_the_length_keeps_the_later_names_trees() {
     drop(held);
 }
 
+#[test]
+fn a_name_pushed_without_a_guard_is_parsed_and_moves_the_revision() {
+    let mut wb = Workbook::new();
+    for formula in ["Sheet1!$A$1", "SUM(", "0"] {
+        let revision = wb.names_revision();
+        wb.names.push(defined(format!("Pushed{}", wb.names.len()), formula.into()));
+        assert_ne!(wb.names_revision(), revision);
+        assert!(wb.names.parses_follow_texts());
+        let fresh = gridcraft_formula::parse_name(formula).ok();
+        assert_eq!(wb.names.parsed(wb.names.len() - 1).map(|t| &**t), fresh.as_ref());
+    }
+}
+
 // End of File //

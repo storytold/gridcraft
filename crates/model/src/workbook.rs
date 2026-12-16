@@ -216,8 +216,8 @@ impl TextDefaults {
 /// definition's parse.
 ///
 /// Read through `Deref` (it reads as `&[DefinedName]`); every write goes through
-/// [`Workbook::names_mut`], which takes a new revision first. So a writer can't leave the
-/// revision behind, and when two workbooks' revisions are equal their names are too: the engine's
+/// [`Workbook::names_mut`] or [`DefinedNames::push`], which take a new revision first. So a writer
+/// can't leave the revision behind, and when two workbooks' revisions are equal their names are too: the engine's
 /// commit then skips comparing the names definition by definition. Revisions are drawn from one
 /// process-wide counter, also for a new or deserialised list, so two lists that weren't copied one
 /// from the other never share one. The counter wraps (`fetch_add`): it would have to take 2^64
@@ -263,6 +263,13 @@ impl DefinedNames {
         let mut names = DefinedNames { list, parsed: Vec::new(), revision: next_names_revision() };
         names.parse_changed();
         names
+    }
+    /// Adds one name at the end, parsing its definition and taking a new revision, as a write
+    /// through [`Workbook::names_mut`] does. A batch of names takes one guard instead.
+    pub fn push(&mut self, name: DefinedName) {
+        self.revision = next_names_revision();
+        self.parsed.push(ParsedDefinition::new(&name.formula));
+        self.list.push(name);
     }
     /// The parsed definition of the name at `position`, `None` when there is none or its text
     /// doesn't parse.
