@@ -1,6 +1,6 @@
 //! Double-clicking a PivotTable's value cell shows its source records on a new sheet (Excel's
-//! Show Details) unless its Enable show details option is off; a label of the report still opens
-//! the cell for editing.
+//! Show Details) unless its Enable show details option is off; a label of the report opens the
+//! cell for editing when Edit cells on double-click is on, and otherwise follows precedents.
 
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use gridcraft_engine::Session;
