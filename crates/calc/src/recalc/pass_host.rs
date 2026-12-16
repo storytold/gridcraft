@@ -17,6 +17,9 @@ const MAX_ITERATION_WORK: usize = 10_000_000;
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
+/// What a formula read: ranges that may lie in a spill, and formulas that have such an entry.
+type Reads = (Vec<(usize, RangeRef)>, Vec<Key>);
+
 pub(super) struct PassHost<'a> {
     wb: &'a Workbook,
     exprs: &'a HashMap<Key, std::sync::Arc<Expr>>,
@@ -33,6 +36,22 @@ pub(super) struct PassHost<'a> {
     rng: &'a mut u64,
     /// Who held a spill before the calculation; unset: every formula did (reading order decides).
     pub(super) standing: Option<&'a super::Standing>,
+    /// Standing self-spill circular references from earlier runs, whose value and array stay
+    /// frozen when a recalculation finds the same formula still reads its own spill.
+    pub(super) frozen_self_spills: Option<&'a HashMap<Key, super::FrozenSelfSpill>>,
+    /// The dependency graph: what a standing self-spill loop reads through formulas this pass
+    /// doesn't calculate.
+    pub(super) graph: Option<&'a super::Graph>,
+    /// Formulas in this pass that spilled and read a cell of their own spilled array.
+    pub(super) self_spills: HashSet<Key>,
+    /// Sheet ranges read directly while evaluating the innermost formula on the stack.
+    reads: Vec<(usize, RangeRef)>,
+    /// Formulas of this pass read while evaluating the innermost formula on the stack.
+    read_formulas: Vec<Key>,
+    /// Per formula calculated in this pass: the ranges it read that may lie in a spill (cells
+    /// with content of their own can't) and the formulas it read that have an entry here, so a
+    /// spilling formula finds what it read through other formulas.
+    read_by: HashMap<Key, Reads>,
     now: f64,
     cycle: bool,
     pub(super) cycles: Vec<Key>,
@@ -105,6 +124,12 @@ impl<'a> PassHost<'a> {
             used: HashMap::default(),
             rng,
             standing: None,
+            frozen_self_spills: None,
+            graph: None,
+            self_spills: HashSet::default(),
+            reads: Vec::new(),
+            read_formulas: Vec::new(),
+            read_by: HashMap::default(),
             now,
             cycle: false,
             cycles: vec![],
@@ -243,6 +268,86 @@ fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &m
 }
 
 impl PassHost<'_> {
+    fn record_read(&mut self, sheet: usize, range: RangeRef) {
+        if self.depth == 0 || self.iterate {
+            return;
+        }
+        if self.reads.last().is_some_and(|&(s, r)| s == sheet && r.contains(range.start) && r.contains(range.end)) {
+            return;
+        }
+        self.reads.push((sheet, range));
+    }
+
+    /// Keeps what `k` read for the formulas calculated after it (see `read_by`).
+    fn remember_reads(&mut self, k: Key, reads: Vec<(usize, RangeRef)>, formulas: Vec<Key>) {
+        let (wb, exprs) = (self.wb, self.exprs);
+        // While a loop stands, a formula this pass doesn't calculate is kept: it may read a spill.
+        let standing = self.frozen_self_spills.is_some_and(|m| !m.is_empty());
+        let reads: Vec<(usize, RangeRef)> = reads
+            .into_iter()
+            .filter(|&(s, r)| {
+                r.start != r.end
+                    || wb.sheet(s).and_then(|sh| sh.cells.get(r.start)).is_none_or(|c| {
+                        (c.value.is_empty() && c.formula.is_none()) || (standing && c.formula.is_some() && !exprs.contains_key(&(s, r.start)))
+                    })
+            })
+            .collect();
+        let formulas: Vec<Key> = formulas.into_iter().filter(|f| self.read_by.contains_key(f)).collect();
+        if !reads.is_empty() || !formulas.is_empty() {
+            self.read_by.insert(k, (reads, formulas));
+        }
+    }
+
+    /// Whether one of `reads`, or a range one of `formulas` read in turn, is one `hit` accepts.
+    /// With `graph`, formulas this pass doesn't calculate count too, through their precedents:
+    /// their inputs haven't changed since they were calculated, so those cover what they read.
+    fn read_through(
+        &self,
+        reads: &[(usize, RangeRef)],
+        formulas: &[Key],
+        graph: Option<&super::Graph>,
+        hit: impl Fn(usize, RangeRef) -> bool,
+    ) -> bool {
+        let mut seen: HashSet<Key> = HashSet::default();
+        let mut ranges = reads.to_vec();
+        let mut stack = formulas.to_vec();
+        loop {
+            while let Some(f) = stack.pop() {
+                if !seen.insert(f) {
+                    continue;
+                }
+                if let Some((reads, more)) = self.read_by.get(&f) {
+                    ranges.extend_from_slice(reads);
+                    stack.extend_from_slice(more);
+                } else if let Some(node) = graph.filter(|_| !self.exprs.contains_key(&f)).and_then(|g| g.nodes.get(&f)) {
+                    ranges.extend(node.areas.iter().map(|a| (a.sheet, a.range)));
+                }
+            }
+            let Some((s, r)) = ranges.pop() else { return false };
+            if hit(s, r) {
+                return true;
+            }
+            if graph.is_some()
+                && let Some(sh) = self.wb.sheet(s)
+            {
+                stack.extend(sh.cells.iter_range(r).filter(|(_, cell)| cell.formula.is_some()).map(|(c, _)| (s, c)));
+            }
+        }
+    }
+
+    /// Whether `(sheet, c)` is a spilled cell (not the anchor) of an `in_progress` formula's
+    /// pre-pass spill on `self.wb`, which must read as blank while that formula recalculates.
+    fn is_own_in_progress_spill(&self, sheet: usize, c: CellRef) -> bool {
+        if self.iterate || self.in_progress.is_empty() {
+            return false;
+        }
+        let Some(sh) = self.wb.sheet(sheet) else { return false };
+        if sh.spill_ranges.is_empty() || !sh.spill.contains_key(&c) {
+            return false;
+        }
+        self.in_progress.iter().any(|&(s, anchor)| s == sheet && anchor != c && sh.spill_ranges.get(&anchor).is_some_and(|r| r.contains(c)))
+    }
+
     fn range_has_spill(&mut self, sheet: usize, range: RangeRef) -> bool {
         let mut arrays = Vec::new();
         self.spill_index.meeting(sheet, range, &mut arrays);
@@ -307,6 +412,9 @@ impl PassHost<'_> {
     }
 
     fn compute(&mut self, k: Key) -> Value {
+        if self.depth > 0 && !self.iterate && self.exprs.contains_key(&k) {
+            self.read_formulas.push(k);
+        }
         if let Some(v) = self.results.get(&k) {
             let v = v.clone();
             if self.iterate && self.tainted.contains(&k) {
@@ -354,6 +462,8 @@ impl PassHost<'_> {
         }
         let expr = std::sync::Arc::clone(expr);
         let outer_out_of_stack = std::mem::replace(&mut self.out_of_stack, false);
+        let outer_reads = std::mem::take(&mut self.reads);
+        let outer_formulas = std::mem::take(&mut self.read_formulas);
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
             ev.value_root(&expr)
@@ -369,6 +479,8 @@ impl PassHost<'_> {
                 self.stack.pop();
             }
             self.taint = outer_taint;
+            self.reads = outer_reads;
+            self.read_formulas = outer_formulas;
             return Value::Error(CellError::Calc);
         }
         if self.suspend.is_some() {
@@ -380,8 +492,12 @@ impl PassHost<'_> {
                 self.stack.pop();
             }
             self.taint = outer_taint;
+            self.reads = outer_reads;
+            self.read_formulas = outer_formulas;
             return Value::Error(CellError::Calc);
         }
+        let own_reads = std::mem::replace(&mut self.reads, outer_reads);
+        let own_formulas = std::mem::replace(&mut self.read_formulas, outer_formulas);
         // A legacy array formula fills the range it was entered in.
         let legacy = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.array);
         let v = match legacy {
@@ -445,7 +561,8 @@ impl PassHost<'_> {
             v => v,
         };
         // An array that can't spill is #SPILL! for the formulas evaluated after it in this pass too.
-        let v = match self.spills.get(&k) {
+        let fresh = self.spills.get(&k).cloned();
+        let mut v = match &fresh {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
                 self.spill_index.remove(k);
@@ -453,6 +570,37 @@ impl PassHost<'_> {
             }
             _ => v,
         };
+        // A formula that reads a spilled cell (not its own anchor) of the array it just spilled is
+        // a circular reference in Excel: keep its values and spill rather than `#CIRC!`, and while
+        // the loop stands leave the initial value and array frozen across subsequent recalculations.
+        // The fresh array is checked even when blocked: a frozen array that fits still stands.
+        if !self.iterate
+            && let Some(a) = fresh
+            && (a.rows > 1 || a.cols > 1)
+        {
+            let spill_range = RangeRef::new(
+                k.1,
+                CellRef::new(k.1.row.saturating_add((a.rows as u32).saturating_sub(1)), k.1.col.saturating_add((a.cols as u32).saturating_sub(1))),
+            );
+            let in_spill = |s: usize, r: RangeRef| s == k.0 && r.intersection(&spill_range).is_some_and(|ov| ov.start != k.1 || ov.end != k.1);
+            let frozen = self.frozen_self_spills.and_then(|m| m.get(&k)).filter(|f| std::sync::Arc::ptr_eq(&f.expr, &expr));
+            // A standing loop may run through formulas this pass doesn't calculate.
+            if self.read_through(&own_reads, &own_formulas, self.graph.filter(|_| frozen.is_some()), in_spill) {
+                self.self_spills.insert(k);
+                if let Some(frozen) = frozen
+                    && !spill_blocked(self, k, &frozen.array)
+                {
+                    let array = std::sync::Arc::clone(&frozen.array);
+                    self.spill_index.remove(k);
+                    self.spill_index.insert(k, array.rows, array.cols);
+                    self.spills.insert(k, array);
+                    v = frozen.value.clone();
+                }
+            }
+        }
+        if !self.iterate {
+            self.remember_reads(k, own_reads, own_formulas);
+        }
         self.results.insert(k, v.clone());
         v
     }
@@ -611,6 +759,7 @@ impl Host for PassHost<'_> {
         (!blocked).then_some(range)
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
+        self.record_read(sheet, RangeRef::cell(c));
         let k = (sheet, c);
         if self.pending.contains(&k) || self.results.contains_key(&k) {
             return self.compute(k);
@@ -629,9 +778,19 @@ impl Host for PassHost<'_> {
             }
             return arr.get(dr, dc).cloned().unwrap_or_default();
         }
-        self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_default()
+        let Some(s) = self.wb.sheet(sheet) else { return Value::Empty };
+        if let Some(cell) = s.cells.get(c)
+            && (!cell.value.is_empty() || cell.formula.is_some())
+        {
+            return cell.value.clone();
+        }
+        if self.is_own_in_progress_spill(sheet, c) {
+            return Value::Empty;
+        }
+        s.spill.get(&c).cloned().unwrap_or_default()
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
+        self.record_read(sheet, range);
         let (h, w) = (range.height() as usize, range.width() as usize);
         #[cfg(test)]
         {
@@ -651,6 +810,9 @@ impl Host for PassHost<'_> {
             }
         }
         let _seen = stored_spill_in(sh, range, &mut |c, v| {
+            if self.is_own_in_progress_spill(sheet, c) {
+                return true;
+            }
             let i = (c.row - range.start.row) as usize * w + (c.col - range.start.col) as usize;
             if let Some(slot) = out.get_mut(i)
                 && slot.is_empty()
@@ -714,6 +876,7 @@ impl Host for PassHost<'_> {
         out
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
+        self.record_read(sheet, range);
         let wb = self.wb;
         let Some(sh) = wb.sheet(sheet) else { return false };
         // Formula and Python cells first, in row-major order like `range_values`: reading one
@@ -738,6 +901,7 @@ impl Host for PassHost<'_> {
         true
     }
     fn range_nonempty_bounds(&mut self, sheet: usize, range: RangeRef) -> Option<Option<RangeRef>> {
+        self.record_read(sheet, range);
         if self.iterate || self.range_has_spill(sheet, range) {
             return None;
         }
@@ -764,6 +928,7 @@ impl Host for PassHost<'_> {
         Some(bounds)
     }
     fn range_sum(&mut self, sheet: usize, range: RangeRef) -> Option<(f64, u64)> {
+        self.record_read(sheet, range);
         // Constants can't change during a pass, so a block's result stays valid for it. Spills
         // found in this pass (and iteration, which tracks what a read depends on) go the long way.
         if self.iterate || self.spills.keys().any(|a| a.0 == sheet) {

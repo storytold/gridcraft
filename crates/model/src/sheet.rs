@@ -4,8 +4,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{Array, CellRef, RangeRef, Value};
+use gridcraft_formula::Expr;
 use serde::{Deserialize, Serialize};
+
+/// Frozen initial result of a standing self-spill circular reference, stored on the sheet snapshot
+/// so undo/redo restores both the circular-reference listing and its frozen value/array.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrozenSelfSpill {
+    pub expr: Arc<Expr>,
+    pub value: Value,
+    pub array: Arc<Array>,
+}
 
 use crate::cell::{Cell, CellPicture};
 use crate::features::{
@@ -154,6 +164,10 @@ pub struct Sheet {
     /// Anchor → spill range.
     #[serde(skip)]
     pub spill_ranges: BTreeMap<CellRef, RangeRef>,
+    /// Anchors of standing self-spill circular references and their frozen initial results
+    /// (maintained by calc).
+    #[serde(skip)]
+    pub self_spill_circular: BTreeMap<CellRef, FrozenSelfSpill>,
     pub cols: BTreeMap<u32, LineInfo>,
     pub rows: BTreeMap<u32, LineInfo>,
     /// Default column width and row height in pixels at 96 dpi (a file stores row heights in points).
@@ -257,6 +271,7 @@ impl Sheet {
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
+            self_spill_circular: BTreeMap::new(),
             cols: BTreeMap::new(),
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
@@ -334,6 +349,7 @@ impl Sheet {
     /// unless the cell holds content of its own (its format is kept either way). The work is
     /// bounded by the spilled values stored, not by the size of the range.
     pub fn settle_spill(&mut self, anchor: CellRef) {
+        self.self_spill_circular.remove(&anchor);
         let Some(r) = self.spill_ranges.remove(&anchor) else { return };
         let inside: Vec<CellRef> = self.spill.range(r.start..=r.end).map(|(c, _)| *c).filter(|c| r.contains(*c)).collect();
         for c in inside {
