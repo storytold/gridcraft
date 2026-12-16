@@ -159,6 +159,31 @@ fn right_to_left_sheets_mirror_link_rectangles_and_targets() {
 }
 
 #[test]
+fn dense_waterfall_pdf_paints_each_increase_and_decrease_in_order() {
+    let mut s = s();
+    let mut rows = vec![json!(["Step", "Change"])];
+    rows.extend((0..400).map(|i| json!([format!("S{i}"), if i % 2 == 0 { -1 } else { 1 }])));
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B401", "at": "D2", "type": "waterfall", "width": 180})).unwrap();
+    s.execute("chart.set", json!({"legend": "none"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({"fitToPage": true}));
+    // Each change switches fill colour. Check the paint operators in the PDF, after layout.
+    let text = String::from_utf8_lossy(&pdf);
+    let mut change = None;
+    let mut bars = Vec::new();
+    for line in text.lines() {
+        match line {
+            "0.839 0.31 0.271 rg" => change = Some(-1),
+            "0.243 0.608 0.373 rg" => change = Some(1),
+            _ if line.ends_with(" rg") => change = None,
+            _ if line.ends_with(" re f") => bars.extend(change),
+            _ => {}
+        }
+    }
+    assert_eq!(bars, [-1, 1].repeat(200));
+}
+
+#[test]
 fn chart_data_table_prints_formatted_values_and_follows_recalculation() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 1234], ["Q2", 5678]]})).unwrap();
@@ -451,6 +476,7 @@ fn rtl_sheet_sparkline_reflects_with_cell_geometry() {
         kind: SparklineKind::Line,
         color: Color::rgb(255, 0, 0),
         markers: false,
+        group: None,
     });
     let options = PrintOptions { ranges: RangeRef::parse("A1:B2").into_iter().collect(), ..PrintOptions::default() };
     let ltr = render_pdf(&wb, &layouts(&wb, &options), "", "").unwrap().bytes;
