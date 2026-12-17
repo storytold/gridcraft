@@ -1307,3 +1307,22 @@ fn go_to_special_selects_direct_and_transitive_dependencies() {
     assert!(s.execute("edit.goToSpecial", json!({"kind": "precedents"})).is_err());
     assert_eq!(s.doc().unwrap().selection, before);
 }
+
+#[test]
+fn go_to_special_all_precedents_keep_blank_areas_and_empty_formula_nodes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["a", "x", 1], ["b", "x", 2], ["a", "y", 3]]})).unwrap();
+    for (cell, input) in [("K1", "=PIVOTBY(A1:A3,B1:B3,C1:C3,LAMBDA(x,SUM(x)))"), ("L1", "=K1+SUM(D1:D3)+E5")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let k1 = CellRef::parse("K1").unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(k1), Value::Empty);
+    s.execute("selection.set", json!({"cell": "L1"})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents", "all": true})).unwrap();
+    let selected = &s.doc().unwrap().selection;
+    for cell in ["K1", "D1", "D2", "D3", "E5", "A1", "B2", "C2"] {
+        assert!(selected.contains(CellRef::parse(cell).unwrap()), "{cell}");
+    }
+    assert!(!selected.contains(CellRef::parse("L1").unwrap()));
+}

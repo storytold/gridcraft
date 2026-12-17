@@ -377,4 +377,7 @@ are stored apart from it.
 Use `edit.goToSpecial` with `kind: "precedents"` or `kind: "dependents"` to
 select cells related to the active cell. The optional boolean `all` selects
 all levels when true and direct relations when false (the default). These
-options use the same selection and sheet handling as the formula trace commands.
+options use the same selection handling as `formulas.selectPrecedents` and
+`formulas.selectDependents`. They select on the active sheet when possible,
+otherwise on the first matching sheet. The non-mutating `formulas.tracePrecedents`
+and `formulas.traceDependents` commands return information without selecting.

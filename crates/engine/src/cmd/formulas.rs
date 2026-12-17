@@ -933,13 +933,13 @@ fn first_showing(wb: &Workbook, a: &gridcraft_calc::Area, error: CellError) -> O
 
 /// Excel's Ctrl+[ / Ctrl+]: select the precedent (or dependent) cells. When they all live on
 /// another sheet, jump there. `all` walks every level (Ctrl+Shift+[ / Ctrl+Shift+]).
-fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Json> {
+pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Json> {
     use std::collections::BTreeSet;
     let d = s.doc()?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let sheet = d.wb.active_sheet();
     let all = bool_param(p, "all").unwrap_or(false);
-    // (sheet, a1) pairs to select; direct level keeps whole precedent ranges, transitive cells.
+    // (sheet, a1) pairs to select; both modes keep precedent ranges compact.
     let mut found: BTreeSet<(usize, String)> = BTreeSet::new();
     let mut seen: BTreeSet<(usize, CellRef)> = BTreeSet::new();
     let mut frontier = vec![(sheet, at)];
@@ -948,20 +948,32 @@ fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Jso
         if precedents {
             for a in d.calc.graph.precedents_of((ks, kc)) {
                 if all {
-                    // Walk only the stored cells inside the precedent area (sparse
-                    // range iterator, not the whole sheet): blanks are never selected
-                    // and only formula cells extend the frontier, so a formula late in
-                    // a large range is not skipped.
+                    // Keep the referenced area, including blanks, without visiting every
+                    // coordinate. Only stored formula cells need further traversal.
                     let Some(sh) = d.wb.sheet(a.sheet) else { continue };
-                    for (c, cell) in sh.cells.iter_range(a.range) {
-                        if matches!(cell.value, Value::Empty) {
-                            continue;
+                    let mut areas = vec![a.range];
+                    if a.sheet == sheet && a.range.contains(at) {
+                        areas.clear();
+                        let r = a.range;
+                        if r.start.row < at.row {
+                            areas.push(RangeRef::new(r.start, CellRef::new(at.row - 1, r.end.col)));
                         }
-                        if seen.insert((a.sheet, c)) {
-                            found.insert((a.sheet, c.a1()));
-                            if cell.formula.is_some() {
-                                frontier.push((a.sheet, c));
-                            }
+                        if at.row < r.end.row {
+                            areas.push(RangeRef::new(CellRef::new(at.row + 1, r.start.col), r.end));
+                        }
+                        if r.start.col < at.col {
+                            areas.push(RangeRef::new(CellRef::new(at.row, r.start.col), CellRef::new(at.row, at.col - 1)));
+                        }
+                        if at.col < r.end.col {
+                            areas.push(RangeRef::new(CellRef::new(at.row, at.col + 1), CellRef::new(at.row, r.end.col)));
+                        }
+                    }
+                    for area in areas {
+                        found.insert((a.sheet, area.a1()));
+                    }
+                    for (c, cell) in sh.cells.iter_range(a.range) {
+                        if cell.formula.is_some() && seen.insert((a.sheet, c)) {
+                            frontier.push((a.sheet, c));
                         }
                     }
                 } else {

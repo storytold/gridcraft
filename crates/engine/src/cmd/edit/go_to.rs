@@ -290,8 +290,7 @@ pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
             Some(Json::Bool(all)) => *all,
             _ => return Err(bad("edit.goToSpecial", "all must be a boolean")),
         };
-        let command = if kind == "precedents" { "formulas.selectPrecedents" } else { "formulas.selectDependents" };
-        return s.execute(command, json!({"all": all}));
+        return crate::cmd::formulas::select_trace_cells(s, &json!({"all": all}), kind == "precedents");
     }
     let value_filter = special_value_types(kind, p.get("valueTypes"))?;
     let d = s.doc()?;

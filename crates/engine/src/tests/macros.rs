@@ -2514,3 +2514,17 @@ fn a_step_that_deletes_a_form_control_after_a_partial_footprint_is_caught() {
     s.execute("macro.run", json!({"name": "Drop", "inputs": "A1", "overwrite": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().controls.is_empty());
 }
+
+#[test]
+fn go_to_special_dependencies_remain_available_while_debugging() {
+    let mut s = s();
+    data(&mut s);
+    set(&mut s, "D1", "=C3+1");
+    put(&mut s, totals());
+    s.execute("macro.debug", json!({"action": "start", "name": "Totals", "inputs": "B2:C5", "breakpoints": ["1"]})).unwrap();
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents", "all": true})).unwrap();
+    assert!(s.doc().unwrap().selection.contains(CellRef::parse("C3").unwrap()));
+    assert!(s.execute("cell.set", json!({"cell": "C3", "input": "changed"})).is_err());
+    s.execute("macro.debug", json!({"action": "stop"})).unwrap();
+}
