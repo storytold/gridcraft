@@ -9,8 +9,11 @@ fn model() -> DataModel {
         tables: vec![
             ModelTable {
                 name: "Products".into(),
-                columns: vec![ModelColumn { name: "Color".into(), data_type: Some("String".into()) }],
-                rows: vec![vec![Scalar::String("Red".into())]],
+                columns: vec![
+                    ModelColumn { name: "Color".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Price".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("Red".into()), Scalar::Integer(10)], vec![Scalar::String("Blue".into()), Scalar::Integer(20)]],
             },
             ModelTable {
                 name: "A".into(),
@@ -57,6 +60,17 @@ fn treatas_as_a_table_function_keeps_only_values_in_the_target_domain() {
     assert_eq!(table.columns[0].name, "Color");
     assert_eq!(table.rows, vec![vec![Scalar::String("Red".into())]]);
     assert_eq!(eval_scalar(r#"COUNTROWS(TREATAS({ "Red", "Yellow" }, Products[Color]))"#).expect("evaluate"), Scalar::Integer(1));
+}
+
+#[test]
+fn a_treatas_projection_does_not_shadow_outer_row_columns() {
+    // The inner TREATAS projection has Products lineage but only a Color slot. A referenced
+    // Products[Price] must continue to the enclosing Products row instead of failing on the
+    // inner frame.
+    let qualified = eval_scalar(r#"SUMX(Products, SUMX(TREATAS({ "Red" }, Products[Color]), Products[Price]))"#).expect("qualified lookup");
+    assert_eq!(qualified.to_number(), Some(30.0));
+    let unqualified = eval_scalar(r#"SUMX(Products, SUMX(TREATAS({ "Red" }, Products[Color]), [Price]))"#).expect("unqualified lookup");
+    assert_eq!(unqualified.to_number(), Some(30.0));
 }
 
 #[test]

@@ -523,8 +523,11 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
-            return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+        // A same-table projection can carry the table's lineage without exposing every column
+        // (for example `TREATAS(..., Products[Color])` inside a Products row iterator); a frame
+        // that lacks the column must not shadow an outer row that carries it.
+        if let Some(value) = ctx.rows.iter().rev().filter(|frame| frame.lineage == Some(table)).find_map(|frame| frame.get(column)) {
+            return Ok(value.clone());
         }
         if let Some(values) = ctx.filters.filters.get(&(table, column))
             && values.len() == 1
@@ -541,8 +544,9 @@ impl<'a> Evaluator<'a> {
             }
             if let Some(table) = frame.lineage
                 && let Some(column) = self.model.column_index(table, name)
+                && let Some(value) = frame.get(column)
             {
-                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+                return Ok(value.clone());
             }
         }
         let tables = self.model.tables_with_column(name);

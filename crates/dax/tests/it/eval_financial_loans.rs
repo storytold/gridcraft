@@ -641,6 +641,19 @@ fn xirr_brackets_a_root_close_to_the_negative_boundary() {
 }
 
 #[test]
+fn xnpv_keeps_tiny_scaled_terms_until_the_sum() {
+    // -2^-1074 at the first date and eight payments of 1 at +1076 years: each later term is
+    // 2^-1076, below half the smallest subnormal. Rounding each term to zero individually loses
+    // the net +2^-1074; XNPV's exponent sum combines them before rounding the final result.
+    let split = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -4.9406564584124654e-324, 44927.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 } }), [Amount], [Date], 1)"#;
+    assert_eq!(number(split), f64::from_bits(1), "eight tiny terms combine into the minimum subnormal");
+    // Merging the eight same-date payments is equivalent and keeps the same sum.
+    let merged =
+        r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -4.9406564584124654e-324, 44927.0 }, { 8, 437667.0 } }), [Amount], [Date], 1)"#;
+    assert_eq!(number(merged), f64::from_bits(1), "merged tiny payment");
+}
+
+#[test]
 fn xirr_accepts_a_root_at_the_first_representable_rate() {
     // -1 up front and 2^-53 exactly 365 days later: the exact root is -1 + 2^-53, the first
     // representable rate above -1. The fallback must validate that lower endpoint instead of

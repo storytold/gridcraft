@@ -142,7 +142,7 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         // (`PMT(1, 1100, 0, 1e308)`, `PMT(1, 1074.5, 0, 1e308)`) is not rounded to zero or to the
         // nearest subnormal; a normal discount keeps the exact direct product.
         let fv_discount = if discount < f64::MIN_POSITIVE && fv != 0.0 {
-            let (mantissa, exponent) = discounted_term_parts(fv, nper, rate).unwrap_or((f64::NAN, 0));
+            let (mantissa, exponent) = discounted_term_parts(fv, nper, rate, TinyTerms::Zero).unwrap_or((f64::NAN, 0));
             scale_pow2(mantissa, exponent)
         } else {
             fv * discount
@@ -1479,11 +1479,21 @@ fn collect_cash_flows(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &
     Ok(flows)
 }
 
+/// How a discounted term below half the smallest subnormal is handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TinyTerms {
+    /// Round it to zero: the caller consumes one value immediately (`payment`).
+    Zero,
+    /// Keep the binary-scaled term so an exponent accumulator can combine entries before
+    /// rounding the final sum (`XNPV`).
+    Keep,
+}
+
 /// A payment discounted to the first date as `(mantissa, exponent)`, meaning
 /// `mantissa * 2^exponent`. Direct division keeps exact magnitudes whenever the discount factor
 /// is representable; the log domain covers a factor that overflows or underflows without
 /// requiring the raw discounted term to fit in `f64`.
-fn discounted_term_parts(value: f64, offset: f64, rate: f64) -> Option<(f64, i32)> {
+fn discounted_term_parts(value: f64, offset: f64, rate: f64, tiny: TinyTerms) -> Option<(f64, i32)> {
     if value == 0.0 {
         return Some((0.0, 0));
     }
@@ -1506,12 +1516,12 @@ fn discounted_term_parts(value: f64, offset: f64, rate: f64) -> Option<(f64, i32
     if !log2.is_finite() {
         return None;
     }
-    if log2 < -1075.0 {
-        // Below half the smallest subnormal every f64 consumer rounds the term to zero, so a
-        // negligible future value (`PMT(1, 1e10, 1000, 1)`) must not become a nonfinite error.
+    if log2 < -1075.0 && tiny == TinyTerms::Zero {
+        // Below half the smallest subnormal the rounded f64 term is zero, so a negligible future
+        // value (`PMT(1, 1e10, 1000, 1)`) must not become a nonfinite error.
         return Some((0.0, 0));
     }
-    if log2 > 1e9 {
+    if log2.abs() > 1e9 {
         return None;
     }
     let exponent = log2.floor();
@@ -1538,8 +1548,8 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         if flow.value == 0.0 {
             continue;
         }
-        let (mantissa, exponent) =
-            discounted_term_parts(flow.value, flow.offset, rate).ok_or_else(|| invalid(name, "rate produces an invalid discount factor"))?;
+        let (mantissa, exponent) = discounted_term_parts(flow.value, flow.offset, rate, TinyTerms::Keep)
+            .ok_or_else(|| invalid(name, "rate produces an invalid discount factor"))?;
         total.add_scaled(mantissa, exponent);
     }
     decimal(name, total.value())
