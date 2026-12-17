@@ -824,10 +824,8 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let dropped: BTreeSet<usize> = common.iter().map(|(left_column, _)| *left_column).collect();
     let mut columns: Vec<TableColumn> =
         table.columns.iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, column)| column.clone()).collect();
-    let mut origins: Vec<Option<(usize, usize)>> = (0..table.columns.len())
-        .filter(|column| !dropped.contains(column))
-        .map(|position| resolved_origin(ev, &table, position))
-        .collect();
+    let mut origins: Vec<Option<(usize, usize)>> =
+        (0..table.columns.len()).filter(|column| !dropped.contains(column)).map(|position| resolved_origin(ev, &table, position)).collect();
     origins.push(None);
     columns.push(TableColumn { name });
 

@@ -1136,11 +1136,7 @@ fn grid_cell(value: f64, min: f64, max: f64, cells: usize) -> usize {
         (value - min) / span
     } else {
         let scale = max.abs().max(min.abs());
-        if scale.is_finite() && scale > 0.0 {
-            ((value / scale) - (min / scale)) / ((max / scale) - (min / scale))
-        } else {
-            0.0
-        }
+        if scale.is_finite() && scale > 0.0 { ((value / scale) - (min / scale)) / ((max / scale) - (min / scale)) } else { 0.0 }
     };
     let ratio = ratio.clamp(0.0, 1.0);
     let cell = (ratio * cells as f64).floor();

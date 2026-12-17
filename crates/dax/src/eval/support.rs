@@ -105,9 +105,9 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            table
-                .column_origin(index)
-                .or_else(|| table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))))
+            table.column_origin(index).or_else(|| {
+                table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column)))
+            })
         })
         .collect();
     // A single-source table can answer qualified references through that source. A table mixing
@@ -160,7 +160,12 @@ pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scal
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
-pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<(usize, usize)>>) -> RowFrame {
+pub(crate) fn derived_row_frame(
+    lineage: Option<usize>,
+    names: Vec<String>,
+    values: Vec<Scalar>,
+    model_columns: Vec<Option<(usize, usize)>>,
+) -> RowFrame {
     RowFrame { lineage, names, values, model_columns, position: None, table_rows: None, table_fingerprint: None }
 }
 

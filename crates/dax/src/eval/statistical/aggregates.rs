@@ -321,11 +321,8 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                     // A same-sign midpoint `a + (b - a)/2` never overflows; splitting into halves
                     // underflows when both subnormal values round to zero. Opposite signs keep the
                     // half-sum, whose operands cannot overflow.
-                    let midpoint = if lower == upper || lower.signum() == upper.signum() {
-                        lower + (upper - lower) / 2.0
-                    } else {
-                        lower / 2.0 + upper / 2.0
-                    };
+                    let midpoint =
+                        if lower == upper || lower.signum() == upper.signum() { lower + (upper - lower) / 2.0 } else { lower / 2.0 + upper / 2.0 };
                     Ok(Scalar::Decimal(midpoint))
                 }
             }

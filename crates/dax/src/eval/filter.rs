@@ -1975,9 +1975,7 @@ impl FilterCorrelation {
     fn row_matches(&self, groups: &[(usize, usize)], group: &[Scalar], row: &[Scalar]) -> bool {
         self.columns.iter().zip(row).all(|((table, column), value)| {
             let Some(position) = groups.iter().position(|candidate| candidate == &(*table, *column)) else { return true };
-            group
-                .get(position)
-                .is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
+            group.get(position).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
         })
     }
 
@@ -1993,12 +1991,8 @@ impl FilterCorrelation {
             if groups.iter().any(|candidate| candidate == &(*table, *column)) {
                 continue;
             }
-            let values: BTreeSet<ScalarKey> = self
-                .rows
-                .iter()
-                .filter(|row| self.row_matches(groups, group, row))
-                .filter_map(|row| row.get(index).map(ScalarKey::from))
-                .collect();
+            let values: BTreeSet<ScalarKey> =
+                self.rows.iter().filter(|row| self.row_matches(groups, group, row)).filter_map(|row| row.get(index).map(ScalarKey::from)).collect();
             restricted.entry((*table, *column)).or_default().extend(values);
         }
         for (key, values) in restricted {

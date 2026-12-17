@@ -522,10 +522,7 @@ impl RowFrame {
     }
 
     fn get_in(&self, table: usize, column: usize) -> Option<&Scalar> {
-        self.model_columns
-            .iter()
-            .position(|candidate| *candidate == Some((table, column)))
-            .and_then(|index| self.values.get(index))
+        self.model_columns.iter().position(|candidate| *candidate == Some((table, column))).and_then(|index| self.values.get(index))
     }
 
     fn get_name(&self, name: &str) -> Option<Scalar> {
@@ -848,14 +845,8 @@ impl<'a> Evaluator<'a> {
         // selection; a grouped evaluation records its own outer selection explicitly.
         let window_filters = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| Rc::new(ctx.filters.clone())));
         // A measure keeps the grouping scope it is called from.
-        let mut inner = Context {
-            filters,
-            rows: Vec::new(),
-            vars: Vec::new(),
-            grouping_scope: ctx.grouping_scope.clone(),
-            window_filters,
-            depth: ctx.depth,
-        };
+        let mut inner =
+            Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone(), window_filters, depth: ctx.depth };
         self.eval(expr, &mut inner)
     }
 

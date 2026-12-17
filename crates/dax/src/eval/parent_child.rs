@@ -111,12 +111,7 @@ fn hierarchy_key(value: &Scalar) -> ScalarKey {
 type ParentMap = BTreeMap<ScalarKey, (Scalar, ScalarKey)>;
 type ParentCache = Arc<Mutex<BTreeMap<(usize, usize, usize), Result<Arc<ParentMap>, EvalError>>>>;
 
-fn build_parent_map(
-    name: &str,
-    table: &crate::model::ModelTable,
-    id_column: usize,
-    parent_column: usize,
-) -> Result<ParentMap, EvalError> {
+fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usize, parent_column: usize) -> Result<ParentMap, EvalError> {
     // One parent per ID. The same ID with the same parent twice is Excel's common-parent case; a
     // second, different parent makes the hierarchy ambiguous.
     let mut parents: ParentMap = BTreeMap::new();

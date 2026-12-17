@@ -715,11 +715,8 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         // The raw cross-products overflowed: solve in scaled predictor units so overflow is never
         // mistaken for collinearity, and transform the slopes and their errors back below.
         for (column, values) in xs.iter().enumerate() {
-            let magnitude = values
-                .iter()
-                .enumerate()
-                .map(|(index, value)| (value - x_bar.get(column).copied().unwrap_or(0.0)).abs())
-                .fold(0.0, f64::max);
+            let magnitude =
+                values.iter().enumerate().map(|(index, value)| (value - x_bar.get(column).copied().unwrap_or(0.0)).abs()).fold(0.0, f64::max);
             scales[column] = if magnitude.is_finite() && magnitude > 0.0 { magnitude } else { 1.0 };
         }
         (xtx, xty) = build_normal(&scales);
@@ -736,11 +733,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         .collect();
     let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope / scale).collect();
     let scaled_means: Vec<f64> = x_bar.iter().zip(&scales).map(|(mean, scale)| mean / scale).collect();
-    let intercept = if constant {
-        y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>()
-    } else {
-        0.0
-    };
+    let intercept = if constant { y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
     let mut ssresid = 0.0;
     let mut sstot = 0.0;
     for (index, y_value) in y.iter().enumerate() {
