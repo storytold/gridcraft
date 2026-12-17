@@ -15,13 +15,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> C
     let names = crate::chart_tools::series_names(app, chart);
     let lang = app.ui.language;
     let choices = crate::chart_tools::element_choices(chart, &names, |label| lang.tr(label).to_owned());
-    let mut element = selected_element(ui.ctx(), id);
-    // A stored element from an older selection (or another workbook) may have no control in this
-    // chart; fall back to the one group every chart has rather than formatting a phantom element.
-    if !choices.iter().any(|(choice, _)| *choice == element) {
-        element = ChartElement::ChartArea;
-        select_element(ui.ctx(), id, element);
-    }
+    let mut element = effective_element(ui.ctx(), id, &choices);
     let shown =
         choices.iter().find(|(choice, _)| *choice == element).map(|(_, label)| label.clone()).unwrap_or_else(|| lang.tr(element.label()).to_owned());
     ui.add_space(10.0);

@@ -227,6 +227,23 @@ pub(crate) fn axis_titles_rendered(kind: ChartKind) -> bool {
     !matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Radar)
 }
 
+/// Chart kinds that draw category/value axis text at all. Radar draws both (with its own spokes)
+/// even though it draws no axis titles, so the two questions are separate.
+pub(crate) fn axes_rendered(kind: ChartKind) -> bool {
+    !matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst)
+}
+
+/// The series names a caller without a workbook can show: the renderer names an unnamed series
+/// `Series<n>`, so a single-series chart with no title still draws that name as its title.
+pub(crate) fn fallback_series_names(chart: &Chart) -> Vec<String> {
+    chart
+        .series
+        .iter()
+        .enumerate()
+        .map(|(i, series)| series.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| format!("Series{}", i + 1)))
+        .collect()
+}
+
 /// Chart elements offered by Current Selection, in the keyboard-navigation order.
 pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl Fn(&str) -> String) -> Vec<(ChartElement, String)> {
     let mut choices = vec![
@@ -236,16 +253,16 @@ pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl F
     if title_is_rendered(chart, names) {
         choices.push((ChartElement::Title, translate(ChartElement::Title.label())));
     }
-    let has_axes = axis_titles_rendered(chart.kind)
-        && !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
-    if has_axes {
+    if axes_rendered(chart.kind) {
         choices.push((ChartElement::XAxis, translate(ChartElement::XAxis.label())));
         choices.push((ChartElement::YAxis, translate(ChartElement::YAxis.label())));
-        if chart.x_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
-            choices.push((ChartElement::XAxisTitle, translate(ChartElement::XAxisTitle.label())));
-        }
-        if chart.y_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
-            choices.push((ChartElement::YAxisTitle, translate(ChartElement::YAxisTitle.label())));
+        if axis_titles_rendered(chart.kind) {
+            if chart.x_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
+                choices.push((ChartElement::XAxisTitle, translate(ChartElement::XAxisTitle.label())));
+            }
+            if chart.y_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
+                choices.push((ChartElement::YAxisTitle, translate(ChartElement::YAxisTitle.label())));
+            }
         }
         if chart.gridlines || chart.format.vertical_gridlines {
             choices.push((ChartElement::Gridlines, translate(ChartElement::Gridlines.label())));
@@ -389,5 +406,29 @@ mod tests {
         chart.title = Some(String::new());
         let choices = element_choices(&chart, &names, |label| label.to_string());
         assert!(!choices.iter().any(|(element, _)| *element == ChartElement::Title), "an empty title hides it");
+    }
+
+    #[test]
+    fn a_radar_chart_keeps_its_axes_but_not_the_axis_titles() {
+        let mut chart = Chart::default();
+        chart.kind = ChartKind::Radar;
+        chart.x_title = Some("Categories".into());
+        chart.gridlines = true;
+        let choices = element_choices(&chart, &[], |label| label.to_string());
+        let has = |element: ChartElement| choices.iter().any(|(choice, _)| *choice == element);
+        assert!(has(ChartElement::XAxis) && has(ChartElement::YAxis), "radar draws both axis label sets");
+        assert!(has(ChartElement::Gridlines), "radar draws its rings and spokes");
+        assert!(!has(ChartElement::XAxisTitle), "radar draws no axis title");
+    }
+
+    #[test]
+    fn an_unnamed_series_is_named_the_way_the_renderer_names_it() {
+        let mut chart = Chart::default();
+        chart.series.push(gridcraft_engine::model::Series::default());
+        chart.series.push(gridcraft_engine::model::Series { name: Some("Sales".into()), ..Default::default() });
+        assert_eq!(fallback_series_names(&chart), vec!["Series1".to_string(), "Sales".to_string()]);
+        assert!(!title_is_rendered(&chart, &fallback_series_names(&chart)), "two series without a title draw none");
+        chart.series.truncate(1);
+        assert!(title_is_rendered(&chart, &fallback_series_names(&chart)), "one unnamed series still draws its generated name");
     }
 }

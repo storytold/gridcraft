@@ -19,14 +19,16 @@ fn point_pick_value(count: usize, all: bool, typed: usize) -> usize {
 /// A numeric picker: a combo listing 65,535 rows would build them all on every open frame.
 fn point_picker(ui: &mut Ui, count: usize, mut picked: usize) -> usize {
     ui.horizontal(|ui| {
-        ui.label(crate::widgets::tr(ui, "Point"));
+        let label = ui.label(crate::widgets::tr(ui, "Point"));
         let mut all = picked == 0;
         if ui.checkbox(&mut all, crate::widgets::tr(ui, "All")).clicked() {
             picked = point_pick_value(count, all, picked.max(1));
         }
         if !all {
             let mut typed = picked.clamp(1, count.max(1)) as u32;
-            ui.add(egui::DragValue::new(&mut typed).range(1..=(count.max(1) as u32)).speed(1.0));
+            // The field has no text of its own, so name it after the label beside it: a screen
+            // reader (and the tests) must be able to tell this field from the size spinners.
+            ui.add(egui::DragValue::new(&mut typed).range(1..=(count.max(1) as u32)).speed(1.0)).labelled_by(label.id);
             picked = point_pick_value(count, false, typed as usize);
         }
     });
@@ -1025,7 +1027,7 @@ fn data_label_position_supported(kind: gridcraft_engine::model::ChartKind, posit
         Pie | Doughnut => matches!(position, "center" | "insideEnd" | "outsideEnd" | "bestFit"),
         Area | AreaStacked | AreaStacked100 => matches!(position, "center" | "insideEnd" | "insideBase"),
         Radar | Stock => matches!(position, "center"),
-        Treemap | Sunburst | BoxWhisker => false,
+        Treemap | Sunburst | BoxWhisker | Waterfall => false,
         Combo => true,
     }
 }
@@ -2249,7 +2251,9 @@ fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), Str
     };
     let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes));
     reader.set_format(format);
-    reader.limits(image::Limits { max_alloc: Some(32 * 1024 * 1024), ..Default::default() });
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
     reader.decode().map_err(|error| format!("The picture could not be decoded: {error}"))?;
     let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Picture").to_string();
     Ok((ChartPictureFill { data: std::sync::Arc::new(bytes), mime: mime.to_string(), ..Default::default() }, name))

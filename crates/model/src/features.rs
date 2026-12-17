@@ -1401,6 +1401,33 @@ pub struct Chart {
     pub format: ChartFormat,
 }
 
+impl Default for Chart {
+    /// A blank column chart: no title, no series, no element formatting. `hole_size` uses the
+    /// serde default so a `Default` chart and a chart deserialized from an older document agree.
+    fn default() -> Self {
+        Self {
+            id: 0,
+            kind: ChartKind::default(),
+            anchor: Anchor::default(),
+            title: None,
+            series: Vec::new(),
+            legend: LegendPos::default(),
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 0,
+            hole_size: default_hole_size(),
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: ChartFormat::default(),
+        }
+    }
+}
+
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:
 /// the same kind, or a line or 100% stacked line with or without markers, or a scatter with or
 /// without lines.

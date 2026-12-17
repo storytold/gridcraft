@@ -341,19 +341,21 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     use crate::chartview::ChartElement;
     use gridcraft_engine::model::LegendPos;
     let mut elements = vec![ChartElement::ChartArea, ChartElement::PlotArea];
-    let names: Vec<String> = chart.series.iter().map(|s| s.name.clone().unwrap_or_default()).collect();
+    // The renderer names an unnamed series `Series<n>`, so keyboard cycling must offer the same
+    // title the chart draws as the combo does; the raw name is empty in that case.
+    let names = crate::chart_tools::fallback_series_names(chart);
     if crate::chart_tools::title_is_rendered(chart, &names) {
         elements.push(ChartElement::Title);
     }
-    let has_axes = crate::chart_tools::axis_titles_rendered(chart.kind)
-        && !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
-    if has_axes {
+    if crate::chart_tools::axes_rendered(chart.kind) {
         elements.extend([ChartElement::XAxis, ChartElement::YAxis]);
-        if chart.x_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
-            elements.push(ChartElement::XAxisTitle);
-        }
-        if chart.y_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
-            elements.push(ChartElement::YAxisTitle);
+        if crate::chart_tools::axis_titles_rendered(chart.kind) {
+            if chart.x_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
+                elements.push(ChartElement::XAxisTitle);
+            }
+            if chart.y_title.as_deref().is_some_and(|title| !title.trim().is_empty()) {
+                elements.push(ChartElement::YAxisTitle);
+            }
         }
         if chart.gridlines || chart.format.vertical_gridlines {
             elements.push(ChartElement::Gridlines);
@@ -574,11 +576,30 @@ mod chart_element_tests {
         let mut chart = gridcraft_engine::model::Chart::default();
         chart.kind = ChartKind::Radar;
         chart.x_title = Some("Categories".into());
+        chart.gridlines = true;
         let elements = chart_selection_elements(&chart);
         assert!(!elements.contains(&ChartElement::XAxisTitle), "radar dispatches before axis_titles");
+        // Radar labels its categories with the `x_axis` role and its values with `y_axis`, and
+        // draws its spokes: excluding the titles must not hide those elements.
+        assert!(elements.contains(&ChartElement::XAxis), "radar still draws category text");
+        assert!(elements.contains(&ChartElement::YAxis), "radar still draws value text");
+        assert!(elements.contains(&ChartElement::Gridlines), "radar still draws its rings and spokes");
 
         chart.kind = ChartKind::ColumnClustered;
         let elements = chart_selection_elements(&chart);
         assert!(elements.contains(&ChartElement::XAxisTitle), "a titled column chart still draws it");
+    }
+
+    #[test]
+    fn keyboard_cycling_offers_the_title_the_renderer_draws() {
+        // A single unnamed series resolves to `Series1` and the renderer draws that as the title,
+        // so arrow-key cycling must reach it exactly as the Current Selection combo does.
+        let mut chart = gridcraft_engine::model::Chart::default();
+        chart.series.push(gridcraft_engine::model::Series::default());
+        assert!(chart.series[0].name.is_none());
+        assert!(chart_selection_elements(&chart).contains(&ChartElement::Title), "an unnamed single series still draws a title");
+
+        chart.series.push(gridcraft_engine::model::Series::default());
+        assert!(!chart_selection_elements(&chart).contains(&ChartElement::Title), "two series without a title draw none");
     }
 }

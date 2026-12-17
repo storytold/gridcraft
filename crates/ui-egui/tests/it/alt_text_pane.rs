@@ -93,7 +93,7 @@ fn the_alt_text_pane_only_shows_for_a_selected_chart() {
 fn typing_a_description_sets_it_in_one_undo_step() {
     let (mut h, id) = open_alt_text();
     let before = undo_len(&h);
-    let description = field(&h, "Alt text description");
+    let description = field(&h, "Description");
     retype(&mut h, description, "Sales rise from Q1 to Q2.");
     assert_eq!(format(&h, id).alt_description.as_deref(), Some("Sales rise from Q1 to Q2."));
     assert_eq!(undo_len(&h), before + 1, "one chart.set, one undo step; labels: {:?}", undo_labels(&h));
@@ -103,7 +103,7 @@ fn typing_a_description_sets_it_in_one_undo_step() {
 fn typing_a_title_sets_it_in_one_undo_step() {
     let (mut h, id) = open_alt_text();
     let before = undo_len(&h);
-    let title_field = field(&h, "Alt text title");
+    let title_field = field(&h, "Title");
     retype(&mut h, title_field, "Quarterly sales");
     assert_eq!(format(&h, id).alt_title.as_deref(), Some("Quarterly sales"));
     assert_eq!(undo_len(&h), before + 1, "one chart.set, one undo step; labels: {:?}", undo_labels(&h));
@@ -112,7 +112,7 @@ fn typing_a_title_sets_it_in_one_undo_step() {
 #[test]
 fn marking_the_chart_decorative_clears_the_description() {
     let (mut h, id) = open_alt_text();
-    let description = field(&h, "Alt text description");
+    let description = field(&h, "Description");
     retype(&mut h, description, "Sales rise from Q1 to Q2.");
     assert_eq!(format(&h, id).alt_description.as_deref(), Some("Sales rise from Q1 to Q2."));
 
@@ -125,7 +125,7 @@ fn marking_the_chart_decorative_clears_the_description() {
     assert_eq!(f.alt_description, None, "decorative clears the saved description");
     assert_eq!(undo_len(&h), before + 1, "one chart.set, one undo step");
     assert_eq!(
-        h.get_by_role_and_label(Role::TextInput, "Alt text description").value().unwrap_or_default(),
+        h.get_by_role_and_label(Role::TextInput, "Description").value().unwrap_or_default(),
         "",
         "decorative clears the description box"
     );

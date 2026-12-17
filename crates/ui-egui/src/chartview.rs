@@ -392,10 +392,9 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     r.union(Rect::from_min_max(p, p))
                 })
             }
-            _ => Rect::NOTHING,
         };
         let remember = |element| {
-            let bounds = element_bounds(ui.painter(), chart, &data, &drawing, element, bounds);
+            let bounds = element_bounds(ui.painter(), chart, Some(&data), &drawing, element, bounds);
             select_element(ui.ctx(), chart.id, element);
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (element, bounds)));
             element
@@ -1700,7 +1699,7 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{Drawing, Prim, Rect, SeriesSelectionMark, clipped_picture_contains, merge_tiles, pos2, series_selection_marks, vec2};
+    use super::{Drawing, Prim, Rect, SeriesSelectionMark, merge_tiles, pos2, series_selection_marks, vec2};
     use std::sync::Arc;
 
     fn bar(x: f32, color: [u8; 4]) -> Prim {
@@ -1753,14 +1752,14 @@ mod selection_tests {
             let render = |chart: &gridcraft_engine::model::Chart| {
                 gridcraft_chart::render_drawing(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z: 1.0 })
             };
-            let before = element_bounds(ui.painter(), &chart, &data, &render(&chart), ChartElement::Legend, Rect::NOTHING);
+            let before = element_bounds(ui.painter(), &chart, Some(&data), &render(&chart), ChartElement::Legend, Rect::NOTHING);
             assert!(before.is_finite());
             select_element(&ctx, chart.id, ChartElement::Legend);
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_element_bounds", chart.id)), (ChartElement::Legend, before)));
             chart.format.legend_overlay = true;
             chart.format.legend_position = Some([0.2, 0.25]);
             let prims = render(&chart);
-            let after = refresh_element_bounds(ui.painter(), &chart, &data, &prims, ChartElement::Legend, before);
+            let after = refresh_element_bounds(ui.painter(), &chart, Some(&data), &prims, ChartElement::Legend, before);
             assert!(after.is_finite());
             assert!((after.center() - before.center()).length() > 20.0);
             assert_eq!(selected_element(&ctx, chart.id), ChartElement::Legend);
@@ -1792,7 +1791,7 @@ mod selection_tests {
             );
             select_element(&ctx, chart.id, ChartElement::Legend);
             assert!(ctx.data_mut(|d| d.get_temp::<(ChartElement, Rect)>(egui::Id::unique(("chart_element_bounds", chart.id)))).is_none());
-            let (selected, bounds) = selected_element_bounds(ui.painter(), chart, &data, &drawing).unwrap();
+            let (selected, bounds) = selected_element_bounds(ui.painter(), chart, Some(&data), &drawing).unwrap();
             assert_eq!(selected, ChartElement::Legend);
             assert!(bounds.is_finite());
             assert_eq!(

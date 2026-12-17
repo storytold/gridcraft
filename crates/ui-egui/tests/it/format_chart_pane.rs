@@ -1,7 +1,7 @@
 //! The Format pane's Excel-shaped frame: the element-specific title, the category tabs, the
 //! gallery tiles that select a page, the section order per element, and the Alt Text section.
 
-use egui::{Event, Key, Modifiers, accesskit::Role};
+use egui::{Event, Key, Modifiers, accesskit::{Role, Toggled}};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::{ChartEffects, ChartGradientPath};
@@ -73,18 +73,25 @@ fn top(h: &Harness, label: &str) -> f32 {
     h.get_by_role_and_label(Role::DisclosureTriangle, label).rect().top()
 }
 
-/// Picks a point from the series page's Point selector, which starts on `All`.
-fn pick_point(h: &mut Harness, label: &str) {
-    h.get_all_by_role(Role::ComboBox)
-        .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("All"))
-        .expect("the series page offers a point selector")
-        .click_accesskit();
-    h.run_steps(3);
-    h.get_all_by_role_and_label(Role::Button, label)
+/// Picks point `point` from the page's Point selector, which starts on `All`: clearing the All
+/// checkbox exposes the numeric field, which then takes the typed index.
+fn pick_point(h: &mut Harness, point: u32) {
+    h.get_all_by_role_and_label(Role::CheckBox, "All")
         .find(|node| node.rect().left() > 800.0)
-        .unwrap_or_else(|| panic!("the point list offers {label}"))
+        .expect("the page offers a point selector")
         .click_accesskit();
     h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Point").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text(point.to_string()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+}
+
+/// The point index the page's numeric selector shows, once a point is picked.
+fn picked_point(h: &Harness) -> String {
+    h.get_by_role_and_label(Role::SpinButton, "Point").value().unwrap_or_default()
 }
 
 fn chart_format(h: &Harness, id: u32) -> gridcraft_engine::model::ChartFormat {
@@ -205,8 +212,8 @@ fn the_alt_text_section_edits_the_selected_chart() {
     let (mut h, _) = open_pane();
     h.get_by_role_and_label(Role::DisclosureTriangle, "Alt Text").click();
     h.run_steps(2);
-    assert!(h.query_by_label("Alt text title").is_some(), "the section shows the alt-text title");
-    assert!(h.query_by_label("Alt text description").is_some(), "the section shows the description");
+    assert!(h.query_by_label("Title").is_some(), "the section shows the alt-text title");
+    assert!(h.query_by_label("Description").is_some(), "the section shows the description");
 }
 
 #[test]
@@ -241,15 +248,17 @@ fn series_pane_offers_a_point_selector() {
     let (mut h, _) = open_pane();
     select_element(&mut h, "Chart Area", "Series 1 — North");
     assert!(h.query_by_label("Point").is_some(), "the series page names the point selector");
-    let selector = h
-        .get_all_by_role(Role::ComboBox)
-        .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("All"))
+    let all = h
+        .get_all_by_role_and_label(Role::CheckBox, "All")
+        .find(|node| node.rect().left() > 800.0)
         .expect("the point selector starts on All");
-    assert!(selector.rect().width() > 0.0);
-    pick_point(&mut h, "Point 2");
-    assert!(
-        h.get_all_by_role(Role::ComboBox).any(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("Point 2")),
-        "the selector shows the chosen point"
+    assert_eq!(all.accesskit_node().toggled(), Some(Toggled::True), "the whole series is selected first");
+    pick_point(&mut h, 2);
+    assert_eq!(picked_point(&h), "2", "the selector shows the chosen point");
+    assert_eq!(
+        h.get_all_by_role_and_label(Role::CheckBox, "All").find(|node| node.rect().left() > 800.0).unwrap().accesskit_node().toggled(),
+        Some(Toggled::False),
+        "picking a point leaves the whole-series choice"
     );
 }
 
@@ -257,7 +266,7 @@ fn series_pane_offers_a_point_selector() {
 fn picking_a_point_and_setting_a_fill_writes_its_override() {
     let (mut h, id) = open_pane();
     select_element(&mut h, "Chart Area", "Series 1 — North");
-    pick_point(&mut h, "Point 2");
+    pick_point(&mut h, 2);
     h.get_all_by_role_and_label(Role::RadioButton, "Solid Fill")
         .find(|node| node.rect().left() > 800.0)
         .expect("the point fill offers Solid Fill")
@@ -274,7 +283,7 @@ fn clearing_a_point_restores_the_series_value_in_one_chart_set() {
     h.state_mut().session.execute("chart.set", json!({"chart": id, "format": {"series": {"0": {"fill_color": [10, 20, 30, 255]}}}})).unwrap();
     h.run_steps(2);
     select_element(&mut h, "Chart Area", "Series 1 — North");
-    pick_point(&mut h, "Point 2");
+    pick_point(&mut h, 2);
     h.get_all_by_role_and_label(Role::RadioButton, "Solid Fill")
         .find(|node| node.rect().left() > 800.0)
         .expect("the point fill offers Solid Fill")
@@ -827,18 +836,15 @@ fn data_labels_page_offers_a_point_selector() {
     let (mut h, _) = open_pane();
     select_element(&mut h, "Chart Area", "Data Labels");
     assert!(h.query_by_label("Point").is_some(), "the label page names the point selector");
-    pick_point(&mut h, "Point 2");
-    assert!(
-        h.get_all_by_role(Role::ComboBox).any(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("Point 2")),
-        "the selector shows the chosen point"
-    );
+    pick_point(&mut h, 2);
+    assert_eq!(picked_point(&h), "2", "the selector shows the chosen point");
 }
 
 #[test]
 fn selecting_a_data_label_point_sets_show_value_and_position() {
     let (mut h, id) = open_pane();
     select_element(&mut h, "Chart Area", "Data Labels");
-    pick_point(&mut h, "Point 2");
+    pick_point(&mut h, 2);
     let sets = chart_set_count(&h);
 
     h.get_by_role_and_label(Role::CheckBox, "Value").click_accesskit();
@@ -868,7 +874,7 @@ fn selecting_a_data_label_point_sets_show_value_and_position() {
 fn deleting_a_data_label_point_writes_delete_true() {
     let (mut h, id) = open_pane();
     select_element(&mut h, "Chart Area", "Data Labels");
-    pick_point(&mut h, "Point 2");
+    pick_point(&mut h, 2);
     let sets = chart_set_count(&h);
     h.get_by_role_and_label(Role::CheckBox, "Delete label").click_accesskit();
     h.run_steps(2);
@@ -881,7 +887,7 @@ fn deleting_a_data_label_point_writes_delete_true() {
 fn clearing_a_data_label_point_removes_its_override() {
     let (mut h, id) = open_pane();
     select_element(&mut h, "Chart Area", "Data Labels");
-    pick_point(&mut h, "Point 2");
+    pick_point(&mut h, 2);
     h.get_by_role_and_label(Role::CheckBox, "Value").click_accesskit();
     h.run_steps(2);
     assert!(
@@ -973,7 +979,8 @@ fn stop_transparency_reads_the_color_alpha_and_normalizes_both_fields() {
 /// the grid's chart-arrow handling instead of being swallowed by that focus.
 #[test]
 fn each_right_arrow_moves_the_element_while_the_pane_is_open() {
-    const ELEMENTS: [&str; 7] = ["Chart Area", "Plot Area", "Horizontal Axis", "Vertical Axis", "Gridlines", "Legend", "Data Series"];
+    const ELEMENTS: [&str; 8] =
+        ["Chart Area", "Plot Area", "Chart Title", "Horizontal Axis", "Vertical Axis", "Gridlines", "Legend", "Data Series"];
     let element = |h: &Harness| {
         h.get_all_by_role(Role::ComboBox)
             .filter(|node| node.rect().left() > 800.0)
@@ -988,5 +995,5 @@ fn each_right_arrow_moves_the_element_while_the_pane_is_open() {
     assert_eq!(element(&h), "Plot Area", "the first arrow picked the plot area");
     h.key_press(Key::ArrowRight);
     h.run_steps(2);
-    assert_ne!(element(&h), "Plot Area", "the second arrow moved the element again");
+    assert_eq!(element(&h), "Chart Title", "the second arrow moved the element again");
 }
