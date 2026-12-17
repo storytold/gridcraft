@@ -93,12 +93,39 @@ pub(super) fn column_selection_edge(app: &SheetApp, ctx: &egui::Context, geo: &G
     if rect.top() < pane_top || p.y < rect.top() || p.y >= rect.top() + edge_height || is_filter_button(sh, geo, p) {
         return None;
     }
-    if ctx.input(|i| i.modifiers.any() || i.any_touches() || i.events.iter().any(|event| matches!(event, egui::Event::Touch { .. }))) {
+    if ctx.input(|i| {
+        (i.modifiers.any() && !(i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command && !i.modifiers.mac_cmd))
+            || i.any_touches()
+            || i.events.iter().any(|event| matches!(event, egui::Event::Touch { .. }))
+    }) {
         return None;
     }
     let table = sh.tables.iter().find(|table| table.header_range().is_some_and(|header| header.contains(cell)))?;
     let column = |range: RangeRef| RangeRef::new(CellRef::new(range.start.row, cell.col), CellRef::new(range.end.row, cell.col));
     Some((column(table.data_range()?), column(table.range)))
+}
+
+/// The narrow corner of the first header, excluding the resize edge outside the cell.
+pub(super) fn table_corner_edge(geo: &Geo, sh: &Sheet, p: Pos2) -> bool {
+    let cell = geo.cell_at(sh, p);
+    let rect = geo.cell_rect(sh, cell);
+    p.x >= rect.left()
+        && p.x < rect.left() + (6.0 * geo.z).min(rect.width() * 0.25)
+        && sh.tables.iter().any(|t| t.header_range().is_some_and(|h| h.start == cell))
+}
+
+/// Allow a click on the current border only for an existing table selection
+/// with the same row scope. Other borders retain their drag behavior.
+pub(super) fn table_edge_repeat(app: &SheetApp, data: RangeRef, whole: RangeRef) -> bool {
+    app.session.active().is_some_and(|d| {
+        let sel = &d.selection;
+        sel.ranges.len() == 1
+            && sel.current().contains(sel.active)
+            && [data, whole].iter().any(|r| {
+                let c = sel.current();
+                c.start.row == r.start.row && c.end.row == r.end.row && c.start.col >= whole.start.col && c.end.col <= whole.end.col
+            })
+    })
 }
 
 /// The table whose header cell (`row`, `col`) was clicked, not just the first table in the column.
