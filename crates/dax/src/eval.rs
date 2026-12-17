@@ -1447,7 +1447,10 @@ impl<'a> Evaluator<'a> {
                 }
                 let converted = match ty {
                     DatatableType::Integer => match &evaluated {
-                        Scalar::Integer(n) => Some(Scalar::Integer(*n)),
+                        Scalar::Integer(number) => Some(Scalar::Integer(*number)),
+                        // Integer text parses directly so values beyond 2^53 stay exact and
+                        // out-of-range text is rejected instead of falling back to `f64`.
+                        Scalar::String(text) => text.trim().parse::<i64>().ok().map(Scalar::Integer),
                         _ => evaluated.to_number().filter(|n| n.is_finite()).map(|n| Scalar::Integer(n as i64)),
                     },
                     DatatableType::Double => evaluated.to_number().map(Scalar::Decimal),

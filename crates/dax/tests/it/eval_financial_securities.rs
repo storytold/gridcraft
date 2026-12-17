@@ -360,6 +360,16 @@ fn tbill_accepts_a_calendar_year_anniversary_in_a_leap_year() {
 }
 
 #[test]
+fn price_and_oddfprice_scale_an_overflowing_discount_power() {
+    // The discount power is about 1e310 (inf in f64), but the quotient 1e300 / 1e310 is ~1e-10.
+    let expected = (1e300_f64.ln() - 2.0 * 1e155_f64.ln()).exp();
+    let price = value("PRICE(DATE(2024,1,1), DATE(2026,1,1), 0, 1e155, 1e300, 1, 0)");
+    assert!((price - expected).abs() <= 1e-9 * expected, "PRICE scaled discount: {price} vs {expected}");
+    let odd = value("ODDFPRICE(DATE(2024,1,1), DATE(2026,1,1), DATE(2023,12,1), DATE(2025,1,1), 0, 1e155, 1e300, 1, 0)");
+    assert!((odd - expected).abs() <= 1e-9 * expected, "ODDFPRICE scaled discount: {odd} vs {expected}");
+}
+
+#[test]
 fn zero_coupon_yield_and_duration_survive_underflow() {
     // Negative-yield probes discount a zero coupon through an underflowing factor; skipping the
     // zero cash flow avoids 0/0 while redemption keeps the price bracket.

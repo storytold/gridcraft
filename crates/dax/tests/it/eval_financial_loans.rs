@@ -585,6 +585,49 @@ fn xirr_keeps_a_tiny_payment_next_to_a_huge_one() {
 }
 
 #[test]
+fn pmt_scales_the_future_value_when_the_discount_underflows() {
+    // 2^-1100 underflows to zero alone, but 1e308 * 2^-1100 is still representable.
+    let expected = -(1e308_f64 * f64::from_bits(1) * 2f64.powi(-26));
+    assert_close(number("PMT(1, 1100, 0, 1e308)"), expected, "PMT with an underflowing discount");
+    assert_eq!(number("PMT(1, 1100, 0, 0)"), 0.0, "zero future value stays zero");
+}
+
+#[test]
+fn negative_rate_schedules_use_forward_balances() {
+    // Backward discounting overflows at a negative rate; the forward balances keep the split.
+    assert_close(number("IPMT(-0.5, 2, 60, 1000, -1000)"), 500.0, "negative-rate IPMT");
+    assert_close(number("PPMT(-0.5, 2, 60, 1000, -1000)"), 0.0, "negative-rate PPMT");
+    assert_close(number("IPMT(-0.5, 2, 60, 1000, -1000, 1)"), 1000.0, "negative-rate advance IPMT");
+    assert_close(number("PPMT(-0.5, 2, 60, 1000, -1000, 1)"), 0.0, "negative-rate advance PPMT");
+}
+
+#[test]
+fn rate_normalizes_the_boundary_quotient_before_summing_magnitudes() {
+    // The two quotient terms are -1e308 and 1e308; their absolute sum overflows but they cancel
+    // to zero at rate -0.75.
+    assert_close(number("RATE(0.5, 1.5e308, -5e307, 0, 1, -0.75)"), -0.75, "RATE with large quotient terms");
+}
+
+#[test]
+fn xnpv_and_xirr_keep_the_bin_compensation() {
+    // The bin holds total 2 and compensation 2^-52; rounding the pair to 2 before merging would
+    // cancel it against -2.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1, 44927.0 }, { 1.0000000000000002, 44927.0 }, { -2, 44927.0 } }), [Amount], [Date], 0)"#;
+    assert_relative_close(number(source), 2f64.powi(-52), "XNPV bin compensation");
+    // With the signs reversed the first-date net is -2^-52, so +2^-51 one year later gives rate 1.
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { -1.0000000000000002, 44927.0 }, { 2, 44927.0 }, { 4.440892098500626e-16, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "XIRR bin compensation");
+}
+
+#[test]
+fn xirr_brackets_a_root_close_to_the_negative_boundary() {
+    // The root is -1 + 2^-40, below the old -1 + 1e-12 fallback start.
+    let source =
+        r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { 9.094947017729282e-13, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), -1.0 + 2f64.powi(-40), "XIRR near -1");
+}
+
+#[test]
 fn pr3410_coderabbit_edge_cases() {
     assert_error("TIME(32768, 0, 0)");
     assert_close(number("PV(-0.5, 1050, 0, 1e-300)"), -1.2064114410120882e16, "PV overflow fallback");

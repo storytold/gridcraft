@@ -78,6 +78,14 @@ fn datatable_applies_declared_column_types() {
         let table = eval_table(source).expect("exact integer cell");
         assert_eq!(table.rows[0][0], Scalar::Integer(9007199254740993), "{source}");
     }
+    // Integer-form text parses directly as i64; beyond 2^53 it stays exact and out-of-range text
+    // is rejected rather than falling back to a float.
+    let table = eval_table(r#"DATATABLE("A", INTEGER, {{"9007199254740993"}})"#).expect("exact integer text");
+    assert_eq!(table.rows[0][0], Scalar::Integer(9007199254740993));
+    for source in [r#"DATATABLE("A", INTEGER, {{"99999999999999999999"}})"#, r#"DATATABLE("A", INTEGER, {{"2.5"}})"#] {
+        let error = eval_table(source).expect_err("invalid integer text is rejected");
+        assert!(error.contains("INTEGER"), "{source}: {error}");
+    }
 }
 
 #[test]

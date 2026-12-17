@@ -740,6 +740,20 @@ fn tbilleq(a: &support::Args<'_>) -> Result<Scalar, EvalError> {
 // PRICE / YIELD
 // ---------------------------------------------------------------------------------------------
 
+/// Returns `value / factor^exponent`, evaluating the quotient in the log domain when the discount
+/// power itself overflows or underflows. Zero stays zero so skipped zero coupons never form
+/// `0 / 0`.
+fn discounted_value(value: f64, factor: f64, exponent: f64) -> f64 {
+    if value == 0.0 {
+        return 0.0;
+    }
+    let power = factor.powf(exponent);
+    if power > 0.0 && power.is_finite() {
+        return value / power;
+    }
+    (value.abs().ln() - exponent * factor.ln()).exp().copysign(value)
+}
+
 fn price_value(settle: f64, maturity: f64, rate: f64, yld: f64, redemption: f64, freq: i64, basis: i64) -> Result<f64, EvalError> {
     let (period, accrued, to_next, count) = coupon_context(settle, maturity, freq, basis)?;
     if period <= 0.0 {
@@ -768,11 +782,11 @@ fn price_value(settle: f64, maturity: f64, rate: f64, yld: f64, redemption: f64,
     // A zero coupon is not a cash flow: skipping it avoids `0 / 0` when a negative-yield probe
     // makes the discount factor underflow. Redemption stays in the calculation even when its
     // discounted value overflows to infinity during bracketing.
-    let mut value = redemption / factor.powf(count - 1.0 + dsc) - coupon * a;
+    let mut value = discounted_value(redemption, factor, count - 1.0 + dsc) - coupon * a;
     if coupon != 0.0 {
         let mut k = 0.0;
         while k < count {
-            value += coupon / factor.powf(k + dsc);
+            value += discounted_value(coupon, factor, k + dsc);
             k += 1.0;
         }
     }
@@ -1029,12 +1043,12 @@ fn oddfprice_value(
     let remaining = coupon_schedule(first_coupon, maturity, freq)?.2 as f64;
     // Zero coupons are skipped before exponentiation so a negative-yield probe cannot form
     // `0 / 0` when the discount factor underflows; redemption always stays in the price.
-    let mut value = redemption / factor.powf(to_first + remaining) - coupon * accrued_units;
+    let mut value = discounted_value(redemption, factor, to_first + remaining) - coupon * accrued_units;
     if coupon != 0.0 {
-        value += coupon * first_coupon_units / factor.powf(to_first);
+        value += coupon * first_coupon_units * discounted_value(1.0, factor, to_first);
         let mut j = 1.0;
         while j <= remaining {
-            value += coupon / factor.powf(to_first + j);
+            value += discounted_value(coupon, factor, to_first + j);
             j += 1.0;
         }
     }

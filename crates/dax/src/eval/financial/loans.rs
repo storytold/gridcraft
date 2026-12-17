@@ -137,7 +137,16 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         if annuity == 0.0 {
             return Err(division_by_zero(name));
         }
-        Ok(-(rate * (pv + fv * discount)) / (advance_factor * annuity))
+        // When the discount factor itself underflows to zero, form `fv * discount` in the log
+        // domain so a representable product with a large future value (`PMT(1, 1100, 0, 1e308)`)
+        // is not rounded to zero.
+        let fv_discount = if discount == 0.0 && fv != 0.0 {
+            let (mantissa, exponent) = discounted_term_parts(fv, nper, rate).unwrap_or((f64::NAN, 0));
+            mantissa * pow2(exponent)
+        } else {
+            fv * discount
+        };
+        Ok(-(rate * (pv + fv_discount)) / (advance_factor * annuity))
     }
 }
 
@@ -273,7 +282,11 @@ fn interest_and_payment(name: &str, rate: f64, per: f64, nper: f64, pv: f64, fv:
     // cash flows instead of subtracting two forward-growth terms. Forward growth still carries
     // the balance while the factor is small, but subtracting `(1+r)^nper`-scale values loses
     // the balance completely at `IPMT(1, 60, 60, 1000)`, where the exact balance is 500.
-    let balance = if advance {
+    let balance = if rate < 0.0 {
+        // Negative rates make `(1+rate)^-m` overflow, so derive the balance from the forward
+        // annuities, whose growth factors underflow toward zero instead of cancelling.
+        if advance { -(future_value(name, rate, per - 2.0, pmt, pv, true)? - pmt) } else { -future_value(name, rate, per - 1.0, pmt, pv, false)? }
+    } else if advance {
         // Interest for period `per` accrues on the balance after the payment at the start of
         // period `per - 1`, leaving `nper - per + 1` periods for the remaining payments.
         let remaining = nper - per + 1.0;
@@ -580,16 +593,21 @@ fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: 
     // which stays nonzero for a boundary-only equation.
     let boundary_limit = if advance { fv } else { fv + pmt };
     if boundary_limit == 0.0 && rate < 0.0 {
-        let (residual, scale) = if advance {
-            let pv_term = pv * x.powf(nper - 1.0);
-            let pmt_term = pmt * series;
-            (pv_term + pmt_term, pv_term.abs() + pmt_term.abs())
+        // Normalize the two quotient terms by their maximum magnitude before summing them and
+        // their magnitudes: an absolute sum such as 2e308 would overflow to infinity even when
+        // the terms cancel to zero.
+        let (first, second) = if advance {
+            (pv * x.powf(nper - 1.0), pmt * series)
         } else {
-            let fv_term = -fv * growth_minus_one(rate, nper - 1.0) / rate;
-            let pv_term = pv * x.powf(nper - 1.0);
-            (fv_term + pv_term, fv_term.abs() + pv_term.abs())
+            (-fv * growth_minus_one(rate, nper - 1.0) / rate, pv * x.powf(nper - 1.0))
         };
-        return scale > 0.0 && scale.is_finite() && residual.is_finite() && residual.abs() <= 1e-9 * scale;
+        let max = first.abs().max(second.abs());
+        if max <= 0.0 || !max.is_finite() {
+            return false;
+        }
+        let residual = first / max + second / max;
+        let scale = first.abs() / max + second.abs() / max;
+        return residual.is_finite() && scale > 0.0 && residual.abs() <= 1e-9 * scale;
     }
     let factor = x.powf(nper);
     // The residual is the sum of these three terms. A single nonzero term is not a cancellation,
@@ -1302,29 +1320,32 @@ impl ExponentSum {
     /// exact cancellation of the higher buckets resets the accumulator so smaller buckets survive
     /// independently instead of being scaled through zero.
     fn normalized(&self) -> Option<(f64, i32)> {
-        let mut terms: Vec<(i32, u64, bool)> = Vec::with_capacity(self.bins.len());
+        let mut terms: Vec<(i32, u64, bool)> = Vec::with_capacity(self.bins.len() * 2);
         for &(exponent, ref sum) in &self.bins {
-            let value = sum.value();
-            if value == 0.0 || !value.is_finite() {
-                continue;
-            }
-            let bits = value.to_bits();
-            let negative = bits >> 63 != 0;
-            let raw = ((bits >> 52) & 0x7ff) as i32;
-            let fraction = bits & ((1u64 << 52) - 1);
-            let (significand, binary_exponent) = if raw == 0 {
-                let mut significand = fraction;
-                if significand == 0 {
+            // Feed the compensated sum's total and compensation separately so a compensation
+            // smaller than half an ulp of the total is not rounded away before the exact merge.
+            for value in [sum.total, sum.compensation] {
+                if value == 0.0 || !value.is_finite() {
                     continue;
                 }
-                let top = 63 - significand.leading_zeros() as i32;
-                let shift = 52 - top;
-                significand <<= shift;
-                (significand, exponent - 1074 - shift)
-            } else {
-                (fraction | (1u64 << 52), exponent + raw - 1075)
-            };
-            terms.push((binary_exponent + 52, significand, negative));
+                let bits = value.to_bits();
+                let negative = bits >> 63 != 0;
+                let raw = ((bits >> 52) & 0x7ff) as i32;
+                let fraction = bits & ((1u64 << 52) - 1);
+                let (significand, binary_exponent) = if raw == 0 {
+                    let mut significand = fraction;
+                    if significand == 0 {
+                        continue;
+                    }
+                    let top = 63 - significand.leading_zeros() as i32;
+                    let shift = 52 - top;
+                    significand <<= shift;
+                    (significand, exponent - 1074 - shift)
+                } else {
+                    (fraction | (1u64 << 52), exponent + raw - 1075)
+                };
+                terms.push((binary_exponent + 52, significand, negative));
+            }
         }
         terms.sort_by_key(|term| std::cmp::Reverse(term.0));
         // A term more than this many bits below the current high part cannot cancel it and
@@ -1661,7 +1682,10 @@ fn solve_xirr(flows: &[XirrFlow], guess: f64) -> Option<f64> {
     // evaluated in log space, so the lower end can approach -1 without requiring a discount factor
     // or a discounted payment to fit in `f64`.
     let max_offset = flows.iter().map(|flow| flow.offset).fold(0.0, f64::max).max(1.0);
-    let mut lower = -1.0 + 1e-12;
+    // Start at the first representable rate above -1 so a root very close to the boundary
+    // (e.g. `-1 + 2^-40`) is still bracketed; fall back to the finite-endpoint bound when the
+    // residual cannot be evaluated at that rate.
+    let mut lower = -1.0 + f64::EPSILON / 2.0;
     let mut lower_value = xirr_value(flows, lower).0;
     if !lower_value.is_finite() {
         lower = (-700.0 / max_offset).exp_m1().max(-1.0 + 1e-12);
