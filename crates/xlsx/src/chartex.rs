@@ -677,7 +677,16 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         );
     } else {
         let mut chart_area = ch.format.chart_area.clone();
-        if chart_area.fill.is_none() {
+        // ChartEx has no picture-fill relationship in this writer: a picture lives in the
+        // GridCraft extension below. Do not emit a native white/other fallback beside it, or
+        // native fill precedence on reopen would replace the whole fill slot and drop the
+        // picture.
+        let has_picture = chart_area.picture.clone().and_then(|picture| picture.sanitized()).is_some();
+        if has_picture {
+            chart_area.fill = None;
+            chart_area.pattern = None;
+            chart_area.gradient = None;
+        } else if chart_area.fill.is_none() {
             chart_area.fill = Some([255, 255, 255, 255]);
         }
         s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
@@ -741,6 +750,27 @@ fn gridline_xml(stroke: &gridcraft_model::ChartStroke) -> String {
 #[cfg(test)]
 mod quartile_tests {
     use super::*;
+
+    /// A chart-area picture lives in the GridCraft extension (ChartEx has no picture relationship
+    /// in this writer); the native part must not carry a fallback fill that wins on reopen.
+    #[test]
+    fn a_chart_area_picture_survives_repeated_chartex_saves() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let mut chart = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        chart.format.chart_area.picture = Some(gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![0x89, b'P', b'N', b'G']),
+            mime: "image/png".into(),
+            ..Default::default()
+        });
+        let saved = write_chartex(&Workbook::default(), 0, &chart, &mut Vec::new());
+        assert!(saved.contains("<cx:spPr></cx:spPr>"), "the chart area writes no fallback fill: {saved}");
+        let mut back = read_chartex(&crate::xml::parse(saved.as_bytes()).unwrap()).unwrap();
+        assert!(back.format.chart_area.picture.is_some(), "the chart-area picture survives a reopen: {saved}");
+        back.format.chart_area.fill = None;
+        let again = write_chartex(&Workbook::default(), 0, &back, &mut Vec::new());
+        let back = read_chartex(&crate::xml::parse(again.as_bytes()).unwrap()).unwrap();
+        assert!(back.format.chart_area.picture.is_some(), "a second save keeps the chart-area picture");
+    }
 
     #[test]
     fn default_white_chart_area_survives_repeated_chartex_saves() {

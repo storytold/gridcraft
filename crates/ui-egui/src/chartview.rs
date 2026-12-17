@@ -74,6 +74,17 @@ pub(crate) fn selected_element(ctx: &egui::Context, id: u32) -> ChartElement {
     ctx.data_mut(|d| d.get_temp(egui::Id::unique(("chart_element", id)))).unwrap_or_default()
 }
 
+/// Whether a series Delete in this chart stays suppressed until the user selects another
+/// element: the removed series' shifted successor still occupies the old index.
+pub(crate) fn series_deleted(ctx: &egui::Context, id: u32) -> bool {
+    ctx.data(|d| d.get_temp::<()>(egui::Id::unique(("chart_series_deleted", id))).is_some())
+}
+
+/// Restores the series-delete guard saved with a window's chart-element selection.
+pub(crate) fn restore_series_deleted(ctx: &egui::Context, id: u32) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_series_deleted", id)), ()));
+}
+
 /// Changes the selected group and invalidates geometry cached for the previous group.
 pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement) {
     if selected_element(ctx, id) != element {

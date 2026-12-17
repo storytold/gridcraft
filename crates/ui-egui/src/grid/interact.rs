@@ -1400,7 +1400,7 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
     // removed series now names a different one: a repeated Delete must not remove that series
     // too. The state lasts until the person selects another element; switching straight to Chart
     // Area would let the repeat delete the whole chart instead.
-    if ctx.data(|d| d.get_temp::<()>(egui::Id::unique(("chart_series_deleted", id))).is_some()) {
+    if crate::chartview::series_deleted(ctx, id) {
         return true;
     }
     if let Some(chart) = sh.charts.iter().find(|c| c.id == id) {
@@ -1418,7 +1418,7 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
             }
             ChartElement::Series(i) if chart.series.len() > 1 => {
                 app.run_or_alert("chart.selectData", json!({"chart":id,"removeSeries":[i]}));
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("chart_series_deleted", id)), ()));
+                crate::chartview::restore_series_deleted(ctx, id);
             }
             ChartElement::Series(_) => {
                 app.message = Some(("Data Series".into(), "The last series cannot be removed. To delete the entire chart, select Chart Area.".into()))

@@ -148,7 +148,16 @@ pub(crate) fn point_label<'a>(
             p.show_legend_key.unwrap_or(o.show_legend_key),
         ),
         (Some(o), None) => (o.show_value, o.show_series_name, o.show_category_name, o.show_percentage, o.show_legend_key),
-        (None, _) => (true, false, false, false, false),
+        // With no chart-group block a point-only series still starts from the value-only
+        // defaults and applies its own content overrides on top.
+        (None, Some(p)) => (
+            p.show_value.unwrap_or(true),
+            p.show_series_name.unwrap_or(false),
+            p.show_category_name.unwrap_or(false),
+            p.show_percentage.unwrap_or(false),
+            p.show_legend_key.unwrap_or(false),
+        ),
+        (None, None) => (true, false, false, false, false),
     };
     let number_format = point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()));
     let fmt = Fmt::new(number_format.unwrap_or(series_number_format));

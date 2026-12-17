@@ -27,6 +27,30 @@ const MAX_STROKE_POINTS: usize = 1 << 17;
 
 type Path = Vec<Vec<[f32; 2]>>;
 
+/// One filled path prepared for scan-conversion inside a same-colour opaque batch.
+struct BatchPath {
+    /// Edges as `[top y, bottom y, x0, y0, x1, y1]`, sorted by top.
+    edges: Vec<[f32; 6]>,
+    /// Index of the next edge to activate as rows advance.
+    next: usize,
+    /// Edges crossing the current row.
+    active: Vec<[f32; 6]>,
+    /// Canvas-clipped bounding box.
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+}
+
+/// Consecutive opaque fills of one colour. Summing per-pixel coverage assumes the fragments are
+/// disjoint: adjacent pieces sharing a pixel then reach full coverage, but overlapping pieces
+/// double-cover it. Instead the batch is scan-converted together and the paths' horizontal spans
+/// are unioned per sub-scanline, which is exact for both adjacent and overlapping fragments.
+struct OpaqueBatch {
+    color: Rgba,
+    paths: Vec<BatchPath>,
+}
+
 struct Canvas {
     w: usize,
     h: usize,
@@ -34,52 +58,127 @@ struct Canvas {
     acc: Vec<f32>,
     /// Scan-conversion work left (see [`MAX_SCAN_WORK`]).
     work: u64,
-    /// Coverage accumulated for the opaque fill colour currently being painted (see [`Self::paint`]).
-    cover: Vec<f32>,
-    cover_color: Option<Rgba>,
-    /// Indices with non-zero pending coverage, so flushing touches only painted pixels.
-    touched: Vec<u32>,
+    /// Same-colour opaque fills waiting to be scan-converted together.
+    opaque: Option<OpaqueBatch>,
 }
 
 impl Canvas {
-    /// Paints `color` at pixel `(x, y)` with coverage `cov`. Opaque fills of the same color
-    /// accumulate their coverage before blending: adjacent pieces sharing an edge each cover part
-    /// of the boundary pixel, and blending them one by one would composite the second partial
-    /// coverage over the first (leaving 25% of the background at a 50/50 split). A single blend of
-    /// their summed coverage paints the shared edge solidly.
-    fn paint(&mut self, x: usize, y: usize, color: Rgba, cov: f32) {
-        if color[3] != 255 {
-            self.flush_cover();
-            self.blend(x, y, color, cov);
-            return;
-        }
-        if self.cover_color != Some(color) {
-            self.flush_cover();
-            self.cover_color = Some(color);
-        }
-        let idx = y * self.w + x;
-        if let Some(cover) = self.cover.get_mut(idx) {
-            let before = *cover;
-            *cover = before + cov;
-            if before == 0.0 && cov > 0.0 {
-                self.touched.push(idx as u32);
-            }
-        }
+    /// Blends the union coverage of the pending same-colour opaque batch, then clears it.
+    fn flush_cover(&mut self) {
+        let Some(batch) = self.opaque.take() else { return };
+        self.scan_batch(batch);
     }
 
-    /// Blends the coverage accumulated for the current opaque color, in one pass per touched
-    /// pixel, and clears it.
-    fn flush_cover(&mut self) {
-        let Some(color) = self.cover_color.take() else { return };
-        for i in 0..self.touched.len() {
-            let idx = self.touched[i] as usize;
-            let cov = self.cover[idx].min(1.0);
-            self.cover[idx] = 0.0;
-            if cov > 0.0 {
-                self.blend(idx % self.w, idx / self.w, color, cov);
+    /// Scan-converts an opaque same-colour batch. Per row and vertical sub-sample, each path's
+    /// spans are unioned across the batch before the pixel coverage is summed and blended once.
+    fn scan_batch(&mut self, mut batch: OpaqueBatch) {
+        let mut paths = std::mem::take(&mut batch.paths);
+        if paths.is_empty() {
+            return;
+        }
+        paths.sort_by(|a, b| a.edges[0][0].total_cmp(&b.edges[0][0]));
+        let min_row = paths.iter().map(|p| p.y0).min().unwrap_or(0);
+        let max_row = paths.iter().map(|p| p.y1).max().unwrap_or(0);
+        let mut pending = 0usize;
+        let mut active_paths: Vec<usize> = Vec::new();
+        let mut spans: [Vec<(f32, f32)>; SUB] = std::array::from_fn(|_| Vec::new());
+        let mut xs: Vec<f32> = Vec::new();
+        for py in min_row..max_row {
+            let mut row_x0 = usize::MAX;
+            let mut row_x1 = 0usize;
+            for sub in &mut spans {
+                sub.clear();
+            }
+            while pending < paths.len() && paths[pending].edges[0][0] < py as f32 + 1.0 {
+                active_paths.push(pending);
+                pending += 1;
+            }
+            let mut keep = 0usize;
+            let mut exhausted = false;
+            for k in 0..active_paths.len() {
+                let pi = active_paths[k];
+                {
+                    let path = &mut paths[pi];
+                    while path.next < path.edges.len() && path.edges[path.next][0] < py as f32 + 1.0 {
+                        path.active.push(path.edges[path.next]);
+                        path.next += 1;
+                    }
+                    path.active.retain(|e| e[1] > py as f32);
+                }
+                let path = &paths[pi];
+                let done = path.active.is_empty() && path.next >= path.edges.len();
+                if !done {
+                    active_paths[keep] = pi;
+                    keep += 1;
+                }
+                if path.active.is_empty() {
+                    continue;
+                }
+                let cost = (path.active.len() * SUB) as u64 + (path.x1 - path.x0) as u64;
+                if cost > self.work {
+                    self.work = 0;
+                    exhausted = true;
+                    break;
+                }
+                self.work -= cost;
+                for (s, sub) in spans.iter_mut().enumerate() {
+                    let sy = py as f32 + (s as f32 + 0.5) / SUB as f32;
+                    xs.clear();
+                    for e in &path.active {
+                        if sy >= e[0] && sy < e[1] {
+                            xs.push(e[2] + (sy - e[3]) * (e[4] - e[2]) / (e[5] - e[3]));
+                        }
+                    }
+                    xs.sort_by(f32::total_cmp);
+                    for pair in xs.as_chunks::<2>().0 {
+                        let a = pair[0].max(path.x0 as f32);
+                        let b = pair[1].min(path.x1 as f32);
+                        if b <= a {
+                            continue;
+                        }
+                        sub.push((a, b));
+                        row_x0 = row_x0.min(a.floor() as usize);
+                        row_x1 = row_x1.max((b.ceil() as usize).min(self.w));
+                    }
+                }
+            }
+            active_paths.truncate(keep);
+            if exhausted {
+                return;
+            }
+            if row_x0 >= row_x1 {
+                continue;
+            }
+            let bw = row_x1 - row_x0;
+            if self.acc.len() < bw + 1 {
+                self.acc.resize(bw + 1, 0.0);
+            }
+            for v in self.acc.iter_mut().take(bw) {
+                *v = 0.0;
+            }
+            for sub in &mut spans {
+                if sub.is_empty() {
+                    continue;
+                }
+                sub.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+                let mut cur = sub[0];
+                for &(start, end) in &sub[1..] {
+                    if start <= cur.1 {
+                        cur.1 = cur.1.max(end);
+                    } else {
+                        add_span(&mut self.acc, row_x0, cur);
+                        cur = (start, end);
+                    }
+                }
+                add_span(&mut self.acc, row_x0, cur);
+            }
+            for px in row_x0..row_x1 {
+                let cov = self.acc.get(px - row_x0).copied().unwrap_or(0.0);
+                if cov > 0.0 {
+                    self.blend(px, py, batch.color, cov);
+                }
             }
         }
-        self.touched.clear();
     }
 
     fn blend(&mut self, x: usize, y: usize, c: Rgba, cov: f32) {
@@ -137,73 +236,31 @@ impl Canvas {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let bw = x1 - x0;
-        if self.acc.len() < bw + 1 {
-            self.acc.resize(bw + 1, 0.0);
-        }
-        // Active-edge list: edges join when the scan reaches their top and leave past their
-        // bottom, so each row tests only the edges crossing it instead of every edge.
         edges.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let mut pending = edges.iter().peekable();
-        let mut active: Vec<[f32; 6]> = Vec::new();
-        let mut xs: Vec<f32> = Vec::new();
-        for py in y0..y1 {
-            while let Some(e) = pending.next_if(|e| e[0] < py as f32 + 1.0) {
-                active.push(*e);
+        let prepared = BatchPath { edges, next: 0, active: Vec::new(), x0, x1, y0, y1 };
+        if color[3] == 255 {
+            if self.opaque.as_ref().is_some_and(|batch| batch.color != color) {
+                self.flush_cover();
             }
-            active.retain(|e| e[1] > py as f32);
-            if active.is_empty() {
-                continue;
-            }
-            // The row's edge tests and its `bw` accumulator clears and blends, charged before any of
-            // them, so rows with no coverage still count.
-            let cost = (active.len() * SUB) as u64 + bw as u64;
-            if cost > self.work {
-                self.work = 0;
-                return;
-            }
-            self.work -= cost;
-            for v in self.acc.iter_mut().take(bw) {
-                *v = 0.0;
-            }
-            let mut any = false;
-            for s in 0..SUB {
-                let sy = py as f32 + (s as f32 + 0.5) / SUB as f32;
-                xs.clear();
-                for e in &active {
-                    if sy >= e[0] && sy < e[1] {
-                        xs.push(e[2] + (sy - e[3]) * (e[4] - e[2]) / (e[5] - e[3]));
-                    }
-                }
-                xs.sort_by(f32::total_cmp);
-                for pair in xs.as_chunks::<2>().0 {
-                    let (a, b) = (pair[0].max(x0 as f32), pair[1].min(x1 as f32));
-                    if b <= a {
-                        continue;
-                    }
-                    any = true;
-                    let ia = a.floor() as usize;
-                    let ib = (b.ceil() as usize).min(x1);
-                    for px in ia..ib {
-                        let l = a.max(px as f32);
-                        let r = b.min(px as f32 + 1.0);
-                        if r > l
-                            && let Some(v) = self.acc.get_mut(px - x0)
-                        {
-                            *v += (r - l) / SUB as f32;
-                        }
-                    }
-                }
-            }
-            if !any {
-                continue;
-            }
-            for px in x0..x1 {
-                let cov = self.acc.get(px - x0).copied().unwrap_or(0.0);
-                if cov > 0.0 {
-                    self.paint(px, py, color, cov);
-                }
-            }
+            self.opaque.get_or_insert_with(|| OpaqueBatch { color, paths: Vec::new() }).paths.push(prepared);
+        } else {
+            self.flush_cover();
+            self.scan_batch(OpaqueBatch { color, paths: vec![prepared] });
+        }
+    }
+}
+
+/// Adds one horizontal span's coverage to the row accumulator.
+fn add_span(acc: &mut [f32], row_x0: usize, (a, b): (f32, f32)) {
+    let ia = a.floor() as usize;
+    let ib = (b.ceil() as usize).max(ia + 1);
+    for px in ia..ib {
+        let l = a.max(px as f32);
+        let r = b.min(px as f32 + 1.0);
+        if r > l
+            && let Some(v) = acc.get_mut(px - row_x0)
+        {
+            *v += (r - l) / SUB as f32;
         }
     }
 }
@@ -438,7 +495,7 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
     for _ in 0..w * h {
         buf.extend_from_slice(&background);
     }
-    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, cover: vec![0.0; w * h], cover_color: None, touched: Vec::new() };
+    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, opaque: None };
     // Tiles of one picture share their encoded bytes; decode each payload once per call.
     let mut retained: u64 = 0;
     let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
@@ -575,16 +632,7 @@ mod tests {
     #[test]
     fn fills_stop_when_the_work_allowance_is_spent() {
         let square = vec![vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]];
-        let mut cv = Canvas {
-            w: 4,
-            h: 4,
-            buf: vec![0; 64],
-            acc: Vec::new(),
-            work: 2 * SUB as u64 * 4 + 16,
-            cover: vec![0.0; 16],
-            cover_color: None,
-            touched: Vec::new(),
-        };
+        let mut cv = Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: 2 * SUB as u64 * 4 + 16, opaque: None };
         cv.fill(&square, [255; 4]);
         cv.flush_cover();
         assert!(cv.buf.iter().all(|&b| b == 255));
@@ -604,6 +652,18 @@ mod tests {
         let img = rasterize(&[left, right], 4, 4, [0, 0, 0, 0]);
         let at = (2 + 4 * 2) * 4;
         assert_eq!(&img[at..at + 4], &[255, 0, 0, 255], "the shared-edge pixel is fully covered");
+    }
+
+    /// Identical overlapping opaque fills cover the same half of a boundary pixel twice; their
+    /// union is still half a pixel, so the background must stay half visible.
+    #[test]
+    fn overlapping_opaque_polygons_do_not_double_cover_a_pixel() {
+        let fill = Prim::Polygon { pts: vec![[0.0, 0.0], [2.5, 0.0], [2.5, 4.0], [0.0, 4.0]], fill: [255, 0, 0, 255], stroke: None };
+        let img = rasterize(&[fill.clone(), fill], 4, 4, [0, 0, 0, 0]);
+        let edge = (2 + 4 * 2) * 4;
+        assert_eq!(&img[edge..edge + 4], &[255, 0, 0, 128], "the overlapped half pixel stays 50% covered");
+        let inside = (1 + 4 * 2) * 4;
+        assert_eq!(&img[inside..inside + 4], &[255, 0, 0, 255], "the interior is still opaque");
     }
 
     /// Security: a polyline over the point cap builds no segment paths at all, solid or dashed.

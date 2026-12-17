@@ -26,9 +26,10 @@ pub struct WindowUi {
     selected_object: Option<gridcraft_engine::model::ObjRef>,
     /// The workbook and object the chart-element selection belongs to (chart ids are local).
     selected_object_scope: Option<(u64, gridcraft_engine::model::ObjRef)>,
-    /// The chart element selected in this window (the selection itself lives in the shared egui
-    /// context, so it is saved here while another window is drawn and restored on return).
-    chart_element: Option<(u32, crate::chartview::ChartElement)>,
+    /// The chart element selected in this window and its series-delete guard (the selection itself
+    /// lives in the shared egui context, so both are saved here while another window is drawn and
+    /// restored on return).
+    chart_element: Option<(u32, crate::chartview::ChartElement, bool)>,
     tab_run: Option<(u64, usize, u32, CellRef)>,
     open_switch_windows: bool,
     /// The ribbon tab this window shows. A contextual tab depends on this window's selection, so
@@ -127,15 +128,16 @@ impl SheetApp {
             self.ui_window = active;
             return;
         };
-        // Save the outgoing window's chart-element selection before the shared egui context is
-        // reused: chart ids are not unique across windows or workbooks.
+        // Save the outgoing window's chart-element selection and delete guard before the shared
+        // egui context is reused: chart ids are not unique across windows or workbooks.
         self.chart_element = self.selected_chart().map(|id| {
             let element = self.chart_context.as_ref().map(|ctx| crate::chartview::selected_element(ctx, id)).unwrap_or_default();
-            (id, element)
+            let series_deleted = self.chart_context.as_ref().is_some_and(|ctx| crate::chartview::series_deleted(ctx, id));
+            (id, element, series_deleted)
         });
         let mut outgoing = WindowUi::fresh(&self.grid, &self.ui.ribbon_tab);
         self.swap_window_ui(&mut outgoing);
-        if let (Some(ctx), Some((id, _))) = (&self.chart_context, outgoing.chart_element) {
+        if let (Some(ctx), Some((id, _, _))) = (&self.chart_context, outgoing.chart_element) {
             crate::chartview::clear_element(ctx, id);
         }
         if let Some(window) = self.session.window(previous) {
@@ -156,11 +158,17 @@ impl SheetApp {
             && let Some(id) = self.selected_chart()
         {
             crate::chartview::clear_element(ctx, id);
-            if let Some((saved_id, element)) = self.chart_element
+            if let Some((saved_id, element, series_deleted)) = self.chart_element
                 && saved_id == id
-                && element != crate::chartview::ChartElement::default()
             {
-                crate::chartview::select_element(ctx, id, element);
+                if element != crate::chartview::ChartElement::default() {
+                    crate::chartview::select_element(ctx, id, element);
+                }
+                // Restore after `select_element`: choosing an element clears the guard, but a
+                // return to the same selection must keep a repeated Delete suppressed.
+                if series_deleted {
+                    crate::chartview::restore_series_deleted(ctx, id);
+                }
             }
         }
         self.chart_element = None;

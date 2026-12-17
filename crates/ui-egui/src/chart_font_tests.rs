@@ -133,6 +133,35 @@ fn chart_element_selection_survives_drawing_another_window() {
     assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::Series(0), "drawing the same window again keeps it");
 }
 
+/// The series-delete guard belongs to the window too: switching away and back without choosing
+/// another element must not re-enable Delete on the series that shifted into the removed index.
+#[test]
+fn chart_series_delete_guard_survives_drawing_another_window() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell":"A1", "input":"1"})).unwrap();
+    let id = session.execute("insert.chart", json!({"range":"A1", "type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.select_object_id(Some(id));
+    chartview::select_element(&ctx, id, chartview::ChartElement::Series(0));
+    chartview::restore_series_deleted(&ctx, id);
+    let drawing = app.session.active_window().unwrap();
+
+    app.run("view.newWindow", json!({})).unwrap();
+    let other = app.session.active_window().unwrap();
+    assert_ne!(drawing, other);
+    app.show_window(other);
+    assert!(!chartview::series_deleted(&ctx, id), "the new window has no delete guard of its own");
+
+    app.show_window(drawing);
+    assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::Series(0), "switching back keeps the element");
+    assert!(chartview::series_deleted(&ctx, id), "and keeps the delete guard");
+    chartview::select_element(&ctx, id, chartview::ChartElement::Title);
+    assert!(!chartview::series_deleted(&ctx, id), "choosing another element clears the guard");
+}
+
 /// A font command addressed to another window must use that window's object selection, not the
 /// chart selected in the window that happened to be in front when the request arrived.
 #[test]

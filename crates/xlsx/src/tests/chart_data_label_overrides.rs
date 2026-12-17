@@ -2,7 +2,8 @@
 //! series-versus-chart-group precedence, and their XLSX round trips.
 
 use gridcraft_model::{
-    Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartPointLabels, ChartSurface, ChartTextFormat, LegendPos, Series, Workbook,
+    Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartPointLabels, ChartSeriesFormat, ChartSurface, ChartTextFormat, LegendPos, Series,
+    Workbook,
 };
 
 fn chart() -> Chart {
@@ -136,12 +137,44 @@ fn a_point_only_series_block_inherits_the_group_content() {
     assert!(style.data_labels.as_ref().expect("series label block").points[&1].delete);
 
     ch.data_labels = true;
-    let back = read(&written(&ch));
+    let saved = written(&ch);
+    let series = saved.split("<c:ser>").nth(1).expect("series element");
+    assert!(!series.contains("<c:showVal") && !series.contains("<c:showCatName"), "a point-only block emits no content flags: {saved}");
+    let back = read(&saved);
     let style = back.format.series.get(&0).expect("series point overrides after save");
     assert!(style.data_labels_inherit, "the point-only block stays point-only after a save");
     assert!(style.data_labels.as_ref().expect("series label block").points[&1].delete);
     let group = back.format.data_label_options.as_ref().expect("group options after save");
     assert!(!group.show_value && group.show_category_name);
+}
+
+/// Explicit series content flags without point overrides must be native XML, not just an
+/// extension record, so a reader that ignores the extension still sees them.
+#[test]
+fn explicit_series_flags_are_written_natively_without_point_overrides() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.data_label_options = Some(ChartDataLabels { show_value: false, show_category_name: true, ..Default::default() });
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels { show_value: true, show_category_name: false, ..Default::default() }),
+            data_labels_inherit: false,
+            ..Default::default()
+        },
+    );
+    let xml = written(&ch);
+    let series = xml.split("<c:ser>").nth(1).expect("series element");
+    assert!(series.contains("<c:dLbls>"), "the series states its own label block: {xml}");
+    assert!(series.contains("<c:showVal val=\"1\"/>") && series.contains("<c:showCatName val=\"0\"/>"), "series content flags are native: {xml}");
+    let start = xml.find("<c:extLst>").expect("extension");
+    let end = xml.find("</c:extLst>").expect("extension end") + "</c:extLst>".len();
+    let native_only = format!("{}{}", &xml[..start], &xml[end..]);
+    let back = read(&native_only);
+    let style = back.format.series.get(&0).expect("series label block in native-only XML");
+    assert!(!style.data_labels_inherit);
+    let labels = style.data_labels.as_ref().expect("series labels");
+    assert!(labels.show_value && !labels.show_category_name, "native series flags beat the group content: {labels:?}");
 }
 
 /// Explicit content flags on a series `dLbls` are series-local overrides, not inherited content.

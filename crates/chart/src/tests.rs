@@ -4312,6 +4312,29 @@ fn a_point_only_series_label_block_inherits_the_group_content() {
     assert!(crate::render::point_label(&c, 0, 1, 34.0, "0", "North", Some("Q2"), None).is_none(), "the series-local point delete still applies");
 }
 
+/// Without a chart-group block, a point-only series block still applies its content overrides
+/// to the default value-only label settings.
+#[test]
+fn a_point_only_series_label_block_uses_default_content_without_group_options() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = true;
+    c.format.data_label_options = None;
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels {
+                points: std::iter::once((0, ChartPointLabels { show_value: Some(false), show_category_name: Some(true), ..Default::default() }))
+                    .collect(),
+                ..Default::default()
+            }),
+            data_labels_inherit: true,
+            ..Default::default()
+        },
+    );
+    let label = crate::render::point_label(&c, 0, 0, 12.0, "0", "North", Some("Q1"), None).expect("point 0 label");
+    assert_eq!(label.text, "Q1", "the point's category flag overrides the default value-only label");
+}
+
 #[derive(Default)]
 struct WideFontMeasure;
 

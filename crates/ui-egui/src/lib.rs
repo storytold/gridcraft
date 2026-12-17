@@ -352,8 +352,9 @@ pub struct SheetApp {
     pub selected_object: Option<gridcraft_engine::model::ObjRef>,
     /// The workbook and object the chart-element selection belongs to; chart ids are workbook-local.
     selected_object_scope: Option<(u64, gridcraft_engine::model::ObjRef)>,
-    /// The active window's chart-element selection, parked with its window's interface state.
-    chart_element: Option<(u32, chartview::ChartElement)>,
+    /// The active window's chart-element selection and series-delete guard, parked with its
+    /// window's interface state.
+    chart_element: Option<(u32, chartview::ChartElement, bool)>,
     chart_context: Option<egui::Context>,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,

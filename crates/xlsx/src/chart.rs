@@ -3341,13 +3341,30 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
     }
     // Series-owned label overrides go in this series' own `c:dLbls`, not the chart group's:
     // the group's point indices are shared by every series and cannot express a scoped delete.
-    if let Some(labels) = stored.and_then(|style| style.data_labels.as_ref())
-        && !labels.points.is_empty()
+    if let Some(style) = stored
+        && let Some(labels) = style.data_labels.as_ref()
+        && (!style.data_labels_inherit || !labels.points.is_empty())
     {
         let mut dl = String::from("<c:dLbls>");
         for (index, label) in &labels.points {
             if *label != gridcraft_model::ChartPointLabels::default() {
                 dl.push_str(&point_labels_xml(*index, label, sink));
+            }
+        }
+        if !style.data_labels_inherit {
+            // Explicit series flags override the chart group's content natively, so a reader that
+            // ignores the GridCraft extension still sees them. A point-only block stays free of
+            // content flags and inherits the group's.
+            let flags = [
+                ("showLegendKey", labels.show_legend_key),
+                ("showVal", labels.show_value),
+                ("showCatName", labels.show_category_name),
+                ("showSerName", labels.show_series_name),
+                ("showPercent", labels.show_percentage),
+                ("showBubbleSize", false),
+            ];
+            for (name, value) in flags {
+                let _ = write!(dl, "<c:{name} val=\"{}\"/>", u8::from(value));
             }
         }
         dl.push_str("</c:dLbls>");

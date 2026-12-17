@@ -126,7 +126,7 @@ pub(super) fn overlay_feathered(shape: &Shape<'_>, effects: &ChartEffects) -> Ve
 /// fading towards the boundary. `None` when no positive radius applies or the shape cannot be
 /// inset (a wedge), so the caller keeps its normal fill and overlay.
 pub(super) fn feathered_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Option<Vec<Prim>> {
-    let radius = length(effects.soft_edge.as_ref().map(|edge| edge.radius));
+    let radius = fitted_radius(shape, length(effects.soft_edge.as_ref().map(|edge| edge.radius)));
     if radius <= 0.0 || matches!(shape, Shape::Wedge { .. }) {
         return None;
     }
@@ -156,7 +156,29 @@ pub(super) fn feathered_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffec
         let Some(color) = tint(fill, level) else { continue };
         edge_quads(&outer_pts, &inner_pts, color, &mut out);
     }
-    Some(out)
+    // Never report a replacement with nothing to paint: callers use `Some` to omit the original
+    // fill, which would make a narrow shape disappear.
+    (!out.is_empty()).then_some(out)
+}
+
+/// The soft-edge radius fitted to the shape's available dimensions: half the smaller side of a
+/// rectangle, or the nearest vertex's distance to a polygon's centroid. A larger radius would
+/// collapse every contour and leave no visible bands.
+fn fitted_radius(shape: &Shape<'_>, radius: f32) -> f32 {
+    if radius <= 0.0 || !radius.is_finite() {
+        return 0.0;
+    }
+    let limit = match *shape {
+        Shape::Rect { w, h } => (w.min(h) / 2.0).max(0.0),
+        Shape::Polygon(pts) if pts.len() >= 3 => {
+            let n = pts.len() as f32;
+            let cx = pts.iter().map(|p| p[0]).sum::<f32>() / n;
+            let cy = pts.iter().map(|p| p[1]).sum::<f32>() / n;
+            pts.iter().map(|p| ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt()).fold(f32::INFINITY, f32::min)
+        }
+        _ => 0.0,
+    };
+    if limit.is_finite() { radius.min(limit) } else { 0.0 }
 }
 
 /// `color` with its alpha multiplied by `opacity` (0–1); `None` when fully transparent.
@@ -390,7 +412,7 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
 /// A soft edge applied over a fill that was not replaced by [`feathered_fill`] (a picture,
 /// pattern or gradient fill): inset bands inside the boundary with decreasing alpha.
 fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<Prim>) {
-    let radius = length(Some(soft.radius));
+    let radius = fitted_radius(shape, length(Some(soft.radius)));
     if radius <= 0.0 {
         return;
     }
@@ -408,12 +430,17 @@ fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<
 }
 
 /// The shape's boundary shrunk by `inset` points, as polygon points. Wedges have no inset ring.
+/// A rectangle collapses to its centre lines once the inset reaches half its smaller side; the
+/// zero-width outline is kept so the innermost band still spans from the previous inset to it.
 fn inset_outline(shape: &Shape<'_>, inset: f32) -> Option<Vec<[f32; 2]>> {
     match *shape {
         Shape::Rect { x, y, w, h } => {
-            let (w, h) = (w - 2.0 * inset, h - 2.0 * inset);
-            (w > 0.0 && h > 0.0)
-                .then(|| vec![[x + inset, y + inset], [x + inset + w, y + inset], [x + inset + w, y + inset + h], [x + inset, y + inset + h]])
+            if w <= 0.0 || h <= 0.0 {
+                return None;
+            }
+            let (ix, iy) = (inset.min(w / 2.0).max(0.0), inset.min(h / 2.0).max(0.0));
+            let (iw, ih) = (w - 2.0 * ix, h - 2.0 * iy);
+            (iw >= 0.0 && ih >= 0.0).then(|| vec![[x + ix, y + iy], [x + ix + iw, y + iy], [x + ix + iw, y + iy + ih], [x + ix, y + iy + ih]])
         }
         Shape::Polygon(pts) => (pts.len() >= 3).then(|| deflate(pts, inset)),
         Shape::Wedge { .. } => None,
@@ -822,7 +849,8 @@ mod tests {
     #[test]
     fn soft_edge_emits_an_inset_interior_and_fading_bands() {
         let effects = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
-        assert!(overlay(&rect(), FILL, &effects).is_empty(), "the fill itself carries the soft edge, no overlay");
+        assert!(overlay_feathered(&rect(), &effects).is_empty(), "a feathered fill gets no second soft-edge overlay");
+        assert!(!overlay(&rect(), FILL, &effects).is_empty(), "a non-feathered fill still needs the overlay bands");
         let out = feathered_fill(&rect(), FILL, &effects).expect("a feathered solid fill");
         let Prim::Rect { x, y, w, h, fill, .. } = out[0] else { panic!("interior first: {:?}", out[0]) };
         assert_eq!((x, y, w, h), (14.0, 24.0, 32.0, 22.0), "interior inset by the radius");
@@ -841,6 +869,25 @@ mod tests {
             alphas.push(fill[3]);
         }
         assert!(alphas[0] < alphas[1] && alphas[1] < alphas[2], "the fill fades towards the edge: {alphas:?}");
+    }
+
+    #[test]
+    fn a_narrow_soft_edge_fits_its_bands_within_the_shape() {
+        let effects = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 5.0 }), ..Default::default() };
+        let thin = Shape::Rect { x: 0.0, y: 0.0, w: 2.0, h: 20.0 };
+        let out = feathered_fill(&thin, FILL, &effects).expect("a thin bar still gets feathered bands");
+        assert!(!out.is_empty(), "the narrow bar keeps visible geometry");
+        for p in &out {
+            match p {
+                Prim::Rect { x, y, w, h, .. } => {
+                    assert!(*x >= -0.01 && *x + *w <= 2.01 && *y >= -0.01 && *y + *h <= 20.01, "inside the bar: {p:?}");
+                }
+                Prim::Polygon { pts, .. } => {
+                    assert!(pts.iter().all(|q| (-0.01..=2.01).contains(&q[0]) && (-0.01..=20.01).contains(&q[1])), "inside the bar: {p:?}");
+                }
+                other => panic!("unexpected soft-edge primitive: {other:?}"),
+            }
+        }
     }
 
     #[test]
