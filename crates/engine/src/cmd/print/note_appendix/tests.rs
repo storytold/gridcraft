@@ -96,3 +96,39 @@ fn disjoint_selections_append_once_per_printed_sheet_and_exclude_other_notes() {
     assert!(append(&mut doc, wb.sheet(0).unwrap(), &[block], &lays[0], MAX_PAGES, &mut extra).is_err());
     assert_eq!(extra, 0);
 }
+
+#[test]
+fn at_end_omits_hidden_rows_filtered_rows_and_columns() {
+    use gridcraft_model::{AutoFilter, FilterCriterion, LineInfo};
+
+    let mut wb = Workbook::new();
+    sheet_with_notes(
+        &mut wb,
+        0,
+        &[
+            ("A1", "Visible cell", false),
+            ("A2", "Hidden row", true),
+            ("A3", "Filtered row", false),
+            ("B1", "Hidden column", false),
+            ("A4", "Zero height", false),
+        ],
+    );
+    let sh = wb.sheet_mut(0).unwrap();
+    let hidden = LineInfo { hidden: true, ..Default::default() };
+    sh.rows.insert(1, hidden);
+    sh.rows.insert(2, hidden);
+    sh.rows.insert(3, LineInfo { size: Some(0.0), ..Default::default() });
+    sh.cols.insert(1, hidden);
+    sh.autofilter = Some(AutoFilter {
+        range: RangeRef::parse("A2:A3").unwrap(),
+        criteria: vec![(0, FilterCriterion::Values { values: vec!["keep".into()], blanks: false, identities: vec![] })],
+    });
+    assert!(!sh.is_row_filtered(1) && sh.is_row_filtered(2));
+    let opts = PrintOptions { ranges: vec![RangeRef::parse("A1:B4").unwrap()], ..Default::default() };
+    let (pages, output) = pdf(&wb, &opts);
+    assert_eq!(pages, 2);
+    assert!(output.contains("(Note: Visible cell) Tj"));
+    for hidden in ["Hidden row", "Filtered row", "Hidden column", "Zero height"] {
+        assert!(!output.contains(hidden), "{hidden}");
+    }
+}

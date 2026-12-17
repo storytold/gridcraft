@@ -9,7 +9,7 @@ use super::{
 pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
-    let Some((uid, revision)) = app.session.active().map(|d| (d.uid, d.revision)) else {
+    let Some((uid, revision, active_sheet)) = app.session.active().map(|d| (d.uid, d.revision, d.wb.active_sheet())) else {
         dim(ui, lang.tr("No workbook is open."));
         return;
     };
@@ -25,7 +25,7 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
     if bs.fit_to_page {
         params["fitToPage"] = json!(true);
     }
-    let key = (uid, revision, bs.print_scope, selection, bs.fit_to_page);
+    let key = super::preview_key(uid, revision, active_sheet, bs.print_scope, selection, bs.fit_to_page);
     if bs.preview.as_ref().is_none_or(|(k, _)| *k != key) {
         let preview = app.session.run("file.printPreview", params.clone()).unwrap_or(Json::Null);
         bs.preview = Some((key, preview));
@@ -36,6 +36,13 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             ui.set_width(340.0);
             if let Some(discover) = &app.services.printers {
                 crate::printing::show(&mut app.printing, ui, discover, |label| lang.tr(label).to_owned());
+            }
+            if let Some(d) = app.session.active()
+                && super::may_print_note_appendix(&d.wb, &pages)
+            {
+                // The thumbnails describe worksheet pages. The actual print job can also
+                // contain note pages, including notes whose boxes are hidden on the sheet.
+                ui.label(lang.tr("The print job can include legacy-note pages when the sheet uses At End. The thumbnails show worksheet pages."));
             }
             let can_print = app.services.print_native.is_none() || app.printing.ready();
             if ui.add_enabled_ui(can_print, |ui| square_button(ui, Icon::Print, lang.tr("Print"))).inner.clicked()

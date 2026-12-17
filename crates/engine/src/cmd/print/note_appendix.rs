@@ -16,7 +16,7 @@ fn printed_notes(sh: &Sheet, blocks: &[PrintedBlock], sheet: usize) -> BTreeSet<
     for block in blocks.iter().filter(|block| block.sheet == sheet) {
         let range = RangeRef::new(CellRef::new(block.rows.0, block.cols.0), CellRef::new(block.rows.1, block.cols.1));
         for (cell, note) in sh.comments.range(range.start..=range.end) {
-            if range.contains(*cell) && !note.threaded {
+            if range.contains(*cell) && !note.threaded && sh.row_height(cell.row) > 0.0 && sh.col_width(cell.col) > 0.0 {
                 cells.insert(*cell);
             }
         }
